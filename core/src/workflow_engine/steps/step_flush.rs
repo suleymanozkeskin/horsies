@@ -75,8 +75,9 @@ const CHANGED_STEPS_UPDATE_TYPES: [ParameterType; 14] = [
 ];
 
 /// The parameter types of the insert of every step row of a build: those of
-/// the update, then one array per column of [`StepDefinitionColumns`].
-const BUILT_STEPS_INSERT_TYPES: [ParameterType; 19] = [
+/// the update, then one array per column of [`StepDefinitionColumns`], then the
+/// record time.
+const BUILT_STEPS_INSERT_TYPES: [ParameterType; 20] = [
     ParameterType::Uuid,
     ParameterType::Int2,
     ParameterType::Int4Array,
@@ -96,6 +97,7 @@ const BUILT_STEPS_INSERT_TYPES: [ParameterType; 19] = [
     ParameterType::Int4Array,
     ParameterType::UuidArray,
     ParameterType::UuidArray,
+    ParameterType::Timestamptz,
 ];
 
 /// The run's step rows in its steps leaf when the flush runs.
@@ -111,8 +113,8 @@ pub(super) enum StepRowsInLeaf {
     EveryStep,
 }
 
-/// The graph run whose steps a flush writes: its leaves, its identity and
-/// the step rows that its steps leaf holds.
+/// The graph run whose steps a flush writes: its leaves, its identity, the
+/// step rows that its steps leaf holds, and the wake-up's time.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FlushedRun<'a> {
     pub(super) run_leaf: &'a str,
@@ -123,16 +125,20 @@ pub(super) struct FlushedRun<'a> {
     /// The generation of the wake-up that flushes: the data of the events of
     /// the step changes.
     pub(super) wake_up_generation: i64,
+    /// The time that the wake-up read under the run lock: the time of every
+    /// step change that it writes.
+    pub(super) changed_at: DateTime<Utc>,
 }
 
 impl<'a> FlushedRun<'a> {
     /// The run of the wake-up `begun`, in its leaves, whose steps leaf holds
-    /// `step_rows`.
+    /// `step_rows`; the wake-up changes its steps at `changed_at`.
     pub(super) const fn of(
         run_leaf: &'a str,
         steps_leaf: &'a str,
         begun: &BegunWakeUp,
         step_rows: StepRowsInLeaf,
+        changed_at: DateTime<Utc>,
     ) -> Self {
         Self {
             run_leaf,
@@ -141,6 +147,7 @@ impl<'a> FlushedRun<'a> {
             retention_class_id: begun.retention_class_id,
             step_rows,
             wake_up_generation: begun.claim_generation,
+            changed_at,
         }
     }
 }
@@ -240,13 +247,13 @@ impl<'s> StepDefinitionColumns<'s> {
 }
 
 /// The insert of the rows of every step of one run into `steps_leaf`: one
-/// row per element of the arrays `$3` to `$19`, in step order. A graph step
-/// has no durable column: those are NULL.
+/// row per element of the arrays `$3` to `$19`, in step order, recorded at
+/// `$20`. A graph step has no durable column: those are NULL.
 fn built_steps_insert_sql(steps_leaf: &str) -> String {
     format!(
         "INSERT INTO horsies.{steps_leaf} ( \
              workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
-             target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, \
+             target_workflow_run_id, limit_key_digest, due_at, started_at, ended_at, recorded_at, \
              inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, \
              step_seq, span_id, wake_up_span_id, ended_rank, input_rank_bound, segment, remaining_members, \
              remaining_dependencies, succeeded_dependencies, failed_dependencies, \
@@ -256,7 +263,7 @@ fn built_steps_insert_sql(steps_leaf: &str) -> String {
          ) \
          SELECT \
              $1, u.task_run_id, u.child_workflow_run_id, NULL, \
-             NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, \
+             NULL, u.limit_key_digest, u.due_at, u.started_at, u.ended_at, $20, \
              NULL, NULL, NULL, \
              u.step_seq, horsies.horsies_step_span_id($1, u.step_seq), horsies.horsies_active_wake_up_span_id($1, $2), u.ended_rank, u.input_rank_bound, NULL, NULL, \
              u.remaining_dependencies, u.succeeded_dependencies, u.failed_dependencies, \
@@ -317,6 +324,7 @@ async fn insert_every_step_row_in(
             &definition.signal_name_ids,
             &definition.match_key_digests,
             &definition.limit_key_digests,
+            &run.changed_at,
         ],
         deadline,
     )
@@ -584,6 +592,7 @@ async fn record_step_changes(
             wake_up_generation: run.wake_up_generation,
         },
         &changes,
+        run.changed_at,
         deadline,
     )
     .await

@@ -846,6 +846,14 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
             },
             { bound: harness.STEP_BOUND, what: "the cancelled run ENDING while its inline step runs" },
           );
+          const refusedEnding = await app.signal(run, endingPoison.EndingNote, { text: "too-late" });
+
+          // guarantee: R14p
+          assert.equal(
+            helpers.signalAnswer(refusedEnding),
+            "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
+            `the ending run took the signal: ${JSON.stringify(refusedEnding)}`,
+          );
           // guarantee: R19p
           // guarantee: D66p
           assert.deepEqual(await ledger.bodyStarts(url, "ending_hook"), [], "the run end hook started while the run was ending");

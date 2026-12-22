@@ -1,5 +1,15 @@
-//! The database clock and the cluster's stored value limit, as a wake-up of
-//! either engine reads them in its transaction.
+//! The database clock and the cluster's stored value limit, as the writers of
+//! a workflow run read them in their transaction.
+//!
+//! One rule gives every stored time of a workflow run: an operation that takes
+//! the run's lock (`LOCK_NS_WORKFLOW_RUN`) reads the wall clock once, after it
+//! holds the lock, and writes that one time in every row of the operation. The
+//! history of a run is ordered by time, so two operations that wait for the
+//! lock together get times in the order in which they held it. `horsies_now()`
+//! is the start of the transaction, before the wait for the lock: no
+//! run-locked write takes it. The functions of the schema that take the lock
+//! themselves follow the same rule with `horsies_clock_timestamp()`; a caller
+//! that holds the lock already passes its time to them.
 
 use chrono::{DateTime, Utc};
 
@@ -13,47 +23,101 @@ use crate::db::{Transaction, TypedStatement, WorkDeadline};
 static READ_CLOCK_AND_STORED_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "engine_read_clock_and_stored_value_limit",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS db_now, \
          (SELECT stored_value_limit FROM horsies.horsies_cluster_settings) AS stored_value_limit",
     &[],
 );
 
-/// The database clock alone, for a read that needs no limit.
+/// The clock alone, for an operation under the run lock that needs no limit.
+static READ_RUN_LOCKED_CLOCK: TypedStatement = TypedStatement::new(
+    "engine_read_run_locked_clock",
+    "SELECT horsies.horsies_clock_timestamp() AS db_now",
+    &[],
+);
+
+/// The start of the transaction, for a read that holds no run lock.
 pub(crate) static READ_ENGINE_CLOCK: TypedStatement = TypedStatement::new(
     "engine_read_clock",
     "SELECT horsies.horsies_now() AS db_now",
     &[],
 );
 
-/// Reads the database clock and the registered stored value limit (bytes)
-/// in `tx`. Reads only.
+/// The stored value limit of the cluster, as its settings row holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClusterValueLimit {
+    Registered {
+        bytes: usize,
+    },
+    /// The cluster has no settings row: no worker registered yet.
+    NoSettingsRow,
+}
+
+/// Reads the time of an operation on a workflow run in `tx`. The caller holds
+/// the run's lock, calls this once, and writes the time in every row of the
+/// operation. Reads only.
 ///
-/// Errors: [`BrokerError`] for a statement that failed, and
-/// [`BrokerError::RowDecode`] for a cluster with no settings row (every
-/// worker writes it at its registration, before its first claim, so a
-/// wake-up always finds it) or for a limit outside its CHECK (see
-/// [`stored_value_limit_bytes`]).
-pub(crate) async fn read_clock_and_stored_value_limit_in(
+/// Errors: [`BrokerError`] for a statement that failed or a row that does not
+/// decode.
+pub(crate) async fn read_run_locked_clock_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<(DateTime<Utc>, usize), BrokerError> {
+) -> Result<DateTime<Utc>, BrokerError> {
+    let statement = &READ_RUN_LOCKED_CLOCK;
+    let rows = query_in(tx, log, &statement.bind().finish(), deadline).await?;
+    // A select with no `FROM`: one row always.
+    Ok(column(&one_row(rows, statement)?, statement, "db_now")?)
+}
+
+/// As [`read_run_locked_clock_in`], with the stored value limit of the cluster
+/// in the same statement. Reads only.
+///
+/// Errors: [`BrokerError`] for a statement that failed, and
+/// [`BrokerError::RowDecode`] for a limit outside its CHECK (see
+/// [`stored_value_limit_bytes`]).
+pub(crate) async fn read_run_locked_clock_and_limit_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(DateTime<Utc>, ClusterValueLimit), BrokerError> {
     let statement = &READ_CLOCK_AND_STORED_VALUE_LIMIT;
     let rows = query_in(tx, log, &statement.bind().finish(), deadline).await?;
     // A select with no `FROM`: one row always.
     let row = one_row(rows, statement)?;
     let db_now: DateTime<Utc> = column(&row, statement, "db_now")?;
     let stored: Option<i64> = column(&row, statement, "stored_value_limit")?;
-    let Some(stored) = stored else {
-        return Err(RowDecodeError::Shape {
-            statement: statement.name(),
+    let limit = match stored {
+        Some(stored) => ClusterValueLimit::Registered {
+            bytes: stored_value_limit_bytes(statement.name(), stored)?,
+        },
+        None => ClusterValueLimit::NoSettingsRow,
+    };
+    Ok((db_now, limit))
+}
+
+/// Reads the time of a wake-up's operation and the registered stored value
+/// limit (bytes) in `tx`: [`read_run_locked_clock_and_limit_in`] for a caller
+/// that runs in a wake-up. Reads only.
+///
+/// Errors: as [`read_run_locked_clock_and_limit_in`], and
+/// [`BrokerError::RowDecode`] for a cluster with no settings row (every worker
+/// writes it at its registration, before its first claim, so a wake-up always
+/// finds it).
+pub(crate) async fn read_clock_and_stored_value_limit_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(DateTime<Utc>, usize), BrokerError> {
+    match read_run_locked_clock_and_limit_in(tx, log, deadline).await? {
+        (db_now, ClusterValueLimit::Registered { bytes }) => Ok((db_now, bytes)),
+        (_, ClusterValueLimit::NoSettingsRow) => Err(RowDecodeError::Shape {
+            statement: READ_CLOCK_AND_STORED_VALUE_LIMIT.name(),
             reason: "the cluster has no settings row: every worker writes it at its \
                      registration, before its first claim"
                 .to_owned(),
         }
-        .into());
-    };
-    Ok((db_now, stored_value_limit_bytes(statement.name(), stored)?))
+        .into()),
+    }
 }
 
 /// The stored value limit `stored` of the cluster settings row, read by

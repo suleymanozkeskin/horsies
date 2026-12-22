@@ -38,6 +38,7 @@ use crate::core::config::worker_profile::{
 use crate::core::config::AppConfig;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
+use crate::db::CorePool;
 use crate::host::{AppCode, AppCodeParts, WorkflowCode};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::{TestDatabase, TEST_KEY_HORIZON};
@@ -1642,65 +1643,49 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     );
 }
 
-async fn run_completed_durable_step_harness() -> GraphTestHarness {
+/// The body of `dur.step`: one queued step `t.a`, then the end.
+fn one_step_body(
+    ctx: &mut crate::workflow_engine::durable::DurableContext,
+) -> crate::workflow_engine::port_tests::support::DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _ = ctx
+            .run_task(crate::workflow_engine::durable::DurableTaskRequest::new(
+                "t.a",
+                b"{\"a\":1}".to_vec(),
+            ))
+            .await?;
+        Ok(crate::workflow_engine::durable::DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// A database with `runs` completed runs of the durable function `dur.step`,
+/// each with one stored step outcome and one stored run outcome.
+async fn completed_durable_step_runs(runs: usize) -> GraphTestHarness {
+    use crate::workflow_engine::durable::DurableTurnOutcome;
+    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.step")
     }
     .with_step_definitions(vec![WaitTarget::Task("t.a".to_owned())]);
     let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
-    h.on_task("t.a", |_| {
-        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
-            &serde_json::json!({"a": 1}),
-        )
-    });
-    let _run = h.start_graph("dur.step", 1, b"{}").await;
-    let first = h
-        .durable_turn_of("dur.step", |ctx| {
-            Box::pin(async move {
-                let _ = ctx
-                    .run_task(crate::workflow_engine::durable::DurableTaskRequest::new(
-                        "t.a",
-                        b"{\"a\":1}".to_vec(),
-                    ))
-                    .await?;
-                Ok(crate::workflow_engine::durable::DurableBodyResult::Completed(b"null".to_vec()))
-            })
-        })
-        .await;
-    assert!(matches!(
-        first.outcome,
-        crate::workflow_engine::durable::DurableTurnOutcome::Suspend { .. }
-    ));
-    let running = h
-        .claim_and_begin_one_task()
-        .await
-        .expect("the step task is due");
-    h.finish_running_attempt(
-        &running,
-        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
-            &serde_json::json!({"a": 1}),
-        ),
-        None,
-    )
-    .await;
-    let second = h
-        .durable_turn_of("dur.step", |ctx| {
-            Box::pin(async move {
-                let _ = ctx
-                    .run_task(crate::workflow_engine::durable::DurableTaskRequest::new(
-                        "t.a",
-                        b"{\"a\":1}".to_vec(),
-                    ))
-                    .await?;
-                Ok(crate::workflow_engine::durable::DurableBodyResult::Completed(b"null".to_vec()))
-            })
-        })
-        .await;
-    assert!(matches!(
-        second.outcome,
-        crate::workflow_engine::durable::DurableTurnOutcome::Completed { .. }
-    ));
+    let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
+    h.on_task("t.a", move |_| output());
+    for _ in 0..runs {
+        let _run = h.start_graph("dur.step", 1, b"{}").await;
+        let first = h.durable_turn_of("dur.step", one_step_body).await;
+        assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+        let running = h
+            .claim_and_begin_one_task()
+            .await
+            .expect("the step task is due");
+        h.finish_running_attempt(&running, output(), None).await;
+        let second = h.durable_turn_of("dur.step", one_step_body).await;
+        assert!(matches!(
+            second.outcome,
+            DurableTurnOutcome::Completed { .. }
+        ));
+    }
     h
 }
 
@@ -1751,7 +1736,7 @@ async fn assert_durable_step_outcome_type_finding(
 
 #[tokio::test]
 async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outcome_type_changed() {
-    let h = run_completed_durable_step_harness().await;
+    let h = completed_durable_step_runs(1).await;
     let config = config_of(h.db.url());
     let request = durable_step_registration_request();
     let owner = StoredValueOwner::DurableStepOutcome {
@@ -1763,6 +1748,100 @@ async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outc
     let rejecting = host_with(owner, vec![]);
     assert_durable_step_outcome_type_finding(&h, &request, &config, &accepting, false).await;
     assert_durable_step_outcome_type_finding(&h, &request, &config, &rejecting, true).await;
+    h.teardown().await;
+}
+
+/// How many stored outcomes a check with a sample of `sample` values judged:
+/// `host` rejects every one, and each rejected outcome is one finding.
+async fn judged_outcomes(
+    pool: &CorePool,
+    request: &RegistrationRequest,
+    config: &AppConfig,
+    host: &AppCode,
+    sample: usize,
+) -> usize {
+    let inputs = LiveCheckInputs {
+        sample: DecodeSample::new(sample).expect("a sample"),
+        ..inputs_with(request, config, host)
+    };
+    let findings = match check_live(pool, StatementLog::Off, &inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings,
+    };
+    findings
+        .iter()
+        .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
+        .count()
+}
+
+/// The scan of the stored outcomes is bounded: of three stored outcomes, a
+/// sample of two judges two, for a task.
+#[tokio::test]
+async fn the_type_check_of_stored_task_outcomes_judges_at_most_the_sample() {
+    let fx = TaskSendFixture::new().await;
+    for _ in 0..3 {
+        let task_run_id = send_plain_task(&fx).await;
+        fx.end_task_run_completed(task_run_id, fx.period_14d_class)
+            .await;
+    }
+    let stored = crate::test_support::connect(fx.pool.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_task_run_ends SET result = $1::bytea WHERE result IS NOT NULL",
+            &[&vec![crate::core::value_codec::CODEC_HEADER_PLAIN, b'1']],
+        )
+        .await
+        .expect("store plain results");
+    assert_eq!(stored, 3, "three task outcomes are stored");
+    let config = config_of(fx.pool.url());
+    let request = declared(&["plain_task"], &[]);
+    let host = host_with(StoredValueOwner::TaskOutcome(name("plain_task")), vec![]);
+
+    assert_eq!(
+        judged_outcomes(&fx.core, &request, &config, &host, 2).await,
+        2
+    );
+    assert_eq!(
+        judged_outcomes(&fx.core, &request, &config, &host, 10).await,
+        3
+    );
+}
+
+/// The same bound for the outcomes of a durable function: of its steps, and of
+/// its runs.
+#[tokio::test]
+async fn the_type_check_of_stored_durable_outcomes_judges_at_most_the_sample() {
+    let h = completed_durable_step_runs(3).await;
+    let config = config_of(h.db.url());
+    let request = durable_step_registration_request();
+    let version = crate::core::workflow::WorkflowVersionNumber::new(1).expect("version");
+    let owners = [
+        StoredValueOwner::DurableStepOutcome {
+            function: name("dur.step"),
+            version,
+            step: name("t.a"),
+        },
+        StoredValueOwner::WorkflowOutcome {
+            name: name("dur.step"),
+            version,
+        },
+    ];
+    for owner in owners {
+        let host = host_with(owner.clone(), vec![]);
+        assert_eq!(
+            judged_outcomes(&h.pool, &request, &config, &host, 2).await,
+            2,
+            "{owner:?}"
+        );
+        assert_eq!(
+            judged_outcomes(&h.pool, &request, &config, &host, 10).await,
+            3,
+            "{owner:?}"
+        );
+    }
     h.teardown().await;
 }
 

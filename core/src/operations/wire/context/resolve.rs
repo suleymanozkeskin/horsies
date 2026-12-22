@@ -204,69 +204,6 @@ async fn resolve_workflow_start_retention_id(
     }
 }
 
-#[cfg(test)]
-mod missing_definition_tests {
-    use super::*;
-    use crate::catalog::QuarantineReason;
-
-    #[test]
-    fn unregistered_send_and_start_default_retention_quarantine_as_sent_run_not_in_definitions() {
-        let send_err = unregistered_task_send_quarantine(
-            1,
-            "missing_task",
-            StepCallKind::Send,
-            DeployCode::TaskNotRegistered,
-        );
-        match send_err {
-            DurableBodyError::Quarantine(detail) => {
-                assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
-                assert!(matches!(
-                    detail,
-                    QuarantineDetail::SentRunNotInDefinitions {
-                        step_seq: 1,
-                        call: SentCall::Send,
-                        ..
-                    }
-                ));
-            }
-            other => panic!("expected quarantine, got {other:?}"),
-        }
-
-        let start_err =
-            unregistered_workflow_start_quarantine(2, "missing_wf", Some(1), StepCallKind::Start);
-        match start_err {
-            DurableBodyError::Quarantine(detail) => {
-                assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
-                assert!(matches!(
-                    detail,
-                    QuarantineDetail::SentRunNotInDefinitions {
-                        step_seq: 2,
-                        call: SentCall::Start,
-                        ..
-                    }
-                ));
-            }
-            other => panic!("expected quarantine, got {other:?}"),
-        }
-
-        let non_queued = unregistered_task_send_quarantine(
-            3,
-            "db_task",
-            StepCallKind::Send,
-            DeployCode::TaskNotQueued,
-        );
-        match non_queued {
-            DurableBodyError::Quarantine(detail) => {
-                assert_eq!(
-                    detail.reason(),
-                    QuarantineReason::StepStartDeploymentProblem
-                );
-            }
-            other => panic!("expected quarantine, got {other:?}"),
-        }
-    }
-}
-
 pub(super) async fn resolve_retention_wire(
     context: &DurableContext,
     retention_class_id: i16,
@@ -632,5 +569,63 @@ async fn encode_signal_or_started(
         RecordedSignalOrStart::Refused(refusal) => Ok(RecordedSignalOrStartWire::Refused {
             refusal: SignalOrStartRefusalWire::of(refusal),
         }),
+    }
+}
+
+#[cfg(test)]
+mod missing_definition_tests {
+    use super::*;
+    use crate::catalog::QuarantineReason;
+
+    /// The quarantine that `error` asks for.
+    fn quarantine_of(error: &DurableBodyError) -> &QuarantineDetail {
+        let DurableBodyError::Quarantine(detail) = error else {
+            panic!("expected a quarantine, got {error:?}");
+        };
+        detail
+    }
+
+    #[test]
+    fn unregistered_send_and_start_default_retention_quarantine_as_sent_run_not_in_definitions() {
+        let send_err = unregistered_task_send_quarantine(
+            1,
+            "missing_task",
+            StepCallKind::Send,
+            DeployCode::TaskNotRegistered,
+        );
+        let detail = quarantine_of(&send_err);
+        assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
+        assert!(matches!(
+            detail,
+            QuarantineDetail::SentRunNotInDefinitions {
+                step_seq: 1,
+                call: SentCall::Send,
+                ..
+            }
+        ));
+
+        let start_err =
+            unregistered_workflow_start_quarantine(2, "missing_wf", Some(1), StepCallKind::Start);
+        let detail = quarantine_of(&start_err);
+        assert_eq!(detail.reason(), QuarantineReason::SentRunNotInDefinitions);
+        assert!(matches!(
+            detail,
+            QuarantineDetail::SentRunNotInDefinitions {
+                step_seq: 2,
+                call: SentCall::Start,
+                ..
+            }
+        ));
+
+        let non_queued = unregistered_task_send_quarantine(
+            3,
+            "db_task",
+            StepCallKind::Send,
+            DeployCode::TaskNotQueued,
+        );
+        assert_eq!(
+            quarantine_of(&non_queued).reason(),
+            QuarantineReason::StepStartDeploymentProblem
+        );
     }
 }

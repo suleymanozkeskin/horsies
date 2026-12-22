@@ -381,6 +381,11 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
             return True if state.value.state == horsies.WorkflowRunOpen(code=horsies.WorkflowRunStateCode.ENDING) else None
 
         await wait_until(ending, bound=STEP_BOUND, what='the cancelled run ENDING while its inline step runs')
+        refused_ending = await app.signal(run, ending_poison.EndingNote(text='too-late'))
+        # guarantee: R14p
+        assert isinstance(refused_ending, horsies.NotSignaled) and isinstance(
+            refused_ending.reason, horsies.SignalRefusedWorkflowRunEnding
+        ), f'the ending run took the signal: {refused_ending}'
         assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while the run was ending'
         ledger.open_gate(url, ending_poison.GATE)
 

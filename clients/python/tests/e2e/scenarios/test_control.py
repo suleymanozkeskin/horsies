@@ -16,6 +16,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
+from tests.e2e.scenarios.helpers_run_lock import run_lock_held, wait_for_step_at_rest
 from tests.e2e.scenarios.programs import claims_desk as claims, parked_step as ps, pipeline
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
@@ -888,3 +889,62 @@ async def test_ctl_05_a_retry_due_during_a_pause_starts_after_resume(scenario: S
         inv.check_effects_once(scenario.url, {'retry_step': {'R1'}})
         inv.check_body_starts(scenario.url, {('retry_step', 'R1'): 2})
         worker.terminate()
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock(scenario: Scenario) -> None:
+    """A signal and a cancel of one run wait for its lock together. The signal that gets the lock first is accepted and
+    stands before the cancel in the history; the signal that gets it after the cancel is refused and leaves no event."""
+    mode = Mode.SHARED_ASYNC
+    prog = claims.program(mode, cooperative=True)
+    url = scenario.url
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.claims_desk:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+
+        async def waiting_claim(label: str) -> horsies.AnyDurableRunRef:
+            """A claim that waits for its Evidence: no transaction of it needs the lock."""
+            run = await start_claim(app, prog, url, label, SHORT_SLEEP_SECONDS)
+            await wait_for_step_at_rest(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{label}: the wait for Evidence')
+            return run
+
+        async def ended_by_the_cancel(run: horsies.AnyDurableRunRef) -> inv.HistoryEvents:
+            """Wait for the cancelled end of `run`; give its history."""
+            await wait_end(app, run)
+            await inv.check_workflow_not_completed(
+                app, run, horsies.RunEndKind.CANCELLED, horsies.Cancelled, horsies.CancelCause.CANCELLED_BY_OPERATOR
+            )
+            return await inv.history(app, run)
+
+        stop_them = horsies.RunningSteps.STOP_RUNNING_STEPS
+        # 1. The signal gets the lock first.
+        run = await waiting_claim('L1')
+        async with run_lock_held(url, run) as lock:
+            signalling = await lock.queue(app.signal(run, claims.Evidence(note='L1'), match_key='L1'), what='the signal')
+            cancelling = await lock.queue(app.cancel(run, running_steps=stop_them, reason='L1'), what='the cancel')
+        signalled, cancelled = await signalling, await cancelling
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        # guarantee: R31p
+        assert isinstance(signalled, horsies.Signaled), f'the signal held the lock first: {signalled}'
+        events = await ended_by_the_cancel(run)
+        accepted_at = position_of(events, horsies.SignalAcceptedEvent)
+        cancel_at = cause_position(events, horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL)
+        # guarantee: R31p
+        assert accepted_at < cancel_at, f'the history shows the cancel before the signal that held the lock first: {events}'
+
+        # 2. The cancel gets the lock first.
+        run = await waiting_claim('L2')
+        async with run_lock_held(url, run) as lock:
+            cancelling = await lock.queue(app.cancel(run, running_steps=stop_them, reason='L2'), what='the cancel')
+            signalling = await lock.queue(app.signal(run, claims.Evidence(note='L2'), match_key='L2'), what='the signal')
+        cancelled, refused = await cancelling, await signalling
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        # guarantee: R31p
+        assert isinstance(refused, horsies.NotSignaled) and isinstance(
+            refused.reason, horsies.SignalRefusedWorkflowRunEnding
+        ), f'the cancel held the lock first: {refused}'
+        accepted = inv.events_of(await ended_by_the_cancel(run), horsies.SignalAcceptedEvent)
+        # guarantee: R31p
+        assert accepted == [], f'a refused signal stands in the history: {accepted}'
+        await inv.check_no_stuck_run(app)

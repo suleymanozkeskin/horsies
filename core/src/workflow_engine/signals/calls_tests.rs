@@ -85,12 +85,12 @@ async fn scalar_uuid(h: &GraphTestHarness, sql: &str, run: Uuid) -> Option<Uuid>
         .map(|row| row.get(0))
 }
 
-async fn execute(h: &GraphTestHarness, sql: &str, run: Uuid) {
+pub(super) async fn execute(h: &GraphTestHarness, sql: &str, run: Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _rows = client.execute(sql, &[&run]).await.expect("execute");
 }
 
-async fn pass(h: &GraphTestHarness) -> usize {
+pub(super) async fn pass(h: &GraphTestHarness) -> usize {
     run_change_waiter_pass(&h.pool, StatementLog::Off)
         .await
         .expect("pass")
@@ -103,7 +103,11 @@ fn keyed_start(h: &GraphTestHarness, workflow: &str, key: &str, input: &[u8]) ->
     item
 }
 
-fn state_member(h: &GraphTestHarness, run: Uuid, seen_state_change_seq: i32) -> WaitMember {
+pub(super) fn state_member(
+    h: &GraphTestHarness,
+    run: Uuid,
+    seen_state_change_seq: i32,
+) -> WaitMember {
     WaitMember::Change(ChangeOfMember::Observe {
         watched: WatchedFact::WorkflowRun {
             run: at(h, run),
@@ -113,7 +117,7 @@ fn state_member(h: &GraphTestHarness, run: Uuid, seen_state_change_seq: i32) -> 
     })
 }
 
-fn end_member(h: &GraphTestHarness, run: Uuid) -> WaitMember {
+pub(super) fn end_member(h: &GraphTestHarness, run: Uuid) -> WaitMember {
     WaitMember::Change(ChangeOfMember::Observe {
         watched: WatchedFact::WorkflowRun {
             run: at(h, run),
@@ -142,7 +146,7 @@ async fn set_paused(h: &GraphTestHarness, run: Uuid, paused: bool) {
     .await;
 }
 
-async fn park<F>(h: &GraphTestHarness, body: F)
+pub(super) async fn park<F>(h: &GraphTestHarness, body: F)
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a>,
 {

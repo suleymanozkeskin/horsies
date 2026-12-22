@@ -249,20 +249,20 @@ async def test_ver_03_a_rerun_runs_its_source_version_and_a_schedule_fire_runs_i
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(source, max_wait=END_BOUND), horsies.NotCompleted)
 
-        # guarantee: D42p
         rerun_ans = await app.rerun(source, reason='rerun keeps source version')
         assert isinstance(rerun_ans, horsies.Rerun), rerun_ans
         rerun = rerun_ans.run
         assert isinstance(rerun, horsies.DurableRunRef), rerun
         await wait_suspended_in(app, rerun, horsies.StepKind.WAIT_FOR_FIRST, what='SRC rerun waiting for Go')
         rerun_state = await app.state(rerun)
+        # guarantee: D42p
         assert isinstance(rerun_state, horsies.Found) and rerun_state.value.workflow_version == 1, rerun_state
         sent = await app.signal(rerun, Go(by='ops'), match_key='SRC')
         assert isinstance(sent, horsies.Signaled), sent
         rerun_end = await app.wait(rerun, max_wait=END_BOUND)
+        # guarantee: D42p
         assert rerun_end == horsies.Completed(Priced(label='SRC', code_version=1)), rerun_end
 
-        # guarantee: D42p
         created = await app.schedules.create(
             'ver03_v1_fire',
             everything.price_runs[1],
@@ -282,9 +282,11 @@ async def test_ver_03_a_rerun_runs_its_source_version_and_a_schedule_fire_runs_i
         fired_run = everything.price_runs[1].ref(fired.run.id)
         await wait_suspended_in(app, fired_run, horsies.StepKind.WAIT_FOR_FIRST, what='SCHED waiting for Go')
         fired_state = await app.state(fired_run)
+        # guarantee: D42p
         assert isinstance(fired_state, horsies.Found) and fired_state.value.workflow_version == 1, fired_state
         sent = await app.signal(fired_run, Go(by='ops'), match_key='SCHED')
         assert isinstance(sent, horsies.Signaled), sent
         fired_end = await app.wait(fired_run, max_wait=END_BOUND)
+        # guarantee: D42p
         assert fired_end == horsies.Completed(Priced(label='SCHED', code_version=1)), fired_end
         await inv.check_no_stuck_run(app)

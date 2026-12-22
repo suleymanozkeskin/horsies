@@ -122,7 +122,8 @@ static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
          p_retry_route_ids => $17, \
          p_next_suspect_counts => $18, \
          p_key_digests => $19, \
-         p_lookup_key_digests => $20 \
+         p_lookup_key_digests => $20, \
+         p_run_locked_at => $21 \
      )",
     &[
         ParameterType::UuidArray,
@@ -145,6 +146,7 @@ static CALL_END_TASK_RUN_BATCH: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::UuidArray,
         ParameterType::BoolArray,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -176,7 +178,8 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
          p_direct_claimed_ats => $22, \
          p_direct_began_ats => $23, \
          p_direct_task_name_ids => $24, \
-         p_direct_workflow_run_ids => $25 \
+         p_direct_workflow_run_ids => $25, \
+         p_run_locked_at => $26 \
      )",
     &[
         ParameterType::UuidArray,
@@ -204,6 +207,7 @@ static CALL_END_DIRECT_STEP_TASK_BATCH: TypedStatement = TypedStatement::new(
         ParameterType::TimestamptzArray,
         ParameterType::Int4Array,
         ParameterType::UuidArray,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -424,6 +428,29 @@ impl EndTaskRunItem {
     }
 }
 
+/// Where an end batch takes its time from: the end time of every item, and the
+/// time of the rows that follow an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndBatchTime {
+    /// The end function reads it: the wall clock under the run lock for a batch
+    /// with a workflow step, the start of the transaction for any other batch.
+    ReadByTheEnd,
+    /// The caller holds lock X of the workflow run that owns every item, read
+    /// `at` under it, and writes rows of its own with it: one operation has
+    /// one time.
+    OfTheCallersRunLock { at: DateTime<Utc> },
+}
+
+impl EndBatchTime {
+    /// The argument `p_run_locked_at` of the end function. Pure.
+    const fn run_locked_at(self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::ReadByTheEnd => None,
+            Self::OfTheCallersRunLock { at } => Some(at),
+        }
+    }
+}
+
 /// Execution options for [`end_task_run_batch`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EndBatchOptions {
@@ -433,6 +460,8 @@ pub struct EndBatchOptions {
     /// Pool checkout class (defaults to [`CheckoutClass::Reserved`] so end writes
     /// never wait behind the reserve gate).
     pub checkout_class: CheckoutClass,
+    /// The time of the batch (defaults to [`EndBatchTime::ReadByTheEnd`]).
+    pub time: EndBatchTime,
 }
 
 impl Default for EndBatchOptions {
@@ -440,11 +469,21 @@ impl Default for EndBatchOptions {
         Self {
             stored_value_limit: STORED_VALUE_MAXIMUM,
             checkout_class: CheckoutClass::Reserved,
+            time: EndBatchTime::ReadByTheEnd,
         }
     }
 }
 
 impl EndBatchOptions {
+    /// The default options for a wake-up that ends open steps of its run: it
+    /// holds the run's lock X and read `at` under it.
+    pub(crate) fn of_run_locked_at(at: DateTime<Utc>) -> Self {
+        Self {
+            time: EndBatchTime::OfTheCallersRunLock { at },
+            ..Self::default()
+        }
+    }
+
     /// The options of a worker of a cluster whose registered stored value
     /// limit is `limit_bytes` (registration keeps it from
     /// `STORED_VALUE_MIN_BYTES` to [`STORED_VALUE_MAXIMUM`]).
@@ -1184,6 +1223,7 @@ pub async fn end_task_run_batch_in_tx(
             by_id.insert(item.task_run_id, item);
         }
 
+        let run_locked_at = options.time.run_locked_at();
         let stmt = CALL_END_TASK_RUN_BATCH
             .bind()
             .value(&task_run_ids)
@@ -1206,6 +1246,7 @@ pub async fn end_task_run_batch_in_tx(
             .value(&next_suspect_counts)
             .value(&key_digests)
             .value(&lookup_key_digests)
+            .value(&run_locked_at)
             .finish();
 
         let rows = query_in(tx, log, &stmt, deadline).await?;
@@ -1415,6 +1456,7 @@ pub(crate) struct DirectStepTaskEnd {
     pub error_message: Option<String>,
     pub error_data: Option<Vec<u8>>,
     pub retry: Option<EndTaskRunRetry>,
+    pub time: EndBatchTime,
 }
 
 /// Records an inline (`invocation = 2`) or database (`invocation = 3`) step
@@ -1474,6 +1516,7 @@ pub(crate) async fn end_direct_step_task_in_tx(
     let direct_began_ats = vec![Some(item.began_at)];
     let direct_task_name_ids = vec![Some(item.task_name_id)];
     let direct_workflow_run_ids = vec![Some(item.workflow_run_id)];
+    let run_locked_at = item.time.run_locked_at();
 
     let stmt = CALL_END_DIRECT_STEP_TASK_BATCH
         .bind()
@@ -1502,6 +1545,7 @@ pub(crate) async fn end_direct_step_task_in_tx(
         .value(&direct_began_ats)
         .value(&direct_task_name_ids)
         .value(&direct_workflow_run_ids)
+        .value(&run_locked_at)
         .finish();
 
     let rows = query_in(tx, log, &stmt, deadline).await?;

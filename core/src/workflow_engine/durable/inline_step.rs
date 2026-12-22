@@ -32,12 +32,13 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, one_row, query_in, query_unnamed_in,
-    roll_back, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
-    end_direct_step_task_in_tx, DirectStepTaskEnd, EndTaskRunItemOutcome, EndTaskRunRetry,
+    end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
+    EndTaskRunRetry,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
@@ -67,6 +68,7 @@ use crate::workflow_engine::durable::{
     declared_error_code_of, lookup_engine_error_code_id_in, lookup_error_code_id_in,
     DurableBodyError, DurableStepKind, DurableStepMetadata, DurableStepState, HeldRunNotActive,
 };
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
@@ -97,12 +99,6 @@ pub(crate) fn step_attempt_claimed_at(
         _ => began_at,
     }
 }
-
-static READ_DB_NOW: TypedStatement = TypedStatement::new(
-    "durable_inline_read_db_now",
-    "SELECT horsies.horsies_now() AS db_now",
-    &[],
-);
 
 static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
     "durable_inline_lookup_task_name",
@@ -875,10 +871,7 @@ async fn begin_inline_attempt_tx(
             }
         }
 
-        let now_rows = query_in(&mut tx, log, &READ_DB_NOW.bind().finish(), deadline).await?;
-        // A select with no `FROM`: one row always.
-        let db_now: DateTime<Utc> =
-            column(&one_row(now_rows, &READ_DB_NOW)?, &READ_DB_NOW, "db_now")?;
+        let db_now = read_run_locked_clock_in(&mut tx, log, deadline).await?;
         let began_at = db_now.max(req.wake_up_claimed_at);
 
         // Count prior superseded attempts (0 for attempt 1).
@@ -956,12 +949,12 @@ async fn begin_inline_attempt_tx(
             let ins_step_sql = format!(
                 "INSERT INTO horsies.{steps_leaf} ( \
                      workflow_run_id, task_run_id, input_digest, \
-                     started_at, inline_attempt_claimed_at, inline_attempt_began_at, \
+                     started_at, recorded_at, inline_attempt_claimed_at, inline_attempt_began_at, \
                      inline_attempt_claim_generation, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $5, $4, \
+                     $4, $4, $5, $4, \
                      $6, $7, $8, horsies.horsies_step_span_id($1, $7), horsies.horsies_active_wake_up_span_id($1, $9), \
                      2::smallint, 3::smallint, $9, $10, $11 \
                  )"
@@ -1156,6 +1149,7 @@ async fn finish_inline_success_tx(
                 error_message: None,
                 error_data: None,
                 retry: None,
+                time: EndBatchTime::ReadByTheEnd,
             },
             deadline,
         )
@@ -1417,6 +1411,7 @@ async fn finish_inline_failure_tx(
                 error_message: error_message.map(str::to_owned),
                 error_data: encoded_err_data.clone(),
                 retry: retry_cfg,
+                time: EndBatchTime::ReadByTheEnd,
             },
             deadline,
         )
@@ -1633,12 +1628,15 @@ pub(crate) struct LostInlineLeaves<'a> {
 }
 
 /// The workflow run whose lost inline attempts a wake-up recovers: its id,
-/// its retention class, the claim generation of the wake-up that recovers
-/// them, and its leaves.
+/// its retention class, the claim generation and the time of the wake-up that
+/// recovers them, and its leaves.
 pub(crate) struct LostInlineRun<'a> {
     pub(crate) workflow_run_id: Uuid,
     pub(crate) retention_class_id: i16,
     pub(crate) current_claim_generation: i64,
+    /// The time that this wake-up read under the run lock: the end time of the
+    /// attempts that it recovers.
+    pub(crate) recovered_at: DateTime<Utc>,
     pub(crate) leaves: LostInlineLeaves<'a>,
 }
 
@@ -1916,6 +1914,9 @@ impl LostAttemptFacts {
             error_message: Some(message.to_owned()),
             error_data: None,
             retry,
+            time: EndBatchTime::OfTheCallersRunLock {
+                at: run.recovered_at,
+            },
         }
     }
 }

@@ -4,6 +4,7 @@ deduplicated, sent while no worker lives, and left unconsumed at the end."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Final
 
 import pytest
@@ -23,13 +24,17 @@ from tests.e2e.scenarios.helpers_a import (
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.tickets import (
     REPLIES_PER_TICKET,
+    CustomerNote,
     CustomerReply,
+    Notes,
+    NotesIn,
     TicketIn,
     Transcript,
     last_gate,
     open_gate,
     program,
 )
+from tests.ss_support import unknown_workflow_run_ref
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 T1: Final = 'T1'
@@ -115,10 +120,13 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         for ticket_id in (T1, T2):
             await wait_for_body(scenario.url, 'open', ticket_id, what=f'the ticket {ticket_id} standing at its open gate')
 
-        # Replies before the first wait opens are buffered: two for T1 in order, and one that carries the match key of
-        # T2 (it stays in the buffer of T1: no wait of T1 asks for that key).
-        await send_reply(app, runs[T1], TEXTS[T1][0], match_key=T1, delivery=buffered)
-        await send_reply(app, runs[T1], TEXTS[T1][1], match_key=T1, delivery=buffered)
+        # Signals before the first wait opens are buffered: for T1 two replies in order, each after a note of another
+        # signal name (no wait asks for a note), and one reply that carries the match key of T2 (it stays in the buffer
+        # of T1: no wait of T1 asks for that key).
+        for note, reply in zip(('note-1', 'note-2'), TEXTS[T1][:2], strict=True):
+            sent = await app.signal(runs[T1], CustomerNote(text=note), match_key=T1)
+            assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
+            await send_reply(app, runs[T1], reply, match_key=T1, delivery=buffered)
         await send_reply(app, runs[T1], 'for-t2', match_key=T2, delivery=buffered)
         for ticket_id in (T1, T2):
             ledger.open_gate(scenario.url, open_gate(ticket_id))
@@ -129,6 +137,17 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
         await send_reply(app, runs[T2], TEXTS[T2][0], match_key=T2, delivery=delivered)
         await send_reply(app, runs[T1], TEXTS[T1][2], match_key=T1, delivery=delivered, dedup_key='dup-c')
         await send_reply(app, runs[T1], TEXTS[T1][2], match_key=T1, delivery=horsies.SignalDelivery.DUPLICATE, dedup_key='dup-c')
+        open_conflict = await app.signal(runs[T1], CustomerReply(text='other'), match_key=T1, dedup_key='dup-c')
+        # guarantee: R14p
+        assert isinstance(open_conflict, horsies.NotSignaled) and isinstance(
+            open_conflict.reason, horsies.SignalDedupKeyConflict
+        ), open_conflict
+        absent_ref = unknown_workflow_run_ref()
+        not_found = await app.signal(absent_ref, CustomerReply(text='ghost'), match_key='ghost')
+        # guarantee: R14p
+        assert isinstance(not_found, horsies.NotSignaled) and isinstance(
+            not_found.reason, horsies.RunNotFound
+        ), not_found
 
         # Both tickets wait with no seat (T1 for its fourth reply, T2 for its second): kill the worker tree, and send
         # one reply to each ticket while no worker lives.
@@ -164,13 +183,31 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
             await inv.check_workflow_end(app, runs[ticket_id], horsies.RunEndKind.COMPLETED, ends[ticket_id])
         await check_fresh_app_reads(prog.definitions, scenario.url, [(runs[t], ends[t]) for t in runs])
 
-        # signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the reply with the
-        # key of the other ticket and the two extra replies end unconsumed.
+        # Known dedup keys are checked before RunAlreadyEnded; a new key sees RunAlreadyEnded.
+        ended_dup = await app.signal(runs[T1], CustomerReply(text=TEXTS[T1][2]), match_key=T1, dedup_key='dup-c')
+        # guarantee: R14p
+        assert isinstance(ended_dup, horsies.Signaled) and ended_dup.sent.delivery is horsies.SignalDelivery.DUPLICATE, ended_dup
+        ended_conflict = await app.signal(runs[T1], CustomerReply(text='other'), match_key=T1, dedup_key='dup-c')
+        # guarantee: R14p
+        assert isinstance(ended_conflict, horsies.NotSignaled) and isinstance(
+            ended_conflict.reason, horsies.SignalDedupKeyConflict
+        ), ended_conflict
+        ended_new = await app.signal(runs[T1], CustomerReply(text='late'), match_key=T1, dedup_key='after-end')
+        # guarantee: R14p
+        assert isinstance(ended_new, horsies.NotSignaled) and isinstance(
+            ended_new.reason, horsies.RunAlreadyEnded
+        ), ended_new
+
+        # signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the two notes, the
+        # reply with the key of the other ticket and the two extra replies end unconsumed.
         consumed = inv.SignalResolution.CONSUMED
         left = inv.SignalResolution.NOT_CONSUMED_AT_END
         await inv.check_signals_once(
             app, runs[T1],
-            [(buffered, consumed), (buffered, consumed), (buffered, left), (delivered, consumed), (delivered, consumed)],
+            [
+                (buffered, left), (buffered, consumed), (buffered, left), (buffered, consumed),
+                (buffered, left), (delivered, consumed), (delivered, consumed),
+            ],
         )
         await inv.check_signals_once(
             app, runs[T2],
@@ -179,16 +216,19 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
                 (buffered, left), (buffered, left),
             ],
         )
-        for ticket_id, left in ((T1, 1), (T2, 2)):
+        for ticket_id, left_count, accepted in (
+            (T1, 3, {'sig01_customer_reply', 'sig01_customer_note'}),
+            (T2, 2, {'sig01_customer_reply'}),
+        ):
             events = await inv.history(app, runs[ticket_id])
             consumed_events = inv.events_of(events, horsies.SignalConsumedEvent)
             left_events = inv.events_of(events, horsies.SignalNotConsumedAtEndEvent)
             assert len(consumed_events) == REPLIES_PER_TICKET, ticket_id
-            assert len(left_events) == left, ticket_id
+            assert len(left_events) == left_count, ticket_id
             accepted_names = {e.signal for e in inv.events_of(events, horsies.SignalAcceptedEvent)}
-            assert accepted_names == {'sig01_customer_reply'}, ticket_id
-            assert {e.signal for e in consumed_events} == accepted_names, ticket_id
-            assert {e.signal for e in left_events} == accepted_names, ticket_id
+            assert accepted_names == accepted, ticket_id
+            assert {e.signal for e in consumed_events} == {'sig01_customer_reply'}, ticket_id
+            assert {e.signal for e in left_events} == accepted, ticket_id
 
         # effects_once, bodies_bounded, history_matches_effects, no_overlap.
         inv.check_effects_once(scenario.url, EXPECTED_EFFECTS)
@@ -220,4 +260,72 @@ async def test_sig_01_tickets_take_buffered_matched_deduplicated_and_offline_rep
                 assert isinstance(attempt, horsies.AttemptEnded) and isinstance(attempt.end, horsies.AttemptCompleted), attempt
         await inv.check_origin(app, runs[T1], horsies.SentByCaller())
         await inv.check_origin(app, runs[T2], horsies.SentByCaller())
+        await inv.check_no_stuck_run(app)
+
+
+KEY: Final = 'k'
+
+
+@dataclass(frozen=True)
+class NoteCase:
+    """What is sent while the ticket opens, in order, and what each wait then takes: the oldest note of its own match
+    key. A reply that carries the key of the first wait is older than every note; no wait asks for a reply."""
+
+    sends: tuple[CustomerReply | CustomerNote, ...]
+    match_keys_of_sends: tuple[str | None, ...]
+    waits: tuple[str | None, ...]
+    taken: tuple[str, ...]
+
+
+NOTE_CASES: Final = {
+    'no-key-wait-first': NoteCase(
+        sends=(
+            CustomerReply('reply'), CustomerNote('keyed-1'), CustomerNote('plain-1'), CustomerNote('keyed-2'),
+            CustomerNote('plain-2'),
+        ),
+        match_keys_of_sends=(None, KEY, None, KEY, None),
+        waits=(None, KEY, KEY, None),
+        taken=('plain-1', 'keyed-1', 'keyed-2', 'plain-2'),
+    ),
+    'keyed-wait-first': NoteCase(
+        sends=(
+            CustomerReply('reply'), CustomerNote('plain-1'), CustomerNote('keyed-1'), CustomerNote('plain-2'),
+            CustomerNote('keyed-2'),
+        ),
+        match_keys_of_sends=(KEY, None, KEY, None, KEY),
+        waits=(KEY, None, None, KEY),
+        taken=('keyed-1', 'plain-1', 'plain-2', 'keyed-2'),
+    ),
+}
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_sig_01_a_wait_takes_the_oldest_signal_of_its_own_name_and_match_key(scenario: Scenario) -> None:
+    mode = Mode.SHARED_ASYNC
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.tickets:app_{mode.value}', name='w1')
+    buffered = horsies.SignalDelivery.BUFFERED
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        for label, case in NOTE_CASES.items():
+            notes = NotesIn(ticket_id=label, match_keys=case.waits)
+            started = await when_range_open(lambda n=notes: app.start(prog.take_notes, n))
+            assert isinstance(started, horsies.Started), started
+            await wait_for_body(scenario.url, 'open', label, what=f'{label}: the ticket standing at its open gate')
+            for payload, match_key in zip(case.sends, case.match_keys_of_sends, strict=True):
+                sent = await app.signal(started.run, payload, match_key=match_key)
+                assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, f'{payload}: {sent}'
+            ledger.open_gate(scenario.url, open_gate(label))
+            end = await wait_for_end(app, started.run, bound=RECOVERY_BOUND)
+            # guarantee: D24p
+            # guarantee: R15p
+            assert end == horsies.Completed(Notes(texts=case.taken)), f'{label}: {end}'
+            await inv.check_signals_once(
+                app, started.run,
+                [
+                    (buffered, inv.SignalResolution.NOT_CONSUMED_AT_END),
+                    *((buffered, inv.SignalResolution.CONSUMED) for _ in case.taken),
+                ],
+            )
         await inv.check_no_stuck_run(app)

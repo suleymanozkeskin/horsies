@@ -1318,7 +1318,10 @@ def _decode_dataclass(
             kwargs[field.name] = field.default_factory()
         else:
             return Err(MemberMissing(tp.__name__, field.name))
-    return Ok(tp(**kwargs))
+    try:
+        return Ok(tp(**kwargs))
+    except ValueError as err:  # the class refuses the content in its own constructor, as a pydantic model does
+        return Err(ValueRefused(tp.__name__, f'{tp.__name__} refused the value: {err}'))
 
 
 # SAFETY: `value` is parsed JSON of unknown shape: the function checks its kind against the target type and returns `Err(WrongJsonKind)` or `Err(MemberMissing)` before it uses a part of it. `tp`, `origin` and `args` are type expressions.

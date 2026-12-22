@@ -280,8 +280,8 @@ pub struct WorkflowRunRecord {
     pub pause_event_seq: Option<i64>,
     pub quarantine_reason: Option<QuarantineReason>,
     pub quarantine_event_seq: Option<i64>,
-    /// States 3, 5 and 6: `horsies_now()` of the transaction that wrote the
-    /// current quarantine.
+    /// States 3, 5 and 6: the time that the transaction of the current
+    /// quarantine read under the run's lock.
     pub quarantined_at: Option<DateTime<Utc>>,
     pub intended_end: Option<WorkflowRunState>,
     pub ending_task_policy: Option<EndingTaskPolicy>,

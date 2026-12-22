@@ -1,4 +1,4 @@
-// Scenario SIG-03: expense approval, a graph with signal-wait nodes.
+// Scenario SIG-03: expense approval, a graph with signal-wait nodes; and a graph with a sleep node before its one task.
 
 import {
   AllOf,
@@ -32,6 +32,10 @@ import { gatedTask, type Done, type Label } from "./gated.ts";
 export const MANAGER_WINDOW = Duration.seconds(60);
 export const FINANCE_WINDOW = Duration.seconds(3);
 export const COOL_OFF = Duration.seconds(2);
+
+/** The sleep of the node `nap`: long enough for one send, one claim and one short body on a loaded machine. Measured in
+ * the Python client with three test files at a time: that body begins 4.8 s before the sleep ends. */
+export const NAP = Duration.seconds(5);
 
 export const ManagerApproval = defineSignal({
   name: "sig03_manager_approval",
@@ -78,6 +82,7 @@ export interface Program {
   readonly definitions: DefinitionsType;
   readonly expenseApproval: GraphDefinition<Expense, Payment>;
   readonly signalRace: GraphDefinition<RaceIn, RaceDone>;
+  readonly sleepThenObserve: GraphDefinition<RaceDone, RaceDone>;
   readonly submit: TaskDefinition<Label, Done, never>;
   readonly pay: TaskDefinition<any, Payment, never>;
   readonly book: TaskDefinition<Expense, Done, never>;
@@ -159,6 +164,16 @@ export function program(mode: Mode): Program {
     signals: [ManagerApproval, FinanceApproval],
   });
 
+  const sleepThenObserve = defineGraph({
+    name: "sig03_sleep_then_observe",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ label: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
   const payBody = implement(pay, async (attempt: Attempt, value) => {
     const facts = factsOf(attempt);
 
@@ -209,6 +224,16 @@ export function program(mode: Mode): Program {
     },
   });
 
+  const sleepThenObserveBody = implement(sleepThenObserve, {
+    checkInputs: [{ label: "check" }],
+    build(g, value) {
+      const nap = g.sleep("nap", NAP);
+      const observe = g.task("observe", raceObserve, { label: value.label }, { waitsFor: AllOf([nap]) });
+
+      return g.end({ output: observe, completesWhen: AllOf([observe]) });
+    },
+  });
+
   const expenseApprovalBody = implement(expenseApproval, {
     checkInputs: [{ expenseId: "check" }],
     build(g, value) {
@@ -249,7 +274,7 @@ export function program(mode: Mode): Program {
 
   const definitions = scenarioDefinitions({
     tasks: [submit.body, payBody, bookBody, auditBody, raceObserveBody],
-    workflows: [expenseApprovalBody, signalRaceBody],
+    workflows: [expenseApprovalBody, signalRaceBody, sleepThenObserveBody],
   });
 
   const result: Program = {
@@ -257,6 +282,7 @@ export function program(mode: Mode): Program {
     definitions,
     expenseApproval,
     signalRace,
+    sleepThenObserve,
     submit: submit.definition,
     pay,
     book,
@@ -276,3 +302,7 @@ export function workerProfile(_mode: Mode): WorkerProfileOptions {
 export function workerName(mode: Mode): string {
   return `sig03-${mode}`;
 }
+
+/** A worker with one shared async seat, for the wake-ups of the graphs and for the tasks. */
+export const ONE_SEAT_PROFILE: WorkerProfileOptions = { isolated: 1, sharedSeats: 1 };
+export const ONE_SEAT_WORKER_NAME = "sig03-one-seat";

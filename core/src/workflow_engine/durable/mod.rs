@@ -1051,11 +1051,11 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      span_id, kind, state, segment, input_digest, \
-                     started_at, ended_at, ended_rank, static_input, wake_up_span_id \
+                     started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, \
                      horsies.horsies_step_span_id($1, $2), 8::smallint, 4::smallint, $4, $5, \
-                     $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
+                     $6, $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
                  )",
                 write.steps_leaf
             );
@@ -1094,6 +1094,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 DurableStepKind::PublishedValue,
                 write.step_seq,
                 DurableStepState::Succeeded,
+                write.now,
                 deadline,
             )
             .await?;
@@ -1208,11 +1209,11 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, step_seq, retention_class_id, \
                      span_id, kind, state, segment, input_digest, \
-                     started_at, ended_at, ended_rank, static_input, wake_up_span_id \
+                     started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id \
                  ) VALUES ( \
                      $1, $2, $3, \
                      horsies.horsies_step_span_id($1, $2), 8::smallint, 5::smallint, $4, $5, \
-                     $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
+                     $6, $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
                  )",
                 write.steps_leaf
             );
@@ -1251,6 +1252,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 DurableStepKind::PublishedValue,
                 write.step_seq,
                 DurableStepState::Failed,
+                write.now,
                 deadline,
             )
             .await?;
@@ -1310,16 +1312,16 @@ pub(crate) async fn persist_durable_publish_in_tx(
 /// table (consumed, or left not consumed at the end of the run).
 ///
 /// History orders a stored event before a signal accepted at the same time
-/// (`HistorySource` order). A wait or end transaction can start before the
-/// signal row arrived (`horsies_now()` is earlier than `arrived_at`), so the
-/// resolved event takes the next microsecond after the arrival when its
-/// transaction time is at or before it. Any later transaction time is kept.
+/// (`HistorySource` order). `resolved_at` is read under the run lock after the
+/// signal committed, so it is later than the arrival. When the database clock
+/// gives the same microsecond again, or steps back, the resolved event takes
+/// the next microsecond after the arrival. Any later time is kept.
 pub(crate) fn resolved_signal_event_at(
-    transaction_at: DateTime<Utc>,
+    resolved_at: DateTime<Utc>,
     arrived_at: DateTime<Utc>,
 ) -> DateTime<Utc> {
-    if transaction_at > arrived_at {
-        transaction_at
+    if resolved_at > arrived_at {
+        resolved_at
     } else {
         arrived_at + chrono::TimeDelta::microseconds(1)
     }

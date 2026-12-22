@@ -34,12 +34,13 @@ use horsies_core::host::{
     ChildStartFacts, ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
     DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
-    HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome,
-    UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
+    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
+    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
+    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
+    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
+    TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode,
+    WorkflowCodeKey, WorkflowVersionNumber,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
@@ -872,34 +873,58 @@ impl GraphTextBuilder for PyGraphTextBuilder {
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
             let Some(callable) = callable else {
-                return Err(GraphBuildUserError::new("Python interpreter shutting down"));
+                return Err(GraphBuildUserError::new("Python interpreter shutting down").into());
             };
             let Some(plain_bytes) = plain_input else {
                 return Err(GraphBuildUserError::new(
                     "graph build has no plain input: the stored input is opaque",
-                ));
+                )
+                .into());
             };
             let joined = tokio::task::spawn_blocking(move || {
-                Python::try_attach(|py| -> Result<String, String> {
+                Python::try_attach(|py| {
                     let py_input = PyBytes::new(py, &plain_bytes);
-                    let result = callable
+                    let answer = callable
                         .bind(py)
                         .call1((workflow_name, version, py_input))
-                        .map_err(|e| format_py_err(py, &e))?;
-                    result
-                        .extract::<String>()
-                        .map_err(|e| format_py_err(py, &e))
+                        .map_err(|e| GraphBuildUserError::new(format_py_err(py, &e)))?;
+                    decode_graph_answer(&answer)
                 })
-                .unwrap_or_else(|| Err("Python interpreter shutting down".to_owned()))
+                .unwrap_or_else(|| {
+                    Err(GraphBuildUserError::new("Python interpreter shutting down").into())
+                })
             })
             .await;
             let _ = loop_slot;
             match joined {
-                Ok(Ok(json_text)) => Ok(json_text),
-                Ok(Err(msg)) => Err(GraphBuildUserError::new(msg)),
-                Err(e) => Err(GraphBuildUserError::new(e.to_string())),
+                Ok(answer) => answer,
+                Err(e) => Err(GraphBuildUserError::new(e.to_string()).into()),
             }
         })
+    }
+}
+
+/// The answer of the Python graph builder runner: the blueprint text of a
+/// kind `BLUEPRINT`, or an unreadable input of a kind `INPUT_UNREADABLE`. An
+/// answer of another shape is a failed build that names the shape.
+fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFailure> {
+    let Ok(d) = answer.cast::<PyDict>() else {
+        return Err(GraphBuildUserError::new("graph builder runner must return dict").into());
+    };
+    let kind = required_text(d, "kind", "graph builder result");
+    match kind.as_str() {
+        "BLUEPRINT" => Ok(required_text(d, "text", "graph builder result BLUEPRINT")),
+        "INPUT_UNREADABLE" => {
+            const SUBJECT: &str = "graph builder result INPUT_UNREADABLE";
+            Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
+                declared_type: required_text(d, "declared_type", SUBJECT),
+                cause: required_text(d, "cause", SUBJECT),
+            }))
+        }
+        other => Err(GraphBuildUserError::new(format!(
+            "graph builder result of unknown kind {other:?}"
+        ))
+        .into()),
     }
 }
 

@@ -4,13 +4,14 @@
 //! inline step `ver02_ending_poison_step`, which records its start, waits at the gate `ending_poison`, then kills its
 //! own process with SIGKILL. The run end hook `ver02_ending_hook` starts only at the final end.
 
+use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     EndHook, Execution, IsolatedProcesses, NoError, RunEndHookInput, RunStop, SharedAsyncProcesses,
-    SharedProcessSpec, SharedThreadProcesses, StepError, Task, TaskSpec, Worker, WorkflowContext,
-    WorkflowPolicy,
+    SharedProcessSpec, SharedThreadProcesses, Signal, StepError, Task, TaskSpec, Worker,
+    WorkflowContext, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,13 @@ pub const ISOLATED_PROCESSES: u32 = 2;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 4;
 pub const GATE: &str = "ending_poison";
 pub const LABEL: &str = "ending";
+
+pub const ENDING_NOTE: Signal<EndingNote, Infallible> = Signal::new("ver02_ending_note", 1);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndingNote {
+    pub text: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
@@ -104,6 +112,7 @@ macro_rules! async_program {
                 fn spec() -> DurableFunctionSpec<Self> {
                     DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
                         .end_hook(EndHook::task(Hook::definition(), None))
+                        .signal(ENDING_NOTE)
                 }
 
                 async fn run(ctx: WorkflowContext, value: Label) -> Result<Done, RunStop<NoError>> {

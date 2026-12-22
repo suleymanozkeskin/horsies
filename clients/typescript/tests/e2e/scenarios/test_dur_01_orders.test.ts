@@ -8,11 +8,15 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersG from "./helpers_g.ts";
+import * as helpersH from "./helpers_h.ts";
+import { readRows, runUuid, waitForStepAtRest, withRunLockHeld } from "./helpers_run_lock.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import { microsOf } from "./time.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
+import { gateName } from "./programs/gated.ts";
 import {
   COOL_OFF,
   PAID_ORDER_WINDOW_SECONDS,
@@ -22,6 +26,7 @@ import {
   shipGate,
   type OrderInput,
 } from "./programs/orders.ts";
+import * as win from "./programs/signal_window.ts";
 
 const ORDERS: Record<string, OrderInput> = {
   A: { orderId: "A", inventoryBusyOnce: true, carrierRejects: false, paymentWindowSeconds: PAID_ORDER_WINDOW_SECONDS },
@@ -494,4 +499,145 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
       });
     }, 300_000);
   }
+});
+
+/** The time of the wait of the tie. The test takes the lock of the run before it passes, and reads that it did. Measured
+ * in the Python client with three test files at a time: the test has the lock 2.8 s before it. */
+const TIE_TIMEOUT_MS = 3_000;
+
+/** The positions in the history of `run` of the end of its first wait of `kind` and of its one consumed signal. */
+async function endOfWaitAndConsumedSignal(
+  app: H.Horsies,
+  run: invariants.AnyDurableRunRef,
+  kind: H.StepKind,
+): Promise<readonly [number, number]> {
+  const events = (await invariants.history(app, run)).map((entry) => entry.event);
+
+  const ended = events.findIndex(
+    (event) => event.kind === "STEP_RECORDED_EVENT" && event.stepKind === kind && event.state === "SUCCEEDED",
+  );
+
+  const consumed = events.flatMap((event, index) => (event.kind === "SIGNAL_CONSUMED_EVENT" ? [index] : []));
+  const only = consumed[0];
+
+  assert.ok(ended >= 0 && consumed.length === 1 && only !== undefined, JSON.stringify({ ended, consumed }));
+
+  return [ended, only ?? -1];
+}
+
+describe("DUR-01 a member end wins over a signal in the same window", () => {
+  test("dur_01_a_member_end_wins_over_a_signal_in_the_same_window", async () => {
+    // The end of the last member of a wait stands at the lock of the run, and then a signal; both pass before the next
+    // wake-up, which finds them together. The member end wins the wait, and the signal stays in the buffer: the next
+    // wait takes it.
+    await harness.withScenario("dur01_window", async ({ url, workers }) => {
+      const prog = win.program();
+
+      const windows = [
+        { label: "child", waiting: prog.childVsSignal, kind: "WAIT_FOR_FIRST" },
+        { label: "step", waiting: prog.stepVsSignal, kind: "WAIT_FOR_FIRST" },
+        { label: "all", waiting: prog.allVsSignal, kind: "WAIT_FOR_ALL" },
+      ] as const;
+
+      const worker = workers.start("signal_window:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        for (const { label, waiting, kind } of windows) {
+          const run = await helpersH.startWorkflow(app, waiting, { label });
+
+          // The begin of the member needs the lock too: it has passed when the body stands at its gate.
+          await helpers.waitBodyKeys(url, win.STAGE, new Set([label]));
+          await waitForStepAtRest(app, run, kind, `${label}: the open wait`);
+
+          const signalling = await withRunLockHeld(url, run, async (lock) => {
+            await ledger.openGate(url, gateName(win.STAGE, label));
+            await lock.waitForWaiters(1, `${label}: the end of the member`);
+
+            return await lock.queue(() => app.signal(run, win.Nudge, { value: label }), `${label}: the signal behind it`);
+          });
+
+          const sent = await signalling.answer;
+
+          // guarantee: R14p
+          // guarantee: D24p
+          assert.equal(helpers.signalAnswer(sent), "BUFFERED", `${label}: ${JSON.stringify(sent)}`);
+          const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+          // guarantee: R14p
+          // guarantee: D24p
+          assert.deepEqual(
+            end,
+            { kind: "COMPLETED", value: { winner: "MEMBER", secondNudge: label } },
+            `${label}: ${JSON.stringify(end)}`,
+          );
+          const [ended, consumed] = await endOfWaitAndConsumedSignal(app, run, kind);
+
+          // guarantee: D24p
+          assert.ok(ended < consumed, `${label}: the signal was consumed at ${String(consumed)}, the wait ended at ${String(ended)}`);
+          await invariants.checkSignalsOnce(app, run, [["BUFFERED", invariants.SignalResolution.CONSUMED]]);
+        }
+
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
+});
+
+describe("DUR-01 a timer wins a tie with a signal", () => {
+  test("dur_01_a_timer_wins_a_tie_with_a_signal", async () => {
+    // The time of a wait passes, and its wake-up stands at the lock of the run; two signals stand behind it. The signals
+    // pass before the wake-up answers the wait. The timer wins the wait and the first signal stays in the buffer; the
+    // buffer of one is full, so the second signal is refused.
+    await harness.withScenario("dur01_tie", async ({ url, workers }) => {
+      const prog = win.program();
+      const worker = workers.start("signal_window:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const run = await helpersH.startWorkflow(app, prog.timerVsSignal, { label: "tie", timeoutMs: TIE_TIMEOUT_MS });
+
+        await waitForStepAtRest(app, run, "WAIT_FOR_FIRST", "the open wait with a time");
+
+        const rows = await readRows(
+          url,
+          "SELECT (EXTRACT(EPOCH FROM due_at) * 1000)::double precision AS due_ms "
+            + "FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1::uuid AND kind = 13",
+          [runUuid(run)],
+        );
+
+        const due = Number(helpersH.must(rows[0], "no wait step")["due_ms"]);
+
+        const queued = await withRunLockHeld(url, run, async (lock) => {
+          assert.ok((await helpersG.databaseTime(app)).getTime() < due, "the test held the lock after the time of the wait");
+          await lock.waitForWaiters(1, "the wake-up at the time of the wait");
+          assert.ok((await helpersG.databaseTime(app)).getTime() >= Math.floor(due), "a wake-up stood at the lock before the time of the wait");
+          const first = await lock.queue(() => app.signal(run, win.Nudge, { value: "first" }), "the first signal behind it");
+          const second = await lock.queue(() => app.signal(run, win.Nudge, { value: "second" }), "the second signal behind it");
+
+          return { first, second };
+        });
+
+        const buffered = await queued.first.answer;
+
+        // guarantee: D24p
+        assert.equal(helpers.signalAnswer(buffered), "BUFFERED", JSON.stringify(buffered));
+        const refused = await queued.second.answer;
+
+        // guarantee: D24p
+        assert.equal(
+          helpers.signalAnswer(refused),
+          "SIGNAL_BUFFER_FULL",
+          `the full buffer took a second signal: ${JSON.stringify(refused)}`,
+        );
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        // guarantee: D24p
+        assert.deepEqual(end, { kind: "COMPLETED", value: { winner: "TIMER" } }, JSON.stringify(end));
+        await invariants.checkSignalsOnce(app, run, [["BUFFERED", invariants.SignalResolution.NOT_CONSUMED_AT_END]]);
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
 });

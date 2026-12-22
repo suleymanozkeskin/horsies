@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use chrono::Utc;
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, Origin, ReasonCode, ReplyWaitAnswer,
-    RunEndKind, RunId, SignalDelivery, SignalOutcome, Signaled, StartOutcome, StepError, StepKind,
-    StepStateCode, WaitError, WorkerId, WorkflowRunEvent,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, DurableFunction, EndedBy, Origin, ReasonCode,
+    ReplyWaitAnswer, RunEndKind, RunId, SignalDelivery, SignalOutcome, Signaled, StartOutcome,
+    StepError, StepKind, StepStateCode, WaitError, WorkerId, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -17,12 +17,19 @@ use horsies_e2e::helpers::{
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, failed_text, task_id,
 };
+use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::mix::{start_run, wait_body_starts};
 use horsies_e2e::programs::orders::{
     self as program, COOL_OFF, OrderError, OrderInput, PAID_ORDER_WINDOW, PAYMENT_CONFIRMED,
     PAYMENT_WINDOW, PaymentAck, PaymentConfirmed, Shipment, ship_gate,
 };
+use horsies_e2e::programs::signal_window::{
+    self as win, AllVsSignal, ChildVsSignal, Nudge, StepVsSignal, TimerVsSignal, WindowOut, Winner,
+};
+use horsies_e2e::run_lock::{HeldRunLock, run_uuid, wait_for_step_at_rest};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::sch_helpers::database_time;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -579,3 +586,213 @@ scenario_per_mode!(
         SharedThread => dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensation_shared_thread,
     ]
 );
+
+type WindowRef = horsies::DurableRunRef<win::Label, WindowOut, horsies::NoError>;
+
+/// The time of the wait of the tie. The test takes the lock of the run before it passes, and reads that it did. Measured
+/// in the Python client with three test files at a time: the test has the lock 2.8 s before it.
+const TIE_TIMEOUT_MS: u64 = 3_000;
+
+/// The positions in the history of `run` of the end of its first wait of `kind` and of its one consumed signal.
+async fn end_of_wait_and_consumed_signal(
+    app: &Client,
+    run: &WindowRef,
+    kind: StepKind,
+) -> (usize, usize) {
+    let events = invariants::history(app, run).await;
+    let ended = events.iter().position(|row| {
+        matches!(
+            row.event,
+            WorkflowRunEvent::StepRecorded {
+                kind: recorded,
+                state: StepStateCode::Succeeded,
+                ..
+            } if recorded == kind
+        )
+    });
+    let consumed: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row.event, WorkflowRunEvent::SignalConsumed { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    match (ended, consumed.as_slice()) {
+        (Some(ended), [consumed]) => (ended, *consumed),
+        other => panic!("the end of the wait and one consumed signal: {other:?}"),
+    }
+}
+
+fn nudge(value: &str) -> horsies::SignalCall<Nudge, std::convert::Infallible> {
+    win::NUDGE.with(Nudge {
+        value: value.to_owned(),
+    })
+}
+
+fn is_buffered<R>(answer: &SignalOutcome<R>) -> bool {
+    matches!(answer, SignalOutcome::Signaled(sent) if sent.delivery == SignalDelivery::Buffered)
+}
+
+/// Starts the scenario `name` with one worker of the window program.
+async fn window_scenario(name: &str) -> (Scenario, Client) {
+    let mut scenario = Scenario::start(WORKER, name)
+        .await
+        .expect("the scenario starts");
+    let selection = Selection::standard(Program::SignalWindow, Mode::SharedAsync);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(win::definitions(), &scenario.url).expect("the app");
+    let _worker = live_worker_id(&app, pid).await;
+    (scenario, app)
+}
+
+/// The end of the last member of the wait of `run` stands at the lock of the run, and then a signal; both pass before
+/// the next wake-up, which finds them together. The member end wins the wait, and the signal stays in the buffer: the
+/// next wait takes it.
+async fn check_a_member_end_wins(
+    app: &Client,
+    url: &str,
+    label: &str,
+    run: WindowRef,
+    kind: StepKind,
+) {
+    // The begin of the member needs the lock too: it has passed when the body stands at its gate.
+    let _standing = wait_body_starts(url, win::STAGE, label, 1).await;
+    wait_for_step_at_rest(app, &run, kind, &format!("{label}: the open wait")).await;
+    let lock = HeldRunLock::take(url, &run).await;
+    ledger::open_gate(url, &win::gate_name(label))
+        .await
+        .expect("open the gate of the member");
+    lock.wait_for_waiters(1, &format!("{label}: the end of the member"))
+        .await;
+    let sent = lock
+        .free_behind(
+            app.signal(&run, nudge(label)),
+            &format!("{label}: the signal behind it"),
+        )
+        .await;
+    // guarantee: R14p
+    // guarantee: D24p
+    assert!(is_buffered(&sent), "{label}: {sent:?}");
+    let end = wait_for_end(app, &run, STEP_BOUND).await;
+    let expected = WindowOut {
+        winner: Winner::Member,
+        first_nudge: None,
+        second_nudge: Some(label.to_owned()),
+    };
+    // guarantee: R14p
+    // guarantee: D24p
+    assert!(
+        matches!(&end, Ok(out) if *out == expected),
+        "{label}: {end:?}"
+    );
+    let (ended, consumed) = end_of_wait_and_consumed_signal(app, &run, kind).await;
+    // guarantee: D24p
+    assert!(
+        ended < consumed,
+        "{label}: the signal was consumed at {consumed}, the wait ended at {ended}"
+    );
+    let taken = [(
+        SignalDelivery::Buffered,
+        invariants::SignalResolution::Consumed,
+    )];
+    invariants::check_signals_once(app, &run, &taken).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dur_01_a_member_end_wins_over_a_signal_in_the_same_window() {
+    let (scenario, app) = window_scenario("dur01_window").await;
+    let url = scenario.url.clone();
+    let label = |text: &str| win::Label {
+        label: text.to_owned(),
+    };
+    let run = start_run(&app, || ChildVsSignal::call(label("child"))).await;
+    check_a_member_end_wins(&app, &url, "child", run, StepKind::WaitForFirst).await;
+    let run = start_run(&app, || StepVsSignal::call(label("step"))).await;
+    check_a_member_end_wins(&app, &url, "step", run, StepKind::WaitForFirst).await;
+    let run = start_run(&app, || AllVsSignal::call(label("all"))).await;
+    check_a_member_end_wins(&app, &url, "all", run, StepKind::WaitForAll).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+/// The time of a wait passes, and its wake-up stands at the lock of the run; two signals stand behind it. The signals
+/// pass before the wake-up answers the wait. The timer wins the wait and the first signal stays in the buffer; the
+/// buffer of one is full, so the second signal is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dur_01_a_timer_wins_a_tie_with_a_signal() {
+    let (scenario, app) = window_scenario("dur01_tie").await;
+    let url = scenario.url.clone();
+    let run = start_run(&app, || {
+        TimerVsSignal::call(win::TimerIn {
+            label: "tie".to_owned(),
+            timeout_ms: TIE_TIMEOUT_MS,
+        })
+    })
+    .await;
+    wait_for_step_at_rest(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "the open wait with a time",
+    )
+    .await;
+    let due: chrono::DateTime<Utc> = ledger::connect(&url)
+        .await
+        .expect("a session for the wait step")
+        .query_one(
+            "SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND kind = 13",
+            &[&run_uuid(&run)],
+        )
+        .await
+        .expect("the time of the wait")
+        .get(0);
+    let lock = HeldRunLock::take(&url, &run).await;
+    assert!(
+        database_time(&app).await < due,
+        "the test held the lock after the time of the wait {due}"
+    );
+    lock.wait_for_waiters(1, "the wake-up at the time of the wait")
+        .await;
+    assert!(
+        database_time(&app).await >= due,
+        "a wake-up stood at the lock before the time of the wait {due}"
+    );
+    let (buffered, refused) = lock
+        .free_behind_both(
+            app.signal(&run, nudge("first")),
+            app.signal(&run, nudge("second")),
+        )
+        .await;
+    // guarantee: D24p
+    assert!(is_buffered(&buffered), "{buffered:?}");
+    // guarantee: D24p
+    assert!(
+        matches!(
+            &refused,
+            SignalOutcome::NotSignaled(horsies::SignalReason::SignalBufferFull(_))
+        ),
+        "the full buffer took a second signal: {refused:?}"
+    );
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    // guarantee: D24p
+    assert!(
+        matches!(&end, Ok(out) if out.winner == Winner::Timer),
+        "{end:?}"
+    );
+    invariants::check_signals_once(
+        &app,
+        &run,
+        &[(
+            SignalDelivery::Buffered,
+            invariants::SignalResolution::NotConsumedAtEnd,
+        )],
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
