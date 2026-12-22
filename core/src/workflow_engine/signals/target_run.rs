@@ -57,9 +57,11 @@ static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
 /// time of the run's start; then `$8`, the end of an end window, or none, is
 /// the one time that can come before it. An entry that keeps its time is never
 /// inserted here: the answer `ARMED` then is a run with no entry of its start.
+/// `$9`: the priority that the start of the run gave, or none.
 static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
     "signals_arm_run_wake",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, \
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+         coalesce($9::smallint, v.wake_up_priority), \
          CASE WHEN $7::boolean THEN coalesce($8::timestamptz, 'infinity'::timestamptz) \
               ELSE horsies.horsies_now() END, $5, $6) AS status \
      FROM horsies.horsies_workflow_versions v \
@@ -78,6 +80,7 @@ static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Bool,
         ParameterType::Timestamptz,
+        ParameterType::Int2,
     ],
 );
 
@@ -85,7 +88,8 @@ static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
 /// time. No row: the run has no waiting entry, and it gets none.
 static REROUTE_WAITING_ENTRY: TypedStatement = TypedStatement::new(
     "signals_reroute_waiting_entry",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, q.due_at) AS status \
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+         coalesce($5::smallint, v.wake_up_priority), q.due_at) AS status \
      FROM horsies.horsies_wake_up_queue q \
      JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = $3 \
      JOIN horsies.horsies_claim_routes r \
@@ -98,6 +102,7 @@ static REROUTE_WAITING_ENTRY: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int4,
+        ParameterType::Int2,
         ParameterType::Int2,
     ],
 );
@@ -287,10 +292,14 @@ pub(crate) struct TargetRunFacts {
     pub form: WorkflowForm,
     pub workflow_id: i32,
     pub workflow_name: String,
+    /// The version that the run runs.
+    pub workflow_version_id: i32,
     /// The version whose route wakes the run: the pending version of a move, else the current one.
     pub wake_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub placement: WakeUpPlacement,
+    /// The priority that the start gave (`None`: the one of the version).
+    pub start_priority: Option<i16>,
     pub run_limit: RunLimitHold,
     pub end_window: EndWindow,
     pub begin: RunBegin,
@@ -321,8 +330,9 @@ pub(crate) async fn read_target_run_facts_in(
     };
     let sql = format!(
         "SELECT w.state, w.form, wv.workflow_id, wf.name AS workflow_name, \
+                w.workflow_version_id, \
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
-                w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
+                w.root_workflow_run_id, w.wake_up_placement, w.start_priority, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, \
                 w.wake_up_generation IS NOT NULL AS began \
          FROM horsies.{} w \
@@ -368,9 +378,11 @@ pub(crate) fn decode_target_run_facts(
         },
         workflow_id: row_value(row, "workflow_id")?,
         workflow_name: row_value(row, "workflow_name")?,
+        workflow_version_id: row_value(row, "workflow_version_id")?,
         wake_version_id: row_value(row, "wake_version_id")?,
         root_workflow_run_id: row_value(row, "root_workflow_run_id")?,
         placement: WakeUpPlacement::from_db_code(row_value(row, "wake_up_placement")?)?,
+        start_priority: row_value(row, "start_priority")?,
         run_limit: match (limit_id, limit_key) {
             (Some(run_limit_id), Some(limit_key_digest)) => RunLimitHold::Limited {
                 run_limit_id,
@@ -488,6 +500,7 @@ pub(crate) async fn reroute_waiting_entry_in_tx(
         .value(&location.retention_class_id)
         .value(&facts.wake_version_id)
         .value(&placement)
+        .value(&facts.start_priority)
         .finish();
     let _status_or_no_entry = query_in(tx, log, &statement, deadline).await?;
     Ok(())
@@ -542,6 +555,7 @@ pub(crate) async fn arm_run_wake_in_tx(
         .value(&limit_key)
         .value(&keeps_its_time)
         .value(&window_end)
+        .value(&facts.start_priority)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let run = location.workflow_run_id;

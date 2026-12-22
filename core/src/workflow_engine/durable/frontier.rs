@@ -491,7 +491,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, fired_by, ending_task_policy, ending_cause, \
              retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
-             state_change_seq \
+             state_change_seq, start_priority \
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
@@ -506,7 +506,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -547,6 +547,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
         ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
+        ParameterType::Int2,        // $19 start_priority
     ],
 );
 
@@ -985,6 +986,7 @@ pub(super) struct DurableRunRow {
     pub(super) workflow_version_id: i32,
     pub(super) pending_version_id: Option<i32>,
     pub(super) state: i16,
+    pub(super) pause_reason: Option<i16>,
     pub(super) intended_end: Option<i16>,
     pub(super) ending_task_policy: Option<i16>,
     pub(super) depth: i16,
@@ -996,6 +998,8 @@ pub(super) struct DurableRunRow {
     pub(super) next_ended_rank: i32,
     pub(super) segment: i32,
     pub(super) segment_first_seq: i32,
+    /// The step limit of the segment; none while its body did not run.
+    pub(super) segment_step_limit: Option<i16>,
     pub(super) wake_up_state: i16,
     pub(super) wake_up_worker_id: Option<i32>,
     pub(super) wake_up_generation: Option<i64>,
@@ -2419,6 +2423,7 @@ impl DurableContext {
                     .value(&self.wake_up.retention_class_id())
                     .value(&encoded_input)
                     .value(&resolved_deadline)
+                    .value(&req.priority_override)
                     .finish(),
                 deadline,
             )
@@ -4086,6 +4091,9 @@ impl DurableContext {
                 self.cursor.arm_suspend_before_inline_retry(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
+            InlineStepOutcome::ReleasedAtWorkerStop { step_seq } => {
+                Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
         }
@@ -5552,6 +5560,7 @@ where
                 sup_leaf: &sup_leaf,
                 begun,
                 look: &look,
+                declared_step_limit: declared_step_limit(options.max_steps_per_segment),
                 deadline,
             },
         )
@@ -5695,16 +5704,18 @@ where
         }
     };
 
-    let max_cap = options
-        .max_steps_per_segment
-        .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
     let mut cursor = ReplayCursor::new(
         run.segment,
         run.segment_first_seq,
-        Some(max_cap),
+        Some(i32::from(declared_step_limit(
+            options.max_steps_per_segment,
+        ))),
         steps,
         outcomes,
     );
+    if let Some(stored) = run.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
@@ -6069,15 +6080,15 @@ where
                             },
                             segment: loaded_segment,
                         }),
-                        Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
-                            ..
-                        }) => Ok(DurableWakeUpReport {
-                            outcome: DurableTurnOutcome::Quarantined {
-                                reason: QuarantineReason::NewSegmentVersionNotRegistered,
-                                steps_recorded: total_steps_recorded,
-                            },
-                            segment: loaded_segment,
-                        }),
+                        Ok(SegmentTransitionOutcome::Quarantined { reason }) => {
+                            Ok(DurableWakeUpReport {
+                                outcome: DurableTurnOutcome::Quarantined {
+                                    reason,
+                                    steps_recorded: total_steps_recorded,
+                                },
+                                segment: loaded_segment,
+                            })
+                        }
                         Ok(SegmentTransitionOutcome::LostClaim) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::LostClaim,
                             segment: loaded_segment,
@@ -6882,10 +6893,10 @@ pub(super) async fn load_durable_run_row_in(
     let sql = format!(
         "SELECT \
              id, root_workflow_run_id, parent_workflow_run_id, \
-             workflow_version_id, pending_version_id, state, \
+             workflow_version_id, pending_version_id, state, pause_reason, \
              intended_end, ending_task_policy, depth, origin, \
              open_steps, failed_steps, next_ended_rank, \
-             segment, segment_first_seq, \
+             segment, segment_first_seq, segment_step_limit, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
              input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
@@ -6938,6 +6949,7 @@ pub(super) async fn load_durable_run_row_in(
         workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
         pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
         state,
+        pause_reason: get_col(row, LOAD_DURABLE_RUN_ROW, "pause_reason")?,
         intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
         ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
         depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
@@ -6946,6 +6958,7 @@ pub(super) async fn load_durable_run_row_in(
         next_ended_rank: get_col(row, LOAD_DURABLE_RUN_ROW, "next_ended_rank")?,
         segment,
         segment_first_seq,
+        segment_step_limit: get_col(row, LOAD_DURABLE_RUN_ROW, "segment_step_limit")?,
         wake_up_state: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_state")?,
         wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_worker_id")?,
         wake_up_generation: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_generation")?,
@@ -6960,6 +6973,14 @@ pub(super) async fn load_durable_run_row_in(
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
+}
+
+/// The step limit of a segment that the build declares, in the range of its
+/// column. Pure.
+fn declared_step_limit(max_steps_per_segment: i32) -> i16 {
+    let limit = max_steps_per_segment.clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
+    i16::try_from(limit)
+        .unwrap_or_else(|_| unreachable!("the largest step limit of a segment fits a smallint"))
 }
 
 /// The origin and the state code of the row of `workflow_run_id`: the state is

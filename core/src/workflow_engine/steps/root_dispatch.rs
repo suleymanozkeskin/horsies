@@ -241,7 +241,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, fired_by, ending_task_policy, ending_cause, \
              retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
-             state_change_seq \
+             state_change_seq, start_priority \
          ) \
          SELECT \
              u.id, $1, $2, u.request_digest, NULL, \
@@ -257,15 +257,15 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
              1::smallint, NULL, NULL, NULL, u.form, $4, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              u.build_stage, 3::smallint, NULL, NULL, NULL, NULL, \
-             $5, u.input, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $5), horsies.horsies_step_span_id($2, u.parent_step_seq)), 1 \
+             $5, u.input, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $2 AND r.retention_class_id = $5), horsies.horsies_step_span_id($2, u.parent_step_seq)), 1, u.start_priority \
          FROM unnest( \
              $6::uuid[], $7::uuid[], $8::uuid[], $9::timestamptz[], $10::int4[], \
              $11::int4[], $12::int4[], $13::int4[], $14::int4[], $15::int2[], \
-             $16::int2[], $17::bytea[], $18::timestamptz[] \
+             $16::int2[], $17::bytea[], $18::timestamptz[], $19::int2[] \
          ) WITH ORDINALITY AS u( \
              id, request_digest, limit_key_digest, due_at, workflow_version_id, \
              parent_step_seq, segment, segment_first_seq, run_limit_id, form, \
-             build_stage, input, deadline, ord \
+             build_stage, input, deadline, start_priority, ord \
          ) \
          ORDER BY u.ord \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, \
@@ -311,6 +311,7 @@ static INSERT_CHILD_WORKFLOW_RUNS_WITH_FEED: TypedStatement = TypedStatement::ne
         ParameterType::Int2Array,        // $16 build_stages (2 for graph, NULL for durable)
         ParameterType::ByteaArray,       // $17 inputs
         ParameterType::TimestamptzArray, // $18 deadlines (the version's run deadline)
+        ParameterType::Int2Array,        // $19 start_priorities (NULL: the version's)
     ],
 );
 
@@ -462,6 +463,9 @@ struct StartedChildRoot {
     segment_first_seq: Option<i32>,
     run_limit_id: Option<i32>,
     route_id: i32,
+    /// The priority that the node gives its child run.
+    start_priority: Option<i16>,
+    /// The priority of the first wake-up entry.
     priority: i16,
     input: Vec<u8>,
     run_deadline: Option<DateTime<Utc>>,
@@ -1520,10 +1524,8 @@ fn started_child_root(
     timing: (DateTime<Utc>, Option<DateTime<Utc>>),
 ) -> StartedChildRoot {
     let (run_due_at, run_deadline) = timing;
-    let priority = spec
-        .priority_override
-        .unwrap_or(meta.wake_up_priority)
-        .clamp(1, 100);
+    let start_priority = spec.priority_override.map(|given| given.clamp(1, 100));
+    let priority = start_priority.unwrap_or(meta.wake_up_priority);
     // A graph child (form 1) waits for its build; a durable child (form 2)
     // starts at its first segment.
     let (build_stage, segment, segment_first_seq): (Option<i16>, Option<i32>, Option<i32>) =
@@ -1545,6 +1547,7 @@ fn started_child_root(
         segment_first_seq,
         run_limit_id: meta.run_limit_id,
         route_id: meta.route_id,
+        start_priority,
         priority,
         run_deadline,
         entry_deadline: child_entry_deadline(placement.state.code(), run_deadline),
@@ -1776,6 +1779,7 @@ async fn write_child_roots_in(
     let stages: Vec<Option<i16>> = roots.iter().map(|r| r.build_stage).collect();
     let inputs: Vec<&[u8]> = roots.iter().map(|r| r.input.as_slice()).collect();
     let run_deadlines: Vec<Option<DateTime<Utc>>> = roots.iter().map(|r| r.run_deadline).collect();
+    let priorities: Vec<Option<i16>> = roots.iter().map(|r| r.start_priority).collect();
     let feed_groups = execute_in(
         tx,
         ctx.log,
@@ -1799,6 +1803,7 @@ async fn write_child_roots_in(
             .value(&stages)
             .value(&inputs)
             .value(&run_deadlines)
+            .value(&priorities)
             .finish(),
         ctx.deadline,
     )

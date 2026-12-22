@@ -360,6 +360,15 @@ pub enum QuarantineDetail {
         /// The primary message of the server.
         message: DetailText,
     },
+    /// 18: a new segment names a version that accepts no signal of a name that
+    /// the run buffers.
+    NewSegmentDropsBufferedSignal {
+        requested_version: i16,
+        signal: DetailText,
+    },
+    /// 19: a new segment names a version with another run limit than the version
+    /// of the run.
+    NewSegmentChangesRunLimit { requested_version: i16 },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -397,6 +406,10 @@ impl QuarantineDetail {
             }
             Self::SentRunNotInDefinitions { .. } => QuarantineReason::SentRunNotInDefinitions,
             Self::DatabaseStatementRefused { .. } => QuarantineReason::DatabaseStatementRefused,
+            Self::NewSegmentDropsBufferedSignal { .. } => {
+                QuarantineReason::NewSegmentDropsBufferedSignal
+            }
+            Self::NewSegmentChangesRunLimit { .. } => QuarantineReason::NewSegmentChangesRunLimit,
         }
     }
 
@@ -516,7 +529,11 @@ impl QuarantineDetail {
             } => data.step(*step_seq).step(*segment).step(*step_limit),
             Self::RecordUnreadable { record, .. } => data.code(record_code(*record)),
             Self::WakeUpEndNotRecorded { wake_up_generation } => data.large(*wake_up_generation),
-            Self::NewSegmentVersionNotRegistered { requested_version } => {
+            Self::NewSegmentVersionNotRegistered { requested_version }
+            | Self::NewSegmentDropsBufferedSignal {
+                requested_version, ..
+            }
+            | Self::NewSegmentChangesRunLimit { requested_version } => {
                 data.small(*requested_version)
             }
             Self::GraphBuildRefused { problem_count, .. } => data.count(*problem_count),
@@ -693,7 +710,7 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             format!("the wake-up of generation {wake_up_generation} ended with no recorded end")
         }
         D::NewSegmentVersionNotRegistered { requested_version } => {
-            format!("a new segment names version {requested_version}, which is not registered")
+            render_refused_segment(*requested_version, "is not registered")
         }
         D::GraphBuildRefused {
             problem_count,
@@ -720,17 +737,46 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             step_seq,
             call,
             target,
-        } => format!(
-            "step {step_seq} ({}) names {}, which is not registered",
-            sent_call_words(*call),
-            target_words(target)
-        ),
+        } => render_sent_run(*step_seq, *call, target),
         D::DatabaseStatementRefused {
             statement,
             sqlstate,
             message,
         } => render_refused_statement(statement, sqlstate, message),
+        D::NewSegmentDropsBufferedSignal {
+            requested_version,
+            signal,
+        } => render_dropped_signal(*requested_version, signal),
+        D::NewSegmentChangesRunLimit { requested_version } => {
+            render_refused_segment(*requested_version, "has another run limit than the version of the run")
+        }
     }
+}
+
+/// The text of a recorded send or start on a target that is not registered.
+/// Pure.
+fn render_sent_run(step_seq: i32, call: SentCall, target: &DetailTarget) -> String {
+    format!(
+        "step {step_seq} ({}) names {}, which is not registered",
+        sent_call_words(call),
+        target_words(target)
+    )
+}
+
+/// The text of a new segment on a version that does not accept the buffered
+/// signal `signal`. Pure.
+fn render_dropped_signal(requested_version: i16, signal: &DetailText) -> String {
+    let rule = format!(
+        "does not accept the signal `{}` that the run buffers",
+        signal.as_str()
+    );
+    render_refused_segment(requested_version, &rule)
+}
+
+/// The text of a new segment that cannot run on the version that it names:
+/// `rule` says what the version does. Pure.
+fn render_refused_segment(requested_version: i16, rule: &str) -> String {
+    format!("a new segment names version {requested_version}, which {rule}")
 }
 
 /// The text of a statement that the server refused. Pure.

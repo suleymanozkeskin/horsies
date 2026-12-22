@@ -15,6 +15,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -22,14 +23,23 @@ use super::change_waits::{pass_delivers, register, registration_first, waiters_a
 use super::harness::{wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait};
 use super::support::{at, durable, hand_off, HandOff, APPROVAL, DURABLE};
 use crate::broker::core_rows::StatementLog;
+use crate::core::value_codec::CodecRole;
 use crate::workflow_engine::change_waiters::{
     MemberFactRead, ObservedFact, SeenToken, WatchedFact, WorkflowRunFact,
 };
+use crate::workflow_engine::durable::journal_state::StoredObservedFact;
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext,
     DurablePublishOutcome, DurableRunOptions, DurableTurnOutcome, DurableWakeUpReport,
 };
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget,
+};
+use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
+};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// A durable function that publishes [`PROGRESS`].
@@ -104,11 +114,16 @@ async fn turn_on(
 
 /// The published value [`PROGRESS`] of `publisher`, as a wait watches it.
 async fn progress_of(h: &GraphTestHarness, publisher: Uuid) -> WatchedFact {
+    value_of(h, publisher, PROGRESS).await
+}
+
+/// The published value `name` of the workflow run `publisher`, as a wait watches it.
+async fn value_of(h: &GraphTestHarness, publisher: Uuid, name: &str) -> WatchedFact {
     let observer = h.db.connect().await;
     let value_name_id: i32 = observer
         .query_one(
             "SELECT value_name_id FROM horsies.horsies_value_names WHERE owner_kind = 2 AND name = $1",
-            &[&PROGRESS],
+            &[&name],
         )
         .await
         .expect("the value name")
@@ -218,5 +233,72 @@ async fn a_value_wait_registration_that_waits_for_a_publish_answers_the_new_publ
         "the registration read the publish that held the run: {read:?}"
     );
     assert_eq!(waiters_and_notices(&h, publisher, VALUE_FACT).await, (0, 0));
+    h.teardown().await;
+}
+
+/// A graph whose signal wait and whose task each publish a value.
+const GRAPH_PUBLISHER: &str = "wf.pub";
+const DECISION: &str = "decision";
+const RECEIPT: &str = "receipt";
+
+async fn publishing_graph() -> GraphTestHarness {
+    let cfg = HarnessConfig::default()
+        .with_workflow(
+            WorkflowSpecConfig::graph(GRAPH_PUBLISHER)
+                .with_signal(APPROVAL, 8)
+                .with_published_value(DECISION)
+                .with_published_value(RECEIPT),
+        )
+        .with_workflow(durable(DURABLE))
+        .observing_all_definitions();
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::Completed(b"42".to_vec()));
+    h.register_builder(GRAPH_PUBLISHER, 1, |_| {
+        let wait = GraphSignalWaitNodeSpec {
+            signal_name: APPROVAL.to_owned(),
+            match_key_digest: None,
+            until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
+            publish_as: Some(DECISION.to_owned()),
+        };
+        let mut task = GraphTaskNodeSpec::new("t.a");
+        task.publish_as = Some(RECEIPT.to_owned());
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(1, "approval", wait, vec![]),
+                GraphNodeSpec::task(2, "pay", task, vec![]),
+            ],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+    h
+}
+
+/// The stored form of a published value is the one of its step: the payload of a signal
+/// and the output of a task have other codec roles than a value that a body publishes.
+#[tokio::test]
+async fn a_published_value_names_the_codec_role_of_the_step_that_published_it() {
+    let h = publishing_graph().await;
+    let publisher = h.start_graph(GRAPH_PUBLISHER, 1, b"{}").await;
+    send_test_signal(&h, publisher, GRAPH_PUBLISHER, APPROVAL, b"\"yes\"")
+        .await
+        .expect("the signal is accepted");
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    for (name, role) in [
+        (DECISION, CodecRole::SignalPayload),
+        (RECEIPT, CodecRole::Output),
+    ] {
+        let watched = value_of(&h, publisher, name).await;
+        let read = register(&h, watched, SeenToken::NotSeenYet, waiter).await;
+        let MemberFactRead::Changed(StoredObservedFact::WorkflowPublished {
+            codec_role,
+            codec_root,
+            ..
+        }) = read
+        else {
+            panic!("the published value {name}, got {read:?}");
+        };
+        assert_eq!((codec_role, codec_root), (role, publisher), "{name}");
+    }
     h.teardown().await;
 }

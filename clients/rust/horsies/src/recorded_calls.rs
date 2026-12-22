@@ -975,19 +975,22 @@ pub(crate) async fn published<R: RunRef, V: Value>(
         value_name: wire::text(call, "value", value.name())
             .map_err(reason_of_invalid::<RecordedValueReadReason>)?,
     };
-    let (stored, root) =
+    let (stored, role, root) =
         match read_other_run::<RecordedValueReadReason>(inner, call, &target, what).await? {
             RecordedRead::NotPublished => return Ok(PublishedAnswer::NotPublishedYet),
-            RecordedRead::TaskPublished { stored_value, .. } => (
+            RecordedRead::TaskPublished {
                 stored_value,
-                CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(target.uuid())),
-            ),
+                codec_root,
+                ..
+            } => (stored_value, CoreCodecRole::PublishedValue, codec_root),
             RecordedRead::WorkflowPublished {
                 stored_value,
+                codec_role,
                 codec_root,
                 ..
             } => (
                 stored_value,
+                codec_role,
                 CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(codec_root)),
             ),
             other @ (RecordedRead::WorkflowState { .. }
@@ -997,10 +1000,7 @@ pub(crate) async fn published<R: RunRef, V: Value>(
                 format!("the core answered a published read with {other:?}"),
             ),
         };
-    let context = CoreCodecContext {
-        root,
-        role: CoreCodecRole::PublishedValue,
-    };
+    let context = CoreCodecContext { root, role };
     inner.reading(|| {
         match value_of_another_run(
             inner.codec.as_ref(),

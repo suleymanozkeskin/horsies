@@ -277,13 +277,14 @@ A value codec transforms stored values, for example to encrypt or to compress th
 | `decode` | `data: bytes`, `context: CodecContext` | The canonical bytes, or `None` when the key of the run tree was destroyed |
 
 - `data` is the canonical bytes without the header.
-- `context.role` is the role of the value. `context.root` is the root of its run tree.
+- `context.role` is the role of the value. `context.root` is the root of its run tree. Every reader gives the codec the role and the root that the writer gave: also a durable body that reads or awaits a value of another run.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
 - A codec that raises while a worker applies a [held call](/horsies/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
 - A `ctx` call of a durable body whose value the codec refuses quarantines the run, and records nothing. Repair the codec, then unblock the run: the next wake-up makes the call again.
 - A durable body that returns a result, or fails with error data, that the codec refuses does not end the run: the run is quarantined. Repair the codec, then unblock the run: the next wake-up replays the body to its end.
 - A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
+- A codec that raises for the output of an inline step ends the step failed with the code `WORKER_SERIALIZATION_ERROR`. No other attempt starts, whatever the retry policy names, because the body ran already. The function gets the failure and decides what follows.
 - The codec does not see the text of an error. So the text about a refused value holds no part of the value: it names the place by declared names and by positions, as `prices[entry 2]`, what the type wants, and the kind that was found. The words of your own validator, reader or exception are stored as you write them.
 - Every process of a deployment must configure the same codec.
 

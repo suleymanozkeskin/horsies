@@ -48,6 +48,8 @@ mod host_contract_tests;
 mod hosted_step_tests;
 #[cfg(test)]
 mod inline_attempt_work_tests;
+#[cfg(test)]
+mod inline_end_rules_tests;
 pub mod inline_step;
 #[cfg(test)]
 mod inline_step_app_tests;

@@ -356,7 +356,8 @@ CREATE TABLE horsies_run_limits (
     run_limit_id integer NOT NULL,
     max_open integer NOT NULL,            -- the most limited runs of one key that hold a place at once
     place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else at the later of its
-                                          -- holder's end and its take plus this length (a rate)
+                                          -- holder's end and its take plus this length (a rate); a holder that ends
+                                          -- before it may use its place leaves the place free from that same time
     when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
     name text NOT NULL,
     key_field text NULL,                  -- the top-level input field that keys the limit (a binding of scope 2 reads its
@@ -1095,7 +1096,7 @@ CREATE TABLE horsies_workflow_run_quarantines (
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
     -- the reasons of horsies_workflow_runs.quarantine_reason
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 17)
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 19)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1757,8 +1758,9 @@ CREATE TABLE horsies_workflow_runs (
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
                                           -- OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17
                                           -- DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies
-                                          -- for this run, in as many wake-ups in a row as the crash limit). States 5
-                                          -- and 6: 4, 7, 9 and 17 only
+                                          -- for this run, in as many wake-ups in a row as the crash limit), 18
+                                          -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT.
+                                          -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
     form smallint NOT NULL,               -- 1 graph, 2 durable function
@@ -1774,7 +1776,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- clean wake-up end writes back: 1 the declared route of the version, 2 the
                                           -- ISOLATED route of the version for the rest of the run (set at the first
                                           -- blamed wake-up or when the suspect count reaches 2; never cleared; the
-                                          -- placement rule)
+                                          -- placement rule). A wake-up that runs no code of the run (an ending, or
+                                          -- the deadline of a quarantined run) takes the declared route
     build_stage smallint NULL,            -- graph: 1 built (shape_id set), 2 awaiting build (no shape, no step):
                                           -- every graph run starts in stage 2; the first wake-up of an active run in
                                           -- stage 2 builds it
@@ -1783,6 +1786,12 @@ CREATE TABLE horsies_workflow_runs (
                                           -- function, 6 an end hook
     hook_index smallint NULL,             -- origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM)
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
+    start_priority smallint NULL,         -- the priority that the start gave, for every wake-up of the run (NULL: the
+                                          -- wake-up priority of the version that the wake-up runs)
+    segment_step_limit smallint NULL,     -- durable: the step limit that the code declared when the body of the current
+                                          -- segment ran first (NULL: it did not run yet). A deploy with a lower limit
+                                          -- does not cut the segment, and the count of the steps left is the same in
+                                          -- each replay
     ending_task_policy smallint NULL,     -- set with ending_started_at: 1 waiting or claimed only, 2 include running
                                           -- (a stop request to each running step; its late result is dropped). Every
                                           -- end with no caller-given policy uses 2
@@ -1812,7 +1821,7 @@ CREATE TABLE horsies_workflow_runs (
     -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
     -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 17)
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 19)
          OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
@@ -1873,6 +1882,10 @@ CREATE TABLE horsies_workflow_runs (
         wake_up_placement IN (1, 2)
         AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2
              AND quarantine_reason IS DISTINCT FROM 4))
+    ),
+    CONSTRAINT horsies_workflow_runs_start_priority CHECK (start_priority IS NULL OR start_priority BETWEEN 1 AND 100),
+    CONSTRAINT horsies_workflow_runs_segment_step_limit CHECK (
+        segment_step_limit IS NULL OR (form = 2 AND segment_step_limit BETWEEN 1 AND 10000)
     ),
     CONSTRAINT horsies_workflow_runs_graph_facts_by_form CHECK (
         (form = 1 AND build_stage IS NOT NULL AND build_stage IN (1, 2)
@@ -2422,7 +2435,7 @@ CREATE TABLE horsies_workflow_run_events (
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 17))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 19))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),

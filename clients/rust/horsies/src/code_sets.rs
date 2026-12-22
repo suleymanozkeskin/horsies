@@ -1555,6 +1555,8 @@ impl QuarantineReason {
             QuarantineReason::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             QuarantineReason::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
             QuarantineReason::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
+            QuarantineReason::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+            QuarantineReason::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
         }
     }
 }

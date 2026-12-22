@@ -504,7 +504,7 @@ async fn the_retry_delay_of_an_inline_attempt_counts_beside_the_host_code_that_i
     assert_eq!(next_due_at, retry_due_at);
 }
 
-/// A wake-up is stopped in its inline step, whose host code does not stop: the
+/// An inline body stops for the stop of its worker, and its host code does not: the
 /// wake-up gives no end while that code runs, so its host finds it stuck and
 /// no other wake-up of the run starts. When the code ends, the wake-up ends.
 #[tokio::test]
@@ -525,7 +525,9 @@ async fn a_stopped_wake_up_does_not_end_while_the_host_code_of_its_inline_step_r
                     async move {
                         kept.lock().expect("the host code").push(host_code());
                         stop.cancel();
-                        std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
+                        let signal = run_cancel_signal().expect("the body runs in its attempt");
+                        signal.cancelled().await;
+                        Err::<Vec<u8>, _>(InlineStepBodyError::StopRequested)
                     }
                 })
                 .await?;

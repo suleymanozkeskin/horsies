@@ -2,7 +2,7 @@
 //
 // Graphs of tasks, each built from a label (every effect is keyed `<label>:<node>`):
 // - `quorum_graph`: p1 and p2 raise, p3 waits at the gate `slow:<label>`; `after` waits for QuorumOf(3, p1, p2, p3): it is
-//   skipped when two parents have failed, before p3 ends. The graph ends FAILED (its end join needs `after`) and stops p3.
+//   skipped when two parents have failed, before p3 ends. The graph ends FAILED (its end join needs `after`) after p3 finished.
 // - `any_graph`: a1, a2 and a3 raise; `after` waits for AnyOf(a1, a2, a3) and is skipped. The graph ends FAILED.
 // - `end_any_graph`: a raises, b and `out` complete; the graph completes when AllOf(out, AnyOf(a, b)) holds (the output node
 //   must be required by the end join, so the AnyOf stands beside it).

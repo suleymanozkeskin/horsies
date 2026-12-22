@@ -226,6 +226,9 @@ async fn load_context(
         steps,
         outcomes,
     );
+    if let Some(stored) = row.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_causes);
     let parts = ContextParts {
         row,

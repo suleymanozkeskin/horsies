@@ -155,6 +155,7 @@ pub(crate) enum StoredObservedFact {
         publish_count: i32,
         value_name_id: i32,
         stored_value: Vec<u8>,
+        codec_role: CodecRole,
         codec_root: Uuid,
     },
     TaskEnded {
@@ -164,11 +165,13 @@ pub(crate) enum StoredObservedFact {
         deadline_cause: Option<DeadlineCause>,
         failure: Option<TaskEndFailure>,
         stored_result: Option<Vec<u8>>,
+        codec_root: CodecRoot,
     },
     TaskPublished {
         publish_count: i32,
         value_name_id: i32,
         stored_value: Vec<u8>,
+        codec_root: CodecRoot,
     },
 }
 
@@ -203,11 +206,13 @@ pub(crate) enum StoredRecordedRead {
     WorkflowPublished {
         step_seq: i32,
         stored_value: Vec<u8>,
+        codec_role: CodecRole,
         codec_root: Uuid,
     },
     TaskPublished {
         publish_count: i32,
         stored_value: Vec<u8>,
+        codec_root: CodecRoot,
     },
     NotPublished,
     /// The definition that the caller's ref names registers no published value
@@ -467,12 +472,14 @@ impl StoredObservedFact {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_role,
                 codec_root,
             } => ObservedFact::WorkflowPublished {
                 step_seq: *step_seq,
                 publish_count: *publish_count,
                 value_name_id: *value_name_id,
                 stored_value: stored_value.clone(),
+                codec_role: *codec_role,
                 codec_root: *codec_root,
             },
             Self::TaskEnded {
@@ -482,6 +489,7 @@ impl StoredObservedFact {
                 deadline_cause,
                 failure,
                 stored_result,
+                codec_root,
             } => ObservedFact::TaskEnded {
                 outcome: *outcome,
                 ended_at: *ended_at,
@@ -489,15 +497,18 @@ impl StoredObservedFact {
                 deadline_cause: *deadline_cause,
                 failure: failure.clone(),
                 stored_result: stored_result.clone(),
+                codec_root: *codec_root,
             },
             Self::TaskPublished {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_root,
             } => ObservedFact::TaskPublished {
                 publish_count: *publish_count,
                 value_name_id: *value_name_id,
                 stored_value: stored_value.clone(),
+                codec_root: *codec_root,
             },
         })
     }
@@ -551,18 +562,22 @@ impl StoredRecordedRead {
             Self::WorkflowPublished {
                 step_seq,
                 stored_value,
+                codec_role,
                 codec_root,
             } => RecordedRead::WorkflowPublished {
                 step_seq: *step_seq,
                 stored_value: stored_value.clone(),
+                codec_role: *codec_role,
                 codec_root: *codec_root,
             },
             Self::TaskPublished {
                 publish_count,
                 stored_value,
+                codec_root,
             } => RecordedRead::TaskPublished {
                 publish_count: *publish_count,
                 stored_value: stored_value.clone(),
+                codec_root: *codec_root,
             },
             Self::NotPublished => RecordedRead::NotPublished,
             Self::ValueNotDeclared { value_name } => {
@@ -886,6 +901,7 @@ enum ObservedFactMeta {
         publish_count: i32,
         value_name_id: i32,
         value_slot: u32,
+        codec_role: Value,
         codec_root: Uuid,
     },
     TaskEnded {
@@ -896,11 +912,13 @@ enum ObservedFactMeta {
         failure: Option<EndFailure>,
         error_data_slot: Option<u32>,
         result_slot: Option<u32>,
+        codec_root: Value,
     },
     TaskPublished {
         publish_count: i32,
         value_name_id: i32,
         value_slot: u32,
+        codec_root: Value,
     },
 }
 
@@ -939,11 +957,13 @@ enum RecordedReadMeta {
     WorkflowPublished {
         step_seq: i32,
         value_slot: u32,
+        codec_role: Value,
         codec_root: Uuid,
     },
     TaskPublished {
         publish_count: i32,
         value_slot: u32,
+        codec_root: Value,
     },
     NotPublished,
     ValueNotDeclared {
@@ -1289,6 +1309,7 @@ fn pack_ended_observed_fact<'a>(
             deadline_cause,
             failure,
             stored_result,
+            codec_root,
         } => {
             let (cancel_cause, deadline_cause) = pack_opt_causes(*cancel_cause, *deadline_cause)?;
             let error_data_slot = pack_opt_slot(
@@ -1313,6 +1334,7 @@ fn pack_ended_observed_fact<'a>(
                 failure: failure.as_ref().map(|failure| failure.failure.clone()),
                 error_data_slot,
                 result_slot,
+                codec_root: write_no_slots(codec_root)?,
             })
         }
         StoredObservedFact::WorkflowState { .. }
@@ -1343,6 +1365,7 @@ fn pack_observed_fact<'a>(
             publish_count,
             value_name_id,
             stored_value,
+            codec_role,
             codec_root,
         } => Ok(ObservedFactMeta::WorkflowPublished {
             step_seq: *step_seq,
@@ -1354,30 +1377,44 @@ fn pack_observed_fact<'a>(
                 STORED_VALUE_MAXIMUM,
                 "workflow published",
             )?,
+            codec_role: write_no_slots(&Code(*codec_role))?,
             codec_root: *codec_root,
         }),
         StoredObservedFact::TaskPublished {
             publish_count,
             value_name_id,
             stored_value,
+            codec_root,
         } => Ok(ObservedFactMeta::TaskPublished {
             publish_count: *publish_count,
             value_name_id: *value_name_id,
             value_slot: push_slot(slots, stored_value, STORED_VALUE_MAXIMUM, "task published")?,
+            codec_root: write_no_slots(codec_root)?,
         }),
     }
+}
+
+/// The codec role that the metadata of a published value holds. Pure.
+fn read_codec_role(stored: &Value) -> Result<CodecRole, String> {
+    read_no_slots::<Code<CodecRole>>(stored).map(|role| role.0)
 }
 
 /// The failure of a stored task end: its code and message from the metadata,
 /// its error data from its slot. Pure.
 ///
-/// Errors: error data of a task end that has no failure, or a missing slot.
+/// Errors: a failed end with no failure, or a failure of another end; error data of
+/// a task end that has no failure; a missing slot.
 fn unpack_task_failure(
     outcome: TaskEndOutcome,
     failure: Option<EndFailure>,
     error_data_slot: Option<u32>,
     slots: &[&[u8]],
 ) -> Result<Option<TaskEndFailure>, String> {
+    if matches!(outcome, TaskEndOutcome::Failed) != failure.is_some() {
+        return Err(format!(
+            "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
+        ));
+    }
     let stored_error_data = unpack_opt_slot(
         slots,
         error_data_slot,
@@ -1440,14 +1477,10 @@ fn unpack_ended_observed_fact(
             failure,
             error_data_slot,
             result_slot,
+            codec_root,
         } => {
             let (cancel_cause, deadline_cause) =
                 unpack_opt_causes(cancel_cause.as_ref(), deadline_cause.as_ref())?;
-            if matches!(outcome, TaskEndOutcome::Failed) != failure.is_some() {
-                return Err(format!(
-                    "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
-                ));
-            }
             let failure = unpack_task_failure(outcome, failure, error_data_slot, slots)?;
             Ok(StoredObservedFact::TaskEnded {
                 outcome,
@@ -1461,6 +1494,7 @@ fn unpack_ended_observed_fact(
                     STORED_WRAPPER_MAXIMUM,
                     "task ended result",
                 )?,
+                codec_root: read_no_slots(&codec_root)?,
             })
         }
         ObservedFactMeta::WorkflowState { .. }
@@ -1491,6 +1525,7 @@ fn unpack_observed_fact(
             publish_count,
             value_name_id,
             value_slot,
+            codec_role,
             codec_root,
         } => Ok(StoredObservedFact::WorkflowPublished {
             step_seq,
@@ -1502,16 +1537,19 @@ fn unpack_observed_fact(
                 STORED_VALUE_MAXIMUM,
                 "workflow published",
             )?,
+            codec_role: read_codec_role(&codec_role)?,
             codec_root,
         }),
         ObservedFactMeta::TaskPublished {
             publish_count,
             value_name_id,
             value_slot,
+            codec_root,
         } => Ok(StoredObservedFact::TaskPublished {
             publish_count,
             value_name_id,
             stored_value: take_slot(slots, value_slot, STORED_VALUE_MAXIMUM, "task published")?,
+            codec_root: read_no_slots(&codec_root)?,
         }),
     }
 }
@@ -1594,6 +1632,7 @@ impl StoredRecordedRead {
             Self::WorkflowPublished {
                 step_seq,
                 stored_value,
+                codec_role,
                 codec_root,
             } => RecordedReadMeta::WorkflowPublished {
                 step_seq: *step_seq,
@@ -1603,11 +1642,13 @@ impl StoredRecordedRead {
                     STORED_VALUE_MAXIMUM,
                     "workflow published value",
                 )?,
+                codec_role: write_no_slots(&Code(*codec_role))?,
                 codec_root: *codec_root,
             },
             Self::TaskPublished {
                 publish_count,
                 stored_value,
+                codec_root,
             } => RecordedReadMeta::TaskPublished {
                 publish_count: *publish_count,
                 value_slot: push_slot(
@@ -1616,6 +1657,7 @@ impl StoredRecordedRead {
                     STORED_VALUE_MAXIMUM,
                     "task published value",
                 )?,
+                codec_root: write_no_slots(codec_root)?,
             },
             Self::NotPublished => RecordedReadMeta::NotPublished,
             Self::ValueNotDeclared { value_name } => RecordedReadMeta::ValueNotDeclared {
@@ -1645,6 +1687,7 @@ impl StoredRecordedRead {
             RecordedReadMeta::WorkflowPublished {
                 step_seq,
                 value_slot,
+                codec_role,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq,
@@ -1654,11 +1697,13 @@ impl StoredRecordedRead {
                     STORED_VALUE_MAXIMUM,
                     "workflow published value",
                 )?,
+                codec_role: read_codec_role(&codec_role)?,
                 codec_root,
             },
             RecordedReadMeta::TaskPublished {
                 publish_count,
                 value_slot,
+                codec_root,
             } => Self::TaskPublished {
                 publish_count,
                 stored_value: take_slot(
@@ -1667,6 +1712,7 @@ impl StoredRecordedRead {
                     STORED_VALUE_MAXIMUM,
                     "task published value",
                 )?,
+                codec_root: read_no_slots(&codec_root)?,
             },
             RecordedReadMeta::NotPublished => Self::NotPublished,
             RecordedReadMeta::ValueNotDeclared { value_name } => {
@@ -1856,6 +1902,11 @@ mod pure_tests {
 
     fn ts(micros: i64) -> DateTime<Utc> {
         DateTime::<Utc>::from_timestamp_micros(micros).expect("valid ts")
+    }
+
+    /// The root of a task run that is the rerun of another one.
+    fn chain_root() -> CodecRoot {
+        CodecRoot::task_run(Uuid::from_u128(12))
     }
 
     fn sample_workflow_state(
@@ -2105,12 +2156,14 @@ mod pure_tests {
             publish_count: 2,
             value_name_id: 41,
             stored_value: b"w".to_vec(),
+            codec_role: CodecRole::SignalPayload,
             codec_root: Uuid::from_u128(10),
         });
         let task = StoredChangeAnswer::Observed(StoredObservedFact::TaskPublished {
             publish_count: 5,
             value_name_id: 42,
             stored_value: b"t".to_vec(),
+            codec_root: chain_root(),
         });
         for answer in [workflow, task] {
             let bytes = answer.encode_member_answer().expect("encode");
@@ -2157,6 +2210,7 @@ mod pure_tests {
                     stored_error_data,
                 }),
                 stored_result: None,
+                codec_root: chain_root(),
             })
         };
         for answer in [failed(Some(b"\x00{\"why\":1}".to_vec())), failed(None)] {
@@ -2213,6 +2267,7 @@ mod pure_tests {
             deadline_cause: None,
             failure: None,
             stored_result: Some(value.to_vec()),
+            codec_root: chain_root(),
         })
     }
 

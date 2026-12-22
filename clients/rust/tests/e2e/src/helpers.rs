@@ -33,7 +33,7 @@ pub async fn wait_for_open_step<W: WorkflowRef>(app: &Client, run: &W, kind: Ste
     .await;
 }
 
-/// The last wake-up of the run ended `Suspended`: the run holds no seat.
+/// The last wake-up of the run left it waiting, for an event only or also for a time: the run holds no seat.
 pub async fn last_wake_up_suspended<W: WorkflowRef>(app: &Client, run: &W) -> bool {
     let last = invariants::history(app, run)
         .await
@@ -43,7 +43,10 @@ pub async fn last_wake_up_suspended<W: WorkflowRef>(app: &Client, run: &W) -> bo
             WorkflowRunEvent::WakeUpEnded { ended_how, .. } => Some(ended_how),
             _ => None,
         });
-    last == Some(WakeUpEndCode::Suspended)
+    matches!(
+        last,
+        Some(WakeUpEndCode::Suspended | WakeUpEndCode::ReArmed)
+    )
 }
 
 /// The run waits in an open step of `kind` and holds no seat.

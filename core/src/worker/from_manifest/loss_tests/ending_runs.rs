@@ -99,3 +99,27 @@ async fn a_cancel_ends_a_run_that_waits_for_an_isolated_child_on_a_worker_with_n
     let _children = assert_nothing_left(pids.path(), &database).await;
     database.drop().await;
 }
+
+/// A wake-up that crashed alone in a fresh child sends every later wake-up that
+/// runs code of its run to an isolated child. A cancel ends such a run too on a
+/// worker with no isolated child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_ends_a_run_that_crashed_a_fresh_child_on_a_worker_with_no_isolated_child() {
+    let database = TestDatabase::create_empty().await;
+    let pids = TestDir::new();
+    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let loss = SeatEndCode::CrashedAloneInFreshChildProcess;
+    let run = run_waiting_for_an_isolated_child(&database, &pool, class, loss).await;
+
+    cancel(&pool, class, run).await;
+
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Cancelled);
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let _children = assert_nothing_left(pids.path(), &database).await;
+    database.drop().await;
+}
