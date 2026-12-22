@@ -16,7 +16,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads, live_worker_id
-from tests.e2e.scenarios.helpers_g import task_run_refs
+from tests.e2e.scenarios.helpers_g import UTC, task_run_refs
 from tests.e2e.scenarios.helpers_e import child_run
 from tests.e2e.scenarios.helpers_h import STEP_BOUND, wait_suspended_in
 from tests.e2e.scenarios.programs.common import Mode
@@ -228,3 +228,63 @@ async def wait_for_child_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflo
         return next((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.CHILD), None)
 
     return await wait_until(read, bound=STEP_BOUND, what='the child step of the family')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ver_03_a_rerun_runs_its_source_version_and_a_schedule_fire_runs_its_declared_version(
+    scenario: Scenario,
+) -> None:
+    everything = program(MODE, (1, 2))
+    locator = f'tests.e2e.scenarios.programs.pricing:app_{MODE.value}'
+    url = scenario.url
+    worker = scenario.workers.start(locator, name='w12', env={VERSIONS_VARIABLE: '1,2'})
+    async with open_app(everything.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(everything.price_runs[1], Label(label='SRC')))
+        assert isinstance(started, horsies.Started), started
+        source = started.run
+        await wait_suspended_in(app, source, horsies.StepKind.WAIT_FOR_FIRST, what='SRC waiting for Go')
+        cancelled = await app.cancel(source, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='end source')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        assert isinstance(await app.wait(source, max_wait=END_BOUND), horsies.NotCompleted)
+
+        # guarantee: D42p
+        rerun_ans = await app.rerun(source, reason='rerun keeps source version')
+        assert isinstance(rerun_ans, horsies.Rerun), rerun_ans
+        rerun = rerun_ans.run
+        assert isinstance(rerun, horsies.DurableRunRef), rerun
+        await wait_suspended_in(app, rerun, horsies.StepKind.WAIT_FOR_FIRST, what='SRC rerun waiting for Go')
+        rerun_state = await app.state(rerun)
+        assert isinstance(rerun_state, horsies.Found) and rerun_state.value.workflow_version == 1, rerun_state
+        sent = await app.signal(rerun, Go(by='ops'), match_key='SRC')
+        assert isinstance(sent, horsies.Signaled), sent
+        rerun_end = await app.wait(rerun, max_wait=END_BOUND)
+        assert rerun_end == horsies.Completed(Priced(label='SRC', code_version=1)), rerun_end
+
+        # guarantee: D42p
+        created = await app.schedules.create(
+            'ver03_v1_fire',
+            everything.price_runs[1],
+            Label(label='SCHED'),
+            pattern=horsies.SchedulePattern.interval(timedelta(hours=1)),
+            timezone=UTC,
+            catch_up=1,
+            reason='test declared version fire',
+        )
+        assert isinstance(created, horsies.Created), created
+        sched_state = await app.schedules.state('ver03_v1_fire')
+        assert isinstance(sched_state, horsies.Found) and sched_state.value.next_fire_at is not None, sched_state
+        fire_time = sched_state.value.next_fire_at - timedelta(hours=1)
+        fired = await app.schedules.fire('ver03_v1_fire', fire_time=fire_time, reason='fire declared version')
+        assert isinstance(fired, horsies.Fired), fired
+        assert isinstance(fired.run, horsies.DurableRunRef), fired
+        fired_run = everything.price_runs[1].ref(fired.run.id)
+        await wait_suspended_in(app, fired_run, horsies.StepKind.WAIT_FOR_FIRST, what='SCHED waiting for Go')
+        fired_state = await app.state(fired_run)
+        assert isinstance(fired_state, horsies.Found) and fired_state.value.workflow_version == 1, fired_state
+        sent = await app.signal(fired_run, Go(by='ops'), match_key='SCHED')
+        assert isinstance(sent, horsies.Signaled), sent
+        fired_end = await app.wait(fired_run, max_wait=END_BOUND)
+        assert fired_end == horsies.Completed(Priced(label='SCHED', code_version=1)), fired_end
+        await inv.check_no_stuck_run(app)

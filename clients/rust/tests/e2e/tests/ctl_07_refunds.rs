@@ -339,12 +339,38 @@ async fn ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run() {
         .collect();
     origins.sort();
     assert_eq!(origins.len(), 3, "origin keys: {origins:?}");
-    for key in &origins {
-        let suffix = key.split_once('|').map(|(_, suffix)| suffix).unwrap_or("");
-        assert!(
-            suffix.contains("SentByCaller") || key.contains("RerunOf"),
-            "origin key {key}"
-        );
+    let expected_roots = [
+        (format!("{GRAPH}:0:"), format!("{:?}", Origin::SentByCaller)),
+        (
+            format!("{GRAPH}:1:"),
+            format!(
+                "{:?}",
+                Origin::RerunOf {
+                    source: RunId::Workflow(graph_source.id().clone()),
+                }
+            ),
+        ),
+        (
+            format!("{GRAPH}:2:"),
+            format!(
+                "{:?}",
+                Origin::RerunOf {
+                    source: RunId::Workflow(graph_rerun1.id().clone()),
+                }
+            ),
+        ),
+    ];
+    for (prefix, expected_root) in &expected_roots {
+        let matched: Vec<&String> = origins
+            .iter()
+            .filter(|key| key.starts_with(prefix))
+            .collect();
+        assert_eq!(matched.len(), 1, "{prefix}: {origins:?}");
+        let suffix = matched[0]
+            .split_once('|')
+            .map(|(_, suffix)| suffix)
+            .unwrap_or("");
+        assert_eq!(suffix, expected_root, "origin key {}", matched[0]);
     }
 
     let origin_keys: BTreeSet<String> = effects

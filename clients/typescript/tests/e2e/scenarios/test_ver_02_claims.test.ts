@@ -493,7 +493,11 @@ describe("VER-02 a body that returns over recorded steps quarantines with JOURNA
 
             // guarantee: D37p
             assert.equal(held.reason, "JOURNAL_MISMATCH", JSON.stringify(held));
-            assert.ok(held.detail.toLowerCase().includes("returned"), held.detail);
+            assert.equal(
+              held.detail,
+              "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
+              held.detail,
+            );
 
             const cancelled = await app.cancel(run, {
               runningSteps: "STOP_RUNNING_STEPS",

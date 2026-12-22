@@ -468,3 +468,55 @@ async def test_surface_01_durable_context_calls_and_task_body_commands(scenario:
 
         cleanup = await app.cancel(quarantine_run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='surface: end')
         assert isinstance(cleanup, (horsies.Applied, horsies.AlreadyInTargetState)), cleanup
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_surface_ending_run_refuses_fail_and_resume_and_cancel_widens_policy(scenario: Scenario) -> None:
+    from tests.e2e.scenarios.helpers_e import wait_body_keys
+    from tests.e2e.scenarios.programs.common import Mode
+    from tests.e2e.scenarios.programs.reviews import ARCHIVE_QUEUE_NAME, Label as ReviewLabel, program as review_program
+
+    prog = review_program(Mode.SHARED_ASYNC)
+    url = scenario.url
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.reviews:app_shared_async', name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, reason='keep hook waiting')
+        assert isinstance(paused, horsies.Applied), paused
+        started = await when_range_open(lambda: app.start(prog.review_case, ReviewLabel(label='ENDING-CMD')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_body_keys(url, 'score', {'ENDING-CMD'})
+
+        entering = await app.cancel(
+            run, running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='enter ending'
+        )
+        assert isinstance(entering, horsies.Applied), entering
+        state = await app.state(run)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunOpen), state
+        assert state.value.state.code is horsies.WorkflowRunStateCode.ENDING, state
+
+        # guarantee: R42p
+        failed = await app.fail(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='fail while ending')
+        assert isinstance(failed, horsies.NotApplied), failed
+        assert isinstance(failed.reason, horsies.CommandNotAllowedInState), failed
+        assert failed.reason.state is horsies.WorkflowRunStateCode.ENDING, failed
+
+        # guarantee: G7
+        resumed = await app.resume(run, reason='resume while ending')
+        assert isinstance(resumed, horsies.NotApplied), resumed
+        assert isinstance(resumed.reason, horsies.CommandNotAllowedInState), resumed
+        assert resumed.reason.state is horsies.WorkflowRunStateCode.ENDING, resumed
+
+        # guarantee: R42p
+        widened = await app.cancel(
+            run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='widen ending policy'
+        )
+        assert isinstance(widened, horsies.Applied), widened
+
+        ledger.open_gate(url, 'score:ENDING-CMD')
+        ledger.open_gate(url, 'notify:ENDING-CMD')
+        ended = await app.wait(run, max_wait=BOUND)
+        assert isinstance(ended, horsies.NotCompleted), ended
+        assert isinstance(ended.reason, horsies.Cancelled), ended

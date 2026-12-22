@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, Reason, ReasonCode, ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, Reason,
+    ReasonCode, ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome,
+    StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId,
+    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -705,8 +708,9 @@ async fn early_return(mode: Mode) {
     let held = wait_quarantined(&app, &run, "R6 quarantined by the body that returns early").await;
     // guarantee: D37p
     assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
-    assert!(
-        held.detail.to_lowercase().contains("returned"),
+    assert_eq!(
+        held.detail,
+        "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
         "{}",
         held.detail
     );

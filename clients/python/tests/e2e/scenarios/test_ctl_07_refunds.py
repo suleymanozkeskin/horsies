@@ -193,7 +193,7 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
         await check_fresh_app_reads(prog.definitions, url, fresh_reads)
 
         # What the bodies saw: the origin and the root origin of each start. A task attempt's origin is the step of
-        # its graph run; the root origin of every run of the rerun chain is the caller that started the source.
+        # its graph run; each workflow rerun starts a new tree, so its root origin is RerunOf its direct source.
         origins = sorted(e.key for e in ledger.effects(url) if e.effect == 'origin' and e.key.startswith(GRAPH))
         assert len(origins) == 3, origins
         expected_origins = {
