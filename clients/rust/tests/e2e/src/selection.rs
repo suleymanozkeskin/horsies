@@ -182,6 +182,8 @@ pub enum Program {
     OneKey,
     /// LIM-05: whole-value graph node with a keyed run limit.
     WholeKey,
+    /// ADP-24: the feature surface.
+    SurfaceOps,
 }
 
 impl Program {
@@ -271,6 +273,7 @@ impl Program {
             Program::RerunDesk => "rerun_desk",
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
+            Program::SurfaceOps => "surface_ops",
         }
     }
 
@@ -360,6 +363,7 @@ impl Program {
             "rerun_desk" => Ok(Program::RerunDesk),
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
+            "surface_ops" => Ok(Program::SurfaceOps),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),

@@ -135,6 +135,7 @@ pub mod sched_ops;
 pub mod settlement;
 pub mod stops;
 pub mod storefront;
+pub mod surface_ops;
 pub mod sweep;
 pub mod tickets;
 pub mod topologies;
@@ -497,6 +498,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             whole_key::definitions(selection.mode),
             whole_key::worker(selection.mode),
         ),
+        Program::SurfaceOps => (surface_ops::definitions(), surface_ops::worker()),
     };
     Client::create(
         definitions,
