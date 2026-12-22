@@ -154,7 +154,7 @@ groups = ["core-worker", "python-statement-costs"]
 # The durable engine waits for the end of a body before it frees its seat.
 [[rules]]
 paths = ["core/src/workflow_engine/durable/**"]
-groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
+groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]

@@ -90,6 +90,8 @@ def test_the_first_body_ends_as_its_case_says(shown: Mapping[Crew, CrewShown], s
         case Then.NEXT_WAKE_UP:
             assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) > 1, numbers
             assert sight.end == 'COMPLETED', sight
+        case Then.NEXT_WAKE_UP_WITH_NO_BODY:
+            assert (numbers, sight.end) == ([1], 'CANCELLED'), sight
         case Then.SAME_WAKE_UP:
             assert (numbers, sight.end) == ([1, 2], 'COMPLETED'), sight
             assert isinstance(sight.recorded, WakeUpGoesOn) and bodies[1].started_at < sight.recorded.ended_at, sight

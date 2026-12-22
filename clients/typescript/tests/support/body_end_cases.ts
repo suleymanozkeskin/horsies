@@ -48,7 +48,7 @@ const ACTS = [
   "LEAVES_WORK_THAT_NEVER_ENDS",
 ] as const;
 
-const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP", "SAME_WAKE_UP"] as const;
+const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP", "NEXT_WAKE_UP_WITH_NO_BODY", "SAME_WAKE_UP"] as const;
 const BESIDE = ["NOTHING", "A_RUN_WITH_TIME"] as const;
 const CHILD = ["STAYS", "REPLACED"] as const;
 
@@ -94,6 +94,10 @@ export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 
 /** The timeout that stops a body. */
 export const TIMEOUT_MS = 1_000;
+
+/** The timeout that stops a thread task. The first run of a thread seat starts its thread and loads the program there, and
+ * that time counts. */
+export const THREAD_TIMEOUT_MS = 2_000;
 
 /** The timeouts that no body reaches: of a task, and of a step, which has to be below the limit of its wake-up. */
 const FAR_TIMEOUT_MS = 60_000;
@@ -419,8 +423,10 @@ const RETRY = Retry.fixed({
 });
 
 /** The timeout of a case: the one that stops its body, or `far`, which no body of the case reaches. Pure. */
-function timeoutOf({ stop }: BodyEndCase, far: number): Duration {
-  return Duration.milliseconds(stop === "TIMEOUT" ? TIMEOUT_MS : far);
+function timeoutOf({ body, stop }: BodyEndCase, far: number): Duration {
+  const short = body === "SHARED_THREAD_TASK" ? THREAD_TIMEOUT_MS : TIMEOUT_MS;
+
+  return Duration.milliseconds(stop === "TIMEOUT" ? short : far);
 }
 
 /** The grace between a stop request and the cancel: short for a body that ends at no request. Pure. */
@@ -484,15 +490,18 @@ const ENDS_AT_ONCE = defineTask({ ...PARTS, queue: CASES, name: "ends_at_once", 
 
 const RUNS_THE_STEP_THAT_ENDS_AT_ONCE = implement(ENDS_AT_ONCE, async () => ok(null));
 
-function durableFunction(name: string): DurableFunctionDefinition<Place, null, never> {
-  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5), waitsOn: [ENDS_AT_ONCE] });
+/** The steps that the body of a durable function can run. */
+type Steps = NonNullable<Parameters<typeof defineDurableFunction>[0]["waitsOn"]>;
+
+function durableFunction(name: string, waitsOn: Steps): DurableFunctionDefinition<Place, null, never> {
+  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5), waitsOn });
 }
 
 /** The durable function that runs the step of `bodyCase` with `runStep`. A step that the time limit of its wake-up stops
  * starts late in it, because its own timeout is shorter than that limit. When the case names a next wake-up, the durable
  * body suspends right after the step, and the next wake-up is the next body of the run. */
-function stepProgram(bodyCase: BodyEndCase, step: TaskImplementation, runStep: (ctx: WorkflowContext, place: Place) => Promise<void>): Program {
-  const workflow = durableFunction(`${bodyCase.id}_flow`);
+function stepProgram(bodyCase: BodyEndCase, task: Steps[number], step: TaskImplementation, runStep: (ctx: WorkflowContext, place: Place) => Promise<void>): Program {
+  const workflow = durableFunction(`${bodyCase.id}_flow`, [task]);
 
   const flow = implement(workflow, async (ctx, place) => {
     if (bodyCase.stop === "WAKE_UP_TIME_LIMIT" && bodiesOfRun({ ...place, caseId: bodyCase.id }).length === 0) {
@@ -519,7 +528,7 @@ function inlineStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
     return attempted;
   }
 
-  return stepProgram(bodyCase, attempted.implementation, async (ctx, place) => {
+  return stepProgram(bodyCase, attempted.task, attempted.implementation, async (ctx, place) => {
     ignore(await ctx.runInlineStep(attempted.task, place));
   });
 }
@@ -548,7 +557,7 @@ function databaseStepProgram(bodyCase: BodyEndCase): Program | NoProgram {
     return deed(writer, () => bodyCase.stop === "TIMEOUT" && Date.now() >= stopsAt);
   });
 
-  return stepProgram(bodyCase, step, async (ctx, place) => {
+  return stepProgram(bodyCase, task, step, async (ctx, place) => {
     ignore(await ctx.runDatabaseStep(task, place));
   });
 }
@@ -714,7 +723,7 @@ function durableProgramWithStop(bodyCase: BodyEndCase, stop: StopInACall, workfl
 }
 
 function durableProgram(bodyCase: BodyEndCase): Program | NoProgram {
-  const workflow = durableFunction(bodyCase.id);
+  const workflow = durableFunction(bodyCase.id, [ENDS_AT_ONCE, UNTIL_THE_TIME_LIMIT, ONE_MORE_CALL]);
   const flow = durableFlowOf(bodyCase, workflow);
 
   return flow === "NO_PROGRAM" ? flow : { subject: { kind: "WORKFLOW", workflow }, tasks: [], workflows: [flow] };
