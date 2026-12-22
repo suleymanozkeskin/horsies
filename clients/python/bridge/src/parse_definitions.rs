@@ -50,13 +50,23 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyFloat, PyInt, PyList};
 
 use crate::defect::defect_py_err;
-use crate::parse_config::{opt_dict, opt_str, req_dict, req_item, req_list, req_str, req_u32};
+use crate::parse_config::{
+    opt_dict, opt_str, parse_optional_site, parse_site_value, parse_sites_aligned, req_dict,
+    req_item, req_list, req_str, req_u32,
+};
 
 /// The declared definitions of the Python dict `dict`, the form that
 /// `compile_app_definitions` builds.
 ///
 /// Errors: `ValueError` for a dict that is not shaped as the wire form.
 pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredDefinitions> {
+    let error_code_texts = extract_str_list(&req_list(dict, "error_codes")?)?;
+    let error_code_sites = parse_sites_aligned(dict, "error_code_sites", error_code_texts.len())?;
+    let error_codes = error_code_texts
+        .into_iter()
+        .zip(error_code_sites)
+        .map(|(code, site)| DeclaredErrorCode { code, site })
+        .collect();
     Ok(DeclaredDefinitions {
         queues: each_dict(&req_list(dict, "queues")?, "queue", parse_queue)?,
         retention_classes: each_dict(
@@ -68,13 +78,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             .as_ref()
             .map(parse_retention)
             .transpose()?,
-        error_codes: extract_str_list(&req_list(dict, "error_codes")?)?
-            .into_iter()
-            .map(|code| DeclaredErrorCode {
-                code,
-                site: DefinitionSite::NotCaptured,
-            })
-            .collect(),
+        error_codes,
         run_limits: each_dict(&req_list(dict, "run_limits")?, "run limit", parse_run_limit)?,
         tasks: each_dict(&req_list(dict, "tasks")?, "task", parse_task)?,
         workflows: each_dict(&req_list(dict, "workflows")?, "workflow", parse_workflow)?,
@@ -89,7 +93,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             parse_code_schedule,
         )?,
         cluster_settings: parse_cluster_settings(&req_dict(dict, "cluster_settings")?)?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -260,7 +264,7 @@ fn parse_queue(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredQueue> {
         name: req_str(dict, "name")?,
         priority: req_number(dict, "priority")?,
         cap,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -286,7 +290,7 @@ pub fn parse_record_unions(list: &Bound<'_, PyList>) -> PyResult<Vec<RecordUnion
                 "record union member",
                 parse_record_member,
             )?,
-            site: DefinitionSite::NotCaptured,
+            site: parse_optional_site(d, "site")?,
         })
     })
 }
@@ -360,12 +364,21 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
                 "invalid GraphBlueprintData for {workflow_name} v{version}: {err}"
             ))
         })?;
+        let mut node_sites = BTreeMap::new();
+        if let Some(sites) = opt_dict(d, "node_sites")? {
+            for (key, value) in sites.iter() {
+                let step_seq: i32 = key
+                    .extract()
+                    .map_err(|_| PyValueError::new_err("a node site key must be an int"))?;
+                let _ = node_sites.insert(step_seq, parse_site_value(&value)?);
+            }
+        }
         Ok(BuiltBlueprint {
             workflow_name,
             version,
             check_input,
             blueprint,
-            node_sites: BTreeMap::new(),
+            node_sites,
         })
     })
 }
@@ -461,12 +474,43 @@ pub fn parse_check_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProbl
                 )))
             }
         };
+        let location = match d.get_item("location")? {
+            None => ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+            Some(value) if value.is_none() => ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+            Some(value) => {
+                let loc = value.cast::<PyDict>().map_err(|_| {
+                    PyValueError::new_err("a check problem location must be a dict or None")
+                })?;
+                match opt_str(loc, "cause")?.as_deref() {
+                    Some(text) => {
+                        let cause = NoSourceCause::ALL
+                            .iter()
+                            .copied()
+                            .find(|cause| cause.as_text() == text)
+                            .ok_or_else(|| {
+                                PyValueError::new_err(format!("unknown no-source cause {text:?}"))
+                            })?;
+                        ProblemLocation::NoSource(cause)
+                    }
+                    None => {
+                        let file = req_str(loc, "file")?;
+                        let line = req_u32(loc, "line")?;
+                        let column = req_u32(loc, "column")?;
+                        let source = horsies_core::check::SourceLocation::new(&file, line, column)
+                            .map_err(|err| {
+                                PyValueError::new_err(format!("invalid source location: {err}"))
+                            })?;
+                        ProblemLocation::AtSource(source)
+                    }
+                }
+            }
+        };
         Ok(CheckProblem::new(
             code,
             severity,
             &req_str(d, "subject")?,
             &req_str(d, "detail")?,
-            ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+            location,
         ))
     })
 }
@@ -511,6 +555,18 @@ pub fn check_problems_to_py<'py>(
         d.set_item("severity", sev)?;
         d.set_item("subject", p.subject.as_str())?;
         d.set_item("detail", p.detail.as_str())?;
+        let location = PyDict::new(py);
+        match &p.location {
+            ProblemLocation::AtSource(source) => {
+                location.set_item("file", source.file())?;
+                location.set_item("line", source.line())?;
+                location.set_item("column", source.column())?;
+            }
+            ProblemLocation::NoSource(cause) => {
+                location.set_item("cause", cause.as_text())?;
+            }
+        }
+        d.set_item("location", location)?;
         list.append(d)?;
     }
     Ok(list)
@@ -586,7 +642,7 @@ fn parse_retention_class(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRetention
     Ok(DeclaredRetentionClass {
         family,
         retention: parse_retention(dict)?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -617,7 +673,7 @@ fn parse_run_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRunLimit> {
         when_full,
         key_field: opt_str(dict, "key_field")?,
         scope: parse_run_limit_scope(&req_str(dict, "scope")?)?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -689,26 +745,28 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
             )))
         }
     };
+    let error_code_texts = extract_str_list(&req_list(dict, "declared_error_codes")?)?;
+    let error_code_sites =
+        parse_sites_aligned(dict, "declared_error_code_sites", error_code_texts.len())?;
+    let published_names = extract_str_list(&req_list(dict, "published_value_names")?)?;
+    let published_sites =
+        parse_sites_aligned(dict, "published_value_sites", published_names.len())?;
     Ok(DeclaredTask {
         name: req_str(dict, "name")?,
         placement,
         timeout_micros: req_duration(dict, "timeout_micros")?,
         retry: parse_retry(opt_dict(dict, "retry")?.as_ref())?,
-        declared_error_codes: extract_str_list(&req_list(dict, "declared_error_codes")?)?
+        declared_error_codes: error_code_texts
             .into_iter()
-            .map(|code| DeclaredErrorCode {
-                code,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(error_code_sites)
+            .map(|(code, site)| DeclaredErrorCode { code, site })
             .collect(),
-        published_values: extract_str_list(&req_list(dict, "published_value_names")?)?
+        published_values: published_names
             .into_iter()
-            .map(|name| DeclaredPublishedValue {
-                name,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(published_sites)
+            .map(|(name, site)| DeclaredPublishedValue { name, site })
             .collect(),
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -759,25 +817,32 @@ fn parse_workflow(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow> {
             )))
         }
     };
-    let signals = each_dict(&req_list(dict, "signals")?, "signal", |signal| {
-        Ok(DeclaredSignal {
+    let raw_signals = req_list(dict, "signals")?;
+    let signal_sites = parse_sites_aligned(dict, "signal_sites", raw_signals.len())?;
+    let mut signals = Vec::with_capacity(raw_signals.len());
+    for (item, site) in raw_signals.iter().zip(signal_sites) {
+        let signal = item
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("a signal entry must be a dict"))?;
+        signals.push(DeclaredSignal {
             name: req_str(signal, "name")?,
             buffer_limit: req_number(signal, "buffer_limit")?,
-            site: DefinitionSite::NotCaptured,
-        })
-    })?;
+            site,
+        });
+    }
+    let published_names = extract_str_list(&req_list(dict, "published_value_names")?)?;
+    let published_sites =
+        parse_sites_aligned(dict, "published_value_sites", published_names.len())?;
     Ok(DeclaredWorkflow {
         name: req_str(dict, "name")?,
         form,
         signals,
-        published_values: extract_str_list(&req_list(dict, "published_value_names")?)?
+        published_values: published_names
             .into_iter()
-            .map(|name| DeclaredPublishedValue {
-                name,
-                site: DefinitionSite::NotCaptured,
-            })
+            .zip(published_sites)
+            .map(|(name, site)| DeclaredPublishedValue { name, site })
             .collect(),
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -820,7 +885,7 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
         )?,
         step_definitions: parse_wait_targets(&req_list(dict, "step_definitions")?)?,
         signals: extract_str_list(&req_list(dict, "signals")?)?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -866,7 +931,7 @@ fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedul
         time_zone: req_str(dict, "time_zone")?,
         catch_up: req_number(dict, "catch_up")?,
         input: req_bytes(dict, "input")?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
@@ -907,7 +972,7 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
         request_record_days: req_duration(dict, "request_record_days")?,
         batches_at_once: req_number(dict, "batches_at_once")?,
         lock_entries_for_other_apps: req_number(dict, "lock_entries_for_other_apps")?,
-        site: DefinitionSite::NotCaptured,
+        site: parse_optional_site(dict, "site")?,
     })
 }
 
