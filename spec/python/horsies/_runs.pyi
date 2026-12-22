@@ -126,6 +126,7 @@ class RunForm(Enum):
     GRAPH = "GRAPH"
 
 class TaskRunStateCode(Enum):
+    """The lifecycle state of a task run."""
     WAITING = "WAITING"
     WAITS_FOR_WORKFLOW_RUN = "WAITS_FOR_WORKFLOW_RUN"
     """Awaiting a dependency or workflow wake-up transition before becoming claimable."""
@@ -135,6 +136,7 @@ class TaskRunStateCode(Enum):
     ENDED = "ENDED"
 
 class WorkflowRunStateCode(Enum):
+    """The lifecycle state of a workflow run."""
     ACTIVE = "ACTIVE"
     PAUSED = "PAUSED"
     QUARANTINED = "QUARANTINED"
@@ -145,6 +147,7 @@ class WorkflowRunStateCode(Enum):
     ENDED = "ENDED"
 
 class WorkflowCommand(Enum):
+    """A command on a workflow run, from an operator or from a run."""
     PAUSE = "PAUSE"
     RESUME = "RESUME"
     UNBLOCK = "UNBLOCK"
@@ -440,12 +443,12 @@ class EncodedValue:
 @final
 @dataclass(frozen=True)
 class ErrorDataErased:
-    """The declared error's data existed and was erased by retention."""
+    """The declared error's data existed and was erased: its codec key was destroyed."""
 
 @final
 @dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its data was erased by retention)."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its codec key was destroyed)."""
     code: str
     data: EncodedValue | ErrorDataErased | None
 

@@ -418,7 +418,8 @@ class AsyncWorkflowContext:
     async def new_id(self) -> UUID:
         """A recorded UUID."""
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+        this point before it. A replay gives the recorded answer."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](
@@ -481,8 +482,11 @@ class WorkNode[T, E](Node):
 @final
 class GraphChildNode[T](Node):
     """A graph node that runs a child graph: its outcome adds `NotCompleted(EndJoinNotMet)`."""
-    def value(self) -> T: ...
-    def outcome(self) -> GraphChildNodeOutcome[T]: ...
+    def value(self) -> T:
+        """Stands for the output of the node inside the input of a later node (the node must complete; elsewhere a defect).
+        """
+    def outcome(self) -> GraphChildNodeOutcome[T]:
+        """Stands for the outcome of the node inside the input of a later node."""
 
 @final
 class SignalWaitNode[S](Node):
@@ -505,7 +509,7 @@ class AllOf(Join):
 
 @final
 class AnyOf(Join):
-    """At least one member, as `AllOf`."""
+    """At least one member: the type refuses an empty join (`GRAPH_JOIN_WITHOUT_MEMBERS` when one is built anyway)."""
     def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None: ...
 
 @final
@@ -516,13 +520,15 @@ class QuorumOf(Join):
 
 @overload
 def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]:
-    """Stands for the outcomes of `nodes`, in order, inside the input of a later node."""
+    """Stands for the outcomes of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def outcomes_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[GraphChildNodeOutcome[T], ...]: ...
 
 @overload
 def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]:
-    """Stands for the values of `nodes`, in order, inside the input of a later node."""
+    """Stands for the values of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def values_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[T, ...]: ...
 
