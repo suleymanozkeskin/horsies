@@ -1380,7 +1380,7 @@ impl Attempt {
     pub fn origin(&self) -> &Origin {
         self.inner.origin()
     }
-    /// The top-level origin of this run's lineage (through steps, children, reruns and end hooks).
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         self.inner.root_origin()
     }
@@ -1765,7 +1765,7 @@ impl WorkflowContext {
     pub fn origin(&self) -> &Origin {
         self.inner.origin()
     }
-    /// The top-level origin of this run's lineage.
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         self.inner.root_origin()
     }

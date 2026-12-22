@@ -16,7 +16,7 @@ pub const MIN_RETENTION_DAYS: u16 = 1;
 /// Fifty years, the upper bound of a finite retention class. The baseline
 /// CHECK `horsies_retention_classes_shape_by_kind` holds the same bound.
 pub const MAX_RETENTION_DAYS: u16 = RETENTION_PERIOD_MAXIMUM_DAYS;
-/// 30 days gives `standard_30d`, the key of the default class.
+/// Prefix of every finite period retention class key (`standard_<days>d`).
 pub const PERIOD_CLASS_PREFIX: &str = "standard_";
 
 /// Milliseconds in one UTC calendar day.
@@ -48,9 +48,6 @@ pub enum PeriodRefused {
 pub struct RetentionDays(u16);
 
 impl RetentionDays {
-    /// The default period: 30 days.
-    pub const DEFAULT: Self = Self(30);
-
     /// The days of a finite period, or why it is not one. Never rounds: a
     /// rounded period would keep records for a time the caller did not ask for.
     pub fn parse_period(period: Duration) -> Result<Self, PeriodRefused> {
@@ -271,7 +268,8 @@ mod tests {
 
     #[test]
     fn the_class_key_is_derived_from_the_period() {
-        assert_eq!(RetentionDays::DEFAULT.class_key(), "standard_30d");
+        let week = RetentionDays::parse_period(Duration::days(7)).unwrap();
+        assert_eq!(week.class_key(), "standard_7d");
         let longest = RetentionDays::parse_period(Duration::days(18_250)).unwrap();
         assert_eq!(longest.class_key(), "standard_18250d");
         assert_eq!(longest.as_stored(), 18_250);

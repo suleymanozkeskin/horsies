@@ -219,6 +219,7 @@ mod definitions;
 mod durable_calls;
 mod error_codec;
 mod events_map;
+mod generated_defaults;
 mod graph;
 mod graph_build;
 mod held_apply;

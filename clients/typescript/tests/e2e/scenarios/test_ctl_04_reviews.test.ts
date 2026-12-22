@@ -17,6 +17,7 @@ import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import {
+  ABANDONED_PUB,
   ARCHIVE_QUEUE_NAME,
   KILL_GRACE,
   program,
@@ -370,6 +371,70 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
 
         for (const gate of [`hold_killed:${CASE}`, `score:${CASE}`, `notify:${CASE}`]) {
           await ledger.openGate(url, gate);
+        }
+      });
+    });
+  }, 180_000);
+
+  test("ctl_04_an_abandoned_shared_async_body_cannot_change_horsies_state_with_later_writes", async () => {
+    await harness.withScenario("ctl04_abandoned_writes", async ({ url, workers }) => {
+      const mode: Mode = "shared_async";
+      const prog = program(mode);
+      const writer = helpersH.must(prog.abandonedWriter, "shared_async program lacks abandonedWriter");
+      const label = "ABANDONED";
+
+      workers.start("reviews:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        const neighbourSent = await harness.whenRangeOpen(() => app.send(prog.score, { label: "NEIGHBOUR" }));
+
+        assert.equal(neighbourSent.kind, "SENT", JSON.stringify(neighbourSent));
+        await helpers.waitBodyKeys(url, "score", new Set(["NEIGHBOUR"]));
+        const sent = await harness.whenRangeOpen(() => app.send(writer, { label }));
+
+        assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+        if (sent.kind !== "SENT") {
+          return;
+        }
+
+        const run = sent.run;
+
+        await helpers.waitBodyKeys(url, "abandoned_writer", new Set([label]));
+        const cancelled = await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "abandon shared async body" });
+
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+        // guarantee: X12
+        await waitCancelled(app, run, "abandoned_writer");
+
+        // Now let the abandoned promise resume on the still-living shared child and perform late writes.
+        await ledger.openGate(url, `abandoned_writer:${label}`);
+        await helpers.waitBodyKeys(url, "abandoned_late_done", new Set([label]));
+
+        assert.deepEqual(
+          await app.published(run, ABANDONED_PUB),
+          { kind: "NOT_PUBLISHED_YET" },
+          "an abandoned body published a value after its attempt ended",
+        );
+        const output = await app.waitOutput(run, { maxWait: H.Duration.milliseconds(500) });
+
+        assert.equal(output.kind, "OUTPUT_DONE", `an abandoned body wrote output: ${JSON.stringify(output)}`);
+        const lateSends = (await ledger.bodyStarts(url, "score")).filter((start) => start.key === `${label}-late-send`);
+
+        assert.deepEqual(lateSends, [], `an abandoned body started a sent task: ${JSON.stringify(lateSends)}`);
+        const seenStarts = (await ledger.bodyStarts(url)).map((start) => start.body);
+
+        assert.ok(
+          seenStarts.includes("abandoned_send_NOT_SENT")
+          || seenStarts.some((body) => body.startsWith("abandoned_send_err_")),
+          `expected the abandoned body's late send to fail or be refused: ${JSON.stringify(seenStarts)}`,
+        );
+
+        await ledger.openGate(url, "score:NEIGHBOUR");
+
+        if (neighbourSent.kind === "SENT") {
+          await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
         }
       });
     });

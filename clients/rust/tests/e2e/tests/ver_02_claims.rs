@@ -710,8 +710,9 @@ async fn early_return(mode: Mode) {
     let held = wait_quarantined(&app, &run, "R6 quarantined by the body that returns early").await;
     // guarantee: D37p
     assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
-    assert!(
-        held.detail.to_lowercase().contains("returned"),
+    assert_eq!(
+        held.detail,
+        "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
         "{}",
         held.detail
     );

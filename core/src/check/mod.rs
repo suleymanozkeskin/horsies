@@ -18,6 +18,7 @@ pub mod client_problem;
 pub mod declared;
 pub mod defaults;
 pub mod exit_code;
+pub(crate) mod generated_defaults;
 pub mod inputs;
 pub mod merge;
 pub mod origin;

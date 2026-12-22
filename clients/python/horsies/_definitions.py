@@ -140,7 +140,7 @@ def _format_iso_interval(every: timedelta) -> str:
 # --- Values that definitions use
 
 
-DEFAULT_RETENTION_DAYS: Final[int] = 7
+from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAYS
 """The retention of a definition that names none, when the `Definitions` of the app names no other."""
 
 

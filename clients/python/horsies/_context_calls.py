@@ -387,7 +387,7 @@ class AsyncAttempt:
 
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
             raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
@@ -989,7 +989,7 @@ class AsyncWorkflowContext:
         return self._eng._origin
 
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         return self._eng._root_origin
 
     @overload
@@ -1239,7 +1239,7 @@ class Attempt:
 
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         if self._root_origin is None:
             raise HorsiesDefect('attempt.root_origin', 'core fact missing: this attempt names no root origin')
         return self._root_origin
@@ -1825,7 +1825,7 @@ class WorkflowContext:
         return self._eng._origin
 
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
         return self._eng._root_origin
 
     @overload

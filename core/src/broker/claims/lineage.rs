@@ -5,9 +5,9 @@
 //! [`TASK_ORIGIN_COLUMNS`] and, for a task run that a workflow run owns, the
 //! origin columns of the owner ([`owner_origin_columns`]). Those give the
 //! rerun epoch and the origin of every run, and the root origin of a run that
-//! is its own top or whose owner is the root of its workflow tree. A run
-//! whose top is another row (a workflow tree whose root is not the owner, a
-//! rerun chain) reads that row once per distinct top ([`resolve_roots`]).
+//! is its own top (including a rerun, which starts a new tree) or whose owner
+//! is the root of its workflow tree. A run whose top is another workflow run
+//! reads that row once per distinct top ([`resolve_roots`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -38,7 +38,7 @@ use crate::workflow_engine::durable::{HookSubject, OriginFacts, RunLineage, Work
 /// The columns of a task run row (alias `t`) that its origin and its rerun
 /// epoch read.
 pub(super) const TASK_ORIGIN_COLUMNS: &str = "t.origin, t.rerun_of_task_run_id, \
-     t.rerun_root_task_run_id, t.rerun_epoch, t.sent_by_workflow_run_id, t.sent_by_step_seq";
+     t.rerun_epoch, t.sent_by_workflow_run_id, t.sent_by_step_seq";
 
 /// The origin columns of the owning workflow run (alias `w`), or the same
 /// columns with no value when the read joins no owner.
@@ -78,9 +78,6 @@ pub(super) enum PendingRoot {
     /// The root of the workflow tree of the owner is a row of another run:
     /// the workflow run `root`.
     WorkflowRoot { root: Uuid },
-    /// The task run is a rerun: the first run of its chain (not its direct
-    /// source, which may be a rerun itself) is the task run `root`.
-    ChainRoot { root: Uuid },
 }
 
 /// The lineage that a pre-begin read row holds, and where its root origin
@@ -120,7 +117,6 @@ pub(super) fn read_lineage(
 ) -> Result<ReadLineage, BrokerError> {
     let code: i16 = column(row, "origin")?;
     let rerun_of: Option<Uuid> = column(row, "rerun_of_task_run_id")?;
-    let rerun_root: Option<Uuid> = column(row, "rerun_root_task_run_id")?;
     let stored_epoch: Option<i32> = column(row, "rerun_epoch")?;
     let sent_by: Option<Uuid> = column(row, "sent_by_workflow_run_id")?;
     let sent_by_step: Option<i32> = column(row, "sent_by_step_seq")?;
@@ -138,10 +134,7 @@ pub(super) fn read_lineage(
     };
     let origin = facts.origin()?;
     let pending = match code {
-        1 | 2 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
-        3 => PendingRoot::ChainRoot {
-            root: rerun_root.ok_or_else(|| missing_fact(task_run_id, code, "rerun chain root"))?,
-        },
+        1 | 2 | 3 | 7 | 8 => PendingRoot::Known(RootOrigin::Known(origin.clone())),
         4..=6 => owner_root_of(row, task_run_id, code, workflow_run_id, owner_root)?,
         other => {
             return Err(BrokerError::HistoryReadContract(format!(
@@ -309,7 +302,7 @@ pub(super) async fn resolve_roots(
     outcome: &mut TaskRunInputReadOutcome,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let mut read: HashMap<(i16, Uuid, bool), RootOrigin> = HashMap::new();
+    let mut read: HashMap<(i16, Uuid), RootOrigin> = HashMap::new();
     for (task_run_id, open) in pending {
         let Some(row) = outcome.found.get_mut(&task_run_id) else {
             continue;
@@ -318,14 +311,8 @@ pub(super) async fn resolve_roots(
         let root_origin = match open {
             PendingRoot::Known(known) => known,
             PendingRoot::WorkflowRoot { root } => {
-                resolve_cached(&mut read, (class, root, false), || {
+                resolve_cached(&mut read, (class, root), || {
                     workflow_root_origin(conn, log, class_meta, class, root, deadline)
-                })
-                .await?
-            }
-            PendingRoot::ChainRoot { root } => {
-                resolve_cached(&mut read, (class, root, true), || {
-                    chain_root_origin(conn, log, class_meta, class, root, deadline)
                 })
                 .await?
             }
@@ -336,8 +323,8 @@ pub(super) async fn resolve_roots(
 }
 
 async fn resolve_cached<F, Fut>(
-    read: &mut HashMap<(i16, Uuid, bool), RootOrigin>,
-    key: (i16, Uuid, bool),
+    read: &mut HashMap<(i16, Uuid), RootOrigin>,
+    key: (i16, Uuid),
     fetch: F,
 ) -> Result<RootOrigin, BrokerError>
 where
@@ -443,119 +430,6 @@ fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(
             cause,
         })
     })
-}
-
-const READ_CHAIN_ROOT: &str = "claims_read_chain_root_origin";
-const READ_CHAIN_ROOT_OWNER: &str = "claims_read_chain_root_owner";
-
-/// The origin of the top of the lineage of the first task run `root` of a
-/// rerun chain of class `class`: what made that run, or, when a workflow run
-/// owns it, what made the root of its workflow tree.
-///
-/// Errors: a failed read; a root row of an existing leaf that its owner leaf
-/// lacks. A root whose leaf is gone is [`RootOrigin::NoLongerStored`].
-async fn chain_root_origin(
-    conn: &mut PooledConnection,
-    log: StatementLog,
-    class_meta: &HashMap<i16, RetentionClassMeta>,
-    class: i16,
-    root: Uuid,
-    deadline: WorkDeadline,
-) -> Result<RootOrigin, BrokerError> {
-    let meta = class_meta.get(&class).copied().ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "retention_class_id {class} not registered in horsies_retention_classes"
-        ))
-    })?;
-    let task_leaf = retention_leaf_name("horsies_task_runs", root, class, meta)?;
-    let sql = format!(
-        "SELECT t.origin, t.workflow_run_id, t.step_seq, t.sent_by_workflow_run_id, \
-                t.sent_by_step_seq, \
-                (SELECT sn.name FROM horsies.horsies_schedule_names sn \
-                 WHERE sn.schedule_name_id = t.schedule_name_id) AS schedule_name \
-         FROM horsies.{task_leaf} t WHERE t.id = $1 AND t.retention_class_id = $2"
-    );
-    let result = query_unnamed_on(
-        conn,
-        log,
-        READ_CHAIN_ROOT,
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&root, &class],
-        deadline,
-    )
-    .await;
-    let rows = match result {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(RootOrigin::NoLongerStored),
-        Err(failure) => return Err(BrokerError::from(failure)),
-    };
-    let Some(row) = first_row(rows) else {
-        return Ok(RootOrigin::NoLongerStored);
-    };
-    let code: i16 = decode_named(&row, READ_CHAIN_ROOT, "origin")?;
-    let schedule: Option<String> = decode_named(&row, READ_CHAIN_ROOT, "schedule_name")?;
-    let owner: Option<Uuid> = decode_named(&row, READ_CHAIN_ROOT, "workflow_run_id")?;
-    let facts = TaskOriginFacts {
-        task_run_id: root,
-        code,
-        workflow_run_id: owner,
-        step_seq: decode_named(&row, READ_CHAIN_ROOT, "step_seq")?,
-        schedule_name: schedule.as_deref(),
-        rerun_of: None,
-        sent_by: decode_named(&row, READ_CHAIN_ROOT, "sent_by_workflow_run_id")?,
-        sent_by_step: decode_named(&row, READ_CHAIN_ROOT, "sent_by_step_seq")?,
-    };
-    match (code, owner) {
-        (1 | 2 | 7, _) => Ok(RootOrigin::Known(facts.origin()?)),
-        (4..=6, Some(owner)) => {
-            let top = owning_tree_root(conn, log, meta, class, root, owner, deadline).await?;
-            match top {
-                Some(top) => workflow_root_origin(conn, log, class_meta, class, top, deadline).await,
-                None => Ok(RootOrigin::NoLongerStored),
-            }
-        }
-        (other, _) => Err(BrokerError::HistoryReadContract(format!(
-            "the first task run {root} of a rerun chain has origin {other}, which no chain starts at, or owner {owner:?} that its origin needs is lacking"
-        ))),
-    }
-}
-
-/// The root workflow run of the workflow run `owner` of the task run `task`,
-/// or none when the leaf or the row is gone.
-async fn owning_tree_root(
-    conn: &mut PooledConnection,
-    log: StatementLog,
-    meta: RetentionClassMeta,
-    class: i16,
-    task: Uuid,
-    owner: Uuid,
-    deadline: WorkDeadline,
-) -> Result<Option<Uuid>, BrokerError> {
-    let leaf = retention_leaf_name("horsies_workflow_runs", task, class, meta)?;
-    let sql = format!(
-        "SELECT w.root_workflow_run_id FROM horsies.{leaf} w \
-         WHERE w.id = $1 AND w.retention_class_id = $2"
-    );
-    let result = query_unnamed_on(
-        conn,
-        log,
-        READ_CHAIN_ROOT_OWNER,
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&owner, &class],
-        deadline,
-    )
-    .await;
-    let rows = match result {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(None),
-        Err(failure) => return Err(BrokerError::from(failure)),
-    };
-    match first_row(rows) {
-        Some(row) => decode_named(&row, READ_CHAIN_ROOT_OWNER, "root_workflow_run_id").map(Some),
-        None => Ok(None),
-    }
 }
 
 #[cfg(test)]

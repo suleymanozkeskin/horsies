@@ -92,7 +92,7 @@ core/src/broker/workflow_waits/change.rs	61	KIND_STATE	u8	1	no
 core/src/broker/workflow_waits/change.rs	62	KIND_PUBLISHED	u8	2	no
 core/src/broker/workflow_waits.rs	48	DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_secs(1)	no
 core/src/broker/workflow_waits.rs	51	MIN_WORKFLOW_WAIT_REPOLL_SLICE	Duration	Duration::from_millis(10)	no
-core/src/check/defaults.rs	44	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	no
+core/src/check/generated_defaults.rs	5	DEFAULT_DEFINITION_RETENTION_DAYS	i64	7	yes
 core/src/check/inputs.rs	28	CHECK_INPUT_LIST_MAXIMUM	usize	1_000	no
 core/src/check/inputs.rs	33	CHILD_NESTING_WALK_DEPTH_MAXIMUM	u32	32	yes
 core/src/check/inputs.rs	38	BODY_SCAN_SOURCE_MAXIMUM_BYTES	usize	1_048_576	yes
@@ -169,7 +169,7 @@ core/src/core/config/recovery.rs	47	WAKE_UP_LINGER_MAX_MICROS	u64	60_000_000	no
 core/src/core/config/recovery.rs	49	CHECK_INTERVAL_MIN_MICROS	u64	1_000_000	no
 core/src/core/config/recovery.rs	50	CHECK_INTERVAL_MAX_MICROS	u64	600_000_000	no
 core/src/core/config/recovery.rs	52	SNAPSHOT_INTERVAL_MIN_MICROS	u64	1_000_000	no
-core/src/core/config/retention.rs	27	CLUSTER_WINDOW_MIN_DAYS	u16	1	no
+core/src/core/config/retention.rs	34	CLUSTER_WINDOW_MIN_DAYS	u16	1	no
 core/src/core/config/schedule.rs	24	SECONDS_PER_DAY	u64	86_400	no
 core/src/core/config/schedule.rs	27	SECONDS_PER_HOUR	u64	3_600	no
 core/src/core/config/schedule.rs	30	SECONDS_PER_MINUTE	u64	60	no
@@ -315,7 +315,6 @@ core/src/core/defaults.rs	426	LOCK_NS_APP_OUTBOX_RELAY	i32	1_213_354_832	no
 core/src/core/defaults.rs	434	LOCK_NS_PARTITION_DDL	i32	1_213_354_833	no
 core/src/core/defaults.rs	439	LOCK_NS_SCHEMA_REGISTRATION	i32	1_213_354_834	no
 core/src/core/history/commands.rs	15	DETACH_STATEMENT_TIMEOUT_MICROS	u64	5_000_000	no
-core/src/core/history/ddl/classes.rs	9	DEFAULT_RETENTION_CLASS_KEY	&str	"standard_30d"	no
 core/src/core/history/enqueue.rs	692	MIN_OPTIONS_INTEGER	i64	i64::MIN	no
 core/src/core/history/enqueue.rs	694	MAX_OPTIONS_INTEGER	u64	u64::MAX	no
 core/src/core/history/errors.rs	13	HISTORY_LEAF_MISSING_SQLSTATE	&str	"55H01"	no
@@ -334,7 +333,7 @@ core/src/core/history/identity/key_horizon.rs	31	NANOS_PER_MICRO	u32	1_000	no
 core/src/core/history/identity/key_horizon.rs	34	KEY_HORIZON_MAX_DAYS	u16	30	no
 core/src/core/history/identity/key_horizon.rs	38	KEY_HORIZON_MIN_MICROS	u64	1	no
 core/src/core/history/identity/key_horizon.rs	41	KEY_HORIZON_MAX_MICROS	u64	KEY_HORIZON_MAX_DAYS as u64 * MICROS_PER_DAY	no
-core/src/core/history/identity/key_horizon.rs	405	ZERO	Self	Self::For(0)	no
+core/src/core/history/identity/key_horizon.rs	407	ZERO	Self	Self::For(0)	no
 core/src/core/history/identity/keys.rs	10	DOMAIN_TASK_IDEMPOTENCY_KEY	&[u8]	b"horsies:0.9:idem:task"	no
 core/src/core/history/identity/keys.rs	13	DOMAIN_WORKFLOW_IDEMPOTENCY_KEY	&[u8]	b"horsies:0.9:idem:workflow"	no
 core/src/core/history/identity/keys.rs	16	DOMAIN_WHOLE_LIMIT_KEY	&[u8]	b"horsies:0.9:limit:whole"	no
@@ -352,7 +351,6 @@ core/src/core/history/partitions/retirement.rs	59	DEFAULT_MAX_FEED_LEAVES_PER_PA
 core/src/core/history/periods.rs	15	MIN_RETENTION_DAYS	u16	1	no
 core/src/core/history/periods.rs	23	MILLIS_PER_DAY	u64	86_400_000	no
 core/src/core/history/periods.rs	26	EPOCH_DATE	NaiveDate	match NaiveDate::from_ymd_opt(1970, 1, 1) {	no
-core/src/core/history/periods.rs	52	DEFAULT	Self	Self(30)	yes
 core/src/core/history/purge/leaf_upkeep.rs	44	LEAF_AUTOVACUUM_SCALE_FACTOR	&str	"0.02"	no
 core/src/core/history/purge/leaf_upkeep.rs	47	LEAF_AUTOVACUUM_THRESHOLD	u32	1_000	no
 core/src/core/history/purge/options.rs	24	PURGE_MAX_RANGES_EXAMINED_PER_PASS	u32	16	no
@@ -898,6 +896,7 @@ clients/rust/horsies/src/definitions.rs	1876	SITE_COLUMN	u32	0	no
 clients/rust/horsies/src/definitions.rs	2351	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
 clients/rust/horsies/src/definitions.rs	2354	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	968	END_HOOK_INPUT_VERSION	u8	2	no
+clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	39	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/step_connection.rs	23	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	26	QUERY_CANCELED_SQLSTATE	&str	"57014"	no
@@ -958,8 +957,8 @@ clients/typescript/bridge/src/logging/bridge.rs	49	HIGH_RECORD_RETRY_PAUSE	Durat
 clients/typescript/bridge/src/logging/bridge.rs	57	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
 clients/typescript/bridge/src/logging/bridge.rs	62	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
 clients/typescript/bridge/src/logging/bridge.rs	65	MAX_RECORD_FIELDS	usize	32	no
-clients/typescript/bridge/src/logging/format.rs	39	TEXT_LOGS_CODE	u8	0	no
-clients/typescript/bridge/src/logging/format.rs	42	JSON_LOGS_CODE	u8	1	no
+clients/typescript/bridge/src/logging/format.rs	38	TEXT_LOGS_CODE	u8	0	no
+clients/typescript/bridge/src/logging/format.rs	41	JSON_LOGS_CODE	u8	1	no
 clients/typescript/bridge/src/logging/forwarder.rs	33	FORWARD_BATCH	usize	256	no
 clients/typescript/bridge/src/logging/js_sink.rs	44	SINK_QUEUE_BOUND	usize	1	no
 clients/typescript/bridge/src/logging/js_sink.rs	47	QUEUE_FULL_ATTEMPTS	u32	100	no

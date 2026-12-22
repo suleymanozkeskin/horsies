@@ -361,19 +361,27 @@ describe("CTL-07 the refund desk", () => {
 
         assert.equal(origins.length, 3, JSON.stringify(origins));
 
-        const expectedOrigins: readonly (readonly [string, string])[] = [
-          [`${GRAPH}:0:`, attemptOrigins.get("graph_source") ?? ""],
-          [`${GRAPH}:1:`, attemptOrigins.get("graph_rerun1") ?? ""],
-          [`${GRAPH}:2:`, attemptOrigins.get("graph_rerun2") ?? ""],
+        const expectedOrigins: readonly (readonly [string, string, string])[] = [
+          [`${GRAPH}:0:`, attemptOrigins.get("graph_source") ?? "", originText({ kind: "SENT_BY_CALLER" })],
+          [
+            `${GRAPH}:1:`,
+            attemptOrigins.get("graph_rerun1") ?? "",
+            originText({ kind: "RERUN_OF", source: graphSource.id }),
+          ],
+          [
+            `${GRAPH}:2:`,
+            attemptOrigins.get("graph_rerun2") ?? "",
+            originText({ kind: "RERUN_OF", source: graphRerun1.id }),
+          ],
         ];
 
-        for (const [prefix, origin] of expectedOrigins) {
+        for (const [prefix, origin, rootOrigin] of expectedOrigins) {
           const matched = origins.filter((key) => key.startsWith(prefix));
 
           assert.equal(matched.length, 1, `${prefix}: ${JSON.stringify(origins)}`);
           invariants.checkRecordedOrigin(helpersH.must(matched[0], `missing ${prefix}`), {
             origin,
-            rootOrigin: originText({ kind: "SENT_BY_CALLER" }),
+            rootOrigin,
             subject: `graph pay attempt ${prefix}`,
           });
         }
