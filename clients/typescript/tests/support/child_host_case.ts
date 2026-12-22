@@ -41,6 +41,7 @@ function clientOfTheCase(definitions: ReturnType<typeof Definitions>): NativeCor
 async function served(socketFd: number, workerPid: number, flushBoundMs?: number): Promise<string> {
   try {
     const definitions = Definitions({});
+
     const code = await serveChildProcess({
       socketFd,
       workerPid,

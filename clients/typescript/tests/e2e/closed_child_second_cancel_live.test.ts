@@ -19,11 +19,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;

@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import {
@@ -24,7 +23,7 @@ import {
   type TaskDefinition,
 } from "../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 120_000;

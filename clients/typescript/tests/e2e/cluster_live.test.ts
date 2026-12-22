@@ -9,7 +9,6 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import {
@@ -31,7 +30,7 @@ import {
   type TaskDefinition,
   type TaskRunRef,
 } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;

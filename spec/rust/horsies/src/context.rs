@@ -1363,11 +1363,11 @@ impl<In: serde::Serialize, T: serde::Serialize, E: serde::Serialize, N: serde::S
 {
 }
 impl<
-        'de,
-        In: serde::Deserialize<'de>,
-        T: serde::Deserialize<'de>,
-        E: serde::Deserialize<'de>,
-        N: serde::Deserialize<'de>,
-    > serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
+    'de,
+    In: serde::Deserialize<'de>,
+    T: serde::Deserialize<'de>,
+    E: serde::Deserialize<'de>,
+    N: serde::Deserialize<'de>,
+> serde::Deserialize<'de> for StepEndHookInput<In, T, E, N>
 {
 }

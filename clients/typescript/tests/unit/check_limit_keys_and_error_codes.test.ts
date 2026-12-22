@@ -116,9 +116,11 @@ describe("an error whose data has the member `kind`", () => {
     const task = defineTask({ name: "labels", ...BASE, input: h.none(), errors: [Labelled, Plain] });
     const later = defineTask({ name: "labels_later", ...BASE, input: h.none(), errors: [Labelled] });
     const step = defineDatabaseStepTask({ name: "labels_in_a_step", input: h.none(), output: h.int(), timeout: Duration.seconds(5), errors: [LabelledForm] });
+
     const problems = hostProblems(
       Definitions({ tasks: [implement(task, async () => ok(1)), implement(later, async () => ok(1)), implement(step, async () => ok(1))] }),
     );
+
     assert.deepEqual(problems.map((problem) => [problem.code, problem.subject]), [
       ["ERROR_DATA_MEMBER_RESERVED", { kind: "TASK", name: "labels" }],
       ["ERROR_DATA_MEMBER_RESERVED", { kind: "TASK", name: "labels_in_a_step" }],
