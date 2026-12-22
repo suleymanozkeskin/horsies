@@ -43,6 +43,7 @@ use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSe
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::pages::PageRequestError;
 use crate::db::{ParameterType, TypedStatement};
+use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::RecordedTaskRunCancel;
@@ -848,6 +849,7 @@ async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postg
     h.command_applies(paused, WorkflowRunCommandAction::Pause)
         .await;
     tick().await;
+    let _covered = covered_workflow_range(&h.pool, h.workflow_class_id, chrono::Utc::now()).await;
     let newer: Vec<Uuid> = (0..MANY)
         .map(|_| mint_workflow_id().expect("a run id"))
         .collect();
@@ -855,13 +857,24 @@ async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postg
     let copied = client
         .execute(
             "INSERT INTO horsies.horsies_workflow_runs \
-             SELECT copy.* FROM unnest($2::uuid[]) AS made(id) \
-             CROSS JOIN (SELECT to_jsonb(w) AS run FROM horsies.horsies_workflow_runs w \
-                         WHERE w.id = $1 AND w.ended_at IS NOT NULL) AS model \
-             CROSS JOIN LATERAL jsonb_populate_record( \
-                 NULL::horsies.horsies_workflow_runs, \
-                 model.run || jsonb_build_object('id', made.id, 'root_workflow_run_id', made.id) \
-             ) AS copy",
+                 (id, root_workflow_run_id, request_digest, run_trace_id, \
+                  started_at, due_at, ended_at, ending_started_at, ended_xact_id, \
+                  workflow_version_id, shape_id, open_steps, failed_steps, \
+                  next_ended_rank, run_span_id, state, state_change_seq, form, \
+                  depth, wake_up_state, wake_up_crash_count, wake_up_suspect_count, \
+                  wake_up_placement, build_stage, origin, ending_task_policy, \
+                  ending_cause, retention_class_id, input) \
+             SELECT made.id, made.id, w.request_digest, w.run_trace_id, w.started_at, \
+                    w.due_at, w.ended_at, w.ending_started_at, w.ended_xact_id, \
+                    w.workflow_version_id, w.shape_id, w.open_steps, w.failed_steps, \
+                    w.next_ended_rank, w.run_span_id, w.state, w.state_change_seq, \
+                    w.form, w.depth, w.wake_up_state, w.wake_up_crash_count, \
+                    w.wake_up_suspect_count, w.wake_up_placement, w.build_stage, \
+                    w.origin, w.ending_task_policy, w.ending_cause, \
+                    w.retention_class_id, w.input \
+             FROM unnest($2::uuid[]) AS made(id) \
+             CROSS JOIN horsies.horsies_workflow_runs w \
+             WHERE w.id = $1 AND w.ended_at IS NOT NULL",
             &[&ended, &newer],
         )
         .await

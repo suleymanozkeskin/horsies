@@ -1119,7 +1119,7 @@ impl ChildChannel {
                 tracing::debug!(
                     pid = self.pid.get(),
                     error = ?kind,
-                    "a notice did not reach a child: its socket is closed",
+                    "a notice did not reach a child: its socket is closed ({kind:?})",
                 );
                 Ok(())
             }

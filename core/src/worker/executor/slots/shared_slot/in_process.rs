@@ -32,8 +32,8 @@ use super::{mode_of, own_end_at_exit, slot_occupant, trigger_of_shared_exit, Sha
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::child_host::FromChild;
 use crate::worker::executor::protocol::{
-    CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, RunLease, RunRef, SharedResultFrame,
-    SharedRunFrame,
+    AttemptNumber, CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, RunLease, RunRef,
+    SharedResultFrame, SharedRunFrame,
 };
 use crate::worker::executor::supervisor::{ChildLost, LossCause, Reception};
 
@@ -53,6 +53,7 @@ enum Step {
 struct OneSeat {
     kind: SharedChildKind,
     run: RunRef,
+    attempt: AttemptNumber,
     runs: SeatRuns<()>,
     sent_at: Instant,
     backstop: Backstop,
@@ -122,6 +123,7 @@ impl OneSeat {
         Self {
             kind,
             run,
+            attempt: frame.attempt,
             runs,
             sent_at,
             backstop: Backstop::after_send(work, sent_at),
@@ -177,6 +179,7 @@ impl OneSeat {
             Err(out_of_turn) => {
                 tracing::error!(
                     task_run_id = %self.run.task_id,
+                    attempt = self.attempt.get(),
                     error = %out_of_turn,
                     "the seat of a test runtime sent a frame out of turn: {out_of_turn}",
                 );

@@ -23,6 +23,7 @@ use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::db::{IsolationLevel, TypedStatement};
+use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::test_deadline;
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::port_tests::support::{plain_stored, GraphTestHarness};
@@ -40,6 +41,7 @@ async fn receiver_of(h: &GraphTestHarness, signals: i32) -> WorkflowRunLocation 
         workflow_run_id: h.start_graph(RECEIVER, 1, b"{}").await,
         retention_class_id: h.workflow_class_id,
     };
+    let _covered = covered_workflow_range(&h.pool, h.workflow_class_id, chrono::Utc::now()).await;
     let _written =
         h.db.client()
             .execute(
@@ -63,6 +65,7 @@ async fn receiver_of(h: &GraphTestHarness, signals: i32) -> WorkflowRunLocation 
 /// Writes the replies of `receiver` to `signals`, in this order. The value of a reply is
 /// the number of its signal, and the step that replied has the place of the reply.
 async fn reply_to(h: &GraphTestHarness, receiver: WorkflowRunLocation, signals: &[i32]) {
+    let _covered = covered_workflow_range(&h.pool, h.workflow_class_id, chrono::Utc::now()).await;
     let _written =
         h.db.client()
             .execute(
