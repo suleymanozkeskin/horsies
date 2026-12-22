@@ -29,14 +29,16 @@ The scheduler, the monitoring web UI and the metrics endpoint are not commands. 
 
 | Export | Read by | Meaning |
 |--------|---------|---------|
-| `definitions` | `check`, each child process of a worker | The value that `Definitions({ ... })` returns |
-| `app` | `check --live`, `worker`, each child process of a worker | The `Horsies` value that `Horsies.create` returned |
+| `app` | `check`, `worker`, each child process of a worker | The `Horsies` value that `Horsies.create` returned |
+| `definitions` | `check`, when the module exports no app | The value that `Definitions({ ... })` returns |
+
+A worker serves the definitions that its app was created with. So each child process of the worker and `check` read the definitions of the app too. When a module exports an app and `definitions` that are not the ones of the app, `check` names that export in one line on stderr and checks the definitions of the app.
 
 Each command reads the export of the name above, and then the `default` export. A module with none of them prints a message and exits with a code that depends on the command:
 
 | Command | Missing export | Message | Exit code |
 |---------|----------------|---------|-----------|
-| `check` | `definitions` | `no 'definitions' export found` | 5 |
+| `check` | `app` and `definitions` | `no 'definitions' export found` | 5 |
 | `check --live` | `app` | `no Horsies 'app' export found` | 64 |
 | `worker` | `app` | `no Horsies 'app' export found` | 2 |
 
@@ -77,7 +79,7 @@ The first line has the severity, the code, the subject in parentheses and the de
 | 0 | The check listed nothing. |
 | 1 | The check listed findings only. |
 | 2 | The check listed at least one problem. |
-| 5 | Importing the module raised, or the module has no `definitions`. |
+| 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
 
 ### `--live`
@@ -131,11 +133,11 @@ The refusal codes are in the [Errors Reference](/horsies/tasks/errors/).
 
 ## Child Processes
 
-A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command, reads its `definitions` and serves the child until the worker stops it. A child whose module exports no `definitions` or no `app` tells it to the worker, and `serve` is refused with `CHILD_BOOT_ATTEMPTS_EXHAUSTED` after its last try.
+A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command and serves the definitions of its app until the worker stops it. A child whose module exports no `app` tells it to the worker, and `serve` is refused with `CHILD_BOOT_ATTEMPTS_EXHAUSTED` after its last try.
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 
-A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, or has an entry file that does not exist. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
+A worker refuses to start when its process cannot be started again: a process that runs inline code (`-e`, `-p`), reads its script from stdin, is a compiled executable, has an entry file that does not exist, or holds the `horsies` package in its own bundle. A bundled worker keeps the package outside, for example with `bun build --external horsies`. `serve` refuses it with the invalid-call code `WORKER_ENTRY_NOT_RERUNNABLE`, and the command exits with 1.
 
 ## Next Steps
 

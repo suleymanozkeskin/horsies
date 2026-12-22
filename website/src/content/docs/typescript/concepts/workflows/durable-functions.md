@@ -132,7 +132,7 @@ export const checkoutBody = implement(checkout, async (ctx, input): Promise<Chec
 });
 ```
 
-`app.ts` builds the app. It exports `definitions` and `app`, the two names that `horsies check` and `horsies worker` load:
+`app.ts` builds the app and exports it as `app`, the name that `horsies check` and `horsies worker` load:
 
 ```ts title="app.ts"
 import { Definitions, Duration, Horsies } from "horsies";

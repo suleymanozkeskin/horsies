@@ -1,5 +1,6 @@
-// The child processes of `horsies worker <module>` take their parts from the app that the module exports: the start hook
-// of the worker config runs in each child, and the notice handlers that the module registered receive the events.
+// The child processes of `horsies worker <module>` take their parts from the app that the module exports: they serve the
+// definitions that the app was created with, the start hook of the worker config runs in each child, and the notice
+// handlers that the module registered receive the events.
 // Real worker process, real children, real Postgres. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database.
 
 import assert from "node:assert/strict";
@@ -40,6 +41,54 @@ function moduleSource(directory: string): string {
   ].join("\n");
 }
 
+/** One task for each kind of seat. The module below gives each of them a body in its app. */
+const SEAT_TASKS = (
+  [
+    ["on_an_isolated_seat", "ISOLATED"],
+    ["on_an_async_seat", "SHARED_ASYNC"],
+    ["on_a_thread_seat", "SHARED_THREAD"],
+  ] as const
+).map(([name, execution]) => defineTask({ name, input: h.none(), output: h.string(), execution, timeout: Duration.seconds(20), retention: Retention.days(1) }));
+
+/** A module whose app serves the three seat tasks. `beside` is another value of `Definitions`, which has other bodies for
+ * the first two and none for the third. Each body gives the name of its source. `exported`: the exports of the module. */
+function moduleWithTwoSources(exported: readonly string[]): string {
+  return [
+    `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+    `const make = (name, execution) => defineTask({ name, input: h.none(), output: h.string(), execution, timeout: Duration.seconds(20), retention: Retention.days(1) });`,
+    `const tasks = [make("on_an_isolated_seat", "ISOLATED"), make("on_an_async_seat", "SHARED_ASYNC"), make("on_a_thread_seat", "SHARED_THREAD")];`,
+    `const bodies = (source, count) => Definitions({ tasks: tasks.slice(0, count).map((task) => implement(task, async () => ok(source))) });`,
+    `const beside = bodies("the value beside the app", 2);`,
+    `const created = Horsies.create(bodies("the app", 3), {`,
+    `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+    `  worker: {`,
+    `    name: "two-sources-worker",`,
+    `    isolated: { count: 1 },`,
+    `    sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) },`,
+    `    sharedThread: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) },`,
+    `    beatInterval: Duration.seconds(1),`,
+    `    selfStopAfter: Duration.seconds(40),`,
+    `  },`,
+    `});`,
+    `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
+    ...exported,
+    "",
+  ].join("\n");
+}
+
+/** Sends one run of `task` and gives the value that its body gave in a child of the worker. */
+async function valueOfRun(client: Horsies, task: (typeof SEAT_TASKS)[number], stderr: () => string): Promise<string> {
+  const sent = await client.send(task, null);
+
+  assert.ok(sent.kind === "SENT", `${task.name}: ${sent.kind}; stderr=${stderr()}`);
+
+  const end = await client.wait(sent.run, { maxWait: Duration.seconds(25) });
+
+  assert.ok(end.kind === "COMPLETED", `${task.name}: ${JSON.stringify(end)}; stderr=${stderr()}`);
+
+  return end.value;
+}
+
 async function untilTrue(condition: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + WAIT_BOUND_MS;
 
@@ -55,6 +104,41 @@ async function untilTrue(condition: () => boolean, what: string): Promise<void> 
 }
 
 describe("the child processes of the worker command", () => {
+  for (const [name, exported] of [
+    ["the module also exports other definitions", [`export const definitions = beside;`, `export const app = created.value;`]],
+    ["the module exports only its app, as default", [`export default created.value;`]],
+  ] as const) {
+    test(`each kind of seat runs the body that the app was created with: ${name}`, async () => {
+      const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-two-sources-"));
+
+      try {
+        await withTempDatabase("two_sources", async (databaseUrl) => {
+          const modulePath = path.join(directory, "worker_module.ts");
+
+          writeFileSync(modulePath, moduleWithTwoSources(exported), "utf8");
+
+          const worker = spawnWorker([BIN_PATH, "worker", modulePath], databaseUrl);
+          const created = Horsies.create(Definitions({ tasks: SEAT_TASKS.map((task) => implement(task, async () => ok("the test"))) }), { database: { url: databaseUrl } });
+
+          assert.ok(created.kind === "OK");
+
+          try {
+            await untilLive(created.value, worker.stderr);
+
+            for (const task of SEAT_TASKS) {
+              assert.equal(await valueOfRun(created.value, task, worker.stderr), "the app", task.name);
+            }
+          } finally {
+            worker.child.kill("SIGKILL");
+            await created.value.close();
+          }
+        });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }, TIMEOUT_MS);
+  }
+
   test("a child runs the start hook of the worker config, and the notice handlers of the module receive events", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-child-parts-"));
 

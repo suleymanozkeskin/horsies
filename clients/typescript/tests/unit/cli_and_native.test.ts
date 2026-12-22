@@ -294,6 +294,60 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
       // A command that does not exist is a command line called wrong: USAGE_INVALID (64).
       assert.equal(unknownCmdRes.status, 64);
       assert.match(unknownCmdRes.stderr, /Usage:/);
+
+      // Definitions with no app can be checked, and no worker serves them.
+      const noAppRes = runCli(["worker", validMod]);
+
+      assert.equal(noAppRes.status, 2, noAppRes.stderr);
+      assert.match(noAppRes.stderr, /no Horsies 'app' export found/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the definitions of the app on `check`, and names an export that the worker does not serve", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-check-app-"));
+
+    /** A module whose app serves two tasks; `one` is a value of `Definitions` with one task. */
+    const moduleOf = (exported: readonly string[]): string =>
+      [
+        `import { defineTask, Definitions, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+        `const bodyOf = (name) => implement(defineTask({ name, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(7) }), async () => ok(null));`,
+        `const one = Definitions({ tasks: [bodyOf("first")] });`,
+        `const two = Definitions({ tasks: [bodyOf("first"), bodyOf("second")] });`,
+        `const created = Horsies.create(two, { database: { url: "postgresql://user@127.0.0.1:1/none" } });`,
+        `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
+        ...exported,
+        "",
+      ].join("\n");
+
+    try {
+      const checkOf = (name: string, exported: readonly string[]) => {
+        const modulePath = path.join(tmpDir, `${name}.ts`);
+
+        writeFileSync(modulePath, moduleOf(exported), "utf8");
+
+        return runCli(["check", modulePath]);
+      };
+
+      const notServed = /^horsies check: the export 'definitions' of .*other_definitions\.ts is not the value that its app was created with\. /mu;
+      const other = checkOf("other_definitions", [`export const definitions = one;`, `export const app = created.value;`]);
+
+      assert.equal(other.status, 0, other.stderr);
+      assert.match(other.stdout, /check passed: 2 definitions, 0 builders/);
+      assert.match(other.stderr, notServed);
+
+      for (const [name, exported] of [
+        ["same_definitions", [`export const definitions = two;`, `export const app = created.value;`]],
+        ["only_the_app", [`export const app = created.value;`]],
+        ["default_app", [`export default created.value;`]],
+      ] as const) {
+        const result = checkOf(name, exported);
+
+        assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+        assert.match(result.stdout, /check passed: 2 definitions, 0 builders/, name);
+        assert.doesNotMatch(result.stderr, /is not the value that its app was created with/, name);
+      }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

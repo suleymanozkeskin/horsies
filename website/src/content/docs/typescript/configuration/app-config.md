@@ -106,7 +106,7 @@ check passed: 1 definitions, 0 builders
 
 - `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that it does not list is refused.
 - `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
-- The module exports `definitions` for `horsies check`, and `app` for `horsies worker`. See [CLI Reference](/horsies/typescript/cli/).
+- The module exports `app` for `horsies worker` and `horsies check`. A module that builds no app can export its `definitions` for `horsies check`. See [CLI Reference](/horsies/typescript/cli/).
 
 ## Options
 

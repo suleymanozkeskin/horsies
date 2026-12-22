@@ -170,9 +170,9 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 ## The CLI
 
 ```bash
-horsies check  ./setup.ts          # static checks, no database; the module exports `definitions` (or a default export)
-horsies check  ./setup.ts --live   # the static checks, then the live checks; the module also exports `app`
-horsies worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export); the module also exports `definitions`
+horsies check  ./setup.ts          # static checks, no database; of the exported `app` (or a default export), else of `definitions`
+horsies check  ./setup.ts --live   # the static checks, then the live checks; the module exports `app`
+horsies worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export)
 horsies get-docs [--output DIR]    # fetches the docs pages of this release
 horsies skills install --target DIR [--force]   # copies the skill files to DIR/horsies/
 horsies --version
@@ -189,7 +189,7 @@ The CLI has no installation reset.
 | 1 | Findings only. |
 | 2 | A problem, or a live check that the deployment refused. |
 | 3 | A live check that a transient fault stopped. Run it again. |
-| 5 | The module raised on import, or exports no `definitions`. |
+| 5 | The module raised on import, or exports no app and no `definitions`. |
 | 64 | The command line is wrong. |
 
 `horsies worker` exit codes:

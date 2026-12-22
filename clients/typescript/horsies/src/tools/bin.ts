@@ -10,15 +10,15 @@ import type { EndLimits } from "../engine/process_end.ts";
 import type { NativeCheckProblem } from "../engine/bridge.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
+import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault } from "./check-exit.ts";
 import type { DefinitionDefaults } from "../api/types.ts";
-import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
+import type { AppExport } from "./module-exports.ts";
+import type { FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
-
-const NO_CHILD_PARTS: ChildPartsOfApp = { noticeHandlers: undefined, valueCodec: undefined, childProcessStart: undefined, logs: undefined };
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
@@ -65,7 +65,7 @@ function printUsage(): void {
   process.stderr.write(
     [
       "Usage:",
-      "  horsies check <module-path> [--live]  Check definitions exported by <module-path>; --live also checks the database",
+      "  horsies check <module-path> [--live]  Check the definitions of <module-path>; --live also checks the database",
       "  horsies worker <module-path>  Run app.serve() on the Horsies app exported by <module-path>",
       "  horsies get-docs [--output DIR] [--ref main]  Fetch the docs of this release",
       "  horsies skills install --target DIR [--force]  Copy the agent skill folder to DIR/horsies/",
@@ -81,24 +81,6 @@ async function importUserModule(specifier: string): Promise<Record<string, unkno
 
   // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
   return (await import(url)) as Record<string, unknown>;
-}
-
-function findExportWithName<T>(
-  mod: Record<string, unknown>,
-  names: readonly string[],
-): { readonly name: string; readonly value: T } | undefined {
-  for (const name of names) {
-    if (mod[name] !== undefined) {
-      // SAFETY: runtime check and wire contract guarantee this narrowed type.
-      return { name, value: mod[name] as T };
-    }
-  }
-
-  return undefined;
-}
-
-function findExport<T>(mod: Record<string, unknown>, names: readonly string[]): T | undefined {
-  return findExportWithName<T>(mod, names)?.value;
 }
 
 /** The exit status of a `horsies worker` refused for its configuration (`CONFIG_INVALID`). */
@@ -194,21 +176,21 @@ function workerExitStatusOf(refusal: { readonly kind: string; readonly code: str
   }
 }
 
-/** Runs `ops.checkLive` on the `app` export of the module and writes its core-rendered answer (carrying static findings). */
+/** Runs `ops.checkLive` on the app of the module and writes its core-rendered answer (carrying static findings). */
 async function runLiveCheck(
-  mod: Record<string, unknown>,
+  served: AppExport | undefined,
   modulePath: string,
   exits: CheckExits,
   staticFindings: readonly NativeCheckProblem[],
   renderLive: typeof import("./check-exit.ts").renderLiveCheckReport,
 ): Promise<number> {
-  const app = findExport<Horsies>(mod, ["app", "default"]);
-
-  if (app === undefined || typeof app.ops?.checkLive !== "function") {
+  if (served === undefined) {
     process.stderr.write(`horsies check --live: no Horsies 'app' export found in ${modulePath}\n`);
 
     return exits.usageInvalid;
   }
+
+  const { app } = served;
 
   try {
     const outcome = await app.ops.checkLive();
@@ -305,25 +287,18 @@ async function run(): Promise<number | CommandEnd> {
       return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
 
-    const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
-    const appEntry = findExportWithName<Horsies>(mod, ["app", "default"]);
-    const app = appEntry?.value;
-    const childParts = app === undefined ? NO_CHILD_PARTS : childPartsOfApp(app);
+    const served = appExportOf(mod);
 
-    if (definitions === undefined) {
-      return reportRefusedAtBoot(child, "MissingExport", `no 'definitions' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;
-    }
-
-    if (appEntry === undefined) {
+    if (served === undefined) {
       return reportRefusedAtBoot(child, "MissingExport", `no 'app' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
 
     try {
       return await serveChildProcess({
         ...child,
-        definitions,
-        ...childParts,
-        seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: appEntry.name },
+        definitions: served.definitions,
+        ...childPartsOfApp(served.app),
+        seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: served.name },
       });
     } catch (error) {
       const exitStatus = reportThrownAtBoot(child, error instanceof Error ? error : String(error));
@@ -368,14 +343,24 @@ async function run(): Promise<number | CommandEnd> {
     return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : exits.appImportRaised;
   }
 
+  const served = appExportOf(mod);
+
   if (command === "check") {
     const { check } = await import("../engine/app.ts");
-    const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
+    const exported = definitionsExportOf(mod);
+    const definitions = served?.definitions ?? exported?.definitions;
 
     if (definitions === undefined) {
       process.stderr.write(`horsies check: no 'definitions' export found in ${modulePath}\n`);
 
       return exits.appImportRaised;
+    }
+
+    if (exported !== undefined && exported.definitions !== definitions) {
+      process.stderr.write(
+        `horsies check: the export '${exported.name}' of ${modulePath} is not the value that its app was created with. `
+          + "A worker serves the definitions of the app, and this check reads those.\n",
+      );
     }
 
     const result = check(definitions);
@@ -387,7 +372,7 @@ async function run(): Promise<number | CommandEnd> {
         const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
 
         if (live) {
-          return await runLiveCheck(mod, modulePath, exits, staticFindings, renderLiveCheckReport);
+          return await runLiveCheck(served, modulePath, exits, staticFindings, renderLiveCheckReport);
         }
 
         return writeReport(
@@ -406,14 +391,13 @@ async function run(): Promise<number | CommandEnd> {
     }
   }
 
-  const app = findExport<Horsies>(mod, ["app", "default"]);
-
-  if (app === undefined || typeof app.serve !== "function") {
+  if (served === undefined) {
     process.stderr.write(`horsies worker: no Horsies 'app' export found in ${modulePath}\n`);
 
-    return 2;
+    return WORKER_CONFIG_MISSING_EXIT_STATUS;
   }
 
+  const { app } = served;
   const listenedBefore = moduleListensToStopSignals();
   const result = await app.serve();
 
