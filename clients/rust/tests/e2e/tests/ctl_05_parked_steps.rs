@@ -10,7 +10,7 @@ use horsies::{
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
+use horsies_e2e::invariants::{self, StepAddress, body_key, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::parked_step::{
@@ -68,12 +68,11 @@ async fn wait_task_step_ref(
     let id: horsies::TaskRunId = wait_until(
         async || {
             for step in invariants::steps(app, run).await {
-                if step.kind() == StepKind::Task {
-                    if let Some(made) =
+                if step.kind() == StepKind::Task
+                    && let Some(made) =
                         invariants::step_run_id(app, run, StepAddress::Number(step.number())).await
-                    {
-                        return Some(task_id(made, "parked_step"));
-                    }
+                {
+                    return Some(task_id(made, "parked_step"));
                 }
             }
             None
@@ -93,12 +92,11 @@ async fn wait_retry_step_ref(
     let id: horsies::TaskRunId = wait_until(
         async || {
             for step in invariants::steps(app, run).await {
-                if step.kind() == StepKind::Task {
-                    if let Some(made) =
+                if step.kind() == StepKind::Task
+                    && let Some(made) =
                         invariants::step_run_id(app, run, StepAddress::Number(step.number())).await
-                    {
-                        return Some(task_id(made, "parked_retry_step"));
-                    }
+                {
+                    return Some(task_id(made, "parked_retry_step"));
                 }
             }
             None

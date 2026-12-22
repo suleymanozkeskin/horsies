@@ -520,31 +520,6 @@ async fn wait_backend_gone(url: &str, backend_pid: i32, what: &str) {
     .await;
 }
 
-async fn wait_starts_after(
-    url: &str,
-    body: &str,
-    prior: usize,
-    pid_check: impl Fn(u32) -> bool,
-    what: &str,
-) -> Vec<ledger::BodyStart> {
-    wait_until(
-        async || {
-            let starts = invariants::ledger_starts(url, Some(body)).await;
-            if starts.len() < prior + 1 {
-                return None;
-            }
-            let fresh = &starts[prior..];
-            fresh
-                .iter()
-                .all(|start| pid_check(start.pid))
-                .then_some(starts)
-        },
-        RECOVERY_BOUND,
-        what,
-    )
-    .await
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_are_fenced() {
     let mut scenario = Scenario::start(WORKER, "flt04_inline")
@@ -583,7 +558,7 @@ async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_ar
     let first = wait_until(
         async || {
             let starts = invariants::ledger_starts(&url, Some("stamp")).await;
-            (starts.len() >= 1).then_some(starts)
+            (!starts.is_empty()).then_some(starts)
         },
         RECOVERY_BOUND,
         "the stamp body of W1 at its gate",
@@ -858,7 +833,7 @@ async fn flt_04_frozen_worker_holding_database_step_transaction_recovers_after_s
         async || {
             let starts =
                 invariants::ledger_starts(&url, Some(program_ledger::POST_ENTRY_OPEN)).await;
-            (starts.len() >= 1).then_some(starts)
+            (!starts.is_empty()).then_some(starts)
         },
         RECOVERY_BOUND,
         "post_entry holding its transaction open",

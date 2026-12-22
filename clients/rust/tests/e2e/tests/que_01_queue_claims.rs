@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, SendOutcome, StartOutcome, TaskRunOpenCode, TaskRunRef,
-    TaskRunState, TaskRunStateCode, TaskRunStatus, WorkflowRef,
+    AttemptEnd, AttemptFacts, Client, SendOutcome, TaskRunOpenCode, TaskRunRef, TaskRunState,
+    TaskRunStatus,
 };
 use horsies_e2e::harness::{
     Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until, when_range_open,

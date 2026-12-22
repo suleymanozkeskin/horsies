@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, Client, CommandOutcome, Origin, PauseReason, PublishedAnswer,
-    ReasonCode, RunEndKind, RunId, RunningSteps, StepKind, WaitAnswer, WaitError, WorkerId,
-    WorkflowRef, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
+    ReasonCode, RunEndKind, RunId, RunningSteps, StepKind, WaitError, WorkerId, WorkflowRef,
+    WorkflowRunId, WorkflowRunOpenCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -958,16 +958,14 @@ async fn scenario_cancel_depth3(mode: Mode) {
         let node_ref = program::migrate_up_task_ref(task_id(made, "migrate_up"));
         let facts = invariants::attempts(&app, &node_ref).await;
         assert_eq!(facts.len(), 1, "{name}: {facts:?}");
-        if let AttemptFacts::Ended(ended) = &facts[0] {
-            if let AttemptEnd::EndedByHorsies { code, ended_by, .. } = &ended.end {
-                if *code
-                    == horsies::AttemptEndCode::BuiltIn(horsies::BuiltInCode::AttemptLostWithWorker)
-                {
-                    assert_eq!(ended.worker, killed_worker, "{name}: {ended:?}");
-                    assert_eq!(*ended_by, horsies::EndedBy::Recovery, "{name}: {ended:?}");
-                    lost_steps += 1;
-                }
-            }
+        if let AttemptFacts::Ended(ended) = &facts[0]
+            && let AttemptEnd::EndedByHorsies { code, ended_by, .. } = &ended.end
+            && *code
+                == horsies::AttemptEndCode::BuiltIn(horsies::BuiltInCode::AttemptLostWithWorker)
+        {
+            assert_eq!(ended.worker, killed_worker, "{name}: {ended:?}");
+            assert_eq!(*ended_by, horsies::EndedBy::Recovery, "{name}: {ended:?}");
+            lost_steps += 1;
         }
     }
     // guarantee: RR4
