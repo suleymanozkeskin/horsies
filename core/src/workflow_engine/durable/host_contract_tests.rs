@@ -41,7 +41,7 @@ use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
 /// future of the call stays pending, and the engine drops the body.
-async fn or_pend<T>(call: Result<T, DurableBodyError>) -> Result<T, DurableBodyError> {
+pub(super) async fn or_pend<T>(call: Result<T, DurableBodyError>) -> Result<T, DurableBodyError> {
     match call {
         Err(DurableBodyError::Suspend(_)) => std::future::pending().await,
         other => other,
@@ -69,7 +69,7 @@ fn answer_of(reply: ContextReply) -> ContextAnswer {
     }
 }
 
-fn echo_request() -> DurableTaskRequest {
+pub(super) fn echo_request() -> DurableTaskRequest {
     DurableTaskRequest::new("work.echo", b"1".to_vec())
 }
 
@@ -79,7 +79,7 @@ fn echo_request() -> DurableTaskRequest {
 const WAKE_UP_WAIT: Duration = Duration::from_secs(20);
 
 /// The code of an app with no task and no step body.
-fn hosted_without_steps() -> HostedCode {
+pub(super) fn hosted_without_steps() -> HostedCode {
     HostedCode::of_test(Arc::new(
         AppCode::of_tasks(crate::core::TaskRegistry::new()),
     ))
@@ -106,7 +106,7 @@ async fn run_hosted(
 }
 
 /// The journal of `run`: `(step, kind, state)` in step order.
-async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
+pub(super) async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
     fx.db
         .client()
         .query(
@@ -121,12 +121,12 @@ async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
         .collect()
 }
 
-async fn begin(fx: &DurableFixture) -> BegunWakeUp {
+pub(super) async fn begin(fx: &DurableFixture) -> BegunWakeUp {
     fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await
 }
 
 /// The run's quarantine: `(state, reason)`.
-async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>) {
+pub(super) async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>) {
     fx.read_run_state_and_quarantine(run).await
 }
 

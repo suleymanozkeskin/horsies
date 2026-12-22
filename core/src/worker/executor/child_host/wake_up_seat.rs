@@ -1015,10 +1015,90 @@ fn not_written(
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::WorkflowRunState;
+    use crate::worker::executor::child_host::{current_run, HostWork};
     use crate::worker::executor::protocol::WakeUpCancelCause;
+    use crate::workflow_engine::durable::WorkflowRunOrigin;
+    use crate::workflow_engine::graph_runtime::GraphEndRule;
+
+    /// A graph builder that leaves host code, and builds a graph or fails.
+    struct LeavesCode {
+        kept: Arc<Mutex<Vec<HostWork>>>,
+        answer: Result<GraphBlueprint, GraphBuildUserError>,
+    }
+
+    impl GraphBuilder for LeavesCode {
+        fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+            Box::pin(async move {
+                let code = current_run()
+                    .expect("a builder is code of its wake-up")
+                    .register_host_work("host code")
+                    .expect("the wake-up takes work");
+                self.kept.lock().expect("the host code").push(code);
+                Ok(self.answer.clone()?)
+            })
+        }
+    }
+
+    fn build_context() -> GraphBuildContext {
+        GraphBuildContext {
+            workflow_run_id: Uuid::from_u128(7),
+            root_workflow_run_id: Uuid::from_u128(7),
+            parent_workflow_run_id: None,
+            workflow_name: "app.flows.order".to_owned(),
+            version: 1,
+            origin: WorkflowRunOrigin::SentByCaller,
+            root_origin: WorkflowRunOrigin::SentByCaller,
+            depth: 0,
+            plain_input: Some(b"{}".to_vec()),
+            stored_input: vec![0, b'{', b'}'],
+        }
+    }
+
+    /// The code that a builder left never ends. A graph that was built starts
+    /// beside it, and a build that failed ends after the cancel rounds. The
+    /// wake-up is over when the code ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_waits_for_the_code_that_its_graph_builder_left() {
+        const GRACE: Duration = Duration::from_secs(5);
+        let empty = GraphBlueprint {
+            nodes: Vec::new(),
+            end: GraphEndRule::all_of(None, Vec::new()),
+        };
+        for (answer, waits) in [
+            (Ok(empty), false),
+            (Err(GraphBuildUserError::new("the order is gone")), true),
+        ] {
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let stop = CancellationToken::new();
+            let work = Arc::new(WakeUpBodyScope::new(Uuid::from_u128(7), GRACE, stop));
+            let is_built = answer.is_ok();
+            let builder = BuilderOfWakeUp {
+                builder: Arc::new(LeavesCode {
+                    kept: Arc::clone(&kept),
+                    answer,
+                }),
+                phase: WakeUpPhaseTracker::default(),
+                work: Arc::clone(&work),
+            };
+            let started = tokio::time::Instant::now();
+            let built = builder.build(&build_context()).await;
+            assert_eq!(built.is_ok(), is_built);
+            assert_eq!(started.elapsed() >= GRACE, waits, "built: {is_built}");
+            let over = work.all_ended();
+            tokio::pin!(over);
+            assert!(
+                tokio::time::timeout(GRACE * 10, &mut over).await.is_err(),
+                "built: {is_built}: the wake-up is over while the code runs"
+            );
+            kept.lock().expect("the host code").clear();
+            over.await;
+        }
+    }
 
     fn frame() -> WakeUpFrame {
         WakeUpFrame {

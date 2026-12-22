@@ -91,6 +91,8 @@ pub use step_retry::StepRetry;
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
+#[cfg(test)]
+mod wake_up_work_tests;
 
 #[cfg(test)]
 mod tests;

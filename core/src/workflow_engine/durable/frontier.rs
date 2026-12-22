@@ -8070,6 +8070,70 @@ fn earliest_due(
 }
 
 #[cfg(test)]
+mod end_order_tests {
+    use super::*;
+    use crate::workflow_engine::durable::{DeferredCallCause, InvalidDurableCall};
+
+    /// The end of a run is written at once, a quarantine after the cancel rounds
+    /// of the left work, and each end after which the next wake-up can start
+    /// after that work.
+    #[test]
+    fn an_end_waits_for_the_left_work_when_the_same_work_can_start_again_after_it() {
+        let failed = DurableBodyError::WorkflowFailed {
+            error_code: "DECLINED".to_owned(),
+            error_message: None,
+            error_data: None,
+        };
+        let not_active = |state| Err(DurableBodyError::RunNotActive { state });
+        let quarantine = QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, "raised");
+        let deferred = DurableBodyError::CallDeferred {
+            step_seq: 1,
+            cause: DeferredCallCause::KeyMovedDuringCall { tries: 1 },
+        };
+        let segment = DurableBodyResult::NewSegment {
+            carry_bytes: Vec::new(),
+            target_version: None,
+        };
+        let suspend = DurableBodyError::Suspend(stop_pending_signal(1, Some(1)));
+        let sleep_refused = DurableBodyError::InvalidCall(InvalidDurableCall::SleepNotAboveZero);
+        for (ended, order) in [
+            (
+                Ok(DurableBodyResult::Completed(Vec::new())),
+                EndOrder::BeforeTheWorkEnded,
+            ),
+            (Err(failed), EndOrder::BeforeTheWorkEnded),
+            (
+                not_active(HeldRunNotActive::Ending),
+                EndOrder::BeforeTheWorkEnded,
+            ),
+            (
+                Err(DurableBodyError::Quarantine(quarantine)),
+                EndOrder::AfterTheRounds,
+            ),
+            (Err(sleep_refused), EndOrder::AfterTheRounds),
+            (Err(suspend), EndOrder::AfterTheWorkEnded),
+            (Err(deferred), EndOrder::AfterTheWorkEnded),
+            (Ok(segment), EndOrder::AfterTheWorkEnded),
+            (Ok(DurableBodyResult::Yield), EndOrder::AfterTheWorkEnded),
+            (
+                not_active(HeldRunNotActive::Paused),
+                EndOrder::AfterTheWorkEnded,
+            ),
+            (
+                Err(DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
+                EndOrder::AfterTheWorkEnded,
+            ),
+            (
+                Err(DurableBodyError::LostClaim),
+                EndOrder::AfterTheWorkEnded,
+            ),
+        ] {
+            assert_eq!(EndOrder::of(&ended), order, "{ended:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod end_window_is_due_tests {
     use chrono::TimeZone;
 

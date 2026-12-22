@@ -1,0 +1,692 @@
+//! Tests of the work that a durable body leaves on its host. The wake-up is
+//! over when that work ended. An end after which the same work can start again
+//! is written then; the end of the run is written at once. Code that the body
+//! left behind does not use its context any more. Each test runs the engine's
+//! production path (`run_hosted_wake_up`) on PostgreSQL.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::{mpsc, oneshot};
+use uuid::Uuid;
+
+use super::host_contract_tests::{
+    begin, echo_request, hosted_without_steps, journal, or_pend, quarantine_of,
+};
+use super::linger::{LingerWait, LingerWindow};
+use super::tests::DurableFixture;
+use super::{
+    run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableRunOptions, DurableStepKind,
+    DurableTurnOutcome,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::catalog::{ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState};
+use crate::core::task::TaskAttemptRefused;
+use crate::db::CorePool;
+use crate::host::{
+    DurableBody, DurableBodyFuture, DurableContextHandle, DurableSuspendToken, HostBodyEnd,
+};
+use crate::refusal::BoundedText;
+use crate::worker::executor::child_host::{current_run, run_task_attempt, HostWork};
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::worker::executor::wake_up_host::{
+    BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
+    WakeUpHost, WakeUpSeatKind, WakeUpTurnOutcome,
+};
+use crate::workflow_engine::wake_up::{
+    record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
+};
+
+/// The cancel grace of the wake-ups whose left code ends by itself: longer than
+/// that code runs, also on a loaded host.
+const LONG_GRACE: Duration = Duration::from_secs(30);
+
+/// How long left code runs after its body ended.
+const LEFT_CODE_RUNS: Duration = Duration::from_millis(500);
+
+/// When a test stops a wake-up that waits for left code: long after its body
+/// ended, also on a loaded host.
+const STOPPED_AFTER: Duration = Duration::from_secs(3);
+
+/// The bound of a wake-up that must end: a defect shows as a failed test, not
+/// as a test that never ends.
+const WAKE_UP_ENDS_WITHIN: Duration = Duration::from_secs(60);
+
+/// The time limit of a wake-up whose left code never ends.
+const TIME_LIMIT: Duration = Duration::from_secs(2);
+
+/// The cancel grace of such a wake-up. The grace and the cancel rounds are over
+/// long before its time limit.
+const SHORT_GRACE: Duration = Duration::from_millis(200);
+
+/// How the body of a wake-up ends.
+#[derive(Debug, Clone, Copy)]
+enum BodyEnds {
+    Returns,
+    ReturnsAFailure,
+    ReturnsANewSegment,
+    Yields,
+    /// The host of the body tells the error that the body raised.
+    Raises,
+    Panics,
+    /// The blocking body of a Rust program unwinds with the token.
+    SuspendsWithTheToken,
+    /// The host of the body tells the suspend when its body unwound.
+    SuspendsAndTheHostTellsIt,
+    /// The async body of a Rust program stays pending.
+    SuspendsAndStaysPending,
+}
+
+impl BodyEnds {
+    async fn of(self, ctx: DurableContextHandle) -> Result<DurableBodyResult, DurableBodyError> {
+        match self {
+            Self::Returns => Ok(completed()),
+            Self::ReturnsAFailure => Ok(DurableBodyResult::Failed {
+                error_code: "APP_DECLARED_ERR".to_owned(),
+                error_message: None,
+                error_data: None,
+            }),
+            Self::ReturnsANewSegment => ctx.new_segment(b"{}".to_vec(), None),
+            Self::Yields => Ok(DurableBodyResult::Yield),
+            Self::Raises => {
+                ctx.settle_body_end(HostBodyEnd::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new("the order is gone"),
+                })
+                .await
+            }
+            Self::Panics => std::panic::resume_unwind(Box::new("the body broke")),
+            Self::SuspendsWithTheToken => {
+                let _suspended = ctx.run_step(echo_request()).await;
+                std::panic::resume_unwind(Box::new(DurableSuspendToken))
+            }
+            Self::SuspendsAndTheHostTellsIt => {
+                let _suspended = ctx.run_step(echo_request()).await;
+                ctx.settle_body_end(HostBodyEnd::Suspended).await
+            }
+            Self::SuspendsAndStaysPending => {
+                let _outcome = or_pend(ctx.run_step(echo_request()).await).await?;
+                Ok(completed())
+            }
+        }
+    }
+
+    /// Whether `outcome` is the end of a wake-up whose body ended so.
+    fn gives(self, outcome: &DurableTurnOutcome) -> bool {
+        match self {
+            Self::Returns => matches!(outcome, DurableTurnOutcome::Completed { .. }),
+            Self::ReturnsAFailure => matches!(outcome, DurableTurnOutcome::Failed { .. }),
+            Self::ReturnsANewSegment => matches!(outcome, DurableTurnOutcome::NewSegment { .. }),
+            Self::Yields => matches!(outcome, DurableTurnOutcome::Yield { .. }),
+            Self::Raises | Self::Panics => matches!(
+                outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::WorkflowCodeRaised,
+                    ..
+                }
+            ),
+            Self::SuspendsWithTheToken
+            | Self::SuspendsAndTheHostTellsIt
+            | Self::SuspendsAndStaysPending => {
+                matches!(outcome, DurableTurnOutcome::Suspend { .. })
+            }
+        }
+    }
+}
+
+fn completed() -> DurableBodyResult {
+    DurableBodyResult::Completed(b"\"ok\"".to_vec())
+}
+
+/// What the database says of a run and of the claim of its wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RunNow {
+    state: i16,
+    is_claimed: bool,
+    /// The records of ended wake-ups.
+    ended_wake_ups: i64,
+}
+
+impl RunNow {
+    /// A run in the state `state` whose wake-up wrote its end.
+    fn after_the_end(state: WorkflowRunState) -> Self {
+        Self {
+            state: state.to_db_code(),
+            is_claimed: false,
+            ended_wake_ups: 1,
+        }
+    }
+
+    /// A run whose wake-up holds its claim and wrote no end.
+    fn before_the_end() -> Self {
+        Self {
+            state: WorkflowRunState::Active.to_db_code(),
+            is_claimed: true,
+            ended_wake_ups: 0,
+        }
+    }
+
+    async fn read(url: &str, run: Uuid) -> Self {
+        let client = crate::test_support::connect(url).await;
+        let row = client
+            .query_one(
+                "SELECT r.state, \
+                     EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                             WHERE q.workflow_run_id = r.id AND q.state = 2), \
+                     (SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups w \
+                      WHERE w.workflow_run_id = r.id) \
+                 FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the run");
+        Self {
+            state: row.get(0),
+            is_claimed: row.get(1),
+            ended_wake_ups: row.get(2),
+        }
+    }
+}
+
+/// A piece of code of the host that belongs to the current wake-up.
+fn host_code() -> HostWork {
+    current_run()
+        .expect("a durable body is code of its wake-up")
+        .register_host_work("host code")
+        .expect("the wake-up takes work")
+}
+
+/// Code that a body leaves behind. It runs for [`LEFT_CODE_RUNS`], also after a
+/// cancel, notes what the database says of the run, and ends.
+#[derive(Clone)]
+struct LeftCode {
+    url: String,
+    run: Uuid,
+    at_its_end: Arc<Mutex<Option<RunNow>>>,
+}
+
+impl LeftCode {
+    fn of(fx: &DurableFixture, run: Uuid) -> Self {
+        Self {
+            url: fx.db.url().to_owned(),
+            run,
+            at_its_end: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Starts the code. The body of a wake-up calls it.
+    fn start(&self) {
+        let piece = host_code();
+        let code = self.clone();
+        let _runs_on = tokio::spawn(async move {
+            tokio::time::sleep(LEFT_CODE_RUNS).await;
+            let now = RunNow::read(&code.url, code.run).await;
+            *code.at_its_end.lock().expect("the note") = Some(now);
+            piece.end();
+        });
+    }
+
+    /// What the database said when the code ended; `None` while it runs.
+    fn at_its_end(&self) -> Option<RunNow> {
+        *self.at_its_end.lock().expect("the note")
+    }
+}
+
+/// A body that starts `left` and then ends by `ends`.
+fn body_that_leaves(left: &LeftCode, ends: BodyEnds) -> impl DurableBody {
+    let left = left.clone();
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let left = left.clone();
+        Box::pin(async move {
+            left.start();
+            ends.of(ctx).await
+        })
+    }
+}
+
+fn options(fx: &DurableFixture) -> DurableRunOptions {
+    DurableRunOptions {
+        cancel_grace: LONG_GRACE,
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    }
+}
+
+async fn outcome_of(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    options: &DurableRunOptions,
+    body: &dyn DurableBody,
+) -> DurableTurnOutcome {
+    let run = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        begun,
+        options,
+        hosted_without_steps(),
+        body,
+    );
+    tokio::time::timeout(WAKE_UP_ENDS_WITHIN, run)
+        .await
+        .expect("the wake-up ends")
+        .expect("the wake-up runs")
+        .outcome
+}
+
+/// Runs a wake-up whose body leaves code and ends by `ends`. Gives what the
+/// database said when that code ended: the wake-up is over after it.
+async fn run_when_the_left_code_ended(ends: BodyEnds) -> RunNow {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let left = LeftCode::of(&fx, run);
+    let body = body_that_leaves(&left, ends);
+    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &body).await;
+    assert!(ends.gives(&outcome), "{ends:?}: {outcome:?}");
+    left.at_its_end()
+        .unwrap_or_else(|| panic!("{ends:?}: the wake-up is over while the left code runs"))
+}
+
+/// The end of the run does not wait for the code that its body left: that code
+/// finds the run ended. The wake-up is over after it.
+#[tokio::test]
+async fn the_end_of_a_run_is_written_beside_the_code_that_its_body_left() {
+    for (ends, state) in [
+        (BodyEnds::Returns, WorkflowRunState::Completed),
+        (BodyEnds::ReturnsAFailure, WorkflowRunState::Failed),
+    ] {
+        assert_eq!(
+            run_when_the_left_code_ended(ends).await,
+            RunNow::after_the_end(state),
+            "{ends:?}"
+        );
+    }
+}
+
+/// After these ends the next wake-up of the run can start at once, on each
+/// worker: the wake-up holds its claim until the left code ended.
+#[tokio::test]
+async fn an_end_before_the_next_wake_up_is_written_after_the_code_that_the_body_left() {
+    for ends in [
+        BodyEnds::ReturnsANewSegment,
+        BodyEnds::Yields,
+        BodyEnds::SuspendsWithTheToken,
+        BodyEnds::SuspendsAndTheHostTellsIt,
+        BodyEnds::SuspendsAndStaysPending,
+    ] {
+        assert_eq!(
+            run_when_the_left_code_ended(ends).await,
+            RunNow::before_the_end(),
+            "{ends:?}"
+        );
+    }
+}
+
+/// An operator can let a quarantined run go on: its quarantine is written after
+/// the left code ended.
+#[tokio::test]
+async fn a_quarantine_is_written_after_the_code_that_the_body_left() {
+    for ends in [BodyEnds::Raises, BodyEnds::Panics] {
+        assert_eq!(
+            run_when_the_left_code_ended(ends).await,
+            RunNow::before_the_end(),
+            "{ends:?}"
+        );
+    }
+}
+
+/// A lingering wake-up runs its body again in the same process: the second run
+/// starts after the code that the first one left, and holds work of its own.
+#[tokio::test]
+async fn a_lingering_wake_up_runs_its_body_again_after_the_code_that_the_first_run_left() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = begin(&fx).await;
+    let left = LeftCode::of(&fx, run);
+    let open = DurableRunOptions {
+        linger: LingerWindow::Open,
+        ..options(&fx)
+    };
+    let body = body_that_leaves(&left, BodyEnds::SuspendsAndStaysPending);
+    let first = outcome_of(&fx, &begun, &open, &body).await;
+    assert!(
+        matches!(
+            first,
+            DurableTurnOutcome::Lingering {
+                wait: LingerWait::AwaitedInFlight,
+                ..
+            }
+        ),
+        "{first:?}"
+    );
+    assert_eq!(left.at_its_end(), Some(RunNow::before_the_end()));
+
+    let again = LeftCode::of(&fx, run);
+    let body = body_that_leaves(&again, BodyEnds::SuspendsAndStaysPending);
+    let second = outcome_of(&fx, &begun, &options(&fx), &body).await;
+    assert!(
+        matches!(second, DurableTurnOutcome::Suspend { .. }),
+        "{second:?}"
+    );
+    assert_eq!(again.at_its_end(), Some(RunNow::before_the_end()));
+}
+
+/// A body that leaves nothing: the wake-up waits for nothing. The body is code
+/// of its wake-up, and no attempt.
+#[tokio::test]
+async fn a_wake_up_whose_body_left_nothing_waits_for_nothing() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let body = |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            host_code().end();
+            assert_eq!(run_task_attempt(), Err(TaskAttemptRefused::NotInARun));
+            Ok(completed())
+        })
+    };
+    let begun = begin(&fx).await;
+    let started = Instant::now();
+    let outcome = outcome_of(&fx, &begun, &options(&fx), &body).await;
+    assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+    assert!(started.elapsed() < LONG_GRACE / 2);
+}
+
+/// The time limit of the wake-up, and a stop of its worker, end the grace of the
+/// left code: it is asked to stop at once. The wait is code of the run.
+#[tokio::test]
+async fn a_stop_of_the_wake_up_ends_the_grace_of_the_left_code() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let options = options(&fx);
+    let (stop, phase) = (options.cancel.clone(), options.phase.clone());
+    let phase_at_the_stop = Arc::new(Mutex::new(None));
+    let note = Arc::clone(&phase_at_the_stop);
+    let body = move |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        let (stop, phase, note) = (stop.clone(), phase.clone(), Arc::clone(&note));
+        Box::pin(async move {
+            let piece = host_code();
+            let _code = tokio::spawn(async move {
+                let _rounds = piece.stop_round_after(0).await;
+                piece.end();
+            });
+            let _stops = tokio::spawn(async move {
+                tokio::time::sleep(STOPPED_AFTER).await;
+                *note.lock().expect("the note") = Some(phase.current());
+                stop.cancel();
+            });
+            Ok(completed())
+        })
+    };
+    let begun = begin(&fx).await;
+    let started = Instant::now();
+    let outcome = outcome_of(&fx, &begun, &options, &body).await;
+    assert!(matches!(outcome, DurableTurnOutcome::Completed { .. }));
+    let took = started.elapsed();
+    assert!(
+        (STOPPED_AFTER..LONG_GRACE / 2).contains(&took),
+        "the left code was asked after {took:?}"
+    );
+    assert_eq!(
+        *phase_at_the_stop.lock().expect("the note"),
+        Some(WakeUpPhase::ReplayOrUserCode)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Left code that uses the context
+// ---------------------------------------------------------------------------
+
+/// The answer that left code got from its call.
+type LateAnswer = Arc<Mutex<Option<DurableBodyError>>>;
+
+/// Leaves code that calls `ctx` when its body ended, and notes the error.
+fn leave_a_late_call(ctx: &DurableContextHandle, answer: &LateAnswer) {
+    let piece = host_code();
+    let (ctx, answer) = (ctx.clone(), Arc::clone(answer));
+    let _code = tokio::spawn(async move {
+        tokio::time::sleep(LEFT_CODE_RUNS).await;
+        let error = ctx.new_id().await.err();
+        *answer.lock().expect("the note") = error;
+        piece.end();
+    });
+}
+
+/// A body returns, and code that it left calls its context. The call gets an
+/// error and records nothing, and the run goes on as the body ended.
+#[tokio::test]
+async fn a_call_of_code_that_a_returned_body_left_records_nothing() {
+    for ends in [BodyEnds::ReturnsANewSegment, BodyEnds::Returns] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let answer = LateAnswer::default();
+        let late = Arc::clone(&answer);
+        let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            leave_a_late_call(&ctx, &late);
+            Box::pin(ends.of(ctx))
+        };
+        let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &body).await;
+        assert!(ends.gives(&outcome), "{ends:?}: {outcome:?}");
+        let answer = answer.lock().expect("the note").take();
+        assert!(
+            matches!(answer, Some(DurableBodyError::LostClaim)),
+            "{ends:?}: {answer:?}"
+        );
+        assert!(journal(&fx, run).await.is_empty(), "{ends:?}");
+    }
+}
+
+/// Starts a call of `ctx` that runs for longer than [`LEFT_CODE_RUNS`], and
+/// drops its awaitable.
+async fn drop_a_call_that_runs(ctx: &DurableContextHandle) {
+    let (locked, is_locked) = oneshot::channel();
+    let holder = ctx.clone();
+    let _holds = tokio::spawn(async move {
+        let _context = holder.context().lock().await;
+        let _told = locked.send(());
+        tokio::time::sleep(LEFT_CODE_RUNS * 2).await;
+    });
+    is_locked.await.expect("the context is locked");
+    let mut call = Box::pin(ctx.now());
+    assert!(futures::poll!(call.as_mut()).is_pending(), "the call runs");
+}
+
+/// A body returns while a call runs whose awaitable it dropped, and code that it
+/// left calls the context beside that call. It is no second call of the body:
+/// the run completes, with the step of the call that ran.
+#[tokio::test]
+async fn a_late_call_beside_the_last_call_of_the_body_does_not_quarantine_the_run() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let answer = LateAnswer::default();
+    let late = Arc::clone(&answer);
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        leave_a_late_call(&ctx, &late);
+        Box::pin(async move {
+            drop_a_call_that_runs(&ctx).await;
+            Ok(completed())
+        })
+    };
+    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &body).await;
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let answer = answer.lock().expect("the note").take();
+    assert!(
+        matches!(answer, Some(DurableBodyError::LostClaim)),
+        "{answer:?}"
+    );
+    let kinds: Vec<i16> = journal(&fx, run).await.iter().map(|step| step.1).collect();
+    assert_eq!(kinds, [DurableStepKind::RecordedValue.to_db_code()]);
+}
+
+/// A value of the body that panics when the engine drops the body.
+struct FileThatDoesNotClose;
+
+impl Drop for FileThatDoesNotClose {
+    fn drop(&mut self) {
+        std::panic::resume_unwind(Box::new("the file did not close"));
+    }
+}
+
+/// A destructor of a suspended body panics when the engine drops the body: the
+/// body raised, and the run is quarantined.
+#[tokio::test]
+async fn a_panic_in_the_drop_of_a_suspended_body_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _file = FileThatDoesNotClose;
+            BodyEnds::SuspendsAndStaysPending.of(ctx).await
+        })
+    };
+    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &body).await;
+    assert!(BodyEnds::Panics.gives(&outcome), "{outcome:?}");
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
+// ---------------------------------------------------------------------------
+// Left code that never ends
+// ---------------------------------------------------------------------------
+
+/// The wake-up `begun` on an isolated seat, with [`TIME_LIMIT`] and
+/// [`SHORT_GRACE`].
+fn hosted(begun: &BegunWakeUp) -> HostedWakeUp {
+    let time_slice = TIME_LIMIT / 10;
+    HostedWakeUp {
+        dispatch: None,
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        seat_kind: WakeUpSeatKind::Alone,
+        body_place: WakeUpBodyPlace::RuntimeTask,
+        body_hosting: BodyHosting::RuntimeTasks,
+        policy: WakeUpPolicy::new(TIME_LIMIT, time_slice, Duration::ZERO, SHORT_GRACE, 3)
+            .expect("a valid policy"),
+    }
+}
+
+/// Runs the engine of `begun` with a body that leaves the endless code of
+/// `kept` and ends by `ends`.
+async fn engine_with_endless_code(
+    pool: Arc<CorePool>,
+    begun: BegunWakeUp,
+    options: DurableRunOptions,
+    kept: Arc<Mutex<Vec<HostWork>>>,
+    ends: BodyEnds,
+) -> WakeUpBodyDecision {
+    let body = move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let kept = Arc::clone(&kept);
+        Box::pin(async move {
+            kept.lock().expect("the endless code").push(host_code());
+            ends.of(ctx).await
+        })
+    };
+    let code = hosted_without_steps();
+    let log = StatementLog::Off;
+    let report = run_hosted_wake_up(pool, log, &begun, &options, code, &body).await;
+    panic!("the wake-up is over beside code that never ends: {report:?}")
+}
+
+/// Runs `begun` in its host with a body that leaves code that never ends.
+async fn turn_with_endless_code(
+    fx: &DurableFixture,
+    begun: &BegunWakeUp,
+    ends: BodyEnds,
+) -> WakeUpTurnOutcome {
+    let kept: Arc<Mutex<Vec<HostWork>>> = Arc::new(Mutex::new(Vec::new()));
+    let committer = PostgresWakeUpCommitter::new(Arc::clone(&fx.pool), StatementLog::Off);
+    let (_worker, mut control) = mpsc::channel(1);
+    let hosted = hosted(begun);
+    WakeUpHost::run_turn(&hosted, &committer, &mut control, |context| {
+        let options = DurableRunOptions {
+            wake_up_time_limit: context.remaining_wake_up_time(),
+            phase: context.phase.clone(),
+            cancel: context.cancel.clone(),
+            cancel_grace: SHORT_GRACE,
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        };
+        let (pool, kept) = (Arc::clone(&fx.pool), Arc::clone(&kept));
+        engine_with_endless_code(pool, begun.clone(), options, kept, ends)
+    })
+    .await
+    .expect("the turn has an outcome")
+}
+
+/// Writes the end of `begun` as the worker does, which killed the stuck child.
+async fn settle_the_killed_child(fx: &DurableFixture, begun: &BegunWakeUp) -> WakeUpReleaseOutcome {
+    let killed = WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(9))
+        .expect("an exit by a signal carries its number");
+    let request = WakeUpCrashRecordRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: 3,
+        failure: WakeUpFailureKind::BlamedCrash {
+            ended_how: SeatEndCode::StuckChildKilled,
+            exit: Some(killed),
+            steps_recorded: StepsRecorded::CountFromJournal,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    record_wake_up_crash_or_quarantine(&fx.pool, StatementLog::Off, &request)
+        .await
+        .expect("the write of the worker runs")
+}
+
+/// Code that a body left never ends: the host reports the wake-up as stuck, and
+/// the worker kills its child. Such code never holds back the end of the run or
+/// the cause of a quarantine, and the worker then finds the wake-up over and
+/// writes nothing. The end of a wake-up that suspends is not written, and the
+/// worker writes the lost wake-up.
+#[tokio::test]
+async fn code_that_never_ends_costs_the_child_and_not_the_end_of_the_run() {
+    let quarantined = RunNow::after_the_end(WorkflowRunState::Quarantined);
+    let ended = RunNow::after_the_end(WorkflowRunState::Completed);
+    let over = WakeUpReleaseOutcome::WakeUpAbsent;
+    let lost = RunNow {
+        is_claimed: false,
+        ended_wake_ups: 1,
+        ..RunNow::before_the_end()
+    };
+    for (ends, at_the_report, worker_finds, after_the_worker) in [
+        (BodyEnds::Returns, ended, over, ended),
+        (BodyEnds::Raises, quarantined, over, quarantined),
+        (
+            BodyEnds::SuspendsAndStaysPending,
+            RunNow::before_the_end(),
+            WakeUpReleaseOutcome::Released,
+            lost,
+        ),
+    ] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = begin(&fx).await;
+        match turn_with_endless_code(&fx, &begun, ends).await {
+            WakeUpTurnOutcome::Stuck(stuck) => {
+                assert_eq!(stuck.phase, WakeUpPhase::ReplayOrUserCode, "{ends:?}");
+            }
+            other @ (WakeUpTurnOutcome::Ended { .. } | WakeUpTurnOutcome::EnginePanicked(_)) => {
+                panic!("{ends:?}: {other:?}")
+            }
+        }
+        let url = fx.db.url();
+        assert_eq!(RunNow::read(url, run).await, at_the_report, "{ends:?}");
+        let found = settle_the_killed_child(&fx, &begun).await;
+        assert_eq!(found, worker_finds, "{ends:?}");
+        assert_eq!(RunNow::read(url, run).await, after_the_worker, "{ends:?}");
+    }
+}
