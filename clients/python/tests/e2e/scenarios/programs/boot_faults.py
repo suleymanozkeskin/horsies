@@ -9,6 +9,7 @@ budget while it is above 0:
 - `hang`: the child start hook sleeps far past its `max_duration`;
 - `loop`: `asyncio.new_event_loop` raises `OSError(EMFILE)` in the child (the app module patches it when it loads in a
   child process: `argv[0]` of a child is `child_main`).
+A hook that fails writes the pid of its process to `HOOK_PID_FILE` beside the budget file first.
 `none` is a worker with no fault.
 """
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import functools
+import os
 import pathlib
 import sys
 import time
@@ -35,6 +37,7 @@ FAULT_VARIABLE: Final = 'E2E_BOOT_FAULT'
 BUDGET_VARIABLE: Final = 'E2E_BOOT_BUDGET'
 HOOK_BOUND: Final = timedelta(seconds=3)
 """The `max_duration` of the start hook."""
+HOOK_PID_FILE: Final = 'hook_pid'
 HANG_SECONDS: Final = 60.0
 """How long a hanging hook sleeps: far past `HOOK_BOUND`, so only the bound ends the boot."""
 WAKE_UP_CRASH_LIMIT: Final = 3
@@ -106,6 +109,10 @@ def program(mode: Mode) -> Program:
     return Program(mode=mode, definitions=definitions, boot_durable=boot_durable, boot_task=boot_task)
 
 
+def record_hook_process(budget_path: str) -> None:
+    pathlib.Path(budget_path).with_name(HOOK_PID_FILE).write_text(str(os.getpid()), encoding='ascii')
+
+
 def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
     """The child start hook of a fault that the hook injects; None for the faults that it does not."""
     budget_path = environment.variable_or(BUDGET_VARIABLE, '')
@@ -114,6 +121,7 @@ def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
 
             def raising() -> None:
                 if take_one_failure(budget_path):
+                    record_hook_process(budget_path)
                     raise RuntimeError('boot fault: the start hook failed on purpose')
 
             return horsies.ChildProcessStart(raising, max_duration=HOOK_BOUND)
@@ -121,6 +129,7 @@ def _start_hook(fault: BootFault) -> horsies.ChildProcessStart | None:
 
             def hanging() -> None:
                 if take_one_failure(budget_path):
+                    record_hook_process(budget_path)
                     time.sleep(HANG_SECONDS)
 
             return horsies.ChildProcessStart(hanging, max_duration=HOOK_BOUND)

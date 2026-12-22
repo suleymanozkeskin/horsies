@@ -5,8 +5,9 @@
 //! effect `email`. Every body writes its ledger effect under the cart id.
 //!
 //! The worker reads the app database URL from `HORSIES_APP_DATABASE_URL` and the relay wake from
-//! `HORSIES_E2E_STOREFRONT_WAKE` (`poll` or `listen`). The Python client selected the relay wake by the worker
-//! locator; the Rust selection has one program variant, so the environment names it.
+//! `HORSIES_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url` (on the URL in
+//! `HORSIES_APP_DATABASE_SESSION_URL`). The Python client selected the relay wake by the worker locator; the Rust
+//! selection has one program variant, so the environment names it.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -30,6 +31,7 @@ pub const SALES_DATABASE: &str = "sales";
 pub const SESSION_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const APP_DATABASE_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_URL";
 pub const WAKE_VARIABLE: &str = "HORSIES_E2E_STOREFRONT_WAKE";
+pub const SESSION_URL_VARIABLE: &str = "HORSIES_APP_DATABASE_SESSION_URL";
 pub const POLL_EVERY: Duration = Duration::from_millis(200);
 
 /// The signal of a cart session: two signals may wait in the buffer of one cart.
@@ -179,8 +181,16 @@ fn base_worker(name: &str) -> Worker {
         .shutdown_wait_limit(SHUTDOWN_WAIT_LIMIT)
 }
 
-fn wake_is_listen() -> bool {
-    matches!(std::env::var(WAKE_VARIABLE).as_deref(), Ok("listen"))
+/// The relay wake that `HORSIES_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls.
+fn relay_wake_from_env() -> RelayWake {
+    match std::env::var(WAKE_VARIABLE).as_deref() {
+        Ok("listen") => RelayWake::ListenOnDatabaseUrl,
+        Ok("listen_on_session_url") => match std::env::var(SESSION_URL_VARIABLE) {
+            Ok(url) if !url.is_empty() => RelayWake::ListenOnSessionUrl(url),
+            Ok(_) | Err(_) => panic!("{SESSION_URL_VARIABLE} is not set in this process"),
+        },
+        Ok(_) | Err(_) => RelayWake::Poll(POLL_EVERY),
+    }
 }
 
 pub fn poll_worker(mode: Mode) -> Worker {
@@ -202,10 +212,9 @@ pub fn listen_worker(mode: Mode) -> Worker {
 }
 
 pub fn worker(mode: Mode) -> Worker {
-    if wake_is_listen() {
-        listen_worker(mode)
-    } else {
-        poll_worker(mode)
+    match relay_wake_from_env() {
+        RelayWake::ListenOnDatabaseUrl | RelayWake::ListenOnSessionUrl(_) => listen_worker(mode),
+        RelayWake::Poll(_) => poll_worker(mode),
     }
 }
 
@@ -214,14 +223,6 @@ pub fn app_databases_of_env(relay_wake: RelayWake) -> Vec<AppDatabase> {
     match std::env::var(APP_DATABASE_URL_VARIABLE) {
         Ok(url) if !url.is_empty() => vec![AppDatabase::new(SALES_DATABASE, url, relay_wake)],
         Ok(_) | Err(_) => Vec::new(),
-    }
-}
-
-fn relay_wake_from_env() -> RelayWake {
-    if wake_is_listen() {
-        RelayWake::ListenOnDatabaseUrl
-    } else {
-        RelayWake::Poll(POLL_EVERY)
     }
 }
 
@@ -251,10 +252,20 @@ pub fn producer_with_app_database(
     database_url: &str,
     app_url: &str,
 ) -> Result<Client, InvalidConfig> {
+    producer_with_relay_wake(mode, database_url, app_url, RelayWake::Poll(POLL_EVERY))
+}
+
+/// A producer client with the `sales` app database and the relay wake `relay_wake`.
+pub fn producer_with_relay_wake(
+    mode: Mode,
+    database_url: &str,
+    app_url: &str,
+    relay_wake: RelayWake,
+) -> Result<Client, InvalidConfig> {
     let config = Config::new(Database::new(database_url)).app_database(AppDatabase::new(
         SALES_DATABASE,
         app_url,
-        RelayWake::Poll(POLL_EVERY),
+        relay_wake,
     ));
     Client::create(definitions(mode), config)
 }

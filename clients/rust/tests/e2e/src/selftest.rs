@@ -13,9 +13,10 @@ use crate::harness::{
     RangeOutcome, Scenario, WorkerExit, try_wait_until, wait_until, when_range_open,
 };
 use crate::invariants::{
-    self, AttemptSpan, SpanEnd, body_key, check_body_starts, check_body_starts_after_crash,
-    check_effects_once, check_effects_once_after_crash, check_lost_spans, check_span_sequence,
-    check_tokens_grow, effect_set, is_wake_up_loss, same_origin,
+    self, AttemptSpan, LOSS_ATTEMPT_CODES, SpanEnd, WORKER_LIVED_ON_CODES, body_key,
+    check_body_starts, check_body_starts_after_crash, check_effects_once,
+    check_effects_once_after_crash, check_lost_spans, check_span_sequence, check_tokens_grow,
+    effect_set, is_wake_up_loss, same_origin,
 };
 use crate::ledger::{self, BodyAttempt, GateAnswer, StoppableGateAnswer};
 
@@ -447,6 +448,47 @@ fn a_retry_after_a_recovery_loss_on_the_same_worker_fails() {
             span(2, 6, 7, 9, SpanEnd::Completed),
         ],
         "planted",
+    );
+}
+
+/// An attempt on worker 1 that recovery ended with `code`, and the next one on the same worker.
+fn retried_on_the_same_worker(code: BuiltInCode) -> [AttemptSpan; 2] {
+    let end = SpanEnd::EndedByHorsies {
+        code: horsies::AttemptEndCode::BuiltIn(code),
+        ended_by: EndedBy::Recovery,
+    };
+    [span(1, 0, 1, 5, end), span(2, 6, 7, 9, SpanEnd::Completed)]
+}
+
+#[test]
+fn a_worker_that_lived_on_may_run_the_next_attempt() {
+    for code in WORKER_LIVED_ON_CODES {
+        check_span_sequence(&retried_on_the_same_worker(code), "planted");
+    }
+}
+
+#[test]
+#[should_panic(expected = "was not gone")]
+fn a_retry_on_the_worker_that_stopped_under_the_attempt_fails() {
+    check_span_sequence(
+        &retried_on_the_same_worker(BuiltInCode::AttemptLostAtWorkerShutdown),
+        "planted",
+    );
+}
+
+#[test]
+fn every_loss_code_says_whether_the_worker_is_gone() {
+    let gone: Vec<BuiltInCode> = LOSS_ATTEMPT_CODES
+        .into_iter()
+        .filter(|code| !WORKER_LIVED_ON_CODES.contains(code))
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            BuiltInCode::AttemptLostWithWorker,
+            BuiltInCode::AttemptLostAtWorkerShutdown,
+            BuiltInCode::AttemptLostSeatLeaseExpired,
+        ]
     );
 }
 

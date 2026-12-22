@@ -10,6 +10,9 @@ that an earlier attempt published, publishes `PROGRESS` as `<n><<value read, or 
 - `blocked`: the task `capture_wide` (base delay 4 s): `GatewayBusy` on every attempt, sent with
   `Deadline.every_attempt(3 s)`: its first retry would be scheduled after the deadline, so it is refused;
 - `outlives`: sleeps `OUTLIVES_FOR`, sent with `Deadline.first_attempt(1 s)`: the deadline limits the start only.
+Tasks `capture_jitter` (base 2 s, 50 % jitter), `capture_capped` (base 1 s, maximum delay 2 s, 5 attempts) and
+`capture_capped_jitter` (the same maximum with 50 % jitter, 6 attempts) run the same body with their own retry policy. Task `stream` writes output chunk 1, waits at the gate `tsk01_stream`, writes
+chunk 2 and completes.
 Task `hold` waits at the gate `tsk01_hold` (a run that stays open). Task `slow_hold` and task `late_capture` share the
 queue `tsk01_capped` (`Cap.at_most(1)`): `slow_hold` takes the only place for `SLOW_FOR`, so `late_capture`, sent with
 `Deadline.first_attempt(1 s)`, cannot begin in time.
@@ -45,7 +48,14 @@ FIRST_ATTEMPT_START_BY: Final = timedelta(seconds=1)
 OUTLIVES_FOR: Final = timedelta(seconds=3)
 SLOW_FOR: Final = timedelta(seconds=3)
 BODY_TIMEOUT_LONG: Final = timedelta(seconds=30)
+JITTER_RETRY_BASE: Final = timedelta(seconds=2)
+JITTER_PERCENT: Final = 50
+CAPPED_ATTEMPTS: Final = 5
+CAPPED_MAX_DELAY: Final = timedelta(seconds=2)
+CAPPED_JITTER_ATTEMPTS: Final = 6
+"""With `RETRY_BASE` 1 s the delays without a maximum would be 1, 2, 4 and 8 s: the last two are above it."""
 HOLD_GATE: Final = 'tsk01_hold'
+STREAM_GATE: Final = 'tsk01_stream'
 CAPPED: Final = horsies.Queue('tsk01_capped', priority=50, cap=horsies.Cap.at_most(1))
 ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 4
@@ -119,6 +129,10 @@ class Program:
     hold: horsies.Task[HoldIn, Held, Any]
     slow_hold: horsies.Task[HoldIn, Held, Any]
     late_capture: horsies.Task[HoldIn, Held, Any]
+    capture_jitter: horsies.Task[CaptureIn, Captured, Any]
+    capture_capped: horsies.Task[CaptureIn, Captured, Any]
+    stream: horsies.Task[HoldIn, Held, Any]
+    capture_capped_jitter: horsies.Task[CaptureIn, Captured, Any]
 
 
 def _make_capture_blocking(name: str, policy: horsies.Retry, execution: horsies.Execution) -> horsies.Task[CaptureIn, Captured, CaptureError]:
@@ -184,8 +198,32 @@ def program(mode: Mode) -> Program:
     wide_retry = horsies.Retry.exponential(
         max_attempts=RETRY_ATTEMPTS, base=WIDE_RETRY_BASE, max_delay=RETRY_MAX_DELAY, jitter_pct=0, on=(GatewayBusy,)
     )
+    jitter_retry = horsies.Retry.exponential(
+        max_attempts=RETRY_ATTEMPTS, base=JITTER_RETRY_BASE, max_delay=RETRY_MAX_DELAY, jitter_pct=JITTER_PERCENT,
+        on=(GatewayBusy,),
+    )
+    capped_retry = horsies.Retry.exponential(
+        max_attempts=CAPPED_ATTEMPTS, base=RETRY_BASE, max_delay=CAPPED_MAX_DELAY, jitter_pct=0, on=(GatewayBusy,)
+    )
+    capped_jitter_retry = horsies.Retry.exponential(
+        max_attempts=CAPPED_JITTER_ATTEMPTS, base=RETRY_BASE, max_delay=CAPPED_MAX_DELAY, jitter_pct=JITTER_PERCENT,
+        on=(GatewayBusy,),
+    )
     if mode.blocking:
+        capture_capped_jitter = _make_capture_blocking('tsk01_capture_capped_jitter', capped_jitter_retry, execution)
         capture = _make_capture_blocking('tsk01_capture', retry, execution)
+        capture_jitter = _make_capture_blocking('tsk01_capture_jitter', jitter_retry, execution)
+        capture_capped = _make_capture_blocking('tsk01_capture_capped', capped_retry, execution)
+
+        @horsies.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        def stream(attempt: horsies.Attempt, value: HoldIn) -> horsies.TaskResult[Held]:
+            attempt.output.write(chunk_text(attempt.number, 1))
+            ledger.record_start('stream', value.ref, facts_of(attempt))
+            closed = ledger.wait_gate(STREAM_GATE)
+            if closed is not None:
+                raise RuntimeError(f'stream {value.ref}: the gate {closed.gate} was never opened')
+            attempt.output.write(chunk_text(attempt.number, 2))
+            return horsies.Ok(Held(ref=value.ref))
         capture_wide = _make_capture_blocking('tsk01_capture_wide', wide_retry, execution)
 
         @horsies.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
@@ -209,7 +247,20 @@ def program(mode: Mode) -> Program:
             return horsies.Ok(Held(ref=value.ref))
 
     else:
+        capture_capped_jitter = _make_capture_async('tsk01_capture_capped_jitter', capped_jitter_retry, execution)
         capture = _make_capture_async('tsk01_capture', retry, execution)
+        capture_jitter = _make_capture_async('tsk01_capture_jitter', jitter_retry, execution)
+        capture_capped = _make_capture_async('tsk01_capture_capped', capped_retry, execution)
+
+        @horsies.task('tsk01_stream', execution=execution, timeout=GATED_BODY_TIMEOUT)
+        async def stream(attempt: horsies.AsyncAttempt, value: HoldIn) -> horsies.TaskResult[Held]:
+            await attempt.output.write(chunk_text(attempt.number, 1))
+            await ledger.record_start_async('stream', value.ref, facts_of(attempt))
+            closed = await ledger.wait_gate_async(STREAM_GATE)
+            if closed is not None:
+                raise RuntimeError(f'stream {value.ref}: the gate {closed.gate} was never opened')
+            await attempt.output.write(chunk_text(attempt.number, 2))
+            return horsies.Ok(Held(ref=value.ref))
         capture_wide = _make_capture_async('tsk01_capture_wide', wide_retry, execution)
 
         @horsies.task('tsk01_hold', execution=execution, timeout=GATED_BODY_TIMEOUT)
@@ -232,10 +283,14 @@ def program(mode: Mode) -> Program:
             await ledger.apply_effect_async('late_capture', value.ref, facts_of(attempt))
             return horsies.Ok(Held(ref=value.ref))
 
-    definitions = horsies.Definitions(tasks=(capture, capture_wide, hold, slow_hold, late_capture))
+    definitions = horsies.Definitions(
+        tasks=(capture, capture_wide, hold, slow_hold, late_capture, capture_jitter, capture_capped, stream,
+               capture_capped_jitter)
+    )
     return Program(
         mode=mode, definitions=definitions, capture=capture, capture_wide=capture_wide, hold=hold,
-        slow_hold=slow_hold, late_capture=late_capture,
+        slow_hold=slow_hold, late_capture=late_capture, capture_jitter=capture_jitter, capture_capped=capture_capped,
+        stream=stream, capture_capped_jitter=capture_capped_jitter,
     )
 
 

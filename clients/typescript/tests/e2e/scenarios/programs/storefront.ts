@@ -5,7 +5,8 @@
 // effect `email`. Every body writes its ledger effect under the cart id.
 //
 // `program()` builds the definitions once. The worker reads the app database URL from `HORSIES_APP_DATABASE_URL` and
-// the relay wake from `HORSIES_E2E_STOREFRONT_WAKE` (`poll` or `listen`).
+// the relay wake from `HORSIES_E2E_STOREFRONT_WAKE`: `poll`, `listen` (on the database URL) or `listen_on_session_url`
+// (on the URL in `HORSIES_APP_DATABASE_SESSION_URL`).
 
 import {
   Duration,
@@ -19,6 +20,7 @@ import {
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
+  type RelayWake,
   type TaskDefinition,
 } from "../../../../horsies/src/index.ts";
 
@@ -37,6 +39,7 @@ export const SALES_DATABASE = "sales";
 export const SESSION_WINDOW = Duration.minutes(5);
 export const APP_DATABASE_URL_VARIABLE = "HORSIES_APP_DATABASE_URL";
 export const WAKE_VARIABLE = "HORSIES_E2E_STOREFRONT_WAKE";
+export const SESSION_URL_VARIABLE = "HORSIES_APP_DATABASE_SESSION_URL";
 export const POLL_EVERY = Duration.milliseconds(200);
 /** The poll interval of the `sales` app database relay of a worker that polls. */
 
@@ -175,12 +178,35 @@ export function workerProfile(_mode: Mode): WorkerProfileOptions {
   return { sharedSeats: 4 };
 }
 
-function wakeIsListen(): boolean {
-  return process.env[WAKE_VARIABLE] === "listen";
+/** The relay wake that `HORSIES_E2E_STOREFRONT_WAKE` names; a worker with no wake name polls. */
+function relayWakeOfEnv(): RelayWake {
+  switch (process.env[WAKE_VARIABLE]) {
+    case "listen":
+      return { kind: "LISTEN_ON_DATABASE_URL" };
+    case "listen_on_session_url": {
+      const url = process.env[SESSION_URL_VARIABLE];
+
+      if (url === undefined || url.length === 0) {
+        throw new Error(`${SESSION_URL_VARIABLE} is not set in this process`);
+      }
+
+      return { kind: "LISTEN_ON_SESSION_URL", url };
+    }
+
+    default:
+      return { kind: "POLL", every: POLL_EVERY };
+  }
 }
 
 export function workerName(_mode: Mode): string {
-  return wakeIsListen() ? "txn02-listen" : "txn02-poll";
+  switch (relayWakeOfEnv().kind) {
+    case "LISTEN_ON_DATABASE_URL":
+      return "txn02-listen";
+    case "LISTEN_ON_SESSION_URL":
+      return "txn02-listen-session";
+    case "POLL":
+      return "txn02-poll";
+  }
 }
 
 /** The `sales` app database when its URL is in `HORSIES_APP_DATABASE_URL`. */
@@ -195,7 +221,7 @@ export function appDatabasesOfEnv(): readonly AppDatabase[] {
     {
       name: SALES_DATABASE,
       url,
-      relayWake: wakeIsListen() ? { kind: "LISTEN_ON_DATABASE_URL" } : { kind: "POLL", every: POLL_EVERY },
+      relayWake: relayWakeOfEnv(),
     },
   ];
 }

@@ -3,17 +3,18 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use horsies::{
-    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunStatus, WorkerEntry,
+    AttemptFacts, Client, RunEndKind, RunId, StepFacts, StepKind, TaskRunStatus, WorkerStateCode,
     WorkflowRef,
 };
 use horsies_e2e::flt_helpers::{
-    DatabaseOutage, RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run,
-    wait_body_starts,
+    DEATH_WATCH_BOUND, DatabaseOutage, RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read,
+    start_run, state_at_next_beat, wait_body_starts, worker_beat,
 };
 use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
+use horsies_e2e::helpers::{
+    AttemptsOfBody, check_attempts_match_ledger, last_wake_up_suspended, wait_for_end,
+};
 use horsies_e2e::invariants::{
     self, StepAddress, body_key, completed_text, effect_set, task_id, workflow_id,
 };
@@ -25,10 +26,17 @@ use horsies_e2e::programs::region_sync::{
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const REGION: &str = "region-1";
+/// The short outage: below `self_stop_after` (3 s), so the liveness of a worker survives it.
 const SHORT_OUTAGE: Duration = Duration::from_millis(1500);
+/// The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
+/// retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of `core/src/worker/runner_beats.rs`, doubled each time) then
+/// meet the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s).
+const OUTAGE_AFTER_BEAT: Duration = Duration::from_millis(300);
+/// The long outage: above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself.
 const LONG_OUTAGE: Duration = Duration::from_secs(8);
 const SELF_STOPPED_BY_LIVENESS_EXIT: i32 = 5;
 
@@ -65,26 +73,6 @@ async fn wait_made<W: WorkflowRef>(
         what,
     )
     .await
-}
-
-async fn wait_for_beat_after(app: &Client, pid: u32, moment: DateTime<Utc>) {
-    let read = async || match app.ops().health().await {
-        Ok(report) => report
-            .workers
-            .iter()
-            .any(|entry| match entry {
-                WorkerEntry::Reported(facts) => facts.pid == pid && facts.last_beat_at > moment,
-                WorkerEntry::WithoutSnapshot { .. } => false,
-            })
-            .then_some(()),
-        Err(_) => None,
-    };
-    wait_until(
-        read,
-        STEP_BOUND,
-        &format!("a beat of worker {pid} after the outage"),
-    )
-    .await;
 }
 
 struct Runs {
@@ -164,7 +152,6 @@ async fn region_runs(app: &Client, root: &program::RegionSyncRef) -> Runs {
         .filter(|step| step.kind() == StepKind::Child)
         .cloned()
         .collect();
-    // guarantee: L4
     assert!(
         tasks.len() == 1 && children.len() == 2,
         "region steps: {facts:?}"
@@ -201,10 +188,11 @@ async fn scenario(mode: Mode) {
     let outage = DatabaseOutage::create(&url)
         .await
         .expect("the control database");
+    let short_outage = WorkerOutage::create(&url).await;
     let selection = Selection::standard(Program::RegionSync, mode);
     let first = scenario
         .workers
-        .start(selection, "w1", &[])
+        .start(selection, "w1", &[("DATABASE_URL", short_outage.url())])
         .expect("the first worker starts");
     let first_pid = scenario.workers.pid(first);
     let app = producer(program::definitions(mode), &url).expect("the producer");
@@ -232,23 +220,71 @@ async fn scenario(mode: Mode) {
     .into_iter()
     .collect();
 
-    // Step 1: a short outage. The worker keeps its process and every attempt stays open.
-    outage.begin().await;
+    // Step 1: a short outage of W1 alone. A peer keeps its connections and watches the beats of W1. W1 keeps its process,
+    // the peer does not recover it, and every attempt stays open on W1.
+    let peer = scenario
+        .workers
+        .start(selection, "peer", &[])
+        .expect("the peer starts");
+    let _peer_id = live_worker_id(&app, scenario.workers.pid(peer)).await;
+    wait_until(
+        async || {
+            let every_run_waits = last_wake_up_suspended(&app, &root).await
+                && last_wake_up_suspended(&app, &runs.g_child).await
+                && last_wake_up_suspended(&app, &runs.d_child).await
+                && last_wake_up_suspended(&app, &runs.d_leaf).await
+                && last_wake_up_suspended(&app, &runs.g_in_d).await;
+            every_run_waits.then_some(())
+        },
+        STEP_BOUND,
+        "no wake-up of the region runs",
+    )
+    .await;
+    let seen_beat = worker_beat(&app, &killed).await.last_beat_at;
+    let _live = state_at_next_beat(&app, &killed, seen_beat).await;
+    tokio::time::sleep(OUTAGE_AFTER_BEAT).await;
+    short_outage.begin().await;
+    let last_beat = worker_beat(&app, &killed).await.last_beat_at;
+    // The fault's duration, not a wait for a state.
     tokio::time::sleep(SHORT_OUTAGE).await;
-    outage.end().await;
-    wait_for_beat_after(&app, first_pid, Utc::now()).await;
+    assert_eq!(
+        worker_beat(&app, &killed).await.last_beat_at,
+        last_beat,
+        "W1 reached the database in its outage"
+    );
+    short_outage.end();
+    let state_after = state_at_next_beat(&app, &killed, last_beat).await;
     // guarantee: L4
+    assert_eq!(
+        state_after,
+        WorkerStateCode::Live,
+        "the state that the peer gave W1 after an outage of {SHORT_OUTAGE:?}"
+    );
+    // A peer that counted the outage as the start of a death span would act by the end of this wait.
+    tokio::time::sleep(DEATH_WATCH_BOUND).await;
+    let state_after = worker_beat(&app, &killed).await.state;
+    // guarantee: L4
+    assert_eq!(
+        state_after,
+        WorkerStateCode::Live,
+        "the state that the peer gave W1 after its death span"
+    );
+    // guarantee: L5
     assert!(
         scenario.workers.get(first).alive().expect("poll worker"),
-        "the worker stopped in a short outage"
+        "the worker stopped in an outage of {SHORT_OUTAGE:?}: {}",
+        scenario.workers.get(first).log_tail()
     );
     for (key, run) in &first_wave {
         let facts: Vec<AttemptFacts> = invariants::attempts(&app, run).await;
-        // guarantee: L5
-        assert_eq!(facts.len(), 1, "{key} after the short outage: {facts:?}");
         // guarantee: RR5
         assert!(
-            matches!(facts[0], AttemptFacts::Open(_)),
+            matches!(facts.as_slice(), [AttemptFacts::Open(_)]),
+            "{key} after the short outage: {facts:?}"
+        );
+        // guarantee: L4
+        assert!(
+            matches!(facts.as_slice(), [AttemptFacts::Open(open)] if open.worker == killed),
             "{key} after the short outage: {facts:?}"
         );
         let state = app
@@ -266,6 +302,17 @@ async fn scenario(mode: Mode) {
         .map(|key| (body_key("sync", key), 1))
         .collect();
     invariants::check_body_starts(&url, &one_each).await;
+    let peer_exit = scenario
+        .workers
+        .get(peer)
+        .terminate()
+        .expect("the exit status of the peer");
+    assert_eq!(
+        peer_exit,
+        WorkerExit::Code(0),
+        "{}",
+        scenario.workers.get(peer).log_tail()
+    );
 
     // Step 2: a long outage. The worker stops itself; its child processes go with it.
     let began = Instant::now();

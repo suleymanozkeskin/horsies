@@ -12,8 +12,10 @@ import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as helpersK from "./helpers_k.ts";
 import * as harness from "./harness.ts";
+import { comparable, feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
+import { endWaitingSession, whileWritesWait } from "./lost_sessions.ts";
 import { MODES, type Mode } from "./programs/common.ts";
 import {
   MEMBER_STEP_NUMBERS,
@@ -148,6 +150,7 @@ async function runFleet(
 
   await harness.openApp(prog.definitions, scenario.url, async (app) => {
     const killedWorker = await helpersH.liveWorkerId(app, first.pid);
+    const feedStart = await watchFeed(app, "ctl06");
     const url = scenario.url;
     const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
 
@@ -266,6 +269,22 @@ async function runFleet(
       `sweeper: ${JSON.stringify(sweeperCauses)}`,
     );
     assert.equal(await countEvents(app, sweeper, "COMMAND_APPLIED_EVENT"), 0, "a command that changed state");
+    const fed = await feedSince(app, "ctl06", feedStart);
+
+    for (const run of [root, sweeper, listener, idler]) {
+      for (const kind of ["WORKFLOW_RUN_STATE_CHANGED_EVENT", "COMMAND_APPLIED_EVENT", "END_REQUESTED_EVENT"] as const) {
+        const inFeed = fed.filter((event) => event.kind === kind && "run" in event && invariants.isSameId(event.run, run.id));
+        const inHistory = invariants.eventsOf(await invariants.history(app, run), kind);
+
+        // guarantee: E11p
+        assert.deepEqual(comparable(inFeed), comparable(inHistory), `feed fleet records: ${run.id.toText()} ${kind}: ${JSON.stringify(inFeed)}`);
+      }
+    }
+
+    const endRequests = fed.flatMap((event) => (event.kind === "END_REQUESTED_EVENT" ? [event.run.toText()] : []));
+
+    // guarantee: E11p
+    assert.deepEqual(endRequests, [idler.id.toText()], `feed fleet records: ${JSON.stringify(endRequests)}`);
 
     // The steps read of the supervisor: one step of each recorded kind, all ended; the read decodes every step.
     const facts = await invariants.steps(app, root);
@@ -477,6 +496,68 @@ describe("CTL-06 a fleet supervisor commands other runs through recorded calls",
         assert.equal(
           (await invariants.stateCauses(app, idler)).filter((cause) => cause === "ENDING_BY_END_WINDOW").length,
           1,
+        );
+      });
+    });
+  }, 300_000);
+
+  test("ctl_06_a_connection_that_breaks_while_an_end_request_is_written_costs_only_that_wake_up", async () => {
+    // The write of the end request of the supervisor waits for a lock that the test holds; then the server ends its
+    // session. The next wake-up requests the end again. The child process of the broken wake-up lives on: the step of
+    // the listener, which stands in the same process, keeps its attempt.
+    await harness.withScenario("ctl06_end_request", async ({ url, workers }) => {
+      const mode: Mode = "shared_async";
+      const options: SupervisorOptions = { supervisorSignals: false, inlineCheckpoint: false };
+      const prog = program(mode, options);
+
+      workers.start(locatorName(mode, options), { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
+
+        const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
+          what: "the run of the listener",
+        });
+
+        const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
+          what: "the run of the idler",
+        });
+
+        const sent = await app.signal(listener, Wake, { note: "caller" });
+
+        assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+        await waitForCheckpoint(app, url, root);
+        await helpers.waitBodyKeys(url, "hold", [LISTENER]);
+        // The end request is the only signal that is written from here on.
+        await whileWritesWait(url, "horsies_workflow_run_signals", async (holderPid) => {
+          await ledger.openGate(url, `checkpoint:${LABEL}`);
+          await endWaitingSession(url, { statement: "horsies_workflow_run_signals", behind: holderPid });
+        });
+
+        const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+
+        assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+        // guarantee: O11p
+        assert.equal((end.value as Supervised).endRequestResult, "END_REQUEST_RECORDED", JSON.stringify(end));
+        const requested = await countEvents(app, idler, "END_REQUESTED_EVENT");
+
+        // guarantee: O11p
+        assert.equal(requested, 1, `the end request was recorded ${String(requested)} times`);
+        const wakeUps = invariants.checkWakeUpsSerial(await invariants.history(app, root));
+
+        // guarantee: O11p
+        assert.ok(
+          wakeUps.every((wakeUp) => wakeUp.exitKind === undefined),
+          `a lost connection ended a child process: ${JSON.stringify(wakeUps)}`,
+        );
+        const holds = (await ledger.bodyStarts(url, "hold")).filter((start) => start.key === LISTENER);
+
+        // guarantee: O11p
+        assert.equal(
+          holds.length,
+          1,
+          `the listener lost its step with the connection of another run: ${JSON.stringify(holds)}`,
         );
       });
     });

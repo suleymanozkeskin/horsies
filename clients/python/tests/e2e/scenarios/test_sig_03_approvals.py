@@ -146,7 +146,7 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         finance_outcome = finance_step.value.outcome
         assert isinstance(finance_outcome, horsies.NotCompleted), finance_outcome
         assert isinstance(finance_outcome.reason, horsies.SystemFailure), finance_outcome
-        assert finance_outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, finance_outcome
+        assert finance_outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, 'code of the timed out signal wait: ' + str(finance_outcome)
         book = await node_facts(app, run, 'book')
         assert isinstance(book, horsies.StepSkipped), book
         events = await inv.history(app, run)

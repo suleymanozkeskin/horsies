@@ -558,10 +558,12 @@ async fn serve_generation(
             0 => ChildHistory::NoTaskRun,
             _ => ChildHistory::RanTasks,
         };
+        shared.board.set_serving_runs(index, channel.pid(), 0);
         let (run, busy) = match next_run(shared, &channel, notice, history).await {
             NextRun::Run(run, busy) => (*run, busy),
             NextRun::NoRun(idle) => break (ChildLeaves::Idle(idle), LeavingTask::NoTask),
         };
+        shared.board.set_serving_runs(index, channel.pid(), 1);
         notice = ReadyNotice::Quiet;
         tasks_done = tasks_done.saturating_add(1);
         let occupants_done = tasks_done.saturating_sub(1);

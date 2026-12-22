@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 import subprocess
 import time
@@ -18,19 +19,20 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, WorkerProcess, live_worker_id, open_app
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
-from tests.e2e.scenarios.helpers_j import DEATH_BOUND, attempts_of_run, drain_worker, stop_worker
+from tests.e2e.scenarios.helpers_j import DEATH_BOUND, attempts_of_run, drain_worker, process_alive, stop_worker
 from tests.e2e.scenarios.mix import send_task, start_run
 from tests.e2e.scenarios.programs.boot_faults import (
     BUDGET_VARIABLE,
     FAULT_VARIABLE,
     HANG_SECONDS,
+    HOOK_PID_FILE,
     BootFault,
     Done,
     Job,
     Program,
     program,
 )
-from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, Mode
 
 MODES: Final = [pytest.param(Mode.ISOLATED, id='isolated'), pytest.param(Mode.SHARED_ASYNC, id='shared_async')]
 CHILD_BOOT_ATTEMPTS: Final = 3
@@ -145,6 +147,14 @@ async def test_mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_ca
             assert any(line.startswith(refusal) for line in worker_lines(worker)), worker_lines(worker)
             assert budget.read_text(encoding='ascii') == '0', f'{tag}: the hook did not run'
             assert seconds < HANG_SECONDS / 2, f'{tag}: the worker waited {seconds:.1f} s: the hook was not cut at its bound'
+            hook_pid = int((budget.parent / HOOK_PID_FILE).read_text(encoding='ascii'))
+            # The docs give no order between the exit of the worker and the end of the child. On Linux the kernel kills a
+            # child when its worker ends (PR_SET_PDEATHSIG); one `BEAT_INTERVAL` covers the delivery on a loaded host.
+            await asyncio.sleep(BEAT_INTERVAL.total_seconds())
+            # guarantee: L13
+            assert not process_alive(hook_pid), f'{tag}: the child of the failed start hook {hook_pid} is alive'
+            # guarantee: L13
+            assert code == DEPLOYMENT_PROBLEM_EXIT_CODE, f'{tag}: exit code {code}: {worker_lines(worker)}'
             await check_nothing_claimed(app, scenario.url, pairs[tag])
 
         # A loop that fails once at the boot of a child: the boot is counted and repeated, the runs are served.

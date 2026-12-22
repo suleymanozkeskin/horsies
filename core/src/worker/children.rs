@@ -589,10 +589,9 @@ impl ChildrenView {
     }
 
     /// What the worker snapshot reads from the slots: the seats in service
-    /// and the down slots of each kind, and the child processes. A slot
-    /// with no child (booting, retiring or down) has no child fact. An
-    /// isolated child reports no occupant count here; the snapshot counts
-    /// the held attempts apart.
+    /// and the down slots of each kind, and the child processes, each with
+    /// its occupants. A slot with no child (booting, retiring or down) has no
+    /// child fact.
     pub fn board_facts(&self) -> BoardFacts {
         let now = SnapshotClock::now();
         let mut facts = BoardFacts::default();
@@ -608,9 +607,9 @@ impl ChildrenView {
                     SlotPhase::Booting | SlotPhase::Retiring => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
                     }
-                    SlotPhase::Serving { pid } => {
+                    SlotPhase::Serving { pid, runs } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
-                        facts.push_child(pid, mode, SnapshotChild::Serving);
+                        facts.push_child(pid, mode, SnapshotChild::Serving { runs });
                     }
                     SlotPhase::Closing { pid, runs } => {
                         facts.seats = facts.seats.plus(mode, seats_per_child);
@@ -659,8 +658,9 @@ pub struct BoardFacts {
 /// its own facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SnapshotChild {
-    /// It serves its slot; an isolated child reports no occupant count here.
-    Serving,
+    /// It serves its slot with `runs` occupants; none of them is stuck, for a
+    /// child with a stuck occupant drains.
+    Serving { runs: u32 },
     /// It is closed and its `runs` occupants are finishing: no drain clock.
     Closing { runs: u32 },
     /// It is closed, with `runs` occupants of which `stuck` are stuck, and
@@ -726,7 +726,9 @@ impl SnapshotClock {
 impl BoardFacts {
     fn push_child(&mut self, pid: ProcessId, mode: ExecutionMode, child: SnapshotChild) {
         let (state, runs, stuck, drain) = match child {
-            SnapshotChild::Serving => (ChildState::Serving, 0, 0, ChildDrainClock::NoDrainClock),
+            SnapshotChild::Serving { runs } => {
+                (ChildState::Serving, runs, 0, ChildDrainClock::NoDrainClock)
+            }
             SnapshotChild::Closing { runs } => {
                 (ChildState::Closing, runs, 0, ChildDrainClock::NoDrainClock)
             }

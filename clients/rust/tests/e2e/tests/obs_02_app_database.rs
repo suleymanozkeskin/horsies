@@ -6,9 +6,10 @@ use horsies::{
     ReasonCode, SendOutcome, WaitAnswer,
 };
 use horsies_e2e::harness::{
-    Scenario, WORKER_STOP_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
-    when_range_open,
+    Scenario, WORKER_STOP_BOUND, WorkerExit, WorkerStart, live_worker_id, producer, try_wait_until,
+    when_range_open, worker_start,
 };
+use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::app_database_identity::{
     self as identity, APP_DATABASE_NAME, APP_DATABASE_URL_VARIABLE, IdOut,
@@ -168,6 +169,145 @@ async fn obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app
             .expect("check leaked children"),
         Vec::<u32>::new(),
         "unreachable left child processes"
+    );
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// The TCP host that a database URL names.
+fn host_of(url: &str) -> String {
+    let config: tokio_postgres::Config = url.parse().expect("the database URL parses");
+    match config.get_hosts() {
+        [tokio_postgres::config::Host::Tcp(host)] => host.clone(),
+        other => panic!("the URL does not name one TCP host: {other:?}"),
+    }
+}
+
+/// The URL of the same database with the other name of the loopback host: a comparison of the two URLs, as text or by
+/// host, port and database name, finds two databases.
+fn url_by_another_host_name(url: &str) -> String {
+    let host = host_of(url);
+    let other = match host.as_str() {
+        "127.0.0.1" => "localhost",
+        "localhost" => "127.0.0.1",
+        _ => panic!("the scenario server is not on the loopback address: {host}"),
+    };
+    url.replacen(&host, other, 1)
+}
+
+/// What the database behind `url` is for the server: the start of the server process and the id of the database.
+async fn database_behind(url: &str) -> String {
+    ledger::connect(url)
+        .await
+        .expect("the database connection")
+        .query_one(
+            "SELECT pg_postmaster_start_time()::text || ' ' || oid FROM pg_database \
+             WHERE datname = current_database()",
+            &[],
+        )
+        .await
+        .expect("read what the database is")
+        .get(0)
+}
+
+/// The app database URL differs from the horsies URL in its text and reaches the same database. The two databases are
+/// compared by the installation ids that they hold, so the install of the outbox, the live check and the start of a
+/// worker refuse it, and no outbox is written into the horsies database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_database() {
+    let mut scenario = Scenario::start(WORKER, "obs02_other_url")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let other_url = url_by_another_host_name(&url);
+    assert_ne!(host_of(&other_url), host_of(&url));
+    assert_eq!(
+        database_behind(&other_url).await,
+        database_behind(&url).await
+    );
+
+    // A worker installs the horsies schema, with the installation id of the database.
+    let selection = Selection::standard(Program::AppDatabaseIdentity, Mode::SharedAsync);
+    let setup = scenario
+        .workers
+        .start(
+            selection,
+            "setup",
+            &[(APP_DATABASE_URL_VARIABLE, UNREACHABLE_URL)],
+        )
+        .expect("the setup worker starts");
+    let app = identity::client(identity::definitions(), &url, &other_url).expect("the client");
+    let _setup_id = live_worker_id(&app, scenario.workers.pid(setup)).await;
+    let _setup_exit = scenario
+        .workers
+        .get(setup)
+        .terminate()
+        .expect("the setup worker stops");
+
+    let installed = app.ops().install_outbox(APP_DATABASE_NAME).await;
+    // guarantee: O03p
+    assert!(
+        matches!(
+            &installed,
+            OutboxInstallOutcome::OutboxNotInstalled(reason @ OutboxInstallReason::DeployError(_))
+                if Reason::code(reason) == ReasonCode::AppDatabaseIsHorsiesDatabase
+        ),
+        "install_outbox on the horsies database under {other_url}: {installed:?}"
+    );
+    let outbox_is_there: bool = ledger::connect(&url)
+        .await
+        .expect("the horsies database connection")
+        .query_one(
+            "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("look for an outbox in the horsies database")
+        .get(0);
+    assert!(!outbox_is_there);
+
+    let checked = app.ops().check_live().await.expect("check_live");
+    let same: Vec<&str> = match &checked {
+        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+            .iter()
+            .filter(|problem| problem.code == CheckProblemCode::AppDatabaseIsHorsiesDatabase)
+            .map(|problem| problem.subject.text.as_str())
+            .collect(),
+        other => panic!("check_live: {other:?}"),
+    };
+    // guarantee: O03p
+    assert_eq!(
+        same,
+        [APP_DATABASE_NAME],
+        "check_live with the horsies database under {other_url}: {checked:?}"
+    );
+
+    let refused = scenario
+        .workers
+        .start(
+            selection,
+            "other-url",
+            &[(APP_DATABASE_URL_VARIABLE, &other_url)],
+        )
+        .expect("the worker with the other URL starts");
+    let worker = scenario.workers.get(refused);
+    let started = worker_start(worker).await;
+    let log = worker.log_tail();
+    // guarantee: O03p
+    assert_eq!(
+        started,
+        WorkerStart::Exited(WorkerExit::Code(DEPLOYMENT_PROBLEM_EXIT_CODE)),
+        "a worker with the horsies database under {other_url}: {log}"
+    );
+    // guarantee: O03p
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("worker refused (APP_DATABASE_IS_HORSIES_DATABASE)")),
+        "{log}"
+    );
+    assert_eq!(
+        worker.leaked_children().expect("read the process table"),
+        Vec::<u32>::new()
     );
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

@@ -595,8 +595,7 @@ fn a_claim_of_a_workflow_node_names_its_workflow_run_step_number_and_tree_root()
         claimed_workflow_of(&attempt),
         RunWorkflow::InWorkflow {
             workflow_id,
-            node_index: crate::worker::executor::protocol::WorkflowNodeIndex::try_from(4)
-                .expect("step 4 is a node index"),
+            step_seq: crate::events::StepNumber::try_from(4).expect("4 is a step number"),
             root_workflow_id: root_id,
         }
     );
@@ -610,7 +609,7 @@ fn a_claim_of_a_node_of_a_child_workflow_names_the_root_of_the_tree() {
     let root_id = Uuid::from_u128(0x2222);
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(child_workflow),
-        step_seq: Some(0),
+        step_seq: Some(1),
         tree_root: crate::core::value_codec::CodecRoot::workflow_run(root_id),
         ..begun_attempt()
     };
@@ -675,8 +674,21 @@ fn a_claim_of_a_workflow_node_with_a_task_run_as_tree_root_is_a_defect() {
     let _workflow = claimed_workflow_of(&attempt);
 }
 
+/// The first step of a run has number 1, so no node has step number 0.
 #[test]
-#[should_panic(expected = "step number of its workflow node")]
+#[should_panic(expected = "step number 0 of its workflow node is below 1")]
+fn a_claim_of_a_workflow_node_with_step_number_zero_is_a_defect() {
+    let attempt = PreparedBegunAttempt {
+        workflow_run_id: Some(Uuid::from_u128(0x1111)),
+        step_seq: Some(0),
+        tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(0x2222)),
+        ..begun_attempt()
+    };
+    let _workflow = claimed_workflow_of(&attempt);
+}
+
+#[test]
+#[should_panic(expected = "step number -1 of its workflow node is below 1")]
 fn a_claim_of_a_workflow_node_with_a_negative_step_number_is_a_defect() {
     let attempt = PreparedBegunAttempt {
         workflow_run_id: Some(Uuid::from_u128(0x1111)),

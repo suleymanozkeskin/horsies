@@ -670,7 +670,7 @@ async fn kill_at_defect(generation: &mut Generation, defect: SlotDefect) -> Chil
 /// its load to placement.
 fn publish_serving(pool: &SharedPoolShared, local: usize, generation: &Generation) {
     let pid = generation.channel.pid();
-    let runs = generation.occupant_count();
+    let runs = u32::try_from(generation.occupant_count()).unwrap_or(u32::MAX);
     let accepting = match (generation.service, generation.kill, generation.child_after) {
         (ChildService::Open, KillSent::NotSent, ChildAfterFrame::ServesOn) => Accepting::Open,
         (ChildService::Open, KillSent::NotSent, ChildAfterFrame::EndsItself)
@@ -678,11 +678,8 @@ fn publish_serving(pool: &SharedPoolShared, local: usize, generation: &Generatio
         | (ChildService::Closing(_), _, _) => Accepting::NotOpen,
     };
     let phase = match generation.service {
-        ChildService::Open => SlotPhase::Serving { pid },
-        ChildService::Closing(_) => SlotPhase::Closing {
-            pid,
-            runs: u32::try_from(runs).unwrap_or(u32::MAX),
-        },
+        ChildService::Open => SlotPhase::Serving { pid, runs },
+        ChildService::Closing(_) => SlotPhase::Closing { pid, runs },
     };
     pool.board.set(pool.first + local, phase);
     pool.publish_load(local, accepting, generation.occupants());

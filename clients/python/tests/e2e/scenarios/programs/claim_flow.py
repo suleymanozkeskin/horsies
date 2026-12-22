@@ -33,8 +33,15 @@ FIXED_BUILD: Final = 3
 CHANGED_INPUT_BUILD: Final = 4
 EARLY_RETURN_BUILD: Final = 5
 OUTPUT_CHANGED_BUILD: Final = 6
+COMPATIBLE_OUTPUT_BUILD: Final = 7
+BAD_STEP_INPUT_BUILD: Final = 8
+"""Registers only the task `intake`, with an input type that does not read a stored `Claim`: it runs the attempt, and
+no wake-up of `claim_flow`."""
+BAD_RUN_INPUT_BUILD: Final = 9
+"""Declares `claim_flow` with an input type that does not read a stored `Claim`."""
 BUILDS: Final = (
-    FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD, OUTPUT_CHANGED_BUILD
+    FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD, OUTPUT_CHANGED_BUILD,
+    COMPATIBLE_OUTPUT_BUILD, BAD_STEP_INPUT_BUILD, BAD_RUN_INPUT_BUILD,
 )
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 DECISION_WINDOW: Final = timedelta(minutes=10)
@@ -59,6 +66,11 @@ class Claim:
 
 
 @dataclass(frozen=True)
+class IntClaim:
+    claim_id: int
+
+
+@dataclass(frozen=True)
 class Assessment:
     claim_id: str
     rules: str
@@ -73,6 +85,12 @@ class Done:
 class ChangedDone:
     claim_id: str
     extra: int
+
+
+@dataclass(frozen=True)
+class CompatibleDone:
+    claim_id: str
+    note: str = 'default-note'
 
 
 @dataclass(frozen=True)
@@ -105,27 +123,55 @@ def program(mode: Mode, build: int) -> Program:
     assert build in BUILDS, build
     execution = mode.execution
 
-    @horsies.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
-    async def intake(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
-        await ledger.record_start_async('intake', value.claim_id, facts_of(attempt))
-        await ledger.apply_effect_async('intake', value.claim_id, facts_of(attempt))
-        return horsies.Ok(Done(claim_id=value.claim_id))
+    if build == BAD_STEP_INPUT_BUILD:
 
+        @horsies.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
+        async def intake_bad(attempt: horsies.AsyncAttempt, value: IntClaim) -> horsies.TaskResult[Done]:
+            await ledger.record_start_async('intake', str(value.claim_id), facts_of(attempt))
+            await ledger.apply_effect_async('intake', str(value.claim_id), facts_of(attempt))
+            return horsies.Ok(Done(claim_id=str(value.claim_id)))
+
+        intake: Any = intake_bad
+    else:
+
+        @horsies.task('ver02_intake', execution=execution, timeout=BODY_TIMEOUT, queue=INTAKE_QUEUE)
+        async def intake_ok(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
+            await ledger.record_start_async('intake', value.claim_id, facts_of(attempt))
+            await ledger.apply_effect_async('intake', value.claim_id, facts_of(attempt))
+            return horsies.Ok(Done(claim_id=value.claim_id))
+
+        intake = intake_ok
+
+    assess: Any  # SAFETY: the builds declare `ver02_assess` with different output types
     if build == OUTPUT_CHANGED_BUILD:
 
         @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-        async def assess(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[ChangedDone]:
+        async def assess_changed(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[ChangedDone]:
             await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
             return horsies.Ok(ChangedDone(claim_id=value.claim_id, extra=1))
 
+        assess = assess_changed
+
+    elif build == COMPATIBLE_OUTPUT_BUILD:
+
+        @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
+        async def assess_compatible(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[CompatibleDone]:
+            await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
+            await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
+            return horsies.Ok(CompatibleDone(claim_id=value.claim_id))
+
+        assess = assess_compatible
+
     else:
 
         @horsies.task('ver02_assess', execution=execution, timeout=BODY_TIMEOUT)
-        async def assess(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
+        async def assess_done(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
             await ledger.record_start_async('assess', value.claim_id, facts_of(attempt))
             await ledger.apply_effect_async('assess', value.claim_id, facts_of(attempt))
             return horsies.Ok(Done(claim_id=value.claim_id))
+
+        assess = assess_done
 
     @horsies.task('ver02_review', execution=execution, timeout=BODY_TIMEOUT)
     async def review(attempt: horsies.AsyncAttempt, value: Claim) -> horsies.TaskResult[Done]:
@@ -138,6 +184,12 @@ def program(mode: Mode, build: int) -> Program:
         await ledger.record_start_async('pay', value.claim_id, facts_of(attempt))
         await ledger.apply_effect_async('pay', value.claim_id, facts_of(attempt))
         return horsies.Ok(Paid(claim_id=value.claim_id, adjuster=value.adjuster))
+
+    @horsies.task('ver02_assess_note', execution=execution, timeout=BODY_TIMEOUT)
+    async def assess_note(attempt: horsies.AsyncAttempt, value: Assessment) -> horsies.TaskResult[Done]:
+        await ledger.record_start_async('assess_note', value.claim_id, facts_of(attempt))
+        await ledger.apply_effect_async('assess_note', f'{value.claim_id}|{value.rules}', facts_of(attempt))
+        return horsies.Ok(Done(claim_id=value.claim_id))
 
     rules = CHANGED_ASSESSMENT_RULES if build == CHANGED_INPUT_BUILD else ASSESSMENT_RULES
 
@@ -163,15 +215,44 @@ def program(mode: Mode, build: int) -> Program:
                 pass
             case horsies.TimeReached():
                 raise RuntimeError(f'claim {value.claim_id}: no decision within the window')
+        if isinstance(second, horsies.Completed) and isinstance(second.value, CompatibleDone):
+            note_res = await ctx.run_step(assess_note, Assessment(claim_id=value.claim_id, rules=second.value.note))
+            if isinstance(note_res, horsies.NotCompleted):
+                return note_res
         match await ctx.run_step(pay, PayIn(claim_id=value.claim_id, adjuster=adjuster)):
             case horsies.Completed(paid):
                 return horsies.Ok(paid)
             case horsies.NotCompleted() as failure:
                 return failure
 
-    definitions = horsies.Definitions(tasks=(intake, assess, review, pay), workflows=(claim_flow,))
+    definitions = horsies.Definitions(
+        tasks=(intake, assess, review, pay, assess_note), workflows=(claim_flow,)
+    )
+    if build == BAD_RUN_INPUT_BUILD:
+
+        @horsies.durable_function(
+            'ver02_claim_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(Decision,)
+        )
+        async def claim_flow_int_input(ctx: horsies.AsyncWorkflowContext, value: IntClaim) -> horsies.WorkflowResult[Paid]:
+            # The calls name the five tasks, so this build declares the same wait edges as the others.
+            if value.claim_id < 0:
+                claim = Claim(claim_id=str(value.claim_id))
+                assessment = Assessment(claim_id=claim.claim_id, rules=ASSESSMENT_RULES)
+                _ = await ctx.run_step(intake, claim)
+                _ = await ctx.run_step(assess, assessment)
+                _ = await ctx.run_step(review, claim)
+                _ = await ctx.run_step(assess_note, assessment)
+                _ = await ctx.run_step(pay, PayIn(claim_id=claim.claim_id, adjuster=''))
+            raise RuntimeError(f'claim {value.claim_id}: this body must not run on a stored string claim id')
+
+        definitions = horsies.Definitions(
+            tasks=(intake, assess, review, pay, assess_note), workflows=(claim_flow_int_input,)
+        )
+    if build == BAD_STEP_INPUT_BUILD:
+        definitions = horsies.Definitions(tasks=(intake,))
     return Program(
-        mode=mode, build=build, definitions=definitions, claim_flow=claim_flow, intake=intake, assess=assess, review=review, pay=pay,
+        mode=mode, build=build, definitions=definitions, claim_flow=claim_flow,
+        intake=intake, assess=assess, review=review, pay=pay,
     )
 
 

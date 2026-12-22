@@ -8,6 +8,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
+import { feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
@@ -17,12 +18,48 @@ import {
   hookKey,
   program,
 } from "./programs/campaign.ts";
-import { gateName } from "./programs/gated.ts";
+import { gateName, type Done, type Label } from "./programs/gated.ts";
 
 const KEPT = ["send", "report"] as const;
 const CANCELLED = ["audit", "audit_report"] as const;
 const STEP_OF: Record<string, number> = { send: 1, report: 2, audit: 3, audit_report: 4 };
+
 /** The step number of each child in the parent: the four children start in this order. */
+const SIDE_STEP = 5;
+const ANNOUNCE_STEP = 6;
+/** The parent starts `side` after its four children and does not wait for it, then runs `announce`. */
+
+/** The step `number` of `run` is open at the return: it ends CANCELLED and its one attempt saw the stop. */
+async function checkStoppedStep(
+  app: H.Horsies,
+  run: invariants.AnyWorkflowRunRef,
+  number: number,
+  task: H.TaskDefinition<Label, Done, never>,
+): Promise<void> {
+  const read = (await readStep(app, run, number, task)) as {
+    readonly kind: string;
+    readonly value?: { readonly facts?: H.StepFacts };
+  };
+
+  const facts = read.value?.facts;
+
+  // guarantee: D16p
+  assert.ok(facts !== undefined && facts.state === "ENDED", `step stopped by the returned parent: ${JSON.stringify(read)}`);
+
+  if (facts === undefined || facts.state !== "ENDED" || facts.run.kind !== "RUN") {
+    throw new Error(JSON.stringify(read));
+  }
+
+  // guarantee: D16p
+  assert.equal(facts.end, "CANCELLED", `step stopped by the returned parent: ${JSON.stringify(facts)}`);
+  const attempts = await invariants.attempts(app, task.ref(facts.run.run as H.TaskRunId));
+  const attempt = attempts[0];
+
+  // guarantee: D16p
+  assert.ok(attempts.length === 1 && attempt?.kind === "ENDED", `step stopped by the returned parent: ${JSON.stringify(attempts)}`);
+  // guarantee: D16p
+  assert.ok(attempt?.kind === "ENDED" && attempt.end.kind === "ATTEMPT_CANCELLED", `step stopped by the returned parent: ${JSON.stringify(attempts)}`);
+}
 
 function childOf(
   children: ReadonlyMap<string, invariants.AnyWorkflowRunRef>,
@@ -96,6 +133,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
 
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
+          const feedStart = await watchFeed(app, "cmp06");
 
           const started = await harness.whenRangeOpen(() =>
             app.start(prog.launchCampaign, { campaignId: CAMPAIGN_ID })
@@ -116,8 +154,9 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           children.set("audit", await helpers.childRun(app, root, STEP_OF["audit"] ?? 0, prog.auditWave, { what: "the run of child audit" }));
           children.set("audit_report", await helpers.childRun(app, root, STEP_OF["audit_report"] ?? 0, prog.auditReport, { what: "the run of child audit_report" }));
 
-          // All four children stand at their gate and the announce step stands at its own, before the parent returns.
+          // All four children stand at their gate, side stands at its gate, and announce at its own, before the return.
           await helpers.waitBodyKeys(url, "wave", new Set(WAVE_LABELS));
+          await helpers.waitBodyKeys(url, "side", new Set([CAMPAIGN_ID]));
           await helpers.waitBodyKeys(url, "announce", new Set([CAMPAIGN_ID]));
 
           for (const label of KEPT) {
@@ -227,6 +266,18 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             }
           }
 
+          const released = (await feedSince(app, "cmp06", feedStart)).flatMap((event) =>
+            event.kind === "CHILD_STEP_RELEASED_EVENT" ? [event] : []
+          );
+
+          // The parent released its two keep children, and no other run released a step.
+          // guarantee: E11p
+          assert.deepEqual(
+            released.map((event) => `${String(event.step)} ${event.child.toText()}`).sort(),
+            KEPT.map((label) => `${String(STEP_OF[label])} ${childOf(children, label).id.toText()}`).sort(),
+            `feed released child steps: ${JSON.stringify(released)}`,
+          );
+          assert.deepEqual(new Set(released.map((event) => event.run.toText())), new Set([root.id.toText()]), JSON.stringify(released));
           const releaseEvents = invariants.eventsOf(await invariants.history(app, root), "CHILD_STEP_RELEASED_EVENT");
 
           const orderedReleases = [...releaseEvents].sort((left, right) => left.step - right.step);
@@ -328,16 +379,10 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
             });
           }
 
-          const announceSteps = (await invariants.steps(app, root)).filter((step) => step.kind === "TASK");
+          await checkStoppedStep(app, root, SIDE_STEP, prog.sideStep);
+          await ledger.openGate(url, gateName("side", CAMPAIGN_ID));
 
-          assert.equal(announceSteps.length, 1, JSON.stringify(announceSteps));
-          const announceStepInfo = announceSteps[0];
-
-          assert.ok(announceStepInfo !== undefined, JSON.stringify(announceSteps));
-
-          if (announceStepInfo === undefined) {
-            throw new Error(JSON.stringify(announceSteps));
-          }
+          const announceStepInfo = { number: ANNOUNCE_STEP };
 
           const announceStepRead = await app.step(root, announceStepInfo.number, prog.announceStep);
           const announceMade = endedTaskRun(announceStepRead, prog.announceStep, "announce step");
@@ -420,6 +465,7 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
           }
 
           expectedStarts[invariants.pairKey("announce", CAMPAIGN_ID)] = 1;
+          expectedStarts[invariants.pairKey("side", CAMPAIGN_ID)] = 1;
 
           for (const key of hookKeys) {
             expectedStarts[invariants.pairKey("hook_record", key)] = 1;
@@ -442,5 +488,50 @@ describe("CMP-06 a returning parent cancels its cancel children and releases its
         });
       });
     }, 360_000);
+  }
+});
+
+describe("CMP-06 a member that lost wait_first is stopped when the parent returns", () => {
+  for (const mode of MODES) {
+    test(`cmp_06_a_member_that_lost_wait_first_is_stopped_when_the_parent_returns [${mode}]`, async () => {
+      await harness.withScenario("cmp06_race_return", async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`campaign:${mode}`, { name: "w1" });
+        const label = "race1";
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const started = await harness.whenRangeOpen(() => app.start(prog.raceReturn, { campaignId: label }));
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+
+          await helpers.waitBodyKeys(url, "race_a", new Set([label]));
+          await helpers.waitBodyKeys(url, "race_b", new Set([label]));
+          await ledger.openGate(url, gateName("race_a", label));
+          const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { campaignId: label } });
+          await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+          await ledger.openGate(url, gateName("race_b", label));
+          await checkStoppedStep(app, root, 2, prog.raceB);
+          const lost = (await ledger.effects(url)).filter((effect) => effect.effect === "race_b");
+
+          // guarantee: D16p
+          assert.deepEqual(lost, [], `step stopped by the returned parent: ${JSON.stringify(lost)}`);
+          await invariants.checkEffectsOnce(url, { race_a: new Set([label]) });
+          await invariants.checkBodyStarts(url, {
+            [invariants.pairKey("race_a", label)]: 1,
+            [invariants.pairKey("race_b", label)]: 1,
+          });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
   }
 });

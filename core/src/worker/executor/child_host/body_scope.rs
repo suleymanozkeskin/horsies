@@ -37,9 +37,7 @@ use crate::core::task::error::TaskErrorCode;
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::events::{AttemptNumber, RunTrace};
 use crate::telemetry::otlp::{OtlpBodySpans, OtlpTraceError};
-pub use crate::worker::executor::protocol::{
-    NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex,
-};
+pub use crate::worker::executor::protocol::RunWorkflow;
 use crate::worker_manifest::WorkerEndedSpans;
 use crate::ExecutionMode;
 

@@ -21,11 +21,11 @@ use std::collections::HashMap;
 
 use crate::core::task::fencing::operation_chain_root;
 use crate::core::value_codec::CodecRoot;
-use crate::events::{RunTrace, TraceCarrierText};
+use crate::events::{RunTrace, StepNumber, TraceCarrierText};
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::claim_pass::PreparedBegunAttempt;
 use crate::worker::executor::protocol::is_carrier_object;
-use crate::worker::executor::protocol::{TaskInputText, WorkflowNodeIndex};
+use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::{
     Claimed, ClaimedTask, ExecutionMode, RetryFacts, RunWorkflow,
 };
@@ -142,7 +142,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
 /// step number: it is no node of a workflow. Pure.
 ///
 /// Defect (panics with its subject and cause): any other claim that names a
-/// workflow run with no step number, a negative step number, a tree that no
+/// workflow run with no step number, a step number below 1, a tree that no
 /// workflow run roots, or a step number with no workflow run. The claim
 /// statement writes the two columns together for a node, and a node's tree
 /// is rooted at a workflow run.
@@ -155,15 +155,19 @@ fn run_workflow_of(attempt: &PreparedBegunAttempt) -> RunWorkflow {
             RunWorkflow::NotInWorkflow
         }
         (Some(workflow_id), Some(step_seq), CodecRoot::WorkflowRun(root)) => {
-            let node_index = WorkflowNodeIndex::try_from(step_seq).unwrap_or_else(|refused| {
-                panic!(
-                    "claim of task run {}: step number of its workflow node: {refused}",
-                    attempt.task_run_id
-                )
-            });
+            let step_seq = u32::try_from(step_seq)
+                .ok()
+                .and_then(|number| StepNumber::try_from(number).ok())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "claim of task run {}: step number {step_seq} of its workflow node is \
+                         below 1",
+                        attempt.task_run_id
+                    )
+                });
             RunWorkflow::InWorkflow {
                 workflow_id,
-                node_index,
+                step_seq,
                 root_workflow_id: root.uuid(),
             }
         }

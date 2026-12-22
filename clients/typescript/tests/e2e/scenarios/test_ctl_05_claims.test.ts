@@ -21,6 +21,7 @@ import * as ledger from "./ledger.ts";
 import * as claims from "./programs/claims_desk.ts";
 import { MODES } from "./programs/common.ts";
 import { gateName } from "./programs/gated.ts";
+import * as surfaceReasons from "./programs/surface_reasons.ts";
 
 function onePosition(
   events: readonly invariants.HistoryEntry[],
@@ -420,6 +421,290 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
       });
     }, 300_000);
   }
+
+  test("ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies", async () => {
+    await harness.withScenario("ctl01_cancel_no_attempt", async ({ url, workers }) => {
+      const prog = claims.program("shared_async");
+      const worker = workers.start("claims_desk:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const startedA = await harness.whenRangeOpen(() => app.start(prog.idleWait, { label: "idle-a" }));
+        const startedB = await harness.whenRangeOpen(() => app.start(prog.idleWait, { label: "idle-b" }));
+
+        assert.ok(startedA.kind === "STARTED" && startedB.kind === "STARTED");
+
+        if (startedA.kind !== "STARTED" || startedB.kind !== "STARTED") {
+          return;
+        }
+
+        const runA = startedA.run;
+        const runB = startedB.run;
+
+        for (const [run, name] of [[runA, "idle-a"], [runB, "idle-b"]] as const) {
+          await helpers.waitForOpenStep(app, run, "WAIT_FOR_FIRST", { what: `${name}: waiting for signal` });
+          const steps = await invariants.steps(app, run);
+
+          assert.ok(!steps.some((step) => step.kind === "TASK"), `${name}: ${JSON.stringify(steps)}`);
+        }
+
+        const cancelA = await app.cancel(runA, { runningSteps: "STOP_RUNNING_STEPS", reason: "stop policy" });
+        const cancelB = await app.cancel(runB, { runningSteps: "LET_RUNNING_STEPS_FINISH", reason: "let finish policy" });
+
+        assert.ok(cancelA.kind === "APPLIED" && cancelB.kind === "APPLIED");
+
+        for (const run of [runA, runB]) {
+          await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+        }
+
+        const stateA = await app.state(runA);
+        const stateB = await app.state(runB);
+
+        assert.ok(stateA.kind === "FOUND" && stateB.kind === "FOUND", JSON.stringify([stateA, stateB]));
+
+        if (stateA.kind === "FOUND" && stateB.kind === "FOUND") {
+          // guarantee: R31p
+          assert.deepEqual(stateA.value.state, stateB.value.state);
+        }
+
+        for (const run of [runA, runB]) {
+          await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+          const waits = (await invariants.steps(app, run)).filter((step) => step.kind === "WAIT_FOR_FIRST");
+
+          assert.ok(
+            waits.length === 1 && waits[0]?.state === "ENDED" && waits[0]?.end === "CANCELLED",
+            JSON.stringify(waits),
+          );
+        }
+
+        const causesA = await invariants.stateCauses(app, runA);
+        const causesB = await invariants.stateCauses(app, runB);
+
+        // guarantee: R31p
+        assert.deepEqual(causesA, causesB);
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 180_000);
+
+  test("ctl_05_a_run_quarantined_while_paused_can_be_failed", async () => {
+    // A paused run does not run its body, so only the engine can quarantine it then: here the wake-up that ran at the
+    // pause loses its child process, on a worker whose crash limit is 1.
+    await harness.withScenario("ctl05_quarantined_paused", async ({ url, workers }) => {
+      const prog = surfaceReasons.program();
+      const worker = workers.start("surface_reasons_crash_one:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.pausePoison, { label: "qp" }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const run = started.run;
+
+        const wakeUp = await harness.waitUntil(
+          async () => (await ledger.bodyStarts(url, "sr_pause_kill")).find((start) => start.key === "qp"),
+          { bound: harness.STEP_BOUND, what: "qp: the inline step of the wake-up at its gate" },
+        );
+
+        const paused = await app.pause(run, { reason: "pause before the crash" });
+
+        assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+        process.kill(wakeUp.pid, "SIGKILL");
+        await harness.waitUntil(
+          async () => {
+            const found = await app.state(run);
+
+            return found.kind === "FOUND" && found.value.state.kind === "QUARANTINED_WHILE_PAUSED" ? true : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "qp: quarantined while paused" },
+        );
+
+        const failed = await app.fail(run, {
+          runningSteps: "STOP_RUNNING_STEPS",
+          reason: "fail a run quarantined while paused",
+        });
+
+        // guarantee: R42p
+        assert.equal(failed.kind, "APPLIED", JSON.stringify(failed));
+        await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+        await invariants.checkWorkflowNotCompleted(app, run, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 180_000);
+
+  test("ctl_05_a_change_wait_resolves_during_pause", async () => {
+    await harness.withScenario("ctl05_change_wait_paused", async ({ url, workers }) => {
+      const prog = claims.program("shared_async");
+      const worker = workers.start("claims_desk:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.watch, { label: "cw" }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const run = started.run;
+
+        await helpers.waitForOpenStep(app, run, "WAIT_FOR_FIRST", { what: "cw: waiting on change" });
+        await harness.waitUntil(
+          async () =>
+            (await ledger.bodyStarts(url)).some((s) => s.body === "watch_task" && s.key === "cw")
+              ? true
+              : undefined,
+          { bound: harness.STEP_BOUND, what: "cw: watch_task standing at its gate" },
+        );
+        const paused = await app.pause(run, { reason: "pause during change wait" });
+
+        assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+        await harness.waitUntil(
+          async () => {
+            const found = await app.state(run);
+
+            return found.kind === "FOUND"
+              && found.value.state.kind === "PAUSED"
+              && found.value.state.pauseReason === "OPERATOR"
+              ? true
+              : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "cw: paused" },
+        );
+        await ledger.openGate(url, gateName("watch_task", "cw"));
+        await harness.waitUntil(
+          async () => {
+            const events = await invariants.history(app, run);
+
+            return events.some(
+              (entry) =>
+                entry.event.kind === "STEP_RECORDED_EVENT"
+                && entry.event.stepKind === "WAIT_FOR_FIRST"
+                && entry.event.state === "SUCCEEDED",
+            )
+              ? true
+              : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "cw: change wait succeeded during pause" },
+        );
+        const resumed = await app.resume(run, { reason: "resume after change wait" });
+
+        assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { stage: "watch_task", label: "cw" } });
+        const events = await invariants.history(app, run);
+        const pausedAt = causePosition(events, "PAUSED_BY_OPERATOR");
+        const resumedAt = causePosition(events, "RESUMED_BY_OPERATOR");
+
+        const succeededAt = events.findIndex(
+          (entry) =>
+            entry.event.kind === "STEP_RECORDED_EVENT"
+            && entry.event.stepKind === "WAIT_FOR_FIRST"
+            && entry.event.state === "SUCCEEDED",
+        );
+
+        // guarantee: R34p
+        assert.ok(pausedAt < succeededAt && succeededAt < resumedAt, `${String(pausedAt)}, ${String(succeededAt)}, ${String(resumedAt)}`);
+      });
+    });
+  }, 180_000);
+
+  test("ctl_05_a_new_work_call_of_a_running_wake_up_suspends_while_paused", async () => {
+    await harness.withScenario("ctl05_new_work_paused", async ({ url, workers }) => {
+      const prog = claims.program("shared_async");
+      const worker = workers.start("claims_desk:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.inlineThenSettle, { label: "nw" }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const run = started.run;
+
+        await harness.waitUntil(
+          async () =>
+            (await ledger.bodyStarts(url)).some((s) => s.body === "inline_assess" && s.key === "nw")
+              ? true
+              : undefined,
+          { bound: harness.STEP_BOUND, what: "nw: inline step standing at its gate" },
+        );
+        const paused = await app.pause(run, { reason: "pause during inline step" });
+
+        assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
+        await harness.waitUntil(
+          async () => {
+            const found = await app.state(run);
+
+            return found.kind === "FOUND"
+              && found.value.state.kind === "PAUSED"
+              && found.value.state.pauseReason === "OPERATOR"
+              ? true
+              : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "nw: paused" },
+        );
+        await ledger.openGate(url, gateName("inline_assess", "nw"));
+        await harness.waitUntil(
+          async () => {
+            const events = await invariants.history(app, run);
+
+            const pausedAt = events.findIndex(
+              (entry) =>
+                entry.event.kind === "WORKFLOW_RUN_STATE_CHANGED_EVENT"
+                && entry.event.cause === "PAUSED_BY_OPERATOR",
+            );
+
+            return pausedAt >= 0
+              && events.some((entry, idx) => idx > pausedAt && entry.event.kind === "WAKE_UP_ENDED_EVENT")
+              ? true
+              : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "nw: wake-up ended while paused" },
+        );
+        // guarantee: R34p
+        assert.ok(
+          !(await ledger.bodyStarts(url)).some((s) => s.body === "settle" && s.key === "nw"),
+          "nw: settle started while paused",
+        );
+        const eventsBefore = await invariants.history(app, run);
+
+        // guarantee: R34p
+        assert.ok(
+          !eventsBefore.some(
+            (entry) =>
+              entry.event.kind === "STEP_RECORDED_EVENT"
+              && entry.event.stepKind === "TASK"
+              && entry.event.state === "STARTED",
+          ),
+          JSON.stringify(eventsBefore),
+        );
+        await ledger.openGate(url, gateName("settle", "nw"));
+        const resumed = await app.resume(run, { reason: "resume after suspended new work" });
+
+        assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { stage: "settle", label: "nw" } });
+        await invariants.checkBodyStarts(url, {
+          [invariants.pairKey("inline_assess", "nw")]: 1,
+          [invariants.pairKey("settle", "nw")]: 1,
+        });
+      });
+    });
+  }, 180_000);
 });
 
 describe("CTL-05 a signal and a cancel are ordered by the run lock", () => {

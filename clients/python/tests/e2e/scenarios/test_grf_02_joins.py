@@ -13,6 +13,8 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_e import wait_body_keys
+from tests.e2e.scenarios.programs import siblings
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.joins import (
     FAN_WIDTH,
@@ -224,3 +226,60 @@ async def test_grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_
         assert isinstance(late.outcome.reason, horsies.DeadlinePassed), late.outcome
         assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
         assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
+
+
+async def _line_of_turns(app: horsies.AsyncHorsies) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
+    """The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order."""
+    line: list[horsies.TaskRunId | horsies.WorkflowRunId] = []
+    for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
+        found = await app.limits.list_runs(siblings.TURNS_LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)
+        assert isinstance(found, horsies.Found), found
+        line.extend(row.run for row in found.value.items)
+    return line
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_dispatched_in_declaration_order(
+    scenario: Scenario,
+) -> None:
+    """The end of one node makes every sibling ready. The line of the run limit that the tasks and the child runs
+    share, and the records of the nodes that make no task run, both have the order of the declaration."""
+    prog = siblings.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.siblings:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.siblings, siblings.SiblingsIn(label='s1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        # No sibling is ready while the body of `gate` runs; its end makes them ready together.
+        await wait_body_keys(scenario.url, 'gate', {'s1'})
+        assert await _line_of_turns(app) == []
+        ledger.open_gate(scenario.url, siblings.READY_GATE)
+        await wait_body_keys(scenario.url, 'turn', {siblings.DECLARED[0]})
+
+        node_of_run = {await inv.step_run_id(app, run, name, prog.definition_of(name)): name for name in siblings.LIMITED}
+        line = [node_of_run.get(made) for made in await _line_of_turns(app)]
+        # guarantee: G1
+        assert line == list(siblings.LIMITED), f'the line of the run limit: {line}'
+        numbers = {step.number: step.node for step in await inv.steps(app, run)}
+        recorded = list(dict.fromkeys(
+            numbers[event.step] for event in inv.events_of(await inv.history(app, run), horsies.StepRecordedEvent)
+        ))
+        # guarantee: G1
+        assert recorded == [name for name in siblings.DECLARED if not name.startswith('task_')], (
+            f'the records of the siblings that make no task run: {recorded}'
+        )
+
+        ledger.open_gate(scenario.url, siblings.TURNS_GATE)
+        signaled = await app.signal(run, siblings.Go(note='go'))
+        assert isinstance(signaled, horsies.Signaled), signaled
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        assert end == horsies.Completed(siblings.Turn(node='flow_last')), end
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        inv.check_effects_once(scenario.url, {'turn': set(siblings.LIMITED)})
+        inv.check_body_starts(
+            scenario.url, {('gate', 's1'): 1, **{('turn', name): 1 for name in siblings.LIMITED}}
+        )
+        await inv.check_no_stuck_run(app)

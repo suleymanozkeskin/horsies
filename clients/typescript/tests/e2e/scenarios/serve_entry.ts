@@ -13,7 +13,12 @@ import { program as workerOptionsProbeProgram, workerName as workerOptionsProbeW
 import { program as fleetProgram, workerName as fleetWorkerName, workerProfile as fleetWorkerProfile } from "./programs/fleet.ts";
 import { program as invoicesProgram, workerName as invoicesWorkerName, workerProfile as invoicesWorkerProfile } from "./programs/invoices.ts";
 import { program as publishNodeProgram, workerName as publishNodeWorkerName, workerProfile as publishNodeWorkerProfile } from "./programs/publish_node.ts";
-import { program as queueClaimsProgram, workerName as queueClaimsWorkerName, workerProfile as queueClaimsWorkerProfile } from "./programs/queue_claims.ts";
+import {
+  WORKER_KINDS as QUEUE_CLAIMS_WORKER_KINDS,
+  workerDefinitions as queueClaimsWorkerDefinitions,
+  workerName as queueClaimsWorkerName,
+  workerProfile as queueClaimsWorkerProfile,
+} from "./programs/queue_claims.ts";
 import { program as fleetChurnProgram, workerName as fleetChurnWorkerName, workerProfile as fleetChurnWorkerProfile } from "./programs/fleet_churn.ts";
 import { program as parkedStepProgram, workerName as parkedStepWorkerName, workerProfile as parkedStepWorkerProfile } from "./programs/parked_step.ts";
 import { mixedSurfaceWorker, program as surfaceOpsProgram } from "./programs/surface_ops.ts";
@@ -30,9 +35,14 @@ import { program as ledgerPostingProgram, worker as ledgerPostingWorker } from "
 import { program as notificationsProgram, workerName as notificationsWorkerName, workerProfile as notificationsWorkerProfile } from "./programs/notifications.ts";
 import { program as bootFaultsProgram, worker as bootFaultsWorker } from "./programs/boot_faults.ts";
 import { program as longInlineProgram, worker as longInlineWorker } from "./programs/long_inline.ts";
-import { program as noisyProgram, worker as noisyWorker } from "./programs/noisy.ts";
+import {
+  SNAPSHOT_SEEN_DRAIN as NOISY_LONG_DRAIN,
+  program as noisyProgram,
+  worker as noisyWorker,
+} from "./programs/noisy.ts";
 import { program as oneSeatProgram, worker as oneSeatWorker } from "./programs/one_seat.ts";
 import { program as renderJobsProgram, workerName as renderJobsWorkerName, workerProfile as renderJobsWorkerProfile } from "./programs/render_jobs.ts";
+import { program as taskTimeoutProgram, workerName as taskTimeoutWorkerName, workerProfile as taskTimeoutWorkerProfile } from "./programs/task_timeout.ts";
 import { program as topologiesProgram, worker as topologiesWorker } from "./programs/topologies.ts";
 
 import { ONE_SEAT_PROFILE, ONE_SEAT_WORKER_NAME, program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
@@ -44,7 +54,7 @@ import { program as catalogImportProgram, workerName as catalogImportWorkerName,
 import { program as checkoutProgram, workerName as checkoutWorkerName, workerProfile as checkoutWorkerProfile } from "./programs/checkout.ts";
 import { appDatabasesOfEnv as rerunDeskAppDatabases, program as rerunDeskProgram, workerName as rerunDeskWorkerName, workerProfile as rerunDeskWorkerProfile } from "./programs/rerun_desk.ts";
 import { appDatabasesOfEnv as storefrontAppDatabases, program as storefrontProgram, workerName as storefrontWorkerName, workerProfile as storefrontWorkerProfile } from "./programs/storefront.ts";
-import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
+import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type PortedMode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
 import { program as dockProgram, workerName as dockWorkerName, workerProfile as dockWorkerProfile } from "./programs/dock.ts";
 import { program as meterProgram, RAISED_GREEDY_SEGMENT_STEPS, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
@@ -52,7 +62,19 @@ import { program as bodyGuardsProgram, workerName as bodyGuardsWorkerName, worke
 import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./programs/ending_poison.ts";
 import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
 import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
-import { program as webUiProgram, worker as webUiWorker } from "./programs/web_ui.ts";
+import { program as retentionPeriodsProgram, worker as retentionPeriodsWorker } from "./programs/retention_periods.ts";
+import { oneSeatWorker as webUiOneSeatWorker, program as webUiProgram, worker as webUiWorker } from "./programs/web_ui.ts";
+import { WORKER_CASES, definitionsOf as workerFactsDefinitions, workerOf as workerFactsWorker } from "./programs/worker_facts.ts";
+import { program as observedBlockedProgram, profile as observedBlockedProfile, workerName as observedBlockedWorkerName } from "./programs/observed_blocked.ts";
+import { program as versionRefusalProgram, profile as versionRefusalProfile, workerName as versionRefusalWorkerName } from "./programs/version_refusal.ts";
+import {
+  crashOneWorker as surfaceReasonsCrashOneWorker,
+  drainClockWorker as surfaceReasonsDrainClockWorker,
+  outboxAppDatabases as surfaceReasonsAppDatabases,
+  program as surfaceReasonsProgram,
+  worker as surfaceReasonsWorker,
+} from "./programs/surface_reasons.ts";
+import { clusterWorker as surfaceCodesClusterWorker, environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
 import {
   METRICS_PORT_VARIABLE,
   profile as observedMetricsProfile,
@@ -81,15 +103,18 @@ import { program as onboardingProgram, workerName as onboardingWorkerName, worke
 import { program as ordersProgram, workerName as ordersWorkerName, workerProfile as ordersWorkerProfile } from "./programs/orders.ts";
 import { program as priceWatchProgram, workerName as priceWatchWorkerName, workerProfile as priceWatchWorkerProfile } from "./programs/price_watch.ts";
 import { program as queuesProgram, workerName as queuesWorkerName, workerProfile as queuesWorkerProfile } from "./programs/queues.ts";
+import { longLingerWorker as waitBoundsLongLingerWorker, program as waitBoundsProgram, workerName as waitBoundsWorkerName, workerProfile as waitBoundsWorkerProfile } from "./programs/wait_bounds.ts";
 import { program as quotesProgram, workerName as quotesWorkerName, workerProfile as quotesWorkerProfile } from "./programs/quotes.ts";
 import { program as recordsProgram, workerName as recordsWorkerName, workerProfile as recordsWorkerProfile } from "./programs/records.ts";
 import { program as releaseTrainProgram, workerName as releaseTrainWorkerName, workerProfile as releaseTrainWorkerProfile } from "./programs/release_train.ts";
 import { program as loadPointProgram, workerName as loadPointWorkerName, workerProfile as loadPointWorkerProfile } from "./programs/load_point.ts";
 import { program as repricingProgram, workerName as repricingWorkerName, workerProfile as repricingWorkerProfile } from "./programs/repricing.ts";
+import { program as fireAtomicityProgram, workerName as fireAtomicityWorkerName, workerProfile as fireAtomicityWorkerProfile } from "./programs/sch_fire_atomicity.ts";
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
 import { program as oneKeyProgram, workerName as oneKeyWorkerName, workerProfile as oneKeyWorkerProfile } from "./programs/one_key.ts";
 import { program as wholeKeyProgram, workerName as wholeKeyWorkerName, workerProfile as wholeKeyWorkerProfile } from "./programs/whole_key.ts";
 import { PROFILE as signalWindowProfile, WORKER_NAME as signalWindowWorkerName, program as signalWindowProgram } from "./programs/signal_window.ts";
+import { PROFILE as manyOpenStepsProfile, WORKER_NAME as manyOpenStepsWorkerName, program as manyOpenStepsProgram } from "./programs/many_open_steps.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
 import { installNoticeHandlers } from "./programs/console.ts";
@@ -104,7 +129,17 @@ import { program as poisonWakeUpProgram, workerName as poisonWakeUpWorkerName, w
 import { program as recoveryBoundProgram, workerName as recoveryBoundWorkerName, workerProfile as recoveryBoundWorkerProfile } from "./programs/recovery_bound.ts";
 import { program as recoveryChainProgram, workerName as recoveryChainWorkerName, workerProfile as recoveryChainWorkerProfile } from "./programs/recovery_chain.ts";
 import { program as regionSyncProgram, workerName as regionSyncWorkerName, workerProfile as regionSyncWorkerProfile } from "./programs/region_sync.ts";
+import { program as faultOnSignalProgram, workerName as faultOnSignalWorkerName, workerProfile as faultOnSignalWorkerProfile } from "./programs/fault_on_signal.ts";
+import { program as nestedWaitsProgram, workerName as nestedWaitsWorkerName, workerProfile as nestedWaitsWorkerProfile } from "./programs/nested_waits.ts";
+import { program as siblingsProgram, workerName as siblingsWorkerName, workerProfile as siblingsWorkerProfile } from "./programs/siblings.ts";
+import { program as surveyProgram, workerName as surveyWorkerName, workerProfile as surveyWorkerProfile } from "./programs/survey.ts";
 import { program as rollingRestartProgram, workerName as rollingRestartWorkerName, workerProfile as rollingRestartWorkerProfile } from "./programs/rolling_restart.ts";
+import { program as claimOrderProgram, worker as claimOrderWorker } from "./programs/claim_order.ts";
+import { LONG_LINGER, SHORT_LINGER, program as lingerAndSuspendProgram, worker as lingerAndSuspendWorker } from "./programs/linger_and_suspend.ts";
+import { program as memberPlacesProgram, worker as memberPlacesWorker } from "./programs/member_places.ts";
+import { program as queuePlacesProgram, worker as queuePlacesWorker } from "./programs/queue_places.ts";
+import { program as retryRouteProgram, worker as retryRouteWorker } from "./programs/retry_route.ts";
+import { program as wakeUpSeatsProgram, worker as wakeUpSeatsWorker } from "./programs/wake_up_seats.ts";
 
 interface Built {
   readonly definitions: Definitions;
@@ -161,6 +196,15 @@ function parseLocator(locator: string): { readonly name: string; readonly mode: 
   return { name, mode: modeLabel };
 }
 
+/** The mode of a program whose wake-ups run on it; the client has no wake-ups on thread seats. */
+function portedMode(mode: Mode): PortedMode {
+  if (mode === "shared_thread") {
+    throw new Error("this scenario program has workflow wake-ups, which run on no thread seat");
+  }
+
+  return mode;
+}
+
 function build(locator: string): Built {
   const { name, mode } = parseLocator(locator);
   let definitions: Definitions;
@@ -170,6 +214,13 @@ function build(locator: string): Built {
   let setup: ((app: Horsies) => void) | undefined;
   let telemetry: Telemetry | undefined;
   let appDatabases: readonly AppDatabase[] | undefined;
+
+  // The workers of the worker facts scenario are declared whole, not by a seat profile.
+  const factsCase = WORKER_CASES.find((known) => name === `worker_facts_${known}`);
+
+  if (factsCase !== undefined) {
+    return { definitions: workerFactsDefinitions(factsCase), worker: workerFactsWorker(factsCase) };
+  }
 
   switch (name) {
     case "worker_lifecycle": {
@@ -196,6 +247,42 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = workerOptionsProbeWorkerProfile(mode);
       workerName = workerOptionsProbeWorkerName();
+      break;
+    }
+
+    case "survey": {
+      const prog = surveyProgram();
+
+      definitions = prog.definitions;
+      profile = surveyWorkerProfile(mode);
+      workerName = surveyWorkerName();
+      break;
+    }
+
+    case "nested_waits": {
+      const prog = nestedWaitsProgram();
+
+      definitions = prog.definitions;
+      profile = nestedWaitsWorkerProfile(mode);
+      workerName = nestedWaitsWorkerName();
+      break;
+    }
+
+    case "siblings": {
+      const prog = siblingsProgram();
+
+      definitions = prog.definitions;
+      profile = siblingsWorkerProfile(mode);
+      workerName = siblingsWorkerName();
+      break;
+    }
+
+    case "fault_on_signal": {
+      const prog = faultOnSignalProgram();
+
+      definitions = prog.definitions;
+      profile = faultOnSignalWorkerProfile(mode);
+      workerName = faultOnSignalWorkerName();
       break;
     }
 
@@ -270,6 +357,17 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = backOfficeWorkerProfile(mode);
       workerName = backOfficeWorkerName(mode);
+      scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
+      break;
+    }
+
+    case "sch_fire_atomic":
+    case "sch_fire_daily": {
+      const which = name === "sch_fire_atomic" ? "atomic" : "daily";
+
+      definitions = fireAtomicityProgram(which).definitions;
+      profile = fireAtomicityWorkerProfile();
+      workerName = fireAtomicityWorkerName(which);
       scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
       break;
     }
@@ -351,6 +449,13 @@ function build(locator: string): Built {
       definitions = signalWindowProgram().definitions;
       profile = signalWindowProfile;
       workerName = signalWindowWorkerName;
+      break;
+    }
+
+    case "many_open_steps": {
+      definitions = manyOpenStepsProgram().definitions;
+      profile = manyOpenStepsProfile;
+      workerName = manyOpenStepsWorkerName;
       break;
     }
 
@@ -486,10 +591,100 @@ function build(locator: string): Built {
       return { definitions: prog.definitions, worker: retentionWorker() };
     }
 
+    case "retention_periods": {
+      const prog = retentionPeriodsProgram();
+
+      return { definitions: prog.definitions, worker: retentionPeriodsWorker() };
+    }
+
+    case "surface_codes":
+      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesWorker() };
+
+    case "surface_codes_inline":
+      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesInlineWorker() };
+
+    case "surface_codes_cluster":
+      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesClusterWorker() };
+
+    case "surface_codes_iso_one":
+      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesIsolatedOneWorker() };
+
+    case "surface_codes_outbox":
+      return {
+        definitions: surfaceCodesProgram().definitions,
+        worker: surfaceCodesOutboxWorker(),
+        appDatabases: [surfaceCodesAppDatabase()],
+      };
+
+    case "surface_reasons": {
+      const prog = surfaceReasonsProgram();
+
+      return {
+        definitions: prog.definitions,
+        worker: surfaceReasonsWorker(),
+        scheduler: { checkInterval: SCHEDULER_CHECK_INTERVAL },
+      };
+    }
+
+    case "surface_reasons_crash_one": {
+      const prog = surfaceReasonsProgram();
+
+      return { definitions: prog.definitions, worker: surfaceReasonsCrashOneWorker() };
+    }
+
+    case "surface_reasons_drain_clock": {
+      const prog = surfaceReasonsProgram();
+
+      return { definitions: prog.definitions, worker: surfaceReasonsDrainClockWorker() };
+    }
+
+    case "surface_reasons_subset": {
+      const prog = surfaceReasonsProgram();
+
+      return { definitions: prog.subsetDefinitions, worker: surfaceReasonsWorker() };
+    }
+
+    case "surface_reasons_outbox": {
+      const prog = surfaceReasonsProgram();
+
+      return {
+        definitions: prog.subsetDefinitions,
+        worker: surfaceReasonsWorker(),
+        appDatabases: surfaceReasonsAppDatabases(),
+      };
+    }
+
     case "web_ui": {
       const prog = webUiProgram();
 
       return { definitions: prog.definitions, worker: webUiWorker() };
+    }
+
+    case "web_ui_one_seat": {
+      const prog = webUiProgram();
+
+      return { definitions: prog.definitions, worker: webUiOneSeatWorker() };
+    }
+
+    case "version_refusal": {
+      const prog = versionRefusalProgram();
+
+      definitions = prog.definitions;
+      profile = versionRefusalProfile();
+      workerName = versionRefusalWorkerName();
+      break;
+    }
+
+    case "observed_blocked": {
+      const prog = observedBlockedProgram();
+      const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
+
+      definitions = prog.definitions;
+      profile = observedBlockedProfile();
+      workerName = observedBlockedWorkerName();
+      scheduler = { checkInterval: SCHEDULER_CHECK_INTERVAL };
+      telemetry = port === undefined ? {} : { metricsPort: port };
+      break;
     }
 
     case "observed_metrics": {
@@ -567,6 +762,19 @@ function build(locator: string): Built {
       break;
     }
 
+    case "wait_bounds": {
+      const prog = waitBoundsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = waitBoundsWorkerProfile(mode);
+      workerName = waitBoundsWorkerName(mode);
+      break;
+    }
+
+    case "wait_bounds_long_linger": {
+      return { definitions: waitBoundsProgram(mode).definitions, worker: waitBoundsLongLingerWorker(mode) };
+    }
+
     case "price_watch": {
       const prog = priceWatchProgram(mode);
 
@@ -639,21 +847,27 @@ function build(locator: string): Built {
       break;
     }
 
-    case "queue_claim_one_seat": {
-      const prog = queueClaimsProgram();
-
-      definitions = prog.definitions;
-      profile = queueClaimsWorkerProfile(mode, false);
-      workerName = queueClaimsWorkerName(false);
+    case "task_timeout":
+      definitions = taskTimeoutProgram().definitions;
+      profile = taskTimeoutWorkerProfile();
+      workerName = taskTimeoutWorkerName();
       break;
-    }
 
-    case "queue_claim_prefetch": {
-      const prog = queueClaimsProgram();
+    case "queue_claim_one_seat":
+    case "queue_claim_prefetch":
+    case "queue_claim_prefetch_long_lease":
+    case "queue_claim_peer":
+    case "queue_claim_peer_patient":
+    case "queue_claim_prefetch_two_patient": {
+      const kind = QUEUE_CLAIMS_WORKER_KINDS.find((known) => name === `queue_claim_${known}`);
 
-      definitions = prog.definitions;
-      profile = queueClaimsWorkerProfile(mode, true);
-      workerName = queueClaimsWorkerName(true);
+      if (kind === undefined) {
+        throw new Error(`${name} names no worker of the queue claims program`);
+      }
+
+      definitions = queueClaimsWorkerDefinitions(kind);
+      profile = queueClaimsWorkerProfile(kind);
+      workerName = queueClaimsWorkerName(kind);
       break;
     }
 
@@ -821,6 +1035,12 @@ function build(locator: string): Built {
       return { definitions: prog.definitions, worker: noisyWorker(mode) };
     }
 
+    case "noisy_long_drain": {
+      const prog = noisyProgram(mode, NOISY_LONG_DRAIN);
+
+      return { definitions: prog.definitions, worker: noisyWorker(mode, NOISY_LONG_DRAIN) };
+    }
+
     case "long_inline": {
       const prog = longInlineProgram(mode);
 
@@ -843,6 +1063,12 @@ function build(locator: string): Built {
       const prog = topologiesProgram();
 
       return { definitions: prog.sharedDefinitions, worker: topologiesWorker("shared_only") };
+    }
+
+    case "topologies_shared_only_every_mode": {
+      const prog = topologiesProgram();
+
+      return { definitions: prog.definitions, worker: topologiesWorker("shared_only") };
     }
 
     case "topologies_mixed": {
@@ -1053,6 +1279,36 @@ function build(locator: string): Built {
       workerName = wholeKeyWorkerName(mode);
       break;
     }
+
+    case "claim_order":
+      return { definitions: claimOrderProgram().definitions, worker: claimOrderWorker() };
+
+    case "short_linger":
+      return {
+        definitions: lingerAndSuspendProgram(portedMode(mode)).definitions,
+        worker: lingerAndSuspendWorker(portedMode(mode), SHORT_LINGER),
+      };
+
+    case "long_linger":
+      return {
+        definitions: lingerAndSuspendProgram(portedMode(mode)).definitions,
+        worker: lingerAndSuspendWorker(portedMode(mode), LONG_LINGER),
+      };
+
+    case "member_places":
+      return { definitions: memberPlacesProgram().definitions, worker: memberPlacesWorker() };
+
+    case "queue_places_claims_ahead":
+      return { definitions: queuePlacesProgram().definitions, worker: queuePlacesWorker("claims_ahead") };
+
+    case "queue_places_free_task_seats":
+      return { definitions: queuePlacesProgram().definitions, worker: queuePlacesWorker("free_task_seats") };
+
+    case "retry_route":
+      return { definitions: retryRouteProgram().definitions, worker: retryRouteWorker() };
+
+    case "wake_up_seats":
+      return { definitions: wakeUpSeatsProgram().definitions, worker: wakeUpSeatsWorker() };
 
     default:
       throw new Error(`no scenario program ${JSON.stringify(name)}`);

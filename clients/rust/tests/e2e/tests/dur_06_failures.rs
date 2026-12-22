@@ -284,6 +284,23 @@ async fn expressible_types(mode: Mode) {
             }
             Err(failure) => panic!("{name}: {failure}"),
         }
+        if name == "too_large" {
+            // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+            let starts = check_steps(&app, &run, &[name], mode).await;
+            // guarantee: T04p
+            assert_eq!(
+                starts,
+                BTreeMap::from([(body_key(name, "step"), 1)]),
+                "starts of the oversized result"
+            );
+            let body_starts = invariants::ledger_starts(&url, Some(name)).await;
+            // guarantee: T04p
+            assert_eq!(
+                body_starts.len(),
+                1,
+                "starts of the oversized result: {body_starts:?}"
+            );
+        }
     }
     invariants::check_no_stuck_run(&app).await;
     app.close().await;

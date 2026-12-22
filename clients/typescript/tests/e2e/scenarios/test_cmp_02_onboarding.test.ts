@@ -6,20 +6,28 @@ import { describe, test } from "bun:test";
 
 import {
   Duration,
+  WorkflowRunId,
   type AttemptFacts,
   type DurableRunRef,
   type GraphRunRef,
+  type Horsies,
   type Origin,
+  type StepKind,
   type StepState,
   type TaskRunId,
+  type WorkflowRunEvent,
 } from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { ofKind } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
+import * as nestedWaits from "./programs/nested_waits.ts";
+import { originText } from "./programs/surface_ops.ts";
+import * as surveyProgram from "./programs/survey.ts";
 import {
   PHASE,
   PHASE_PROVISIONED,
@@ -852,3 +860,236 @@ describe("CMP-02 pause and cancel at depth three", () => {
     }, 300_000);
   }
 });
+
+// The values that shape the child graph are written after the parent graph was built and while its nodes run: the child
+// graph has one node for each site of the north, and its report the sites of the south. The survey was started by a task
+// run: the child graph, its durable child and the step of that child all read that start as their root.
+test("cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_and_every_level_reads_the_root", async () => {
+  await harness.withScenario("cmp02_survey", async ({ url, workers }) => {
+    const prog = surveyProgram.program();
+
+    await surveyProgram.installSites(url);
+    const worker = workers.start("survey:shared_async", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.liveWorkerId(app, worker.pid);
+
+      const opener = ofKind(
+        await harness.whenRangeOpen(() => app.send(prog.openSurvey, { surveyId: "s1" })), "SENT", "the opener",
+      );
+
+      const opened = ofKind(await app.wait(opener.run, { maxWait: harness.STEP_BOUND }), "COMPLETED", "the opener");
+      const surveyId = ofKind(WorkflowRunId.parse(opened.value.surveyRun), "OK", "the id of the survey run");
+      const root = prog.survey.ref(surveyId.value);
+
+      // The parent graph is built and its two tasks run; nobody has written a site, and the child graph has no run.
+      await helpers.waitBodyKeys(url, "list_sites", ["s1:north", "s1:south"]);
+      assert.deepEqual((await invariants.steps(app, root)).map((step) => step.node), ["north", "south", "visits"]);
+      assert.equal(await invariants.stepRunId(app, root, "visits", prog.visitSites), undefined);
+      await surveyProgram.writeSites(url, "north", ["quay", "mill", "weir"]);
+      await surveyProgram.writeSites(url, "south", ["ford", "lock"]);
+      await ledger.openGate(url, surveyProgram.SITES_GATE);
+
+      const end = await app.wait(root, { maxWait: END_BOUND });
+      const visits = await helpers.childRun(app, root, "visits", prog.visitSites, { what: "the run of the child graph visits" });
+      const visitSteps = await invariants.steps(app, visits);
+
+      // guarantee: W1
+      assert.deepEqual(
+        visitSteps.map((step) => step.node),
+        ["visit_quay", "visit_mill", "visit_weir", "report"],
+        `the nodes of the child graph: ${JSON.stringify(visitSteps)}`,
+      );
+      const survey = ofKind(end, "COMPLETED", "the survey");
+
+      // guarantee: W1
+      assert.deepEqual(survey.value.sites, ["ford", "lock"], JSON.stringify(survey));
+      const sites = ["s1:quay", "s1:mill", "s1:weir"];
+
+      await invariants.checkEffectsOnce(url, { visit_site: new Set(sites), file_report: new Set(["s1"]) });
+      await invariants.checkBodyStarts(url, [
+        { body: "list_sites", key: "s1:north", count: 1 },
+        { body: "list_sites", key: "s1:south", count: 1 },
+        { body: "file_report", key: "s1", count: 1 },
+        ...sites.map((key) => ({ body: "visit_site", key, count: 1 })),
+      ]);
+
+      // The lineage that each level read: its parent is the level above it, its root the start of the survey.
+      const report = await helpers.childRun(app, visits, "report", prog.reportSites, { what: "the run of the child function report" });
+      const position = new Map([...await invariants.steps(app, root), ...visitSteps].map((step) => [step.node, step.number]));
+
+      const parents: readonly Origin[] = [
+        { kind: "SENT_BY_RUN", run: root.id, step: helpersH.must(position.get("visits"), "no node visits") },
+        { kind: "SENT_BY_RUN", run: visits.id, step: helpersH.must(position.get("report"), "no node report") },
+        { kind: "SENT_BY_RUN", run: report.id, step: 1 },
+      ];
+
+      const startedBy: Origin = { kind: "SENT_BY_RUN", run: opener.run.id };
+
+      await invariants.checkOrigin(app, root, startedBy);
+      assert.deepEqual(survey.value.readBy.map((read) => read.origin), parents.map(originText), JSON.stringify(survey.value.readBy));
+      // guarantee: W11
+      assert.deepEqual(
+        survey.value.readBy.map((read) => read.rootOrigin),
+        parents.map(() => originText(startedBy)),
+        `the root origins that the child graph, its child function and the step of that read: ${JSON.stringify(survey.value.readBy)}`,
+      );
+      await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 300_000);
+
+/** A run of `gather_crews` and its child runs, by crew. */
+interface CrewRuns {
+  readonly parent: DurableRunRef<nestedWaits.Crews, nestedWaits.CrewsDone, never>;
+  readonly members: ReadonlyMap<string, invariants.AnyWorkflowRunRef>;
+}
+
+/** Start `gather_crews`; give its runs once each body stands at the gate of its crew and all the waits are open. */
+async function startCrews(
+  app: Horsies,
+  url: string,
+  prog: nestedWaits.Program,
+  names: readonly [string, string],
+): Promise<CrewRuns> {
+  const parent = await helpersH.startWorkflow(app, prog.gatherCrews, { names });
+  const numbers = Array.from({ length: nestedWaits.WORKERS_PER_CREW }, (_, number) => number);
+
+  await helpers.waitBodyKeys(url, "work", names.flatMap((name) => numbers.map((number) => nestedWaits.shiftKey(name, number))));
+  const members = new Map<string, invariants.AnyWorkflowRunRef>();
+
+  for (const [index, name] of names.entries()) {
+    members.set(name, await helpers.childRun(app, parent, index + 1, prog.gatherCrew, { what: `the run of crew ${name}` }));
+  }
+
+  for (const run of [parent, ...members.values()]) {
+    await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_ALL", { what: `the waits of ${names.join(" and ")} open` });
+  }
+
+  return { parent, members };
+}
+
+/** The record of a run, in the order in which it was written. */
+async function recordOf(app: Horsies, run: invariants.AnyWorkflowRunRef): Promise<WorkflowRunEvent[]> {
+  return (await invariants.history(app, run)).map((entry) => entry.event);
+}
+
+/** The positions in the record of a run at which a step of `kind` succeeded. */
+function succeeded(record: readonly WorkflowRunEvent[], kind: StepKind): number[] {
+  return record.flatMap((event, position) =>
+    event.kind === "STEP_RECORDED_EVENT" && event.stepKind === kind && event.state === "SUCCEEDED" ? [position] : []
+  );
+}
+
+/** The one position in `positions`; another count fails with `what`. */
+function only(positions: readonly number[], what: string): number {
+  assert.equal(positions.length, 1, `${what}: ${JSON.stringify(positions)}`);
+
+  return helpersH.must(positions[0], what);
+}
+
+/** In the record of each member run, its wait resolved before the run ended; in the record of the parent, the steps of all
+ * member runs ended before its wait resolved. */
+async function checkWaitsResolvedFromBelow(app: Horsies, runs: CrewRuns): Promise<void> {
+  for (const [name, member] of runs.members) {
+    const record = await recordOf(app, member);
+    const ends = record.flatMap((event, position) => event.kind === "WORKFLOW_RUN_ENDED_EVENT" ? [position] : []);
+
+    // guarantee: D15p
+    assert.ok(
+      only(succeeded(record, "WAIT_FOR_ALL"), `${name}: the end of its wait`) < only(ends, `${name}: its end`),
+      `${name}: its run ended before its wait resolved: ${JSON.stringify(record)}`,
+    );
+  }
+
+  const record = await recordOf(app, runs.parent);
+  const endedMembers = succeeded(record, "CHILD");
+  const resolved = only(succeeded(record, "WAIT_FOR_ALL"), "the end of the wait of the parent");
+
+  // guarantee: D15p
+  assert.ok(
+    endedMembers.length === runs.members.size && endedMembers.every((position) => position < resolved),
+    `the wait of the parent resolved before its member runs ended: ${JSON.stringify(record)}`,
+  );
+
+  // The recorded times agree with that order.
+  const wait = (await invariants.steps(app, runs.parent)).find((step) => step.kind === "WAIT_FOR_ALL");
+
+  assert.ok(wait?.state === "ENDED", JSON.stringify(wait));
+
+  for (const [name, member] of runs.members) {
+    const ended = (await invariants.history(app, member)).find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT");
+    const endedAt = helpersH.must(ended, `${name}: its end`).at;
+
+    // guarantee: D15p
+    assert.ok(
+      wait.endedAt.getTime() >= endedAt.getTime(),
+      `${name}: its run ended at ${endedAt.toISOString()}, after the recorded end of the wait of its parent, `
+        + wait.endedAt.toISOString(),
+    );
+  }
+}
+
+/** What `gather_crews` answers for `names`. */
+function crewsDone(names: readonly string[]): unknown {
+  const workers = Array.from({ length: nestedWaits.WORKERS_PER_CREW }, (_, number) => number);
+
+  return { kind: "COMPLETED", value: { crews: names.map((name) => ({ name, workers })) } };
+}
+
+// Two child runs are the members of the wait of their parent, and each waits for its own steps. While the wait of one
+// child is open, the end of the other child does not resolve the wait of the parent. When the members of both inner waits
+// end together, each inner wait still resolves before the outer one.
+test("cmp_02_a_wait_resolves_only_after_the_waits_of_its_member_runs", async () => {
+  await harness.withScenario("cmp02_nested_waits", async ({ url, workers }) => {
+    const prog = nestedWaits.program();
+    const worker = workers.start("nested_waits:shared_async", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.liveWorkerId(app, worker.pid);
+
+      // The crew `early` ends while the wait of the crew `late` is open.
+      const apart = await startCrews(app, url, prog, ["early", "late"]);
+
+      await ledger.openGate(url, nestedWaits.crewGate("early"));
+
+      const steps = await harness.waitUntil(
+        async () => {
+          const read = await invariants.steps(app, apart.parent);
+
+          return read[0]?.state === "ENDED" ? read : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the parent took the end of the crew early" },
+      );
+
+      const late = helpersH.must(apart.members.get("late"), "no run of the crew late");
+      const inner = (await invariants.steps(app, late)).filter((step) => step.kind === "WAIT_FOR_ALL");
+
+      assert.deepEqual(inner.map((step) => step.state), ["STARTED"], JSON.stringify(inner));
+      // guarantee: D15p
+      assert.deepEqual(
+        steps.filter((step) => step.kind === "WAIT_FOR_ALL").map((step) => step.state),
+        ["STARTED"],
+        `the wait of the parent while the wait of its member run is open: ${JSON.stringify(steps)}`,
+      );
+      await ledger.openGate(url, nestedWaits.crewGate("late"));
+      assert.deepEqual(await helpers.waitForEnd(app, apart.parent, { bound: END_BOUND }), crewsDone(["early", "late"]));
+      await checkWaitsResolvedFromBelow(app, apart);
+
+      // Every member of both inner waits ends in one window.
+      const together = await startCrews(app, url, prog, ["left", "right"]);
+
+      await Promise.all(["left", "right"].map((name) => ledger.openGate(url, nestedWaits.crewGate(name))));
+      assert.deepEqual(await helpers.waitForEnd(app, together.parent, { bound: END_BOUND }), crewsDone(["left", "right"]));
+      await checkWaitsResolvedFromBelow(app, together);
+
+      const shifts = ["early", "late", "left", "right"].flatMap((name) =>
+        Array.from({ length: nestedWaits.WORKERS_PER_CREW }, (_, number) => nestedWaits.shiftKey(name, number))
+      );
+
+      await invariants.checkEffectsOnce(url, { work: new Set(shifts) });
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 300_000);

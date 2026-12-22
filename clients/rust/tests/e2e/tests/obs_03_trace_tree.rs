@@ -9,20 +9,25 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use horsies::{Client, RunEndKind, SignalOutcome, StartOutcome, StepFacts, StepKind};
-use horsies_core::text_forms::WorkflowRunIdText;
+use horsies::{
+    Client, RunEndKind, RunId, SignalOutcome, StartOutcome, StepFacts, StepKind, WakeUpEndCode,
+    WorkflowRef, WorkflowRunEvent,
+};
 use horsies_e2e::harness::{
-    Scenario, WorkerExit, producer, wait_for_workers, wait_until, when_range_open,
+    Scenario, WorkerExit, producer, serving_worker_id, wait_for_workers, wait_until,
+    when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{self, StepAddress, completed_text};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::mix_helpers::wait_step_run_id;
 use horsies_e2e::obs_ver_helpers::{
     AttributeValue, CollectedSpan, Collector, check_fresh_app_reads, start_collector,
 };
 use horsies_e2e::programs::fulfilment::{
-    self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE,
+    self, Approved, Batch, BatchReport, FulfilOrderRef, Order, PACK_FAILED, PACK_GATE, Prices,
+    UNIT_PRICE_CENTS, order_input,
 };
 use horsies_e2e::programs::observed_fulfilment::{self, OTLP_ENDPOINT_VARIABLE};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
@@ -113,7 +118,7 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
     "horsies.worker.id",
     "horsies.execution",
     "horsies.workflow.id",
-    "horsies.workflow.node_index",
+    "horsies.step.seq",
     "horsies.workflow.root_id",
     "horsies.seat_end",
     "error.type",
@@ -122,7 +127,7 @@ const ALLOWED_ATTRIBUTE_KEYS: [&str; 12] = [
 
 const PAYLOAD_LIKE_KEYS: [&str; 6] = ["input", "output", "result", "payload", "value", "approver"];
 
-const TREE_ATTRIBUTE_KEYS: [&str; 19] = [
+const TREE_ATTRIBUTE_KEYS: [&str; 18] = [
     "horsies.workflow.id",
     "horsies.workflow.name",
     "horsies.workflow.form",
@@ -138,7 +143,6 @@ const TREE_ATTRIBUTE_KEYS: [&str; 19] = [
     "horsies.step.seq",
     "horsies.step.kind",
     "horsies.step.end",
-    "horsies.workflow.node_index",
     "horsies.wait.kind",
     "horsies.wait.outcome",
     "error.type",
@@ -310,10 +314,183 @@ async fn signal_order(app: &Client, run: &FulfilOrderRef, order_id: &str) {
     }
 }
 
+/// Which step made each task run and each child run, by the id text of the run that the step made: (workflow run id
+/// text, step number).
+#[derive(Debug, Default)]
+struct StepsOfRuns {
+    of_task_run: BTreeMap<String, (String, u32)>,
+    of_child_run: BTreeMap<String, (String, u32)>,
+}
+
+async fn steps_of_run<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    run_text: &str,
+    made: &mut StepsOfRuns,
+) {
+    for facts in invariants::steps(app, run).await {
+        let number = facts.number();
+        let at = (run_text.to_owned(), number);
+        match invariants::step_run_id(app, run, StepAddress::Number(number)).await {
+            Some(RunId::Task(id)) => {
+                let _previous = made.of_task_run.insert(id.to_string(), at);
+            }
+            Some(RunId::Workflow(id)) => {
+                let _previous = made.of_child_run.insert(id.to_string(), at);
+            }
+            None => {}
+        }
+    }
+}
+
+/// The generation of the last wake-up of `run`, once it ended `Suspended`.
+async fn suspended_generation<W: WorkflowRef>(app: &Client, run: &W, what: &str) -> String {
+    wait_until(
+        async || {
+            let last = invariants::history(app, run)
+                .await
+                .into_iter()
+                .filter_map(|row| match row.event {
+                    WorkflowRunEvent::WakeUpEnded {
+                        generation,
+                        ended_how,
+                        ..
+                    } => Some((generation, ended_how)),
+                    _ => None,
+                })
+                .max_by_key(|(generation, _)| *generation);
+            match last {
+                Some((generation, WakeUpEndCode::Suspended)) => Some(generation.to_string()),
+                Some(_) | None => None,
+            }
+        },
+        STEP_BOUND,
+        what,
+    )
+    .await
+}
+
+fn parent_of<'a>(
+    span: &CollectedSpan,
+    by_id: &BTreeMap<&str, &'a CollectedSpan>,
+) -> &'a CollectedSpan {
+    by_id
+        .get(span.parent_span_id.as_str())
+        .unwrap_or_else(|| panic!("{} has no parent span", span.name))
+}
+
+/// An attempt is under the span of its own step, a child run under the step span that started it, and a wait span stays
+/// under the wake-up span that opened it.
+fn check_tree_links(result: &RunResult) {
+    let by_id: BTreeMap<&str, &CollectedSpan> = result
+        .spans
+        .iter()
+        .filter(|span| !span.attributes.contains_key("horsies.task.name"))
+        .map(|span| (span.span_id.as_str(), span))
+        .collect();
+    let step_of = |span: &CollectedSpan| {
+        (
+            attribute_text(span, "horsies.workflow.id"),
+            attribute_text(span, "horsies.step.seq"),
+        )
+    };
+    let text_of = |at: &(String, u32)| (at.0.clone(), at.1.to_string());
+
+    // Every id on a span is in the API text form, as `to_string()` of the id gives it.
+    for span in &result.spans {
+        if span.attributes.contains_key("horsies.workflow.root_id") {
+            // guarantee: E09p
+            assert_eq!(
+                attribute_text(span, "horsies.workflow.root_id"),
+                result.root_run_text,
+                "{}",
+                span.name
+            );
+        }
+        if span.attributes.contains_key("horsies.worker.id") {
+            // guarantee: E09p
+            assert_eq!(
+                attribute_text(span, "horsies.worker.id"),
+                result.worker,
+                "worker of the wake-up span: {}",
+                span.name
+            );
+        }
+    }
+
+    for span in result
+        .spans
+        .iter()
+        .filter(|span| span.attributes.contains_key("horsies.task.name"))
+    {
+        let step_span = parent_of(span, &by_id);
+        let made = &result.steps.of_task_run[&attribute_text(span, "horsies.task.id")];
+        // guarantee: E09p
+        assert_eq!(
+            step_of(step_span),
+            text_of(made),
+            "step of the step span: {}",
+            span.name
+        );
+        let step_number = |found: &CollectedSpan| {
+            found
+                .attributes
+                .get("horsies.step.seq")
+                .map(AttributeValue::text)
+        };
+        // guarantee: E09p
+        assert_eq!(
+            step_number(span),
+            step_number(step_span),
+            "step number of the attempt span: {}",
+            span.name
+        );
+    }
+    for span in by_id
+        .values()
+        .filter(|span| span.name.starts_with("horsies.workflow."))
+    {
+        let uuid = attribute_text(span, "horsies.workflow.id");
+        if uuid == result.root_run_text {
+            continue;
+        }
+        let made = &result.steps.of_child_run[&uuid];
+        // guarantee: E09p
+        assert_eq!(
+            step_of(parent_of(span, &by_id)),
+            text_of(made),
+            "step of the step span: {}",
+            span.name
+        );
+    }
+    for span in by_id.values().filter(|span| {
+        span.name.starts_with("horsies.wait.")
+            && span
+                .events
+                .iter()
+                .any(|event| event.name == "horsies.signal.consumed")
+    }) {
+        let opener = parent_of(span, &by_id);
+        let opened_in = &result.wait_opened_in[&attribute_text(opener, "horsies.workflow.id")];
+        // guarantee: E09p
+        assert_eq!(
+            &attribute_text(opener, "horsies.wake_up.generation"),
+            opened_in,
+            "generation of the wake-up that opened the wait: {}",
+            span.name
+        );
+    }
+}
+
 struct RunResult {
+    steps: StepsOfRuns,
+    /// Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait.
+    wait_opened_in: BTreeMap<String, String>,
     spans: Vec<CollectedSpan>,
     state_trace_id: Option<String>,
     root_run_text: String,
+    /// The id text of the one worker.
+    worker: String,
 }
 
 async fn wait_for_trace_ready(collector: &Collector, root_run_text: &str) -> Vec<CollectedSpan> {
@@ -341,13 +518,6 @@ async fn wait_for_trace_ready(collector: &Collector, root_run_text: &str) -> Vec
     .await
 }
 
-fn root_run_text(root: &fulfilment::FulfilBatchRef) -> String {
-    let text = root.id().to_string();
-    let parsed =
-        WorkflowRunIdText::parse(&text).expect("the root run id is a workflow run id text");
-    parsed.0.to_string()
-}
-
 async fn run_scenario(scenario: Scenario) -> RunResult {
     let mut scenario = scenario;
     let url = scenario.url.clone();
@@ -368,6 +538,8 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     let app =
         producer(observed_fulfilment::definitions(Mode::SharedAsync), &url).expect("the producer");
     wait_for_workers(&app, 1).await;
+    let worker_pid = scenario.workers.pid(worker);
+    let worker_text = serving_worker_id(&app, worker_pid).await.to_string();
     ledger::open_gate(&url, PACK_GATE)
         .await
         .expect("open the pack gate");
@@ -390,11 +562,15 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     };
     let state = app.state(&root).await.expect("state of the root run");
     let state_trace_id = state.trace_id.clone();
-    let root_run_text = root_run_text(&root);
+    let root_run_text = root.id().to_string();
     let orders = order_runs(&app, &root).await;
+    let mut wait_opened_in: BTreeMap<String, String> = BTreeMap::new();
     for order_id in APPROVED_ORDERS {
         let run = orders.get(order_id).expect("order run");
         wait_order_open(&app, run, order_id).await;
+        let generation =
+            suspended_generation(&app, run, &format!("{order_id} suspended at its wait")).await;
+        let _previous = wait_opened_in.insert(run.id().to_string(), generation);
         signal_order(&app, run, order_id).await;
     }
     let end = wait_for_end(&app, &root, STEP_BOUND)
@@ -413,6 +589,14 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     .await;
     invariants::check_effects_once(&url, &expected_effects(&batch())).await;
     invariants::check_no_stuck_run(&app).await;
+    let mut steps = StepsOfRuns::default();
+    steps_of_run(&app, &root, &root_run_text, &mut steps).await;
+    for run in orders.values() {
+        steps_of_run(&app, run, &run.id().to_string(), &mut steps).await;
+        let pack = wait_step_run_id(&app, run, StepAddress::Number(2), "the pack run").await;
+        let pack = fulfilment::pack_order_ref(invariants::workflow_id(pack, "the pack run"));
+        steps_of_run(&app, &pack, &pack.id().to_string(), &mut steps).await;
+    }
     let _ = wait_for_trace_ready(&collector, &root_run_text).await;
     let exit = scenario.workers.get(worker).terminate().expect("w1 stops");
     match exit {
@@ -434,9 +618,12 @@ async fn run_scenario(scenario: Scenario) -> RunResult {
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
     RunResult {
+        steps,
+        wait_opened_in,
         spans,
         state_trace_id,
         root_run_text,
+        worker: worker_text,
     }
 }
 
@@ -827,4 +1014,129 @@ async fn obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans() {
         .as_deref()
         .expect("the state of the root run names its trace id");
     check_trace_tree(&result.spans, root_trace, &result.root_run_text);
+    check_tree_links(&result);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same_run() {
+    let mut scenario = Scenario::start(WORKER, "obs03move")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let collector = start_collector();
+    let endpoint = collector.endpoint().to_owned();
+    let selection = Selection {
+        program: Program::ObservedFulfilment,
+        mode: Mode::SharedAsync,
+        build: Build::Standard,
+    };
+    let env = [(OTLP_ENDPOINT_VARIABLE, endpoint.as_str())];
+    let first = scenario
+        .workers
+        .start(selection, "w1", &env)
+        .expect("the first worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app =
+        producer(observed_fulfilment::definitions(Mode::SharedAsync), &url).expect("the producer");
+    let _first_id = serving_worker_id(&app, first_pid).await;
+    ledger::open_gate(&url, PACK_GATE)
+        .await
+        .expect("open the pack gate");
+    global::set_text_map_propagator(TestPropagator);
+    let order_id = "obs03moved";
+    let input = order_input(
+        Order {
+            order_id: order_id.to_owned(),
+            items: vec!["obs03itemz".to_owned()],
+            damaged_item: None,
+        },
+        Prices {
+            batch_id: order_id.to_owned(),
+            unit_cents: UNIT_PRICE_CENTS,
+        },
+    );
+    let started = when_range_open(async || {
+        in_caller_span(
+            caller_span(),
+            app.start(fulfilment::fulfil_order_call(
+                fulfilment::plan_of_mode(Mode::SharedAsync),
+                input.clone(),
+            )),
+        )
+        .await
+    })
+    .await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start the order: {other:?}"),
+    };
+
+    // The first worker suspends the run at its wait and stops; only then does the signal arrive, so the second worker
+    // runs the wake-up that consumes it, and it has the run span only from what the run stores.
+    wait_order_open(&app, &run, order_id).await;
+    let _generation =
+        suspended_generation(&app, &run, "the order suspended at its approval wait").await;
+    let second = scenario
+        .workers
+        .start(selection, "w2", &env)
+        .expect("the second worker starts");
+    let second_pid = scenario.workers.pid(second);
+    let second_id = serving_worker_id(&app, second_pid).await;
+    let exit = scenario.workers.get(first).terminate().expect("w1 stops");
+    assert!(matches!(exit, WorkerExit::Code(0)), "{exit:?}");
+    signal_order(&app, &run, order_id).await;
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    assert!(end.is_ok(), "{end:?}");
+
+    let uuid = run.id().to_string();
+    let second_text = second_id.to_string();
+    let of_the_run = |prefix: &str| -> Vec<CollectedSpan> {
+        collector
+            .spans()
+            .into_iter()
+            .filter(|span| {
+                span.name.starts_with(prefix)
+                    && span
+                        .attributes
+                        .get("horsies.workflow.id")
+                        .map(AttributeValue::text)
+                        .as_deref()
+                        == Some(uuid.as_str())
+            })
+            .collect()
+    };
+    let moved = || -> Vec<CollectedSpan> {
+        of_the_run("horsies.wake_up.")
+            .into_iter()
+            .filter(|span| attribute_text(span, "horsies.worker.id") == second_text)
+            .collect()
+    };
+    wait_until(
+        async || (!moved().is_empty() && !of_the_run("horsies.workflow.").is_empty()).then_some(()),
+        STEP_BOUND,
+        "the run span and a wake-up span of the second worker",
+    )
+    .await;
+    let run_spans = of_the_run("horsies.workflow.");
+    assert_eq!(run_spans.len(), 1, "{run_spans:?}");
+    let run_span = &run_spans[0];
+    // guarantee: E09p
+    assert_eq!(
+        (run_span.trace_id.as_str(), run_span.parent_span_id.as_str()),
+        (CALLER_TRACE_ID_TEXT, CALLER_SPAN_ID_TEXT),
+        "span of the wake-up on the second worker: {run_span:?}"
+    );
+    for span in moved() {
+        // guarantee: E09p
+        assert_eq!(
+            (span.trace_id.as_str(), span.parent_span_id.as_str()),
+            (CALLER_TRACE_ID_TEXT, run_span.span_id.as_str()),
+            "span of the wake-up on the second worker: {span:?}"
+        );
+    }
+    let exit = scenario.workers.get(second).terminate().expect("w2 stops");
+    assert!(matches!(exit, WorkerExit::Code(0)), "{exit:?}");
+    drop(collector);
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
 }

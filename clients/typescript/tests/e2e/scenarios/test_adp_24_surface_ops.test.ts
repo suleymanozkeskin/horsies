@@ -9,8 +9,10 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { ofKind } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
+import * as faultOnSignal from "./programs/fault_on_signal.ts";
 import {
   PUB,
   Go,
@@ -933,14 +935,35 @@ describe("ADP-24 the feature surface", () => {
           // guarantee: P8-10
           assert.deepEqual(movedEnd, { label: movedLabel, version: 2 });
 
-          const cleanup = await app.cancel(quarantineRun, {
-            runningSteps: "LET_RUNNING_STEPS_FINISH",
-            reason: "surface: end",
+          // The task body unblocked this run and its body faults again: the fail goes in only when the run reads
+          // a second quarantine.
+          await harness.waitUntil(
+            async () => {
+              const state = await app.state(quarantineRun);
+
+              return state.kind === "FOUND"
+                && state.value.state.kind === "QUARANTINED"
+                && state.value.state.quarantine.id.toText() !== quarantine.id.toText()
+                ? true
+                : undefined;
+            },
+            { bound: BOUND, what: "the unblocked command target quarantined again" },
+          );
+
+          const failedQuarantined = await app.fail(quarantineRun, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "surface: fail quarantined",
           });
 
-          assert.ok(
-            cleanup.kind === "APPLIED" || cleanup.kind === "ALREADY_IN_TARGET_STATE",
-            JSON.stringify(cleanup),
+          // guarantee: R42p
+          assert.equal(failedQuarantined.kind, "APPLIED", JSON.stringify(failedQuarantined));
+          await waitDone(app, quarantineRun);
+          await invariants.checkWorkflowNotCompleted(
+            app,
+            quarantineRun,
+            "FAILED",
+            "SYSTEM_FAILURE",
+            "FAILED_BY_OPERATOR",
           );
         });
       });
@@ -948,3 +971,91 @@ describe("ADP-24 the feature surface", () => {
     120_000,
   );
 });
+
+const REPOLL_SLICE_MS = 1_000;
+/** The time between two reads of a `waitChange` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
+ * core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice. */
+
+const WAIT_BEGINS_MS = 100;
+/** Engine tuning: the pause between the call of `waitChange` and the signal, so that the wait has read the run at its
+ * begin. A shorter pause makes more rounds in which that read finds the quarantine: such a round shows nothing and passes.
+ * It never makes a round of a product with the notice fail. */
+
+const NOTICE_ROOM_MS = REPOLL_SLICE_MS / 2;
+/** The least time that the notice of a quarantine has before the next read of a wait that hears nothing. A round whose
+ * quarantine came later (a loaded machine) does not show which of the two ended the wait. Measured with the Python client,
+ * three test processes at once on 16 cores at a load of 40, five rounds: the quarantine came 136 to 149 ms after the call
+ * (100 ms of it is `WAIT_BEGINS_MS`), and the wait returned 8 to 14 ms after the quarantine. */
+
+const QUARANTINE_ROUNDS = 5;
+/** Engine tuning: one round that shows the return is enough; more rounds make a run with none of them less likely. */
+
+/** The database times of one round: before the call of `waitChange`, of the quarantine, and after its return. */
+interface QuarantineRound {
+  readonly calledAt: Date;
+  readonly quarantinedAt: Date;
+  readonly returnedAt: Date;
+}
+
+/** Wait for the next change of an open run, then let its code fail: the wait returns the quarantined state. */
+async function quarantineRound(app: H.Horsies, prog: faultOnSignal.Program, label: string): Promise<QuarantineRound> {
+  const databaseTime = async (): Promise<Date> => ofKind(await app.ops.databaseTime(), "FOUND", "the database time").value;
+  const run = await helpersH.startWorkflow(app, prog.faultOnSignal, { label });
+
+  await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: `${label} waits for its signal` });
+  const seen = ofKind(await app.waitChange(run, { maxWait: BOUND }), "SEEN", label);
+
+  assert.equal(seen.value.state.kind, "OPEN", JSON.stringify(seen));
+  const calledAt = await databaseTime();
+  let returned = false;
+
+  const waiting = app.waitChange(run, { after: seen.token, maxWait: BOUND }).finally(() => {
+    returned = true;
+  });
+
+  await harness.sleepMs(WAIT_BEGINS_MS);
+  assert.equal(returned, false, `${label}: waitChange returned before any change`);
+  ofKind(await app.signal(run, faultOnSignal.Fail, { note: "fail" }), "SIGNALED", label);
+  const change = await waiting;
+  const returnedAt = await databaseTime();
+
+  // guarantee: R47p
+  assert.ok(change.kind === "SEEN" && change.value.state.kind === "QUARANTINED", JSON.stringify(change));
+  const quarantined = (await invariants.history(app, run)).find((entry) => entry.event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT");
+
+  assert.equal((await app.wait(run, { maxWait: APPEARS })).kind, "STILL_OPEN");
+  ofKind(await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "surface: end" }), "APPLIED", label);
+
+  return { calledAt, quarantinedAt: helpersH.must(quarantined, `${label}: no quarantine event`).at, returnedAt };
+}
+
+// A caller waits for the next change of a run that has not failed yet; the run is then quarantined by a fault in its code.
+// The wait returns the quarantined state at the notice of the change, before a wait that heard nothing would read the run
+// again, and `wait` on the same run goes on.
+test("adp_24_wait_change_returns_at_once_when_the_run_is_quarantined", async () => {
+  await harness.withScenario("surface_change_at_once", async ({ url, workers }) => {
+    const prog = faultOnSignal.program();
+    const worker = workers.start("fault_on_signal:shared_async", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.liveWorkerId(app, worker.pid);
+      const rounds: QuarantineRound[] = [];
+
+      for (let number = 0; number < QUARANTINE_ROUNDS; number += 1) {
+        rounds.push(await quarantineRound(app, prog, `round-${String(number)}`));
+      }
+
+      const shown = rounds.filter((done) => done.quarantinedAt.getTime() - done.calledAt.getTime() < NOTICE_ROOM_MS);
+
+      assert.ok(
+        shown.length > 0,
+        `no round quarantined its run within ${String(NOTICE_ROOM_MS)} ms of the call of waitChange: ${JSON.stringify(rounds)}`,
+      );
+      // guarantee: R47p
+      assert.ok(
+        shown.every((done) => done.returnedAt.getTime() - done.calledAt.getTime() < REPOLL_SLICE_MS),
+        `wait_change returned at the next read of a wait that hears no notice: ${JSON.stringify(shown)}`,
+      );
+    });
+  });
+}, 180_000);

@@ -14,6 +14,7 @@ import { startSpanCollector } from "../../support/otlp_spans.ts";
 import type { SpanCollector, SpanFacts } from "../../support/otlp_spans.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -27,9 +28,9 @@ import {
   type OrderError,
   type Program,
   type Shipment,
+  UNIT_PRICE_CENTS,
 } from "./programs/fulfilment.ts";
 import { OTLP_ENDPOINT_VARIABLE, program } from "./programs/observed_fulfilment.ts";
-import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 const APPROVER = "obs03approver7f3a";
 
@@ -70,7 +71,7 @@ const ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "horsies.worker.id",
   "horsies.execution",
   "horsies.workflow.id",
-  "horsies.workflow.node_index",
+  "horsies.step.seq",
   "horsies.workflow.root_id",
   "horsies.seat_end",
   "error.type",
@@ -199,7 +200,6 @@ const TREE_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "horsies.step.seq",
   "horsies.step.kind",
   "horsies.step.end",
-  "horsies.workflow.node_index",
   "horsies.wait.kind",
   "horsies.wait.outcome",
   "error.type",
@@ -321,11 +321,164 @@ function checkTraceTree(spans: readonly SpanFacts[], rootTrace: string, rootSpan
   }
 }
 
+/** One step: the uuid of its workflow run and its 1-based number. */
+interface StepOfRun {
+  readonly run: string;
+  readonly seq: number;
+}
+
+/** Which step made each task run and each child run, by the uuid of the run that the step made. */
+interface StepsOfRuns {
+  readonly ofTaskRun: ReadonlyMap<string, StepOfRun>;
+  readonly ofChildRun: ReadonlyMap<string, StepOfRun>;
+}
+
+/** The task run or child run that `step` made: each step form by its state. `undefined`: the step made no run. */
+function runMadeBy(step: H.StepFacts): H.TaskRunId | H.WorkflowRunId | undefined {
+  switch (step.state) {
+    case "PENDING":
+    case "READY":
+    case "STARTED":
+    case "ENDED":
+      return step.run.kind === "RUN" ? step.run.run : undefined;
+    case "RELEASED":
+      return step.child;
+    case "SKIPPED":
+      return undefined;
+    default:
+      return step satisfies never;
+  }
+}
+
+async function stepsOfRuns(
+  app: H.Horsies,
+  root: invariants.AnyWorkflowRunRef,
+  refs: ReadonlyMap<string, invariants.AnyWorkflowRunRef>,
+): Promise<StepsOfRuns> {
+  const ofTaskRun = new Map<string, StepOfRun>();
+  const ofChildRun = new Map<string, StepOfRun>();
+  const unread: invariants.AnyWorkflowRunRef[] = [root];
+
+  // Ends: each run is made by one step, so it is read once.
+  for (let run = unread.pop(); run !== undefined; run = unread.pop()) {
+    for (const step of await invariants.steps(app, run)) {
+      const made = runMadeBy(step);
+
+      if (made === undefined) {
+        continue;
+      }
+
+      const at = { run: run.id.toText(), seq: step.number };
+
+      if (made.toText().startsWith("wr_")) {
+        const uuid = made.toText();
+        const ref = refs.get(uuid);
+
+        assert.ok(ref !== undefined, `no ref for the child run ${made.toText()}`);
+        ofChildRun.set(uuid, at);
+        unread.push(ref);
+      } else {
+        ofTaskRun.set(made.toText(), at);
+      }
+    }
+  }
+
+  return { ofTaskRun, ofChildRun };
+}
+
+/** The generation of the last wake-up of `run`, once it ended SUSPENDED. */
+async function suspendedGeneration(app: H.Horsies, run: invariants.AnyWorkflowRunRef, what: string): Promise<number> {
+  return await harness.waitUntil(
+    async () => {
+      const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
+      const last = [...wakeUps].sort((left, right) => left.generation - right.generation).at(-1);
+
+      return last !== undefined && last.endedHow === "SUSPENDED" ? last.generation : undefined;
+    },
+    { bound: harness.STEP_BOUND, what },
+  );
+}
+
+/** An attempt is under the span of its own step, a child run under the step span that started it, and a wait span stays
+ * under the wake-up span that opened it. */
+function checkTreeLinks(result: RunResult): void {
+  const tree = result.spans.filter((span) => !span.attributes.has("horsies.task.name"));
+  const byId = new Map(tree.map((span) => [span.spanId, span]));
+
+  const parentOf = (span: SpanFacts): SpanFacts => {
+    const parent = byId.get(span.parentSpanId);
+
+    assert.ok(parent !== undefined, `${span.name} has no parent span`);
+
+    return parent;
+  };
+
+  const stepOf = (span: SpanFacts): string =>
+    `${String(span.attributes.get("horsies.workflow.id"))} ${String(span.attributes.get("horsies.step.seq"))}`;
+
+  // Every id on a span is in the API text form, as `toText()` of the id gives it.
+  for (const span of result.spans) {
+    if (span.attributes.has("horsies.workflow.root_id")) {
+      // guarantee: E09p
+      assert.equal(span.attributes.get("horsies.workflow.root_id"), result.rootRunText, span.name);
+    }
+
+    if (span.attributes.has("horsies.worker.id")) {
+      // guarantee: E09p
+      assert.equal(span.attributes.get("horsies.worker.id"), result.worker, `worker of the wake-up span: ${span.name}`);
+    }
+  }
+
+  for (const span of result.spans.filter((found) => found.attributes.has("horsies.task.name"))) {
+    const stepSpan = parentOf(span);
+    const made = result.steps.ofTaskRun.get(String(span.attributes.get("horsies.task.id")));
+
+    // guarantee: E09p
+    assert.equal(stepOf(stepSpan), `${String(made?.run)} ${String(made?.seq)}`, `step of the step span: ${span.name}`);
+    // guarantee: E09p
+    assert.equal(
+      span.attributes.get("horsies.step.seq"),
+      stepSpan.attributes.get("horsies.step.seq"),
+      `step number of the attempt span: ${span.name}`,
+    );
+  }
+
+  for (const span of tree.filter((found) => found.name.startsWith("horsies.workflow."))) {
+    const uuid = String(span.attributes.get("horsies.workflow.id"));
+
+    if (uuid === result.rootRunText) {
+      continue;
+    }
+
+    const made = result.steps.ofChildRun.get(uuid);
+
+    // guarantee: E09p
+    assert.equal(stepOf(parentOf(span)), `${String(made?.run)} ${String(made?.seq)}`, `step of the step span: ${span.name}`);
+  }
+
+  for (const span of tree.filter((found) => found.name.startsWith("horsies.wait."))) {
+    if (!span.events.some((event) => event.name === "horsies.signal.consumed")) {
+      continue;
+    }
+
+    const opener = parentOf(span);
+    const openedIn = result.waitOpenedIn.get(String(opener.attributes.get("horsies.workflow.id")));
+
+    // guarantee: E09p
+    assert.equal(Number(opener.attributes.get("horsies.wake_up.generation")), openedIn, `generation of the wake-up that opened the wait: ${span.name}`);
+  }
+}
+
 interface RunResult {
+  readonly steps: StepsOfRuns;
+  /** Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait. */
+  readonly waitOpenedIn: ReadonlyMap<string, number>;
   readonly spans: readonly SpanFacts[];
   readonly rootTrace: string;
   readonly rootSpanId: string;
   readonly rootRunText: string;
+  /** The id text of the one worker. */
+  readonly worker: string;
   readonly stateTraceId: string | undefined;
 }
 
@@ -370,6 +523,7 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
 
     await harness.openApp(prog.definitions, url, async (app) => {
       await harness.waitForWorkers(app, 1);
+      const workerText = (await helpersH.liveWorkerId(app, worker.pid)).toText();
       await ledger.openGate(url, PACK_GATE);
 
       result = await withTracer(async (innerTracer) => {
@@ -405,6 +559,8 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
         const stateTraceId = state.kind === "FOUND" ? state.value.traceId : undefined;
         const orders = await orderRuns(app, prog, root);
 
+        const waitOpenedIn = new Map<string, number>();
+
         for (const orderId of APPROVED_ORDERS) {
           const order = orders.get(orderId);
 
@@ -415,6 +571,10 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
           }
 
           await waitOrderOpen(app, order, orderId);
+          waitOpenedIn.set(
+            order.id.toText(),
+            await suspendedGeneration(app, order, `${orderId} suspended at its wait`),
+          );
           await signalOrder(app, order, orderId);
         }
 
@@ -426,7 +586,20 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
         await invariants.checkEffectsOnce(url, expectedEffects(BATCH));
         await invariants.checkNoStuckRun(app);
 
-        const rootRunText = workflowRunIdToUuid(root.id);
+        const refs = new Map<string, invariants.AnyWorkflowRunRef>(
+          [...orders.values()].map((ref) => [ref.id.toText(), ref]),
+        );
+
+        for (const order of orders.values()) {
+          const pack = await invariants.stepRunId(app, order, 2, prog.packOrder);
+
+          assert.ok(pack !== undefined, `no pack run of ${order.id.toText()}`);
+          refs.set(pack.toText(), prog.packOrder.ref(pack as H.WorkflowRunId));
+        }
+
+        const madeBy = await stepsOfRuns(app, root, refs);
+
+        const rootRunText = root.id.toText();
 
         await harness.waitUntil(
           async () => (collector.spans().some(
@@ -440,7 +613,7 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
         assert.deepEqual(await worker.leakedChildren(), []);
         const spans = collector.spans();
 
-        return { spans: [...spans], rootTrace, rootSpanId, rootRunText, stateTraceId };
+        return { spans: [...spans], rootTrace, rootSpanId, rootRunText, stateTraceId, steps: madeBy, waitOpenedIn, worker: workerText };
       });
     });
 
@@ -505,6 +678,86 @@ describe("OBS-03 trace tree", () => {
       const result = await runScenario(scenario);
 
       checkTraceTree(result.spans, result.rootTrace, result.rootSpanId, result.rootRunText);
+      checkTreeLinks(result);
+    });
+  }, 180_000);
+
+  test("obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same_run", async () => {
+    await harness.withScenario("obs03_move", async ({ url, workers }) => {
+      const prog = program();
+      const collector = await startSpanCollector();
+      const orderId = "obs03moved";
+      const order = { orderId, items: ["obs03itemz"], damagedItem: undefined };
+      const prices = { batchId: orderId, unitCents: UNIT_PRICE_CENTS };
+      const env = { [OTLP_ENDPOINT_VARIABLE]: collector.endpoint };
+
+      try {
+        const first = workers.start("observed_fulfilment:shared_async", { name: "w1", env });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await helpersH.liveWorkerId(app, first.pid);
+          await ledger.openGate(url, PACK_GATE);
+          await withTracer(async (tracer) => {
+            const rootSpan = tracer.startSpan("obs03-move");
+
+            const started = await otel.context.with(
+              otel.trace.setSpan(otel.context.active(), rootSpan),
+              async () => await harness.whenRangeOpen(() => app.start(prog.fulfilOrder, { order, prices })),
+            );
+
+            rootSpan.end();
+            assert.ok(started.kind === "STARTED", JSON.stringify(started));
+            const run = started.run;
+
+            // The first worker suspends the run at its wait and stops; only then does the signal arrive, so the second
+            // worker runs the wake-up that consumes it, and it has the run span only from what the run stores.
+            await waitOrderOpen(app, run, orderId);
+            await suspendedGeneration(app, run, "the order suspended at its approval wait");
+            const second = workers.start("observed_fulfilment:shared_async", { name: "w2", env });
+            const secondId = await helpersH.liveWorkerId(app, second.pid);
+            const exitCode = await first.terminate();
+
+            assert.equal(exitCode, 0, `${String(exitCode)}: ${first.logTail()}`);
+            await signalOrder(app, run, orderId);
+            const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+            assert.equal((end as { readonly kind: string }).kind, "COMPLETED", JSON.stringify(end));
+            const uuid = run.id.toText();
+
+            const ofTheRun = (prefix: string): SpanFacts[] =>
+              collector.spans().filter(
+                (span) => span.name.startsWith(prefix) && span.attributes.get("horsies.workflow.id") === uuid,
+              );
+
+            const moved = (): SpanFacts[] =>
+              ofTheRun("horsies.wake_up.").filter(
+                (span) => span.attributes.get("horsies.worker.id") === secondId.toText(),
+              );
+
+            await harness.waitUntil(
+              async () => (moved().length > 0 && ofTheRun("horsies.workflow.").length > 0 ? true : undefined),
+              { bound: harness.STEP_BOUND, what: "the run span and a wake-up span of the second worker" },
+            );
+            const runSpans = ofTheRun("horsies.workflow.");
+
+            assert.equal(runSpans.length, 1);
+            const runSpan = runSpans[0] as SpanFacts;
+            const root = rootSpan.spanContext();
+
+            // guarantee: E09p
+            assert.deepEqual([runSpan.traceId, runSpan.parentSpanId], [root.traceId, root.spanId], "span of the wake-up on the second worker");
+
+            for (const span of moved()) {
+              // guarantee: E09p
+              assert.deepEqual([span.traceId, span.parentSpanId], [root.traceId, runSpan.spanId], `span of the wake-up on the second worker: ${span.name}`);
+            }
+
+            assert.equal(await second.terminate(), 0, second.logTail());
+          });
+        });
+      } finally {
+        await closeCollector(collector);
+      }
     });
   }, 180_000);
 });

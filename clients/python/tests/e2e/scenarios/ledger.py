@@ -158,6 +158,14 @@ def install(url: str) -> None:
         connection.execute(SCHEMA)
 
 
+def database_time(url: str | None = None) -> datetime:
+    """The database clock now. A task body gives no URL: it reads the one of its worker."""
+    with psycopg.connect(_url() if url is None else url, autocommit=True) as connection:
+        row = connection.execute('SELECT clock_timestamp()').fetchone()
+    assert row is not None, 'SELECT clock_timestamp() gave no row'
+    return row[0]
+
+
 def open_gate(url: str, gate: str) -> None:
     with psycopg.connect(url, autocommit=True) as connection:
         connection.execute('INSERT INTO e2e_gates (gate) VALUES (%s) ON CONFLICT DO NOTHING', (gate,))

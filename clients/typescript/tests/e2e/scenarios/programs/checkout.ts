@@ -2,7 +2,8 @@
 //
 // The task `charge`, the graph `fulfil` (one node, the task `fulfil_node`) and the durable function `checkout` (one
 // step, the task `checkout_step`) are sent or started with `Once` keys. Each of the three task bodies records its start
-// and applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own.
+// and applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own. A body
+// with `hold` set waits at the gate `lim03_hold:<ref>` before its effect.
 
 import {
   AllOf,
@@ -38,6 +39,12 @@ export const SEATS_PER_SHARED_PROCESS = 8;
 
 export interface OrderIn {
   readonly ref: string;
+  /** The task body waits at `holdGate(ref)` before it applies its effect. */
+  readonly hold: boolean;
+}
+
+export function holdGate(ref: string): string {
+  return `lim03_hold:${ref}`;
 }
 
 export interface Charged {
@@ -64,7 +71,7 @@ function bodyOf(effect: string, name: string): {
 } {
   const definition = defineTask({
     name,
-    input: h.object({ ref: h.string() }),
+    input: h.object({ ref: h.string(), hold: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution: "SHARED_ASYNC",
     timeout: BODY_TIMEOUT,
@@ -76,6 +83,15 @@ function bodyOf(effect: string, name: string): {
     const facts = factsOf(attempt);
 
     await ledger.recordStart(effect, key, facts);
+
+    if (value.hold) {
+      const closed = await ledger.waitGate(holdGate(value.ref));
+
+      if (closed !== undefined) {
+        throw new Error(`${name} ${value.ref}: gate ${holdGate(value.ref)} timed out`);
+      }
+    }
+
     await ledger.applyEffect(effect, key, facts);
 
     return ok({ ref: value.ref });
@@ -98,7 +114,7 @@ export function program(mode: Mode): Program {
   const fulfil = defineGraph({
     name: "lim03_fulfil",
     version: 1,
-    input: h.object({ ref: h.string() }),
+    input: h.object({ ref: h.string(), hold: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
@@ -108,7 +124,7 @@ export function program(mode: Mode): Program {
   const checkout = defineDurableFunction({
     name: "lim03_checkout",
     version: 1,
-    input: h.object({ ref: h.string() }),
+    input: h.object({ ref: h.string(), hold: h.bool() }),
     output: h.object({ ref: h.string() }),
     execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
@@ -116,16 +132,16 @@ export function program(mode: Mode): Program {
   });
 
   const fulfilBody = implement(fulfil, {
-    checkInputs: [{ ref: "check" }],
+    checkInputs: [{ ref: "check", hold: false }],
     build(g, value) {
-      const pay = g.task("pay", fulfilNode.definition, { ref: value.ref });
+      const pay = g.task("pay", fulfilNode.definition, value);
 
       return g.end({ output: pay, completesWhen: AllOf([pay]) });
     },
   });
 
   const checkoutBody = implement(checkout, async (ctx, value) => {
-    const step = await ctx.runStep(checkoutStep.definition, { ref: value.ref });
+    const step = await ctx.runStep(checkoutStep.definition, value);
 
     if (step.kind === "COMPLETED") {
       return ok(step.value);

@@ -11,6 +11,8 @@ import { workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
 import {
   BUILD_VARIABLE,
   FIRST_BUILD,
@@ -21,6 +23,7 @@ import {
 import * as obs from "./programs/web_ui.ts";
 
 const WEB_UI_LOCATOR = "web_ui:shared_async";
+const ONE_SEAT_LOCATOR = "web_ui_one_seat:shared_async";
 const CLAIM_LOCATOR = "claim_flow:shared_async";
 
 type JsonObject = Record<string, unknown>;
@@ -118,6 +121,133 @@ test("obs_04_durable_detail_warns_near_the_segment_fill_level", async () => {
         warning["segment"] === 1 && warning["steps_used"] === 4 && warning["step_limit"] === 4,
         JSON.stringify(warning),
       );
+    });
+  });
+}, 240_000);
+
+test("obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it", async () => {
+  await harness.withScenario("obs04_fill_level", async ({ url, workers }) => {
+    const prog = obs.program();
+    const worker = workers.start(WEB_UI_LOCATOR, { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const warnings: unknown[] = [];
+
+      for (const [label, definition] of [["below", prog.segmentBelow], ["at", prog.segmentAt]] as const) {
+        const run = await helpersH.startWorkflow(app, definition, { label });
+        const end = await helpers.waitForEnd(app, run, { bound: stepBoundPlus(0) });
+
+        assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+        const detail = await getJson(app.ops.webUi({ allowCommands: false }), `/api/workflows/${workflowRunIdToUuid(run.id)}`);
+
+        warnings.push(jsonObject(detail["run"], "run")["segment_fill_warning"] ?? undefined);
+      }
+
+      // guarantee: D52p
+      assert.equal(warnings[0], undefined, `segment fill warning at the level: ${JSON.stringify(warnings)}`);
+      const warning = jsonObject(warnings[1], "segment fill warning");
+
+      // guarantee: D52p
+      assert.deepEqual([warning["segment"], warning["steps_used"], warning["step_limit"]], [1, 4, 5], `segment fill warning at the level: ${JSON.stringify(warning)}`);
+    });
+  });
+}, 240_000);
+
+/** The time in milliseconds from which a worker may claim the wake-up. */
+function dueMs(wakeUp: JsonObject): number {
+  const text = wakeUp["due_at"];
+
+  assert.ok(typeof text === "string", JSON.stringify(wakeUp));
+
+  return Date.parse(text);
+}
+
+test("obs_04_durable_view_names_the_wake_up_state", async () => {
+  await harness.withScenario("obs04_wake_up_state", async ({ url, workers }) => {
+    const prog = obs.program();
+    const worker = workers.start(ONE_SEAT_LOCATOR, { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const web = app.ops.webUi({ allowCommands: false });
+
+      const wakeUpOf = async (run: { readonly id: H.WorkflowRunId }): Promise<JsonObject | undefined> => {
+        const detail = await getJson(web, `/api/workflows/${workflowRunIdToUuid(run.id)}`);
+        const raw = jsonObject(detail["run"], "run")["wake_up"];
+
+        return raw === null || raw === undefined ? undefined : jsonObject(raw, "wake-up");
+      };
+
+      const sleeper = await helpersH.startWorkflow(app, prog.sleeper, { label: "c" });
+
+      await harness.waitUntil(
+        async () => {
+          const wakeUp = await wakeUpOf(sleeper);
+          const halfTheSleep = Date.now() + harness.durationMs(obs.SLEEPER_SLEEP) / 2;
+
+          return wakeUp?.["queue_state"] === "WAITING" && dueMs(wakeUp) > halfTheSleep ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the sleeper waiting for its due time" },
+      );
+      const held = await helpersH.startWorkflow(app, prog.held, { label: "a" });
+
+      await harness.waitUntil(
+        async () => ((await ledger.bodyStarts(url, "obs04_held")).length > 0 ? true : undefined),
+        { bound: harness.STEP_BOUND, what: "the held run inside its inline step" },
+      );
+      const queued = await helpersH.startWorkflow(app, prog.child, { label: "b" });
+      const running = await wakeUpOf(held);
+
+      // guarantee: E05p
+      assert.equal(running?.["queue_state"], "CLAIMED", `wake-up of the held run: ${JSON.stringify(running)}`);
+      // guarantee: E05p
+      assert.equal(running?.["worker_id"], await workerIdOf(url, worker.pid), `wake-up of the held run: ${JSON.stringify(running)}`);
+      const waiting = await wakeUpOf(queued);
+
+      // guarantee: E05p
+      assert.equal(waiting?.["queue_state"], "WAITING", JSON.stringify(waiting));
+      // The queued run is due: it waits for the seat only.
+      // guarantee: E05p
+      assert.ok(waiting !== undefined && dueMs(waiting) <= Date.now(), `due time of the queued run: ${JSON.stringify(waiting)}`);
+      const parked = await wakeUpOf(sleeper);
+
+      // The sleeping run waits as well, and its due time is the end of its sleep.
+      // guarantee: E05p
+      assert.equal(parked?.["queue_state"], "WAITING", JSON.stringify(parked));
+      const dueText = parked?.["due_at"];
+
+      assert.ok(typeof dueText === "string", JSON.stringify(parked));
+      const client = new Client({ connectionString: url });
+
+      await client.connect();
+
+      try {
+        // The database compares the two times, so the check keeps the microseconds that a `Date` drops.
+        const row = await client.query<{ readonly same: boolean }>(
+          "SELECT due_at = $2::timestamptz AS same FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1 AND step_seq = 1",
+          [workflowRunIdToUuid(sleeper.id), dueText],
+        );
+
+        // guarantee: E05p
+        assert.deepEqual(row.rows, [{ same: true }], `due time of the sleeping run: ${dueText}`);
+      } finally {
+        await client.end();
+      }
+
+      await ledger.openGate(url, obs.HELD_GATE);
+
+      for (const run of [held, queued]) {
+        const end = await helpers.waitForEnd(app, run, { bound: stepBoundPlus(0) });
+
+        assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+      }
+
+      const cancelled = await app.cancel(sleeper, { runningSteps: "STOP_RUNNING_STEPS", reason: "obs04 end" });
+
+      assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+      await helpers.waitForEnd(app, sleeper, { bound: stepBoundPlus(0) });
+      await invariants.checkNoStuckRun(app);
     });
   });
 }, 240_000);

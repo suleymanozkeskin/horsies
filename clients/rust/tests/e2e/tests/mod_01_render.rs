@@ -6,24 +6,30 @@ use horsies::{
     AttemptEnd, AttemptEnded, AttemptFacts, ChildProcessExitKind, RunEndKind, WakeUpEndCode,
     WorkerId,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
+use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
 use horsies_e2e::invariants::{self, BodyKey, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::mod_helpers::{
     DEATH_BOUND, check_fresh_completed, ended_attempt, fresh_producer, helper_pids, starts_of,
     wait_completed, wait_node_run_id, wait_process_gone,
 };
 use horsies_e2e::programs::render_jobs::{
-    self as program, HELPER_FOLDER_VARIABLE, KILL_GATE, KILLING_PAGE, NODES_PER_SHEET, NodeDone,
-    PAGES_PER_JOB, RELEASE_GATE, RenderIn, Rendered, SheetIn, node_key, page_key,
+    self as program, HELPER_FOLDER_VARIABLE, HELPER_LIFETIME, KILL_GATE, KILLING_PAGE,
+    NODES_PER_SHEET, NodeDone, PAGES_PER_JOB, RELEASE_GATE, RenderIn, Rendered, SheetIn, node_key,
+    page_key,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const JOB: &str = "job-7";
+/// The most from the kill of a child to the end of its attempts. The worker sees the exit at once, then reads the channel
+/// of the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of `core/src/worker/executor/supervisor/channel.rs`);
+/// the helper holds that channel open. 3 s more cover the write of the end on a loaded host.
+const DEAD_CHILD_END_BOUND: std::time::Duration = std::time::Duration::from_secs(8);
 
 fn expected_rendered() -> Rendered {
     Rendered {
@@ -199,6 +205,51 @@ async fn scenario(mode: Mode) {
         .await
         .expect("the kill gate opens");
     let lost = lost_with_the_child(mode);
+    // With no watch of the exit, the death shows only when the helper ends: this wait is longer than its life.
+    let mut first_ends: Vec<(&BodyKey, AttemptEnded)> = Vec::new();
+    for lost_key in &lost {
+        let (body, key) = lost_key;
+        let ended = wait_until(
+            async || {
+                let attempts = match body.as_str() {
+                    "page" => {
+                        invariants::attempts(&app, page_runs.get(key).expect("a page run")).await
+                    }
+                    "node" => {
+                        invariants::attempts(&app, node_runs.get(key).expect("a node run")).await
+                    }
+                    other => panic!("the scenario has no body {other}"),
+                };
+                match attempts.first() {
+                    Some(AttemptFacts::Ended(ended)) => Some(ended.clone()),
+                    Some(AttemptFacts::Open(_) | AttemptFacts::ReleasedAtDrain(_)) | None => None,
+                }
+            },
+            HELPER_LIFETIME + STEP_BOUND,
+            &format!("the end of the first attempt of {key}"),
+        )
+        .await;
+        first_ends.push((lost_key, ended));
+    }
+    let marker_name = helper_pids(&helpers)[0].to_string();
+    let marker =
+        std::fs::read_to_string(helpers.join(marker_name)).expect("read the helper marker");
+    let killed_at = marker.lines().nth(1).expect("the time of the kill");
+    let killed_at = chrono::DateTime::parse_from_rfc3339(killed_at)
+        .expect("the time of the kill is a timestamp")
+        .to_utc();
+    for ((_body, key), ended) in &first_ends {
+        // The helper holds the channel of the dead child open, so only the exit of the child can end the attempt before
+        // the helper ends.
+        let ended_after = invariants::attempt_end_time(&ended.end) - killed_at;
+        // guarantee: R14
+        assert!(
+            ended_after
+                .to_std()
+                .is_ok_and(|after| after < DEAD_CHILD_END_BOUND),
+            "exit of the child seen at once: {key}: ended {ended_after} after the kill: {ended:?}"
+        );
+    }
     for (body, key) in &keys {
         let count = if lost.contains(&body_key(body, key)) {
             2

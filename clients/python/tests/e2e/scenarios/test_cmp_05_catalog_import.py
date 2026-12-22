@@ -4,6 +4,7 @@ runs and the operator unblocks each child."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any, Final
 
@@ -23,6 +24,8 @@ from tests.e2e.scenarios.programs.catalog_import import (
     CATALOG_ID,
     REBUILD_ID,
     Catalog,
+    FrontierSignal,
+    Item,
     Normalized,
     Program,
     Rebuild,
@@ -60,6 +63,7 @@ QUARANTINED: Final = {
     'import/X2': horsies.QuarantineReason.WORKFLOW_CODE_RAISED,
     'import/X3': horsies.QuarantineReason.WORKFLOW_CODE_RAISED,
     'import/shards': horsies.QuarantineReason.GRAPH_BUILD_REFUSED,
+    'import/explode': horsies.QuarantineReason.WORKFLOW_CODE_RAISED,
     'rebuild/shards': horsies.QuarantineReason.GRAPH_BUILD_REFUSED,
     'rebuild/X4': horsies.QuarantineReason.WORKFLOW_CODE_RAISED,
 }
@@ -97,6 +101,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             'import/X2': await child_run(app, import_run, 'n_X2', prog.normalize_item, what='the run of n_X2'),
             'import/X3': await child_run(app, import_run, 'n_X3', prog.normalize_item, what='the run of n_X3'),
             'import/shards': await child_run(app, import_run, 'shards', prog.shard_index, what='the run of shards'),
+            'import/explode': await child_run(app, import_run, 'explode', prog.explode_index, what='the run of explode'),
             'rebuild/shards': await child_run(app, rebuild_run, 1, prog.shard_index, what='the shard child of rebuild'),
             'rebuild/X4': await child_run(app, rebuild_run, 2, prog.normalize_item, what='the item child of rebuild'),
         }
@@ -112,7 +117,11 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         for name, reason in QUARANTINED.items():
             held = await quarantine_of(app, children[name])
             # guarantee: W10
+            # guarantee: G10p
             assert held is not None and held.reason is reason, f'{name}: quarantine {held}, expected {reason}'
+            if name == 'import/explode':
+                # guarantee: G10p
+                assert 'KeyError' in held.detail, f'{name}: {held.detail}'
             ids[name] = held.id
 
         # The quarantined list names exactly those five runs; the parents stay open; no step of a quarantined child ran.
@@ -121,6 +130,22 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         assert isinstance(listed, horsies.Found), listed
         # guarantee: D34p
         assert {row.run for row in listed.value.items} == {children[name].id for name in QUARANTINED}, listed.value.items
+
+        async def quarantined_runs(filter: horsies.RunFilter) -> set[object]:
+            found = await app.ops.list_runs(filter, page_size=inv.PAGE_SIZE)
+            assert isinstance(found, horsies.Found), found
+            return {row.run for row in found.value.items}
+
+        refused_builds = frozenset({horsies.QuarantineReason.GRAPH_BUILD_REFUSED})
+        refused = {children[name].id for name, reason in QUARANTINED.items() if reason in refused_builds}
+        # guarantee: E01p
+        assert await quarantined_runs(horsies.RunFilter.quarantined(reasons=refused_builds)) == refused
+        shard_children = {children['import/shards'].id, children['rebuild/shards'].id}
+        # guarantee: E01p
+        assert await quarantined_runs(horsies.RunFilter.quarantined(workflow=prog.shard_index)) == shard_children
+        unused = frozenset({horsies.QuarantineReason.JOURNAL_MISMATCH})
+        # guarantee: E01p
+        assert await quarantined_runs(horsies.RunFilter.quarantined(reasons=unused)) == set[object]()
         for parent in (import_run, rebuild_run):
             state = await app.state(parent)
             # guarantee: R41p
@@ -192,9 +217,13 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             task_runs[('normalize', sku)] = ref
             task_outcomes.append((ref, expected))
             task_origins.append((ref, horsies.SentByRun(run=child.id, step=1)))
-        for graph_name, label in (('import/shards', 'import'), ('rebuild/shards', 'rebuild')):
+        for graph_name, label, count in (
+            ('import/shards', 'import', SHARDS),
+            ('import/explode', 'explode', 4),
+            ('rebuild/shards', 'rebuild', SHARDS),
+        ):
             graph = children[graph_name]
-            for number in range(SHARDS):
+            for number in range(count):
                 node_id = f'shard_{number}'
                 step = await app.step(graph, node_id, prog.shard_task)
                 assert isinstance(step, horsies.Found), (graph_name, node_id, step)
@@ -207,7 +236,7 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
             assert isinstance(collect_step, horsies.Found), collect_step
             ref = prog.collect_task.ref(inv.task_run_id_of_step(collect_step.value.facts))
             task_runs[('collect', label)] = ref
-            task_outcomes.append((ref, horsies.Completed(Sharded(label=label, parts=(0, 1, 2)))))
+            task_outcomes.append((ref, horsies.Completed(Sharded(label=label, parts=tuple(range(count))))))
             task_origins.append((ref, horsies.SentByRun(run=graph.id, step=collect_step.value.facts.number)))
         report_step = await app.step(import_run, 'report', prog.report_task)
         assert isinstance(report_step, horsies.Found), report_step
@@ -242,17 +271,20 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         assert horsies.StateChangeCause.UNBLOCKED_BY_OPERATOR not in a1_causes, a1_causes
 
         # effects_once and bodies_bounded: every normalize and shard step ran once, none before the unblock.
-        shard_keys = {f'{label}:{n}' for label in ('import', 'rebuild') for n in range(SHARDS)}
+        shard_keys = (
+            {f'{label}:{n}' for label in ('import', 'rebuild') for n in range(SHARDS)}
+            | {f'explode:{n}' for n in range(4)}
+        )
         inv.check_effects_once(
             scenario.url,
             {
-                'normalize': {'A1', 'X2', 'X3', 'X4'}, 'shard': shard_keys, 'collect': {'import', 'rebuild'},
+                'normalize': {'A1', 'X2', 'X3', 'X4'}, 'shard': shard_keys, 'collect': {'import', 'explode', 'rebuild'},
                 'report': {CATALOG_ID},
             },
         )
         starts: dict[tuple[str, str], int] = {('normalize', sku): 1 for sku in ('A1', 'X2', 'X3', 'X4')}
         starts.update({('shard', key): 1 for key in shard_keys})
-        starts.update({('collect', 'import'): 1, ('collect', 'rebuild'): 1, ('report', CATALOG_ID): 1})
+        starts.update({('collect', 'import'): 1, ('collect', 'explode'): 1, ('collect', 'rebuild'): 1, ('report', CATALOG_ID): 1})
         inv.check_body_starts(scenario.url, starts)
 
         # lineage: each child names the node or step of its parent.
@@ -261,9 +293,102 @@ async def test_cmp_05_children_quarantined_by_a_deploy_bug_hold_their_parents_un
         for name, child in children.items():
             parent, _, label = name.partition('/')
             if parent == 'import':
-                position = {'A1': 1, 'X2': 2, 'X3': 3, 'shards': 4}[label]
+                position = {'A1': 1, 'X2': 2, 'X3': 3, 'shards': 4, 'explode': 5}[label]
                 await inv.check_origin(app, child, horsies.SentByRun(run=import_run.id, step=position))
             else:
                 position = {'shards': 1, 'X4': 2}[label]
                 await inv.check_origin(app, child, horsies.SentByRun(run=rebuild_run.id, step=position))
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_05_an_escaping_exception_keeps_open_steps_and_children_until_a_later_cancel(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog: Program = program(mode)
+    locator = f'tests.e2e.scenarios.programs.catalog_import:app_{mode.value}'
+    worker = scenario.workers.start(locator, name='frontier', env={BUILD_VARIABLE: BUILD_FIXED})
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        runs: dict[str, horsies.AnyDurableRunRef] = {}
+        kids: dict[str, horsies.AnyDurableRunRef] = {}
+        for label in ('f1', 'f2'):
+            started = await when_range_open(lambda label=label: app.start(prog.frontier, Item(sku=label)))
+            assert isinstance(started, horsies.Started), started
+            runs[label] = started.run
+            kids[label] = await child_run(app, runs[label], 2, prog.frontier_kid, what=f'kid of {label}')
+
+        async def both_steps_at_gate() -> bool | None:
+            started_keys = {s.key for s in ledger.body_starts(scenario.url, 'frontier_step')}
+            return True if {'f1', 'f2'}.issubset(started_keys) else None
+
+        await wait_until(both_steps_at_gate, bound=STEP_BOUND, what='both frontier_step bodies at their gates')
+        for label in ('f1', 'f2'):
+            sent = await app.signal(runs[label], FrontierSignal(label=label), match_key=label)
+            assert isinstance(sent, horsies.Signaled), (label, sent)
+
+        async def both_quarantined() -> bool | None:
+            for label in ('f1', 'f2'):
+                if await quarantine_of(app, runs[label]) is None:
+                    return None
+            return True
+
+        await wait_until(both_quarantined, bound=STEP_BOUND, what='both frontier runs quarantined')
+        # 2 s: time in which a product that stops the open work at the quarantine would have done it.
+        await asyncio.sleep(2)
+        for label in ('f1', 'f2'):
+            held = await quarantine_of(app, runs[label])
+            assert held is not None and held.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, (label, held)
+            step = await app.step(runs[label], 1, prog.frontier_step)
+            # guarantee: D34p
+            assert isinstance(step, horsies.Found) and isinstance(step.value.facts, horsies.StepOpen), (label, step)
+            task_ref = prog.frontier_step.ref(inv.task_run_id_of_step(step.value.facts))
+            task_state = await app.state(task_ref)
+            # guarantee: D34p
+            assert isinstance(task_state, horsies.Found) and isinstance(task_state.value.state, horsies.TaskRunOpen), (label, task_state)
+            # guarantee: D34p
+            assert task_state.value.state.code is horsies.TaskRunStateCode.RUNNING, (label, task_state)
+            open_attempts = await inv.attempts(app, task_ref)
+            # guarantee: D34p
+            assert len(open_attempts) == 1 and isinstance(open_attempts[0], horsies.AttemptOpen), (label, open_attempts)
+            kid_state = await app.state(kids[label])
+            # guarantee: D34p
+            assert isinstance(kid_state, horsies.Found) and isinstance(kid_state.value.state, horsies.WorkflowRunOpen), (label, kid_state)
+            # guarantee: D34p
+            assert kid_state.value.state.code is horsies.WorkflowRunStateCode.ACTIVE, (label, kid_state)
+            assert isinstance(await app.wait(kids[label], max_wait=timedelta(0)), horsies.StillOpen), label
+
+        # f1: STOP_RUNNING_STEPS stops slow, cancels kid CANCELLED_BY_PARENT, ends f1 CANCELLED.
+        c1 = await app.cancel(runs['f1'], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='stop frontier')
+        assert isinstance(c1, horsies.Applied), c1
+        end1 = await app.wait(runs['f1'], max_wait=END_BOUND)
+        # guarantee: D34p
+        assert isinstance(end1, horsies.NotCompleted) and isinstance(end1.reason, horsies.Cancelled), end1
+        f1_step = await app.step(runs['f1'], 1, prog.frontier_step)
+        assert isinstance(f1_step, horsies.Found) and isinstance(f1_step.value.facts, horsies.StepEnded), f1_step
+        f1_ref = prog.frontier_step.ref(inv.task_run_id_of_step(f1_step.value.facts))
+        f1_attempts = await inv.attempts(app, f1_ref)
+        # guarantee: D34p
+        assert len(f1_attempts) == 1 and isinstance(f1_attempts[0], horsies.AttemptEnded) and isinstance(f1_attempts[0].end, horsies.AttemptCancelled), f1_attempts
+        f1_kid_end = await app.wait(kids['f1'], max_wait=END_BOUND)
+        # guarantee: D34p
+        assert isinstance(f1_kid_end, horsies.NotCompleted) and isinstance(f1_kid_end.reason, horsies.Cancelled) and f1_kid_end.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT, f1_kid_end
+
+        # f2: LET_RUNNING_STEPS_FINISH lets slow finish with one effect when its gate opens, then ends f2 CANCELLED.
+        c2 = await app.cancel(runs['f2'], running_steps=horsies.RunningSteps.LET_RUNNING_STEPS_FINISH, reason='finish frontier')
+        assert isinstance(c2, horsies.Applied), c2
+        ledger.open_gate(scenario.url, 'frontier_step:f2')
+        end2 = await app.wait(runs['f2'], max_wait=END_BOUND)
+        # guarantee: D34p
+        assert isinstance(end2, horsies.NotCompleted) and isinstance(end2.reason, horsies.Cancelled), end2
+        f2_kid_end = await app.wait(kids['f2'], max_wait=END_BOUND)
+        # guarantee: D34p
+        assert isinstance(f2_kid_end, horsies.NotCompleted) and isinstance(f2_kid_end.reason, horsies.Cancelled) and f2_kid_end.reason.code is horsies.CancelCause.CANCELLED_BY_PARENT, f2_kid_end
+        finished = [e.key for e in ledger.effects(scenario.url) if e.effect == 'frontier_step']
+        # guarantee: D34p
+        assert finished == ['f2'], finished
+        inv.check_effects_once(scenario.url, {'frontier_step': {'f2'}})
+        inv.check_body_starts(scenario.url, {('frontier_step', 'f1'): 1, ('frontier_step', 'f2'): 1})
         await inv.check_no_stuck_run(app)

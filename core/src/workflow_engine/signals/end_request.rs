@@ -203,6 +203,22 @@ impl From<StatementFailure> for EndRequestError {
     }
 }
 
+impl From<SignalSendError> for EndRequestError {
+    /// A broker error keeps its own cause, so a caller still sees whether a
+    /// failed statement may clear. Every other variant is an answer of the
+    /// send path that the write of an end request signal does not expect.
+    fn from(error: SignalSendError) -> Self {
+        match error {
+            SignalSendError::Broker(broker) => Self::Broker(broker),
+            other @ (SignalSendError::Refused(_)
+            | SignalSendError::Absent(_)
+            | SignalSendError::NotEncodable(_)
+            | SignalSendError::ClusterSettingsNotRegistered
+            | SignalSendError::OutcomeUnknown { .. }) => Self::Signal(other),
+        }
+    }
+}
+
 /// The received end request, as a wait answers it: who asked, when, and the
 /// time at which the engine ends the run cancelled when the code has not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -726,9 +742,7 @@ async fn send_end_request_signal(
         request_id: command.command_id,
         sender,
     };
-    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline)
-        .await
-        .map_err(EndRequestError::Signal)?;
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline).await?;
     match outcome {
         SignalApplyOutcome::Written(_) => Ok(()),
         SignalApplyOutcome::Refused(SignalRefusal::NotDeclared) => {
@@ -774,4 +788,48 @@ async fn insert_command_row(
         .finish();
     let _inserted = query_in(tx, log, &statement, deadline).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::value_codec::ValueCodecError;
+    use crate::db::NotSentCause;
+
+    fn lost_connection() -> StatementFailure {
+        StatementFailure::NotSent {
+            statement: "signal",
+            cause: NotSentCause::ConnectionClosed,
+        }
+    }
+
+    /// The error of a failed signal write says whether it may clear: a failed
+    /// statement is a broker error with its class, and each other answer of
+    /// the send path stays a signal error.
+    #[test]
+    fn a_failed_signal_write_keeps_the_class_of_its_cause() {
+        let lost = EndRequestError::from(SignalSendError::from(lost_connection()));
+        assert!(
+            matches!(&lost, EndRequestError::Broker(broker) if broker.is_retryable()),
+            "{lost:?}"
+        );
+
+        for answer in [
+            SignalSendError::Refused(SignalRefusal::NotDeclared),
+            SignalSendError::Absent(WorkflowAbsenceReason::RunNotFound),
+            SignalSendError::NotEncodable(ValueCodecError::MalformedHeader { header: None }),
+            SignalSendError::ClusterSettingsNotRegistered,
+            SignalSendError::OutcomeUnknown {
+                statement: "commit",
+                source: lost_connection(),
+            },
+        ] {
+            let text = answer.to_string();
+            let error = EndRequestError::from(answer);
+            assert!(
+                matches!(&error, EndRequestError::Signal(kept) if kept.to_string() == text),
+                "{text}: {error:?}"
+            );
+        }
+    }
 }

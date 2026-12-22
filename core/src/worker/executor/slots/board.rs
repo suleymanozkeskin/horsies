@@ -45,8 +45,10 @@ pub struct DownState {
 pub enum SlotPhase {
     Booting,
     /// A child serves: an isolated child idle or busy, a shared child open.
+    /// `runs` occupants are on it now; an isolated child has at most one.
     Serving {
         pid: ProcessId,
+        runs: u32,
     },
     /// A shared child takes no new task; `runs` tasks are still on it.
     Closing {
@@ -309,7 +311,7 @@ impl SharedSlotChildren {
 /// `Closing` hold one. Pure.
 fn child_of(phase: &SlotPhase) -> Option<ProcessId> {
     match phase {
-        SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => Some(*pid),
+        SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(*pid),
         SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
     }
 }
@@ -529,6 +531,23 @@ impl PoolBoard {
         }
     }
 
+    /// The child `pid` that slot `index` serves holds `runs` occupants now. A
+    /// slot that does not serve `pid` keeps its phase.
+    pub fn set_serving_runs(&self, index: usize, pid: ProcessId, runs: u32) {
+        let mut slots = self.lock();
+        match &mut slots.slots[index].phase {
+            SlotPhase::Serving {
+                pid: serving,
+                runs: held,
+            } if *serving == pid => *held = runs,
+            SlotPhase::Serving { .. }
+            | SlotPhase::Closing { .. }
+            | SlotPhase::Booting
+            | SlotPhase::Retiring
+            | SlotPhase::Down(_) => {}
+        }
+    }
+
     /// The child of slot `index` sent its ready frame: the slot serves it,
     /// its RSS is the last reading of the slot, and its baseline is noted
     /// for the memory guard (Python `_note_ready`). In the first generation
@@ -542,7 +561,10 @@ impl PoolBoard {
             let class = slots.slots[index].class;
             let slot = &mut slots.slots[index];
             slot.booted = BootedOnce::Yes;
-            slot.phase = SlotPhase::Serving { pid: child.pid };
+            slot.phase = SlotPhase::Serving {
+                pid: child.pid,
+                runs: 0,
+            };
             slot.rss = LastRss::Read {
                 pid: child.pid,
                 rss: child.rss,

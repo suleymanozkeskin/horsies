@@ -3,12 +3,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import time
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final, cast
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import psycopg
 import pytest
+from psycopg.rows import TupleRow
 
 import horsies
 from tests.conftest import create_temp_database, drop_temp_database
@@ -17,6 +23,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import (
     IDLE_IN_TRANSACTION_SESSION_TIMEOUT,
+    exit_code_of_start,
     live_worker_id,
     open_app,
     wait_for_workers,
@@ -24,6 +31,7 @@ from tests.e2e.scenarios.harness import (
     when_range_open,
 )
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_h import wait_suspended_in
 from tests.e2e.scenarios.programs import intake, storefront
 from tests.e2e.scenarios.programs.intake import OrderRef, Paid
 
@@ -71,11 +79,12 @@ async def place_order(
     return Placed(order_id=order_id, sent=sent, started=started, signalled=signalled, invoiced=invoiced, keyed=keyed)
 
 
-async def answer_of[A](app: horsies.AsyncHorsies, call: horsies.AnyDeferredCall, *, wanted: type[A], what: str) -> A:
+async def answer_of[A](app: horsies.AsyncHorsies, call: horsies.DeferredCall, *, wanted: type[A], what: str) -> A:
     """The answer of a held call once it is of type `wanted` (before that: not committed yet, not applied yet)."""
 
     async def read() -> A | None:
-        answer = await app.call_answer(call)  # pyright: ignore[reportCallIssue]  # SAFETY: the call is one of the deferred call forms that call_answer takes; each overload returns the held answer of that call form
+        # SAFETY: the callers pass the deferred call of a held verb; `AnyDeferredCall` is its stored and decoded form
+        answer: object = await app.call_answer(cast('horsies.AnyDeferredCall', call))
         if not isinstance(answer, wanted):  # pyright: ignore[reportUnnecessaryIsInstance]  # SAFETY: call_answer returns the held answer or a not-applied outcome; `wanted` names which held answer the caller waits for
             return None
         # SAFETY: isinstance narrows the answer to the type that `wanted` names
@@ -189,6 +198,178 @@ async def test_txn_01_order_intake_in_the_applications_own_transaction(scenario:
         await inv.check_no_stuck_run(app)
 
 
+async def _keep_the_transaction_open(connection: psycopg.AsyncConnection[TupleRow]) -> None:
+    """The application's own session setting: its transaction may stay idle while the test calls horsies. (The
+    scenario database ends a transaction that is idle for two seconds.)"""
+    await connection.execute('SET idle_in_transaction_session_timeout = 0')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs(
+    scenario: Scenario,
+) -> None:
+    """No worker process exists when the application commits, so only the application's own transaction can have made
+    the sent run: it is readable right after the commit, while the held start of the same transaction is not applied.
+    Before the commit neither exists. The next worker applies the start and runs both."""
+    prog = intake.program()
+    locator = 'tests.e2e.scenarios.programs.intake:app_shared_async'
+    first = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, first.pid)
+        # The first worker opens the id range of today; a send in a caller transaction needs an open range.
+        probe = await when_range_open(lambda: app.start(prog.invoice, OrderRef(order_id='probe')))
+        assert isinstance(probe, horsies.Started), probe
+        probe_end = await app.wait(probe.run, max_wait=STEP_BOUND)
+        assert probe_end == horsies.Completed(intake.Done(effect='invoice', order_id='probe')), probe_end
+
+        # The process of the only worker ended, and none of its children is left: nothing can apply a held call.
+        assert first.terminate() == 0, first.log_tail()
+        assert not first.alive() and first.leaked_children() == []
+
+        order = OrderRef(order_id='o1')
+        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+            await _keep_the_transaction_open(connection)
+            async with app.transaction(connection) as tx:
+                sent = await tx.send(prog.confirm_email, order)
+                held = await tx.start(prog.invoice, order)
+            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(held, horsies.StartHeld), held
+            for run in (sent.run, held.run):
+                unseen = await app.state(run)
+                assert isinstance(unseen, horsies.NotRead), f'a run is readable before the commit: {unseen}'
+                assert isinstance(unseen.reason, horsies.RunNotFoundMayStillCommit), unseen
+            await connection.commit()
+        visible = await app.state(sent.run)
+        pending = await app.call_answer(held.call)
+        # guarantee: O22p
+        assert isinstance(visible, horsies.Found), f'the sent run is not readable at the commit: {visible}'
+        assert visible.value.state == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), visible
+        assert visible.value.origin == horsies.SentByCaller(), visible
+        # guarantee: O22p
+        assert isinstance(pending, horsies.CallNotYetApplied), f'the held start before any worker ran: {pending}'
+        not_started = await app.state(held.run)
+        assert isinstance(not_started, horsies.NotRead), not_started
+
+        second = scenario.workers.start(locator, name='w2')
+        await live_worker_id(app, second.pid)
+        started = await answer_of(app, held.call, wanted=horsies.Started, what='o1: the held start applied')
+        assert started.run == held.run and not started.already_started, started
+        sent_end = await app.wait(sent.run, max_wait=STEP_BOUND)
+        assert sent_end == horsies.Completed(intake.Done(effect='confirm', order_id='o1')), sent_end
+        start_end = await app.wait(started.run, max_wait=STEP_BOUND)
+        assert start_end == horsies.Completed(intake.Done(effect='invoice', order_id='o1')), start_end
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(sent.run, sent_end), (started.run, start_end)])
+        inv.check_effects_once(scenario.url, {'confirm': {'o1'}, 'invoice': {'probe', 'o1'}})
+        inv.check_body_starts(
+            scenario.url, {('confirm', 'o1'): 1, ('invoice', 'probe'): 1, ('invoice', 'o1'): 1}
+        )
+        await inv.check_no_stuck_run(app)
+
+
+def _advisory_locks_not_shared(url: str, backend_pid: int) -> list[tuple[int, int, str]]:
+    """The advisory locks that the backend `backend_pid` holds or waits for in a mode that stops another holder:
+    `(namespace, key, mode)`. horsies serializes the writers of one run, one key of a run limit and one root start id
+    with such locks."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            "SELECT classid::bigint, objid::bigint, mode FROM pg_locks "
+            "WHERE pid = %s AND locktype = 'advisory' AND mode <> 'ShareLock' ORDER BY 1, 2",
+            (backend_pid,),
+        ).fetchall()
+    return [(int(row[0]), int(row[1]), str(row[2])) for row in rows]
+
+
+def _lockable_workflow_runs(url: str) -> int:
+    """How many workflow runs of the database no open transaction has locked: `SKIP LOCKED` passes over the others."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute('SELECT 1 FROM horsies.horsies_workflow_runs FOR UPDATE SKIP LOCKED').fetchall()
+    return len(rows)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and_the_key_that_it_names(
+    scenario: Scenario,
+) -> None:
+    """The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open.
+    The calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with
+    the same key from another connection answer while it is open. After the commit each held call answers what the
+    concurrent commands left."""
+    prog = intake.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.intake:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        waiting: dict[str, horsies.DurableRunRef[OrderRef, intake.Done, Any]] = {}
+        for order_id in ('to-signal', 'to-cancel'):
+            order = OrderRef(order_id=order_id)
+            started = await when_range_open(lambda order=order: app.start(prog.fulfil, order))
+            assert isinstance(started, horsies.Started), started
+            waiting[order_id] = started.run
+        for order_id, run in waiting.items():
+            await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'{order_id} waits for its Paid signal')
+
+        order = OrderRef(order_id='o1')
+        key = horsies.Once('receipt-o1', keep=timedelta(hours=1))
+        async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
+            await _keep_the_transaction_open(connection)
+            signals: dict[str, horsies.DeferredCall] = {}
+            async with app.transaction(connection) as tx:
+                sent = await tx.send(prog.confirm_email, order)
+                for order_id, run in waiting.items():
+                    signal = await tx.signal(run, Paid(amount_cents=1), match_key=order_id)
+                    assert isinstance(signal, horsies.SignalHeld), signal
+                    signals[order_id] = signal.call
+                keyed = await tx.send_keyed(prog.send_receipt, order, key=key)
+                graph = await tx.start(prog.invoice, order)
+            assert isinstance(sent, horsies.SentOnCommit), sent
+            assert isinstance(keyed, horsies.SendHeld) and isinstance(graph, horsies.StartHeld), (keyed, graph)
+
+            # The locks of the open transaction, read from another connection.
+            assert connection.info.transaction_status is psycopg.pq.TransactionStatus.INTRANS
+            held_alone = _advisory_locks_not_shared(scenario.url, connection.info.backend_pid)
+            # guarantee: P8-3
+            assert held_alone == [], f'the open transaction holds locks that stop other writers: {held_alone}'
+            # The two waiting runs are the only workflow runs of the database.
+            lockable = _lockable_workflow_runs(scenario.url)
+            # guarantee: P8-3
+            assert lockable == len(waiting), f'the open transaction locked a row of a waiting run: {lockable} are free'
+
+            # Another caller's commands on the same runs and the same key, before the commit.
+            signalled = await app.signal(waiting['to-signal'], Paid(amount_cents=1), match_key='to-signal')
+            # guarantee: P8-3
+            assert isinstance(signalled, horsies.Signaled), f'a signal beside the open transaction: {signalled}'
+            cancelled = await app.cancel(
+                waiting['to-cancel'], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='beside a transaction'
+            )
+            assert isinstance(cancelled, horsies.Applied), f'a cancel beside the open transaction: {cancelled}'
+            other = await app.send_keyed(prog.send_receipt, order, key=key)
+            # guarantee: P8-3
+            assert isinstance(other, horsies.Sent) and not other.already_sent, f'a send with the key of the open transaction: {other}'
+            fulfilled = await app.wait(waiting['to-signal'], max_wait=STEP_BOUND)
+            assert fulfilled == horsies.Completed(intake.Done(effect='fulfil', order_id='to-signal')), fulfilled
+            stopped = await app.wait(waiting['to-cancel'], max_wait=STEP_BOUND)
+            assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
+            assert connection.info.transaction_status is psycopg.pq.TransactionStatus.INTRANS
+            assert isinstance(await app.call_answer(keyed.call), horsies.CallNotCommittedYet)
+            await connection.commit()
+
+        # After the commit: both signals meet an ended run, the keyed send names the run of the other caller.
+        for order_id, call in signals.items():
+            refused = await answer_of(app, call, wanted=horsies.NotSignaled, what=f'{order_id}: the held signal answered')
+            assert isinstance(refused.reason, horsies.RunAlreadyEnded), (order_id, refused)
+        replayed = await answer_of(app, keyed.call, wanted=horsies.Sent, what='the held keyed send answered')
+        assert replayed.already_sent and replayed.run.id == other.run.id, (replayed, other)
+        invoiced = await answer_of(app, graph.call, wanted=horsies.Started, what='the held graph start applied')
+        for run, effect in ((sent.run, 'confirm'), (other.run, 'receipt'), (invoiced.run, 'invoice')):
+            end = await app.wait(run, max_wait=STEP_BOUND)
+            assert end == horsies.Completed(intake.Done(effect=effect, order_id='o1')), (effect, end)
+        inv.check_effects_once(
+            scenario.url, {'fulfil': {'to-signal'}, 'confirm': {'o1'}, 'receipt': {'o1'}, 'invoice': {'o1'}}
+        )
+        await inv.check_no_stuck_run(app)
+
+
 HOLD_OUTBOX_DELETE: Final = """
 CREATE OR REPLACE FUNCTION e2e_hold_outbox_delete() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -211,15 +392,14 @@ class CartCalls:
     session: Any
 
 
-def _producer_with_app_database(prog: storefront.Program, horsies_url: str, app_url: str) -> horsies.AsyncHorsies:
+def _producer_with_app_database(
+    prog: storefront.Program, horsies_url: str, app_url: str,
+    relay_wake: horsies.RelayWake = horsies.RelayWake.poll(storefront.POLL_EVERY),
+) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         prog.definitions,
         database=horsies.Database(url=horsies_url),
-        app_databases=(
-            horsies.AppDatabase(
-                storefront.SALES_DATABASE, url=app_url, relay_wake=horsies.RelayWake.poll(storefront.POLL_EVERY)
-            ),
-        ),
+        app_databases=(horsies.AppDatabase(storefront.SALES_DATABASE, url=app_url, relay_wake=relay_wake),),
     )
     assert isinstance(created, horsies.Ok), created
     return created.value
@@ -408,3 +588,266 @@ async def test_txn_02_storefront_on_its_own_database(scenario: Scenario) -> None
             cleanup.execute('DROP TRIGGER IF EXISTS e2e_hold_outbox_delete ON public.horsies_app_outbox')
             cleanup.execute('DROP FUNCTION IF EXISTS e2e_hold_outbox_delete()')
         drop_temp_database(app_admin_url, app_db_name)
+
+
+# --- The relay wake of a worker
+
+ANSWER_READ_PAUSE: Final = timedelta(milliseconds=20)
+"""Engine tuning: the time between two reads of the answer of a held call. A longer pause makes the measured times
+longer by as much; every time that the test compares holds for any pause."""
+SAFETY_PASS_EVERY: Final = timedelta(seconds=5)
+"""The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
+core/src/worker/relay/wake.rs)."""
+PASS_MARGIN: Final = timedelta(seconds=1)
+"""What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
+same margin). The longest measured time from the commit of a call until it was applied, with three test processes at once
+on 16 cores at a load of 40: 0.038 s with a notice, 0.313 s with a poll every 0.2 s, 5.023 s with the safety pass alone.
+It stays well below `SAFETY_PASS_EVERY`: a call that is committed right after a pass and applied within it did not wait for
+the safety pass."""
+ROUNDS: Final = 3
+"""Engine tuning: the calls that the test measures for each relay wake. Each one alone decides."""
+WORKER_SESSIONS: Final = 'e2e_relay_worker'
+"""The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
+for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs)."""
+
+
+@contextlib.asynccontextmanager
+async def _app_database_with_outbox(scenario: Scenario, prog: storefront.Program) -> AsyncGenerator[str]:
+    """A fresh app database with the table of the application and the outbox table; gives its URL. A short worker with no
+    app database installs the horsies schema first: the install of the outbox compares the two installations."""
+    admin_url, name, url = create_temp_database(idle_in_transaction_timeout=IDLE_IN_TRANSACTION_SESSION_TIMEOUT)
+    try:
+        with psycopg.connect(url, autocommit=True) as connection:
+            connection.execute('CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)')
+        async with _producer_with_app_database(prog, scenario.url, url) as app:
+            setup = scenario.workers.start(
+                'tests.e2e.scenarios.programs.storefront:app_poll', name='setup',
+                env={storefront.APP_DATABASE_URL_VARIABLE: ''},
+            )
+            await live_worker_id(app, setup.pid)
+            setup.terminate()
+            installed = await app.ops.install_outbox(storefront.SALES_DATABASE)
+            assert isinstance(installed, horsies.OutboxInstalled), installed
+        yield url
+    finally:
+        # The workers that relay this database stop first: a dropped database ends their relay with an error.
+        for worker in scenario.workers.started:
+            worker.terminate()
+        drop_temp_database(admin_url, name)
+
+
+def _url_of_the_worker(app_url: str) -> str:
+    """The app database URL for the worker under test: its sessions have the application name `WORKER_SESSIONS`."""
+    parts = urlsplit(app_url)
+    return urlunsplit(parts._replace(query=urlencode([*parse_qsl(parts.query), ('application_name', WORKER_SESSIONS)])))
+
+
+def _sessions_of_the_worker(app_url: str) -> int:
+    """The open sessions of the worker under test on the app database."""
+    with psycopg.connect(app_url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = %s',
+            (WORKER_SESSIONS,),
+        ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+@dataclass(frozen=True)
+class ApplyTimes:
+    """When a relay applied the held start of a cart, on the monotonic clock of the test."""
+
+    committed_at: float
+    not_applied_at: float
+    """The begin of the last read that did not find it applied, or the time before the commit when there is none. The
+    pass that applied it ended later, so a relay that hears nothing passes again `SAFETY_PASS_EVERY` later at the earliest."""
+    applied_by: float
+    """The end of the first read that found it applied."""
+
+
+async def _apply_times(
+    app: horsies.AsyncHorsies, prog: storefront.Program, app_url: str, cart_id: str
+) -> ApplyTimes:
+    """Commit one cart through `app` and read the answer of its held start until a relay applied it."""
+    not_applied_at = time.monotonic()
+    cart = await _commit_cart(app, prog, app_url, cart_id)
+    committed_at = time.monotonic()
+    while True:
+        asked_at = time.monotonic()
+        answer = await app.call_answer(cart.started.call)
+        read_at = time.monotonic()
+        if isinstance(answer, horsies.Started):
+            return ApplyTimes(committed_at=committed_at, not_applied_at=not_applied_at, applied_by=read_at)
+        assert isinstance(answer, horsies.CallNotYetApplied), f'{cart_id}: {answer}'
+        assert read_at - committed_at < STEP_BOUND.total_seconds(), f'{cart_id}: not applied within {STEP_BOUND}'
+        not_applied_at = asked_at
+        await asyncio.sleep(ANSWER_READ_PAUSE.total_seconds())
+
+
+async def _check_carts_done(app: horsies.AsyncHorsies, url: str, cart_ids: set[str]) -> None:
+    """Every call of every cart had its effect once."""
+
+    async def applied() -> bool | None:
+        effects = {(effect.effect, effect.key) for effect in ledger.effects(url)}
+        return True if {(e, c) for e in ('checkout', 'email') for c in cart_ids} <= effects else None
+
+    async def ended() -> bool | None:
+        for open_runs in (
+            horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE), horsies.RunFilter.live_task_runs(),
+        ):
+            listed = await app.ops.list_runs(open_runs, page_size=1)
+            assert isinstance(listed, horsies.Found), listed
+            if listed.value.items:
+                return None
+        return True
+
+    await wait_until(applied, bound=STEP_BOUND, what=f'the effects of {sorted(cart_ids)}')
+    # A body writes its effect before its run ends. A run that never ends fails here at the bound.
+    await wait_until(ended, bound=STEP_BOUND, what=f'the ends of the runs of {sorted(cart_ids)}')
+    inv.check_effects_once(url, {'checkout': cart_ids, 'email': cart_ids})
+    await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_02_a_listening_relay_applies_a_call_at_its_notice_and_one_without_a_notice_at_the_safety_pass(
+    scenario: Scenario,
+) -> None:
+    """The worker declares a relay that listens. A call whose commit sends the notice is applied at the notice; a call of
+    an application that declares a polling relay sends no notice, and waits for the safety pass of the worker: the
+    worker does not poll between the two."""
+    prog = storefront.program()
+    async with _app_database_with_outbox(scenario, prog) as app_db_url:
+        worker = scenario.workers.start(
+            'tests.e2e.scenarios.programs.storefront:app_listen', name='listen',
+            env={storefront.APP_DATABASE_URL_VARIABLE: _url_of_the_worker(app_db_url)},
+        )
+        listening = horsies.RelayWake.listen_on_database_url()
+        async with (
+            _producer_with_app_database(prog, scenario.url, app_db_url, listening) as app,
+            _producer_with_app_database(prog, scenario.url, app_db_url) as app_without_notices,
+        ):
+            await live_worker_id(app, worker.pid)
+            last = await _apply_times(app, prog, app_db_url, 'first')
+            # guarantee: O19p
+            assert _sessions_of_the_worker(app_db_url) == 2, 'the relay of the worker holds no session for its LISTEN'
+            # Each later call is committed right after a pass: the next safety pass is not due yet.
+            for number in range(ROUNDS):
+                heard = await _apply_times(app, prog, app_db_url, f'notice-{number}')
+                waited = heard.applied_by - heard.committed_at
+                since_pass = heard.applied_by - last.not_applied_at
+                # guarantee: O21p
+                assert waited < PASS_MARGIN.total_seconds() and since_pass < SAFETY_PASS_EVERY.total_seconds(), (
+                    f'notice-{number}: applied {waited:.2f} s after its commit, {since_pass:.2f} s after the last pass: '
+                    f'not at its notice'
+                )
+                last = heard
+
+            silent = await _apply_times(app_without_notices, prog, app_db_url, 'silent')
+            since_pass = silent.applied_by - last.not_applied_at
+            waited = silent.applied_by - silent.committed_at
+            # guarantee: O19p
+            assert since_pass >= SAFETY_PASS_EVERY.total_seconds(), (
+                f'applied {since_pass:.2f} s after the last pass with no notice: the relay reads the outbox more often '
+                f'than its safety pass'
+            )
+            # guarantee: O21p
+            assert waited < (SAFETY_PASS_EVERY + PASS_MARGIN).total_seconds(), (
+                f'applied {waited:.2f} s after its commit, later than the safety pass'
+            )
+            await _check_carts_done(app, scenario.url, {'first', *(f'notice-{n}' for n in range(ROUNDS)), 'silent'})
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_txn_02_a_polling_relay_applies_a_call_within_its_interval_and_holds_no_listen(scenario: Scenario) -> None:
+    prog = storefront.program()
+    async with _app_database_with_outbox(scenario, prog) as app_db_url:
+        worker = scenario.workers.start(
+            'tests.e2e.scenarios.programs.storefront:app_poll', name='poll',
+            env={storefront.APP_DATABASE_URL_VARIABLE: _url_of_the_worker(app_db_url)},
+        )
+        async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
+            await live_worker_id(app, worker.pid)
+            await _apply_times(app, prog, app_db_url, 'first')
+            # guarantee: O19p
+            assert _sessions_of_the_worker(app_db_url) == 1, 'a relay that polls holds a session for a LISTEN'
+            for number in range(ROUNDS):
+                polled = await _apply_times(app, prog, app_db_url, f'poll-{number}')
+                waited = polled.applied_by - polled.committed_at
+                # guarantee: O21p
+                assert waited < (storefront.POLL_EVERY + PASS_MARGIN).total_seconds(), (
+                    f'poll-{number}: applied {waited:.2f} s after its commit, with a poll every {storefront.POLL_EVERY}'
+                )
+            await _check_carts_done(app, scenario.url, {'first', *(f'poll-{n}' for n in range(ROUNDS))})
+
+
+@dataclass(frozen=True)
+class ListenRefusal:
+    """A session URL on which the LISTEN of a relay cannot work, and how the worker refuses its start."""
+
+    session_url_of: Callable[[str], str]
+    """The session URL, from the URL of the horsies database."""
+    exit_code: int
+    """The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached."""
+    line: str
+
+
+LISTEN_REFUSALS: Final = [
+    # The horsies database gets no notice of the app database.
+    pytest.param(
+        ListenRefusal(
+            session_url_of=lambda horsies_url: horsies_url,
+            exit_code=3,
+            line='worker refused (APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED)',
+        ),
+        id='listen_on_another_database',
+    ),
+    pytest.param(
+        ListenRefusal(
+            session_url_of=lambda _horsies_url: 'postgresql://postgres@127.0.0.1:1/no_server',
+            exit_code=4,
+            line='worker transient error (DATABASE_UNREACHABLE)',
+        ),
+        id='nothing_answers_the_listen',
+    ),
+]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('refusal', LISTEN_REFUSALS)
+async def test_txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing(
+    scenario: Scenario, refusal: ListenRefusal
+) -> None:
+    """There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in
+    the outbox. The same worker app with a session URL of the app database relays them."""
+    prog = storefront.program()
+    locator = 'tests.e2e.scenarios.programs.storefront:app_listen_on_session_url'
+    async with _app_database_with_outbox(scenario, prog) as app_db_url:
+        async with _producer_with_app_database(prog, scenario.url, app_db_url) as app:
+            cart = await _commit_cart(app, prog, app_db_url, 'c1')
+            deaf = scenario.workers.start(
+                locator, name='deaf',
+                env={
+                    storefront.APP_DATABASE_URL_VARIABLE: app_db_url,
+                    storefront.SESSION_URL_VARIABLE: refusal.session_url_of(scenario.url),
+                },
+            )
+            started = await exit_code_of_start(deaf)
+            # guarantee: O19p
+            assert started == refusal.exit_code, f'the worker that cannot listen: {started}; {deaf.log_tail()}'
+            lines = deaf.log_tail().splitlines()
+            # guarantee: O19p
+            assert any(line.startswith(refusal.line) for line in lines), lines
+            assert deaf.leaked_children() == []
+            for call in (cart.started.call, cart.sent.call, cart.session.call):
+                assert isinstance(await app.call_answer(call), horsies.CallNotYetApplied)
+            assert _outbox_count(app_db_url) == 3
+
+            hearing = scenario.workers.start(
+                locator, name='hearing',
+                env={storefront.APP_DATABASE_URL_VARIABLE: app_db_url, storefront.SESSION_URL_VARIABLE: app_db_url},
+            )
+            await live_worker_id(app, hearing.pid)
+            await _check_carts_done(app, scenario.url, {'c1'})

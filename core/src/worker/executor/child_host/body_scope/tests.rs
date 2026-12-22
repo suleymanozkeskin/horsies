@@ -293,7 +293,7 @@ const SCOPE_QUEUE: &str = "scope-queue";
 fn scope_workflow() -> RunWorkflow {
     RunWorkflow::InWorkflow {
         workflow_id: Uuid::from_u128(0xf004),
-        node_index: WorkflowNodeIndex::try_from(4).expect("4 is a node index"),
+        step_seq: crate::events::StepNumber::try_from(4).expect("4 is a step number"),
         root_workflow_id: Uuid::from_u128(0xf001),
     }
 }

@@ -24,6 +24,7 @@ import {
   quoteGate,
   type QuotesDone,
 } from "./programs/price_watch.ts";
+import { WORKFLOW_DEADLINE } from "./programs/common.ts";
 import * as obs from "./programs/web_ui.ts";
 
 const SKU = "obs04watch";
@@ -346,6 +347,24 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       assert.equal(activeRun["version"], state.value.workflowVersion, JSON.stringify(activeRun));
       assert.equal(activeRun["workflow_name"], state.value.workflowName, JSON.stringify(activeRun));
       assert.ok(activeRun["deadline"] !== null && activeRun["deadline"] !== undefined, JSON.stringify(activeRun));
+      const shown = activeRun["deadline"];
+
+      assert.ok(typeof shown === "string", JSON.stringify(activeRun));
+
+      // The database compares the two times, so the check keeps the microseconds that a `Date` drops.
+      const times = await withClient(url, async (client) =>
+        (await client.query<{ readonly same: boolean; readonly span: string }>(
+          "SELECT deadline = $2::timestamptz AS same, (EXTRACT(EPOCH FROM deadline - due_at) * 1000000)::bigint AS span "
+            + "FROM horsies.horsies_workflow_runs WHERE id = $1",
+          [runUuid, shown],
+        )).rows
+      );
+
+      // guarantee: E02p
+      assert.equal(times[0]?.same, true, `shown run deadline: ${shown} ${JSON.stringify(times)}`);
+      // The deadline counts from the time at which the first wake-up may run.
+      // guarantee: E02p
+      assert.equal(Number(times[0]?.span), WORKFLOW_DEADLINE.microseconds, JSON.stringify(times));
       assert.deepEqual(
         [...allowed].map(String).sort(),
         [...state.value.allowedCommands].sort(),

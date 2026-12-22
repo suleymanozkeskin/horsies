@@ -33,6 +33,7 @@ from tests.e2e.scenarios.programs.common import (
 from tests import environment
 
 DIGEST_GATE: Final = 'digest'
+EMAIL3_GATE: Final = 'email3'
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 SEATS_PER_SHARED_PROCESS: Final = 8
 ISOLATED_PROCESSES: Final = 4
@@ -117,10 +118,37 @@ def _record_origin(attempt: horsies.Attempt | horsies.AsyncAttempt, effect: str,
 @functools.cache
 def program(mode: Mode) -> Program:
     execution = mode.execution
-    send_email = sync_task(
-        'cmp09_send_email', mode, effect_core('email', email_key, lambda v: Emailed(day=v.day, number=v.number)),
-        input_type=EmailIn, ok_type=Emailed,
-    )
+    if mode.blocking:
+
+        @horsies.task('cmp09_send_email', execution=execution, timeout=GATED_TIMEOUT)
+        def send_email(attempt: horsies.Attempt, value: EmailIn) -> horsies.TaskResult[Emailed]:
+            facts = facts_of(attempt)
+            key = email_key(value)
+            ledger.record_start('email', key, facts)
+            if value.day == 'email3_held':
+                closed = ledger.wait_gate(EMAIL3_GATE)
+                if closed is not None:
+                    raise RuntimeError(f'email {key}: gate {closed.gate} did not open')
+                stop = 'stop' if isinstance(attempt.stop_request(), horsies.StopRequested) else 'none'
+                ledger.apply_effect('email3_stop', f'{value.day}|{stop}', facts)
+            ledger.apply_effect('email', key, facts)
+            return horsies.Ok(Emailed(day=value.day, number=value.number))
+
+    else:
+
+        @horsies.task('cmp09_send_email', execution=execution, timeout=GATED_TIMEOUT)
+        async def send_email(attempt: horsies.AsyncAttempt, value: EmailIn) -> horsies.TaskResult[Emailed]:
+            facts = facts_of(attempt)
+            key = email_key(value)
+            await ledger.record_start_async('email', key, facts)
+            if value.day == 'email3_held':
+                closed = await ledger.wait_gate_async(EMAIL3_GATE)
+                if closed is not None:
+                    raise RuntimeError(f'email {key}: gate {closed.gate} did not open')
+                stop = 'stop' if isinstance(attempt.stop_request(), horsies.StopRequested) else 'none'
+                await ledger.apply_effect_async('email3_stop', f'{value.day}|{stop}', facts)
+            await ledger.apply_effect_async('email', key, facts)
+            return horsies.Ok(Emailed(day=value.day, number=value.number))
     cleanup_step = sync_task(
         'cmp09_cleanup_step', mode, effect_core('cleanup', lambda v: v.day, lambda v: CleanedUp(day=v.day)),
         input_type=DayRef, ok_type=CleanedUp,
