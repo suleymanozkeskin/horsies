@@ -22,13 +22,24 @@ from typing import Final, cast
 import pytest
 from tests.e2e.generated.bulk import repeat_difference
 from tests.e2e.generated.case import Case, CaseTextError, parse_case
-from tests.e2e.generated.checks import format_report
+from tests.e2e.generated.checks import CheckReport, format_report
 from tests.e2e.generated.corpus import CorpusEntry, CorpusFileError, load_corpus, known_open_signatures
+from tests.e2e.generated.failure import report_failure, target_of
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
-from tests.e2e.generated.runner import Failed, KnownFindings, NotObserved, Passed, classify, judge_case
+from tests.e2e.generated.runner import (
+    Failed,
+    KnownFindings,
+    NewFindings,
+    NotObserved,
+    Passed,
+    classify,
+    judge_case,
+    signatures_after_running,
+)
 from tests.e2e.generated.selection import CorpusItem, FileItem, Item, RepeatItem, SeedItem, item_id, select_items
 from tests.e2e.generated.sets import SetName, SetsFileError, ShardTextError, load_sets, parse_shard
+from tests.e2e.generated.signature import Signature
 
 NO_ITEMS: Final = 'no generated case selected: use --gen-seed, --gen-case or --gen-set'
 
@@ -87,6 +98,14 @@ def _fail_with(case: Case, text: str) -> None:
     pytest.fail(f'{text}\n{listing(case)}', pytrace=False)
 
 
+async def _report_unknown(case: Case, report: CheckReport, signatures: tuple[Signature, ...], corpus: tuple[CorpusEntry, ...]) -> str:
+    target = target_of(signatures, corpus)
+    if target is None:
+        return f'{format_report(report)}\n{listing(case)}'
+    draft = await report_failure(case, report, target, signatures_after_running)
+    return draft.text
+
+
 async def _run_corpus_entry(entry: CorpusEntry, corpus: tuple[CorpusEntry, ...]) -> None:
     judged = await judge_case(entry.case)
     match judged:
@@ -96,13 +115,15 @@ async def _run_corpus_entry(entry: CorpusEntry, corpus: tuple[CorpusEntry, ...])
             return
         case Failed(report=report, signatures=signatures):
             if entry.status == 'fixed':
-                _fail_with(entry.case, f'corpus {entry.name} is fixed but fails:\n{format_report(report)}')
+                text = await _report_unknown(entry.case, report, signatures, corpus)
+                pytest.fail(f'corpus {entry.name} is fixed but fails:\n{text}', pytrace=False)
             known = known_open_signatures(corpus)
             if entry.target not in signatures:
                 _fail_with(entry.case, f'corpus {entry.name}: the target {entry.target.text()} is gone:\n{format_report(report)}')
-            other = [s.text() for s in signatures if s not in known]
+            other = tuple(s for s in signatures if s not in known)
             if other:
-                _fail_with(entry.case, f'corpus {entry.name}: a new finding {other}:\n{format_report(report)}')
+                text = await _report_unknown(entry.case, report, other, corpus)
+                pytest.fail(f'corpus {entry.name}: a new finding:\n{text}', pytrace=False)
             raise KnownFindingShown(entry.name)
 
 
@@ -117,8 +138,9 @@ async def _run_case(case: Case, corpus: tuple[CorpusEntry, ...]) -> None:
             match classify(signatures, corpus):
                 case KnownFindings(names=names):
                     pytest.xfail(f'known finding of this build (corpus {", ".join(names)}): {report.broken}')
-                case _:
-                    _fail_with(case, format_report(report))
+                case NewFindings():
+                    text = await _report_unknown(case, report, signatures, corpus)
+                    pytest.fail(text, pytrace=False)
 
 
 async def _run_twice(seed: int) -> None:
