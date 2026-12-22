@@ -733,7 +733,8 @@ pub enum EncodedWorkflowRunRef {
 }
 
 /// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
-/// variant says which kind the run has.
+/// variant says which kind the run has. A field of an input or an output can have this type: the JSON form of a
+/// workflow run ref names its form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnyRunRef {
     Task(EncodedTaskRunRef),
