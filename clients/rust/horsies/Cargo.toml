@@ -43,3 +43,18 @@ name = "id_only_rerun_app_outbox_live"
 path = "tests/id_only_rerun_app_outbox_live.rs"
 harness = false
 required-features = ["tokio-postgres"]
+
+[[test]]
+name = "attempt_live_worker"
+path = "tests/attempt_live_worker.rs"
+harness = false
+
+[[test]]
+name = "inline_step_app_calls_live"
+path = "tests/inline_step_app_calls_live.rs"
+harness = false
+
+[[test]]
+name = "isolated_step_reruns_live"
+path = "tests/isolated_step_reruns_live.rs"
+harness = false
