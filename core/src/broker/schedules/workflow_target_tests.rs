@@ -416,7 +416,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
     };
     assert!(matches!(
         fire_schedule_now(&h.pool, StatementLog::Off, None, &manual).await,
-        Err(ScheduleError::FireTimeHeldByAnotherRun {
+        Err(ScheduleError::FireTimeTakenByAnotherRun {
             existing_run: FiredRun::Workflow { workflow_run_id },
             ..
         }) if workflow_run_id == run
@@ -429,7 +429,7 @@ async fn a_fire_time_that_another_definitions_run_holds_is_refused_by_both_fires
         FireScheduleSlotOutcome::Processed { slots, .. } => assert!(matches!(
             slots.first(),
             Some(FireSlotOutcome::Refused {
-                cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+                cause: ScheduleRefusalCause::FireTimeTakenByAnotherRun,
                 ..
             })
         )),
@@ -520,7 +520,7 @@ async fn the_fire_list_of_a_workflow_schedule_pages_its_fired_runs_and_its_refus
     assert!(matches!(
         entries[2].kind,
         ScheduleFireEntryKind::Refused {
-            cause: ScheduleRefusalCause::FireTimeHeldByAnotherRun,
+            cause: ScheduleRefusalCause::FireTimeTakenByAnotherRun,
             ..
         }
     ));

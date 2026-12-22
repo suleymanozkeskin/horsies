@@ -93,7 +93,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 | `RUN_LIMIT_FULL` | The target task has a run limit that refuses when it is full, and the limit has no free place. |
 | `QUEUE_NOT_SERVED_FOR_TASK_MODE` | A worker that serves the queue of the task has no seat for the mode of the task. |
 | `VALUE_OVER_REGISTERED_LIMIT` | The stored input is larger than the limit that the cluster registered. |
-| `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. The metric label value of this cause is `FIRE_TIME_HELD_BY_ANOTHER_RUN`. |
+| `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. |
 | `LIMIT_KEY_INVALID` | The stored input lacks the run limit key field of the target, or holds a key text that is not in its canonical form. |
 | `STORED_INPUT_UNREADABLE` | The stored input cannot be read. |
 

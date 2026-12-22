@@ -220,12 +220,12 @@ BEGIN
             RETURN 'SlotAlreadyFired (no write)';
         END IF;
         IF p_by = 2 THEN
-            RETURN 'refused: FireTimeHeldByAnotherRun (nothing written)';
+            RETURN 'refused: FireTimeTakenByAnotherRun (nothing written)';
         END IF;
         WITH feed_w AS (INSERT INTO horsies_schedule_fire_refusals (fire_time, refused_at, schedule_name_id, skipped_before, refusal_cause) VALUES (p_time, horsies_now(), p_schedule, 0, 5)
         ON CONFLICT (schedule_name_id, fire_time) DO NOTHING RETURNING NULL::uuid AS feed_subject, fire_time AS feed_at)
 INSERT INTO horsies_feed_pending (xact_id, seq, event_count, events) SELECT pg_current_xact_id()::text::bigint, nextval('horsies_feed_pending_seq'), count(*)::smallint, string_agg(horsies_feed_event(10::smallint, feed_subject, NULL, NULL, NULL, NULL, feed_at, NULL, NULL), ''::bytea) FROM feed_w HAVING count(*) > 0;
-        RETURN 'refused-fire event, cause 5 FIRE_TIME_HELD_BY_ANOTHER_RUN';
+        RETURN 'refused-fire event, cause 5 FIRE_TIME_TAKEN_BY_ANOTHER_RUN';
     END IF;
     WITH feed_w AS (INSERT INTO horsies_task_runs (id, request_digest, sent_at, due_at, task_name_id, route_id, options_id, priority, max_attempts, retention_class_id, origin, invocation, input, schedule_name_id, skipped_before, fired_by, fire_command_id) VALUES (v_id, d.request_digest, horsies_now(), horsies_now(), 1, 1, 1, 50, 3, 1, 2, 1, d.input, p_schedule, 0,
             p_by, CASE WHEN p_by = 2 THEN uuidv7() END) RETURNING id AS feed_subject, sent_at AS feed_at)
@@ -244,7 +244,7 @@ SELECT y56_check('F2 a second fire of the same content: SlotAlreadyFired, no wri
     = 'SlotAlreadyFired (no write)');
 UPDATE horsies_schedule_definitions SET request_digest = md5('task 1|input B')::uuid, input = '\x01bb' WHERE schedule_name_id = 7;
 SELECT y56_check('F3 a fire_slot of a new definition (another request digest) on the same fire time: refused, nothing written',
-    y56_fire_time(7, :'ft', 2::smallint) = 'refused: FireTimeHeldByAnotherRun (nothing written)');
+    y56_fire_time(7, :'ft', 2::smallint) = 'refused: FireTimeTakenByAnotherRun (nothing written)');
 SELECT y56_fire_time(7, :'ft', 1::smallint) AS f4 \gset
 SELECT y56_check('F4 the scheduler''s fire of it: one refused-fire event of cause 5',
     :'f4' LIKE 'refused-fire event, cause 5%'
