@@ -13,7 +13,7 @@ import asyncio
 import contextlib
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
@@ -83,7 +83,7 @@ _serve_runs = threading.Lock()
 
 
 @contextlib.contextmanager
-def the_one_serve_of_this_process() -> Iterator[None]:
+def the_one_serve_of_this_process() -> Generator[None, None, None]:
     """Holds the place of the one running `serve` of this process until the block ends, in each way that it can end.
 
     A child of a worker runs the program of the worker again, and each `serve` in it would read the one socket to the

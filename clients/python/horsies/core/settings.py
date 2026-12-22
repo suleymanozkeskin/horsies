@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import Final
 
 APP_LOCATOR_VARIABLE: Final[str] = 'HORSIES_APP_LOCATOR'
@@ -20,7 +20,7 @@ _locator_of_the_command: str | None = None
 
 
 @contextlib.contextmanager
-def app_locator_of_the_worker_command(locator: str) -> Iterator[None]:
+def app_locator_of_the_worker_command(locator: str) -> Generator[None, None, None]:
     """Keeps the locator that `horsies worker` was given while the command runs. Does not change the environment."""
     global _locator_of_the_command
     _locator_of_the_command = locator

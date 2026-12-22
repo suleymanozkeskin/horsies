@@ -113,7 +113,7 @@ class NoWireForm(NamedTuple):
 
 @horsies.task('locations_no_wire_form', execution=Execution.SHARED, timeout=SECOND)  # declares the type
 async def no_wire_form(attempt: horsies.AsyncAttempt, value: NoWireForm) -> horsies.TaskResult[int]:
-    _ = attempt.elapsed()  # drops an outcome
+    _ = await attempt.app.send(no_wire_form, value)  # drops an outcome
     return horsies.Ok(value.value)
 
 
