@@ -123,9 +123,12 @@ impl Stepper<'_> {
     /// Writes the end of `owed`, a begun attempt that no child runs.
     pub(super) async fn end_before_launch(&self, owed: &EndBeforeLaunch) {
         if let Err(error) = self.worker.coordinator.settle_before_launch(owed).await {
+            let log = owed.attempt.log();
             tracing::error!(
                 task_run_id = %owed.attempt.task_run_id,
-                attempt = i64::from(owed.attempt.attempt),
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
                 cause = ?owed.cause,
                 %error,
                 "the end of an attempt that no child runs was not written: {error}"

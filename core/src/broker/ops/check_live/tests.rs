@@ -155,15 +155,19 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             })
             .collect(),
         code_schedules: Vec::new(),
-        cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
-            cluster_cap: None,
-            worker_snapshot_days: 7,
-            incident_record_days: 30,
-            request_record_days: 1,
-            batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
-        },
+        cluster_settings: declared_cluster_settings(),
+    }
+}
+
+fn declared_cluster_settings() -> ClusterSettingsDeclaration {
+    ClusterSettingsDeclaration {
+        stored_value_limit: 8_388_608,
+        cluster_cap: None,
+        worker_snapshot_days: 7,
+        incident_record_days: 30,
+        request_record_days: 1,
+        batches_at_once: 4,
+        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 

@@ -1466,7 +1466,7 @@ async fn send_timeout_stop(
     until: Instant,
 ) -> Result<(), SendFailure> {
     tracing::info!(
-        task_run_id = %run.task_id, attempt = run.log.attempt.get(), trace_id = run.log.trace_id.log_field(),
+        task_run_id = %run.task_id, attempt = run.log.attempt.get(), workflow_run_id = run.log.step.run_field(), step_seq = run.log.step.seq_field(), trace_id = run.log.trace_id.log_field(),
         timeout_micros = run.timeout.map(TaskTimeoutMicros::get),
         cancel_grace_micros = run.grace.get(),
         pid = channel.pid().get(),
@@ -2069,7 +2069,7 @@ async fn answer_stopped_run(
         }
         AfterStoppedRun::KillForLeftWork { alive } => {
             tracing::warn!(
-                task_run_id = %cancelled.task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                task_run_id = %cancelled.task_id, attempt = log.attempt.get(), workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(), trace_id = log.trace_id.log_field(),
                 alive = alive.get(),
                 "the work a stopped task left did not stop; killing its child",
             );

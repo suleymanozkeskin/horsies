@@ -504,7 +504,7 @@ impl Stepper<'_> {
         {
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
-                claim_generation = begun.claim_generation,
+                wake_up_generation = begun.claim_generation,
                 error = %unwritten,
                 "the end of a failed wake-up was not written ({unwritten}); the next step releases it"
             );
