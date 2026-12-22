@@ -61,7 +61,9 @@ def test_a_refused_check_prints_each_problem_with_its_severity_code_subject_and_
     assert captured.out == ''
     lines = captured.err.splitlines()
     assert lines, captured
-    assert all(line.startswith('[PROBLEM] NAME_INVALID (') for line in lines), lines
+    problem_lines = [line for line in lines if line.startswith('[')]
+    assert problem_lines, captured
+    assert all(line.startswith('[PROBLEM] NAME_INVALID (') for line in problem_lines), lines
     assert 'a name is 1 to 255 bytes; the name `` has 0 bytes' in captured.err
 
 

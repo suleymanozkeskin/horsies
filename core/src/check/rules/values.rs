@@ -18,7 +18,7 @@ use crate::broker::registries::{
     MIN_PRIORITY, RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::declared::{DeclaredDefinitions, DeclaredRunDeadline, DeclaredScheduleTarget};
-use crate::check::{CheckProblem, CheckProblemCode};
+use crate::check::{CheckProblem, CheckProblemCode, ProblemLocation};
 use crate::worker::scheduler::calculator::{
     parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
 };
@@ -43,13 +43,26 @@ pub(super) fn length_code(cause: StoredLengthError) -> CheckProblemCode {
 pub fn schedule_pattern_text_problems(
     schedules: impl IntoIterator<Item = (String, String)>,
 ) -> Vec<CheckProblem> {
+    schedule_pattern_text_problems_at(
+        schedules
+            .into_iter()
+            .map(|(name, text)| (name, text, crate::check::DefinitionSite::NotCaptured)),
+    )
+}
+
+/// The problems of the pattern texts of code schedules, each at `site`, the
+/// site of the schedule declaration. Pure.
+pub fn schedule_pattern_text_problems_at(
+    schedules: impl IntoIterator<Item = (String, String, crate::check::DefinitionSite)>,
+) -> Vec<CheckProblem> {
     let mut found = Found::none();
-    for (name, text) in schedules {
+    for (name, text, site) in schedules {
         if let Err(cause) = parse_schedule_pattern(&text) {
             found.add(
                 cause.check_code(),
                 &format!("schedule {name}"),
                 &cause.to_string(),
+                site.location(),
             );
         }
     }
@@ -59,7 +72,12 @@ pub fn schedule_pattern_text_problems(
 /// `TIME_ZONE_UNKNOWN` for the time zone of a schedule that is not an IANA
 /// name of 1 to `SCHEDULE_TIMEZONE_MAX_BYTES` bytes in its exact form.
 /// Registration refuses the same text.
-fn schedule_time_zone_problem(found: &mut Found, owner: &str, time_zone: &str) {
+fn schedule_time_zone_problem(
+    found: &mut Found,
+    owner: &str,
+    time_zone: &str,
+    location: ProblemLocation,
+) {
     if let Err(refused) = parse_timezone(time_zone) {
         found.add(
             CheckProblemCode::TimeZoneUnknown,
@@ -67,6 +85,7 @@ fn schedule_time_zone_problem(found: &mut Found, owner: &str, time_zone: &str) {
             &format!(
                 "`time_zone` is not an IANA time zone name of 1 to {SCHEDULE_TIMEZONE_MAX_BYTES} bytes: {refused}"
             ),
+            location,
         );
     }
 }
@@ -75,7 +94,7 @@ fn schedule_time_zone_problem(found: &mut Found, owner: &str, time_zone: &str) {
 pub(crate) fn time_zone_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
-        schedule_time_zone_problem(found, &owner, &schedule.time_zone);
+        schedule_time_zone_problem(found, &owner, &schedule.time_zone, schedule.site.location());
     }
 }
 
@@ -106,6 +125,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
                     "the input has {size} bytes; the cluster stored value limit is {}",
                     defs.cluster_settings.stored_value_limit
                 ),
+                schedule.site.location(),
             );
         }
     }
@@ -123,6 +143,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
                     "{} run hooks; the maximum is {HOOKS_PER_SUBJECT_MAXIMUM}",
                     version.run_hooks.len()
                 ),
+                version.site.location(),
             );
         }
         let waiting_limit = version.run_limit.as_ref().filter(|binding| {
@@ -140,6 +161,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
                     "the run limit `{}` holds a place for a run that can wait for ever",
                     binding.limit_name
                 ),
+                version.site.location(),
             );
         }
     }
@@ -187,7 +209,12 @@ fn schedule_limit_key_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             Ok(text) => check_schedule_key_text(text, key_field, &binding.limit_name),
         };
         if let Some(detail) = detail {
-            found.add(CheckProblemCode::ScheduleLimitKeyInvalid, &subject, &detail);
+            found.add(
+                CheckProblemCode::ScheduleLimitKeyInvalid,
+                &subject,
+                &detail,
+                schedule.site.location(),
+            );
         }
     }
 }

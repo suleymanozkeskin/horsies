@@ -23,17 +23,21 @@
 )]
 
 use horsies_core::catalog::{BuiltInCode, CodeEnum};
+use std::collections::BTreeMap;
+
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, CheckSubject,
     ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
-    DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
-    DeclaredNumber, DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, DefinitionDefaults, DurableBodyScan, RecordLiteralField,
-    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget,
+    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredPublishedValue,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
+    DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionDefaults, DefinitionSite, DurableBodyScan, NoSourceCause, ProblemLocation,
+    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    ScannedCall,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -64,7 +68,13 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             .as_ref()
             .map(parse_retention)
             .transpose()?,
-        error_codes: extract_str_list(&req_list(dict, "error_codes")?)?,
+        error_codes: extract_str_list(&req_list(dict, "error_codes")?)?
+            .into_iter()
+            .map(|code| DeclaredErrorCode {
+                code,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
         run_limits: each_dict(&req_list(dict, "run_limits")?, "run limit", parse_run_limit)?,
         tasks: each_dict(&req_list(dict, "tasks")?, "task", parse_task)?,
         workflows: each_dict(&req_list(dict, "workflows")?, "workflow", parse_workflow)?,
@@ -79,6 +89,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             parse_code_schedule,
         )?,
         cluster_settings: parse_cluster_settings(&req_dict(dict, "cluster_settings")?)?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -249,6 +260,7 @@ fn parse_queue(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredQueue> {
         name: req_str(dict, "name")?,
         priority: req_number(dict, "priority")?,
         cap,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -274,6 +286,7 @@ pub fn parse_record_unions(list: &Bound<'_, PyList>) -> PyResult<Vec<RecordUnion
                 "record union member",
                 parse_record_member,
             )?,
+            site: DefinitionSite::NotCaptured,
         })
     })
 }
@@ -310,14 +323,27 @@ pub fn parse_body_scans(list: &Bound<'_, PyList>) -> PyResult<Vec<DurableBodySca
                 )))
             }
         };
+        let scanned = |target: WaitTarget| ScannedCall::new(target, DefinitionSite::NotCaptured);
         Ok(DurableBodyScan {
             workflow_name: req_str(d, "workflow_name")?,
             version: req_number(d, "version")?,
             body_kind,
-            step_calls: parse_wait_targets(&req_list(d, "step_calls")?)?,
-            observed_calls: parse_wait_targets(&req_list(d, "observed_calls")?)?,
-            sent_calls: parse_wait_targets(&req_list(d, "sent_calls")?)?,
-            inline_step_tasks: extract_str_list(&req_list(d, "inline_step_tasks")?)?,
+            step_calls: parse_wait_targets(&req_list(d, "step_calls")?)?
+                .into_iter()
+                .map(scanned)
+                .collect(),
+            observed_calls: parse_wait_targets(&req_list(d, "observed_calls")?)?
+                .into_iter()
+                .map(scanned)
+                .collect(),
+            sent_calls: parse_wait_targets(&req_list(d, "sent_calls")?)?
+                .into_iter()
+                .map(scanned)
+                .collect(),
+            inline_step_tasks: extract_str_list(&req_list(d, "inline_step_tasks")?)?
+                .into_iter()
+                .map(|name| scanned(WaitTarget::Task(name)))
+                .collect(),
         })
     })
 }
@@ -339,6 +365,7 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
             version,
             check_input,
             blueprint,
+            node_sites: BTreeMap::new(),
         })
     })
 }
@@ -439,6 +466,7 @@ pub fn parse_check_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<CheckProbl
             severity,
             &req_str(d, "subject")?,
             &req_str(d, "detail")?,
+            ProblemLocation::NoSource(NoSourceCause::NotCaptured),
         ))
     })
 }
@@ -558,6 +586,7 @@ fn parse_retention_class(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRetention
     Ok(DeclaredRetentionClass {
         family,
         retention: parse_retention(dict)?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -588,6 +617,7 @@ fn parse_run_limit(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredRunLimit> {
         when_full,
         key_field: opt_str(dict, "key_field")?,
         scope: parse_run_limit_scope(&req_str(dict, "scope")?)?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -664,8 +694,21 @@ fn parse_task(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredTask> {
         placement,
         timeout_micros: req_duration(dict, "timeout_micros")?,
         retry: parse_retry(opt_dict(dict, "retry")?.as_ref())?,
-        declared_error_codes: extract_str_list(&req_list(dict, "declared_error_codes")?)?,
-        published_value_names: extract_str_list(&req_list(dict, "published_value_names")?)?,
+        declared_error_codes: extract_str_list(&req_list(dict, "declared_error_codes")?)?
+            .into_iter()
+            .map(|code| DeclaredErrorCode {
+                code,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        published_values: extract_str_list(&req_list(dict, "published_value_names")?)?
+            .into_iter()
+            .map(|name| DeclaredPublishedValue {
+                name,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -720,13 +763,21 @@ fn parse_workflow(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow> {
         Ok(DeclaredSignal {
             name: req_str(signal, "name")?,
             buffer_limit: req_number(signal, "buffer_limit")?,
+            site: DefinitionSite::NotCaptured,
         })
     })?;
     Ok(DeclaredWorkflow {
         name: req_str(dict, "name")?,
         form,
         signals,
-        published_value_names: extract_str_list(&req_list(dict, "published_value_names")?)?,
+        published_values: extract_str_list(&req_list(dict, "published_value_names")?)?
+            .into_iter()
+            .map(|name| DeclaredPublishedValue {
+                name,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -769,6 +820,7 @@ fn parse_workflow_version(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredWorkflow
         )?,
         step_definitions: parse_wait_targets(&req_list(dict, "step_definitions")?)?,
         signals: extract_str_list(&req_list(dict, "signals")?)?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -814,6 +866,7 @@ fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedul
         time_zone: req_str(dict, "time_zone")?,
         catch_up: req_number(dict, "catch_up")?,
         input: req_bytes(dict, "input")?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -854,6 +907,7 @@ fn parse_cluster_settings(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredClusterS
         request_record_days: req_duration(dict, "request_record_days")?,
         batches_at_once: req_number(dict, "batches_at_once")?,
         lock_entries_for_other_apps: req_number(dict, "lock_entries_for_other_apps")?,
+        site: DefinitionSite::NotCaptured,
     })
 }
 

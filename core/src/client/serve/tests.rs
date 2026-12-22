@@ -120,6 +120,7 @@ fn client_from_with_exit(
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit,
         give_up_after: crate::client::GiveUpAfter::default(),
+        sites: crate::client::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, crate::broker::PoolProfile::Producer)
         .expect("the settings parse");

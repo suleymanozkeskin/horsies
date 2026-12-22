@@ -19,6 +19,7 @@ use std::time::Duration;
 use crate::broker::registries::WaitTarget;
 use crate::catalog::BuiltInCode;
 use crate::check::declared::DeclaredNumber;
+use crate::check::DefinitionSite;
 
 /// The most retry codes that one task names, and the most calls of one kind
 /// that one durable body makes. It is the bound of the lists of a workflow
@@ -58,6 +59,20 @@ pub enum BodyKind {
     Blocking,
 }
 
+/// One call that the scan of a durable body found, with the site of the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedCall {
+    pub target: WaitTarget,
+    pub site: DefinitionSite,
+}
+
+impl ScannedCall {
+    /// The call of `target` at `site`. Pure.
+    pub fn new(target: WaitTarget, site: DefinitionSite) -> Self {
+        Self { target, site }
+    }
+}
+
 /// What the scan of the body of one durable function version found. Each list
 /// holds each target once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,13 +81,13 @@ pub struct DurableBodyScan {
     pub version: DeclaredNumber,
     pub body_kind: BodyKind,
     /// The tasks and workflows that the body runs or starts as steps.
-    pub step_calls: Vec<WaitTarget>,
+    pub step_calls: Vec<ScannedCall>,
     /// The runs that the body only observes.
-    pub observed_calls: Vec<WaitTarget>,
+    pub observed_calls: Vec<ScannedCall>,
     /// The runs that the body sends or starts without waiting.
-    pub sent_calls: Vec<WaitTarget>,
+    pub sent_calls: Vec<ScannedCall>,
     /// The tasks that the body runs as inline steps.
-    pub inline_step_tasks: Vec<String>,
+    pub inline_step_tasks: Vec<ScannedCall>,
 }
 
 /// One union of records in a declared type, as the client that reads the type sends it to the core check.
@@ -86,6 +101,8 @@ pub struct RecordUnionDeclaration {
     pub location: String,
     /// The members of the union that are records (object schemas), in declaration order.
     pub members: Vec<RecordMemberShape>,
+    /// The site of the definition that holds the union.
+    pub site: DefinitionSite,
 }
 
 /// The shape of one record member of a union: the object keys it accepts, the keys it requires, and the literal

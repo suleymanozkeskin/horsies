@@ -4932,13 +4932,33 @@ export type CheckProblemCode =
 export interface CheckSubject {
   readonly text: string;
 }
+/** Why a problem has no place in the user's source. */
+export type NoSourceCause =
+  | "SERVER_SETTING"
+  | "RUNTIME_STATE"
+  | "REMOVED_FROM_THIS_BUILD"
+  | "BUILD_SETTING"
+  | "NOT_CAPTURED";
+/** A place in a source file of the user's program; `line` and `column` count from 1. */
+export interface SourceLocation {
+  readonly file: string;
+  readonly line: number;
+  readonly column: number;
+}
+/** A problem with no place in the user's source; `cause` says why. */
+export interface NoSourceLocation {
+  readonly cause: NoSourceCause;
+}
+/** Where a problem is in the user's source, or why it has no source location. */
+export type ProblemLocation = SourceLocation | NoSourceLocation;
 /** One problem or finding of a check: its severity (`"PROBLEM"` blocks a start or a deploy; `"FINDING"` does not), its
- * code, its subject, and what to fix. */
+ * code, its subject, what happened, and where. `remedy` is derived from `code`. */
 export interface ConfigProblem {
   readonly severity: "PROBLEM" | "FINDING";
   readonly code: CheckProblemCode;
   readonly subject: CheckSubject;
   readonly detail: string;
+  readonly location: ProblemLocation;
 }
 /** An option of a definition that has a default. */
 export type DefaultedOption = "QUEUE" | "RETRY" | "RETENTION" | "CANCEL_GRACE";

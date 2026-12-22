@@ -23,6 +23,7 @@ use super::tests::{
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
 use crate::catalog::CodeEnum;
+use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::AttemptHandle;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::operations::wire::families::attempts::run_attempt_wire;
@@ -463,7 +464,10 @@ async fn create_answers_its_expected_refusals() {
     assert_eq!(refusal.code(), RefusalCode::CountOutOfRange);
 
     let mut invalid = definitions();
-    invalid.definitions.error_codes = vec!["not a code".to_owned()];
+    invalid.definitions.error_codes = vec![DeclaredErrorCode {
+        code: "not a code".to_owned(),
+        site: DefinitionSite::NotCaptured,
+    }];
     let Err(error) = TestRuntime::create(invalid, database.url()).await else {
         panic!("a definition that fails the check is refused");
     };
@@ -486,7 +490,8 @@ fn definitions_with_a_name_under_two_forms() -> TestRuntimeInputs {
             name: GRAPH_FLOW.to_owned(),
             form: WorkflowForm::DurableFunction,
             signals: Vec::new(),
-            published_value_names: Vec::new(),
+            published_values: Vec::new(),
+            site: DefinitionSite::NotCaptured,
         },
     );
     inputs

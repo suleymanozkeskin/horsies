@@ -10,7 +10,7 @@ export function checkSubject(text: string): CheckSubject {
 /** The reason of a configuration or of definitions that hold a length of time with a part below one microsecond. */
 export function invalidConfigOfFractionalDuration(detail: string, call: "CREATE" | "CHECK" | "TEST_RUNTIME"): InvalidConfig {
   return invalidConfig(
-    [{ severity: "PROBLEM", code: "DURATION_NOT_WHOLE_MICROSECONDS", subject: checkSubject("a length of time"), detail }],
+    [{ severity: "PROBLEM", code: "DURATION_NOT_WHOLE_MICROSECONDS", subject: checkSubject("a length of time"), detail, location: { cause: "NOT_CAPTURED" } }],
     call,
   );
 }

@@ -13,12 +13,13 @@ use horsies_core::check::{
     BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget,
-    DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
-    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
-    DeclaredWorkflowVersion, RecordUnionDeclaration, RetryCodeDeclaration,
+    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
+    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
+    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionSite, NoSourceCause, ProblemLocation, RecordUnionDeclaration, RetryCodeDeclaration,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -77,7 +78,27 @@ pub(crate) struct Compiled {
 }
 
 fn problem(code: CoreCheckCode, subject: &str, detail: impl AsRef<str>) -> CheckProblem {
-    CheckProblem::new(code, CoreSeverity::Problem, subject, detail.as_ref())
+    CheckProblem::new(
+        code,
+        CoreSeverity::Problem,
+        subject,
+        detail.as_ref(),
+        ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+    )
+}
+
+fn declared_error_code(code: String) -> DeclaredErrorCode {
+    DeclaredErrorCode {
+        code,
+        site: DefinitionSite::NotCaptured,
+    }
+}
+
+fn declared_published_value(name: String) -> DeclaredPublishedValue {
+    DeclaredPublishedValue {
+        name,
+        site: DefinitionSite::NotCaptured,
+    }
 }
 
 fn execution_mode_of(kind: ExecutionKind) -> ExecutionMode {
@@ -135,10 +156,6 @@ fn declared_retention(retention: Retention) -> DeclaredRetention {
         None => DeclaredRetention::Forever,
         Some(days) => DeclaredRetention::Days(DeclaredNumber::from(days)),
     }
-}
-
-fn owned_texts(texts: &[&'static str]) -> Vec<String> {
-    texts.iter().map(|text| (*text).to_owned()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -249,8 +266,17 @@ fn declared_task(entry: &TaskEntry) -> DeclaredTask {
         } else {
             DeclaredTaskRetry::NotSet
         },
-        declared_error_codes: owned_texts(entry.error_codes),
-        published_value_names: owned_texts(&spec.published),
+        declared_error_codes: entry
+            .error_codes
+            .iter()
+            .map(|code| declared_error_code((*code).to_owned()))
+            .collect(),
+        published_values: spec
+            .published
+            .iter()
+            .map(|name| declared_published_value((*name).to_owned()))
+            .collect(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -263,8 +289,13 @@ fn declared_database_step(entry: &DatabaseStepEntry) -> DeclaredTask {
             None => DeclaredTaskRetry::NotSet,
             Some(retry) => declared_retry(retry),
         },
-        declared_error_codes: owned_texts(entry.error_codes),
-        published_value_names: Vec::new(),
+        declared_error_codes: entry
+            .error_codes
+            .iter()
+            .map(|code| declared_error_code((*code).to_owned()))
+            .collect(),
+        published_values: Vec::new(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -352,7 +383,7 @@ fn stored_retry(retry: &DeclaredTaskRetry) -> Option<DeclaredRetry> {
 fn step_options_text(task: &DeclaredTask) -> Option<String> {
     let timeout_micros: u64 = stored(&task.timeout_micros)?;
     let retry = stored_retry(&task.retry)?;
-    let retry_codes = RetryCodeScope::Declared(task.declared_error_codes.clone());
+    let retry_codes = RetryCodeScope::Declared(task.declared_error_code_texts());
     let options = match &task.placement {
         DeclaredTaskPlacement::Queued {
             queue_name,
@@ -428,16 +459,17 @@ fn collect_run_limit(limit: &RunLimitData, seen: &mut Vec<DeclaredRunLimit>) {
         },
         key_field,
         scope,
+        site: DefinitionSite::NotCaptured,
     };
     if !seen.contains(&declaration) {
         seen.push(declaration);
     }
 }
 
-fn push_unique_error_codes(error_codes: &mut Vec<String>, codes: &[&'static str]) {
+fn push_unique_error_codes(error_codes: &mut Vec<DeclaredErrorCode>, codes: &[&'static str]) {
     for code in codes {
-        if !error_codes.iter().any(|seen| seen == code) {
-            error_codes.push((*code).to_owned());
+        if !error_codes.iter().any(|seen| seen.code == *code) {
+            error_codes.push(declared_error_code((*code).to_owned()));
         }
     }
 }
@@ -478,6 +510,7 @@ fn declared_queue(queue: &crate::definitions::Queue) -> DeclaredQueue {
                 stripes: DeclaredStripes::Default,
             },
         },
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -613,7 +646,7 @@ struct WorkflowOutputs<'a> {
     specs: &'a Arc<CallSpecs>,
     core_codec: &'a Arc<dyn horsies_core::values::ValueCodec>,
     run_limits: &'a mut Vec<DeclaredRunLimit>,
-    error_codes: &'a mut Vec<String>,
+    error_codes: &'a mut Vec<DeclaredErrorCode>,
     workflow_code: WorkflowCode,
     value_types: &'a mut ValueTypes,
     blueprints: Vec<BuiltBlueprint>,
@@ -644,7 +677,8 @@ fn merge_workflow(
                 name: entry.name.to_owned(),
                 form,
                 signals: Vec::new(),
-                published_value_names: Vec::new(),
+                published_values: Vec::new(),
+                site: DefinitionSite::NotCaptured,
             });
             workflows.len() - 1
         }
@@ -654,6 +688,7 @@ fn merge_workflow(
         let declared = DeclaredSignal {
             name: signal.name.to_owned(),
             buffer_limit: DeclaredNumber::from(signal.buffer_limit),
+            site: DefinitionSite::NotCaptured,
         };
         if !workflow.signals.contains(&declared) {
             workflow.signals.push(declared);
@@ -663,12 +698,14 @@ fn merge_workflow(
     for name in version_names {
         let in_version = version_names.iter().filter(|other| *other == name).count();
         let in_workflow = workflow
-            .published_value_names
+            .published_values
             .iter()
-            .filter(|other| other.as_str() == *name)
+            .filter(|other| other.name.as_str() == *name)
             .count();
         if in_workflow < in_version {
-            workflow.published_value_names.push((*name).to_owned());
+            workflow
+                .published_values
+                .push(declared_published_value((*name).to_owned()));
         }
     }
 }
@@ -776,6 +813,7 @@ fn build_check_inputs(
                     version: declared_version(entry.version),
                     check_input: ctx.stored_input,
                     blueprint,
+                    node_sites: BTreeMap::new(),
                 });
             }
             Err(failure) => {
@@ -899,6 +937,7 @@ fn declared_workflow_version(
         run_hooks: entry.end_hooks().iter().map(hook_target_of).collect(),
         step_definitions,
         signals: entry.signals().iter().map(|s| s.name.to_owned()).collect(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -1122,6 +1161,7 @@ fn compile_code_schedule(
         time_zone: entry.timezone.name().to_owned(),
         catch_up: DeclaredNumber::from(entry.catch_up),
         input,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -1130,7 +1170,11 @@ fn push_retention_class(
     family: RetentionFamily,
     retention: DeclaredRetention,
 ) {
-    let class = DeclaredRetentionClass { family, retention };
+    let class = DeclaredRetentionClass {
+        family,
+        retention,
+        site: DefinitionSite::NotCaptured,
+    };
     if !classes.contains(&class) {
         classes.push(class);
     }
@@ -1175,6 +1219,7 @@ fn declared_cluster_settings(cluster: &Cluster) -> DeclaredClusterSettings {
         request_record_days: declared_days(cluster.repeat_records),
         batches_at_once: DeclaredNumber::from(cluster.batches_at_once),
         lock_entries_for_other_apps: DeclaredNumber::from(cluster.lock_entries_for_other_apps),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -1186,7 +1231,7 @@ fn declared_cluster_settings(cluster: &Cluster) -> DeclaredClusterSettings {
 /// declare, and the stored options text of each task for its inline and database steps (`step_options_text`).
 struct DeclaredTasks {
     tasks: Vec<DeclaredTask>,
-    error_codes: Vec<String>,
+    error_codes: Vec<DeclaredErrorCode>,
     task_option_texts: HashMap<&'static str, String>,
     db_step_option_texts: HashMap<&'static str, String>,
 }
@@ -1376,6 +1421,7 @@ pub(crate) fn compile(
         workflow_versions,
         code_schedules,
         cluster_settings: declared_cluster_settings(cluster),
+        site: DefinitionSite::NotCaptured,
     };
     let parts = AppCodeParts {
         tasks,
