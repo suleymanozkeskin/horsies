@@ -39,6 +39,7 @@ use uuid::Uuid;
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
 use super::freed_seats::{FreedSeats, LeftOfRun};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::SeatEndCode;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -68,6 +69,41 @@ pub struct UnhostedWakeUps {
     /// the reaper releases the entry once a
     /// peer declares this worker dead.
     pub left_to_the_reaper: usize,
+}
+
+impl UnhostedWakeUps {
+    /// Counts the release `released` of the wake-up of `run` that no child took
+    /// for `not_run`. A release that was not written, or that met a run row of
+    /// another claim, is logged.
+    fn count(
+        &mut self,
+        run: Uuid,
+        not_run: NotRunCause,
+        released: Result<WakeUpReleaseOutcome, WorkerCoordinatorError>,
+    ) {
+        match released {
+            Ok(
+                WakeUpReleaseOutcome::Released
+                | WakeUpReleaseOutcome::Suspended
+                | WakeUpReleaseOutcome::Quarantined,
+            ) => self.release_applied += 1,
+            Ok(
+                WakeUpReleaseOutcome::AlreadyEnded
+                | WakeUpReleaseOutcome::LostClaim
+                | WakeUpReleaseOutcome::WakeUpAbsent
+                | WakeUpReleaseOutcome::RunAbsent,
+            ) => self.not_held += 1,
+            // The release gave the entry back to every worker.
+            Ok(WakeUpReleaseOutcome::Defect) => {
+                log_run_of_another_claim(run, not_run);
+                self.release_applied += 1;
+            }
+            Err(error) => {
+                log_left_to_the_reaper(run, &error);
+                self.left_to_the_reaper += 1;
+            }
+        }
+    }
 }
 
 /// What the dispatch of wake-ups shares with the tasks that settle them.
@@ -403,13 +439,7 @@ async fn release_unhosted(
 }
 
 /// Counts the release `released` of the wake-up of `run` that no child took
-/// for `cause`.
-///
-/// # Panics
-///
-/// When the release statement answers `Defect` (a newer generation of the
-/// run began, or another worker holds this generation): this worker held
-/// the claim and no child had the wake-up.
+/// for `cause` ([`UnhostedWakeUps::count`]).
 pub(super) fn count_release(
     dispatch: &WakeUpDispatch,
     run: Uuid,
@@ -420,28 +450,23 @@ pub(super) fn count_release(
         .unhosted
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    match released {
-        Ok(
-            WakeUpReleaseOutcome::Released
-            | WakeUpReleaseOutcome::Suspended
-            | WakeUpReleaseOutcome::Quarantined,
-        ) => unhosted.release_applied += 1,
-        Ok(
-            WakeUpReleaseOutcome::AlreadyEnded
-            | WakeUpReleaseOutcome::LostClaim
-            | WakeUpReleaseOutcome::WakeUpAbsent
-            | WakeUpReleaseOutcome::RunAbsent,
-        ) => unhosted.not_held += 1,
-        Ok(WakeUpReleaseOutcome::Defect) => panic!(
-            "the unhosted release of the wake-up of workflow run {run} ({cause:?}) answered \
-             Defect: a newer generation began or another worker holds this one, yet no child had \
-             the wake-up"
-        ),
-        Err(error) => {
-            log_left_to_the_reaper(run, &error);
-            unhosted.left_to_the_reaper += 1;
-        }
-    }
+    unhosted.count(run, cause, released);
+}
+
+/// Logs that the row of `run` shows another claim than the one that this worker
+/// held for a wake-up that no child took for `not_run`.
+fn log_run_of_another_claim(run: Uuid, not_run: NotRunCause) {
+    let breach = ContractBreach::impossible(
+        format!("workflow run {run}"),
+        "its row shows a newer wake-up generation than its claim, or another worker at it",
+    );
+    tracing::error!(
+        workflow_run_id = %run,
+        %not_run,
+        cause = %breach,
+        "the released claim of a wake-up does not fit its run ({breach}); any worker claims the \
+         run again",
+    );
 }
 
 /// Logs a wake-up end that the worker could not write: its sends were
@@ -454,4 +479,38 @@ pub(super) fn log_left_to_the_reaper(run: Uuid, error: &WorkerCoordinatorError) 
         "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \
          releases its entry once the worker is declared dead"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::LogCapture;
+
+    /// The release gives the entry of such a run back, so the worker counts it
+    /// and goes on with its other runs.
+    #[test]
+    fn a_release_that_meets_a_run_row_of_another_claim_is_logged_and_counted() {
+        let run = Uuid::from_u128(7);
+        let capture = LogCapture::new();
+        let mut unhosted = UnhostedWakeUps::default();
+        {
+            let _guard = capture.set_default();
+            let released = Ok(WakeUpReleaseOutcome::Defect);
+            unhosted.count(run, NotRunCause::PoolStopping, released);
+        }
+
+        let counted = UnhostedWakeUps {
+            release_applied: 1,
+            ..UnhostedWakeUps::default()
+        };
+        assert_eq!(unhosted, counted);
+        let lines =
+            capture.lines_starting(tracing::Level::ERROR, "the released claim of a wake-up");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.message.contains(&run.to_string())),
+            "{lines:?}"
+        );
+    }
 }
