@@ -1222,4 +1222,3 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
             joined = '; '.join((*cleanup_errors, *teardown_errors))
             tier2_env.teardown_errors.append(joined)
             pytest.fail(f'partition boundary row cleanup errors: {joined}')
-
