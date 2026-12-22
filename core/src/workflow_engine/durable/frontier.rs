@@ -151,7 +151,7 @@ use crate::workflow_engine::quarantine::{
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::step_events::{
     record_durable_step_change_in, record_step_changes_in, step_change_has_own_event,
     StepEventScope, StepStateChange,
@@ -814,9 +814,9 @@ pub struct DurableChildRequest {
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
     /// The run deadline override of the child workflow run, resolved at its due
-    /// time; `WorkflowStartDeadline::OfVersion` takes the child version's run
+    /// time; `ChildRunDeadline::OfVersion` takes the child version's run
     /// deadline. Not part of the call's identity.
-    pub deadline: WorkflowStartDeadline,
+    pub deadline: ChildRunDeadline,
 }
 
 impl DurableChildRequest {
@@ -829,7 +829,7 @@ impl DurableChildRequest {
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_json: None,
             end_hooks: Vec::new(),
-            deadline: WorkflowStartDeadline::OfVersion,
+            deadline: ChildRunDeadline::OfVersion,
         }
     }
 }

@@ -92,15 +92,10 @@ def _encode_task_deadline(deadline: Deadline | None) -> BridgeDict | None:
     return {'AT': {'instant': iso, 'scope': scope}}
 
 
-def _encode_child_deadline(deadline: timedelta | datetime | None) -> object:
+def _encode_child_deadline(deadline: timedelta | None) -> object:
     if deadline is None:
         return 'OF_VERSION'
-    if isinstance(deadline, timedelta):
-        return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(deadline))}}
-    if deadline.tzinfo is None or deadline.utcoffset() is None:
-        raise HorsiesDefect('GraphBuilder', 'graph child deadline datetime must be timezone-aware')
-    iso = deadline.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
-    return {'AT': {'instant': iso}}
+    return {'AFTER_DUE': {'micros': max(0, _timedelta_to_micros(deadline))}}
 
 
 def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
@@ -417,7 +412,7 @@ class GraphBuildState:
         input_val: object,
         *,
         waits_for: Join | None,
-        deadline: timedelta | datetime | None = None,
+        deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook],
     ) -> int:
         join_tree = self._compile_waits_for(waits_for)

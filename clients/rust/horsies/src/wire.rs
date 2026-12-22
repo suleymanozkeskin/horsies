@@ -8,6 +8,7 @@
 
 use std::any::Any;
 
+use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
@@ -489,6 +490,22 @@ pub(crate) fn workflow_start_deadline_of(
         Some(RunDeadline::NoDeadline) => Ok(WorkflowStartDeadline::NoDeadline),
         Some(RunDeadline::After(after)) => wire_span(call, "deadline", after)
             .map(|span| WorkflowStartDeadline::AfterDue(span.get())),
+    }
+}
+
+/// The deadline of a child workflow run as the core holds it: the rule of [`workflow_start_deadline_of`].
+///
+/// Errors: the refusals of [`wire_span`] for the field `deadline`. Pure.
+pub(crate) fn child_run_deadline_of(
+    call: CallName,
+    call_deadline: Option<RunDeadline>,
+) -> Result<ChildRunDeadline, InvalidCall> {
+    match call_deadline {
+        None => Ok(ChildRunDeadline::OfVersion),
+        Some(RunDeadline::NoDeadline) => Ok(ChildRunDeadline::NoDeadline),
+        Some(RunDeadline::After(after)) => {
+            wire_span(call, "deadline", after).map(|span| ChildRunDeadline::AfterDue(span.get()))
+        }
     }
 }
 
@@ -1069,6 +1086,23 @@ mod tests {
         let none =
             workflow_start_deadline_of(CALL, Some(RunDeadline::NoDeadline)).expect("accepted");
         assert!(matches!(none, WorkflowStartDeadline::NoDeadline));
+    }
+
+    #[test]
+    fn a_child_run_deadline_is_the_choice_of_the_call_and_its_length_is_in_the_wire_range() {
+        let length = Duration::from_secs(30);
+        for (chosen, expected) in [
+            (None, ChildRunDeadline::OfVersion),
+            (Some(RunDeadline::NoDeadline), ChildRunDeadline::NoDeadline),
+            (
+                Some(RunDeadline::After(length)),
+                ChildRunDeadline::AfterDue(length),
+            ),
+        ] {
+            assert_eq!(child_run_deadline_of(CALL, chosen), Ok(expected));
+        }
+        let refused = child_run_deadline_of(CALL, Some(RunDeadline::After(above_wire_range())));
+        assert_eq!(code_of(refused), InvalidCallCode::DurationOutOfRange);
     }
 
     // ---- the requests

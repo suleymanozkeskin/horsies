@@ -52,7 +52,7 @@ use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 
 /// One context call, which gives the text of its refusal.
 type RefusedCall = fn(DurableContextHandle) -> Pin<Box<dyn Future<Output = String> + Send>>;
@@ -155,7 +155,7 @@ fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
         }),
         Refused::new(ContextCallName::StartChild, too_early, |ctx| {
             let mut request = DurableChildRequest::new("dur.child", b"{}".to_vec());
-            request.deadline = WorkflowStartDeadline::AfterDue(Duration::ZERO);
+            request.deadline = ChildRunDeadline::AfterDue(Duration::ZERO);
             Box::pin(async move { heard(ctx.start_child(request).await) })
         }),
     ]

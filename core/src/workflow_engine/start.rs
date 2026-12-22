@@ -65,6 +65,21 @@ pub enum WorkflowStartDeadline {
     NoDeadline,
 }
 
+/// The deadline that the start of a child workflow run names: the rule of
+/// [`WorkflowStartDeadline`], but it names no instant. The code of the parent
+/// chooses the deadline, and a retry or a wait for a place can start the child
+/// later than an instant that the code names.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ChildRunDeadline {
+    /// The run deadline of the child version.
+    #[default]
+    OfVersion,
+    /// Positive duration after the due time of the child.
+    AfterDue(Duration),
+    /// The child has no deadline, whatever its version declares.
+    NoDeadline,
+}
+
 /// Producer trace context attached to a root workflow start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowStartTrace {

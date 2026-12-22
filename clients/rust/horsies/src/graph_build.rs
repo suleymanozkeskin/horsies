@@ -21,9 +21,8 @@ use horsies_core::host::{
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget, NodeInputBinding, signal_match_key_digest,
 };
-use horsies_core::operations::wire::families::sends::values::{
-    TaskSendDeadline, WorkflowStartDeadline,
-};
+use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
+use horsies_core::operations::wire::families::sends::values::TaskSendDeadline;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
     decode_stored_bytes, encode_stored_bytes,
@@ -623,12 +622,11 @@ impl GraphBuilderInner {
         if opts.retention.is_some() {
             self.record_error("graph child nodes inherit the workflow's retention");
         }
-        let deadline = match crate::wire::workflow_start_deadline_of(CallName::Check, opts.deadline)
-        {
+        let deadline = match crate::wire::child_run_deadline_of(CallName::Check, opts.deadline) {
             Ok(deadline) => deadline,
             Err(refused) => {
                 self.record_error(format!("graph child node deadline: {}", refused.detail));
-                WorkflowStartDeadline::OfVersion
+                ChildRunDeadline::OfVersion
             }
         };
 

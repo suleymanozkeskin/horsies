@@ -2877,15 +2877,13 @@ async fn deadline_child_body(
     deadline: Duration,
 ) -> Result<DurableBodyResult, DurableBodyError> {
     let mut timed = DurableChildRequest::new("dur.child", b"{\"n\":1}".to_vec());
-    timed.deadline = crate::workflow_engine::start::WorkflowStartDeadline::AfterDue(deadline);
+    timed.deadline = crate::workflow_engine::start::ChildRunDeadline::AfterDue(deadline);
     let handle = ctx.start_child(timed).await?;
     let mut late = DurableChildRequest::new("dur.child", b"{\"n\":2}".to_vec());
-    late.deadline = crate::workflow_engine::start::WorkflowStartDeadline::At(
-        chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
-    );
+    late.deadline = crate::workflow_engine::start::ChildRunDeadline::AfterDue(Duration::ZERO);
     let refusal = match ctx.start_child(late).await {
         Err(DurableBodyError::InvalidCall(cause)) => cause,
-        other => panic!("past child deadline must be refused: {other:?}"),
+        other => panic!("a child deadline of no length must be refused: {other:?}"),
     };
     assert_eq!(
         refusal.coded_argument(),
@@ -2904,7 +2902,8 @@ async fn deadline_child_body(
 /// deadline, refuses a deadline not after due_at without writing a child run,
 /// and is not part of the replay identity.
 #[tokio::test]
-async fn a_child_workflow_step_deadline_overrides_the_version_deadline_and_refuses_past_deadline() {
+async fn a_child_workflow_step_deadline_overrides_the_version_deadline_and_a_length_of_zero_is_refused(
+) {
     let fx = DurableFixture::new().await;
     let parent = fx.start_parent(b"{}").await;
     let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;

@@ -38,6 +38,7 @@ use crate::workflow_engine::durable::waits::{AfterOfMember, SignalArrival, WaitU
 use crate::workflow_engine::durable::{RecordComputed, StepRetry};
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::signals::{SignalDedup, SIGNAL_NAME_MAXIMUM};
+pub use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartTrace};
 
 /// A length of time with no bound of its own: whole microseconds, at most
@@ -258,6 +259,25 @@ context_union! {
         At = "at" { instant: DateTime<Utc> },
         AfterDue = "after_due" { duration: DurationMicros },
         NoDeadline = "no_deadline" {},
+    }
+}
+
+context_union! {
+    /// The deadline of a child workflow run. It names no instant.
+    pub enum ChildDeadlineWire, tag "kind" {
+        OfVersion = "of_version" {},
+        AfterDue = "after_due" { duration: DurationMicros },
+        NoDeadline = "no_deadline" {},
+    }
+}
+
+impl From<ChildDeadlineWire> for ChildRunDeadline {
+    fn from(wire: ChildDeadlineWire) -> Self {
+        match wire {
+            ChildDeadlineWire::OfVersion {} => Self::OfVersion,
+            ChildDeadlineWire::AfterDue { duration } => Self::AfterDue(duration.0),
+            ChildDeadlineWire::NoDeadline {} => Self::NoDeadline,
+        }
     }
 }
 

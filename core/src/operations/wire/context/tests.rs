@@ -420,7 +420,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     use std::time::Duration;
 
     use crate::workflow_engine::durable::DurableChildRequest;
-    use crate::workflow_engine::start::WorkflowStartDeadline;
+    use crate::workflow_engine::start::ChildRunDeadline;
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
@@ -435,7 +435,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let req: DurableChildRequest = call.into();
     assert_eq!(
         req.deadline,
-        WorkflowStartDeadline::AfterDue(Duration::from_secs(45))
+        ChildRunDeadline::AfterDue(Duration::from_secs(45))
     );
 
     let mut out = WireOut::new();
@@ -450,7 +450,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let call_none = read_record::<ChildCall>(&members_none, &out.into_values())
         .expect("no-deadline child call");
     let req_none: DurableChildRequest = call_none.into();
-    assert_eq!(req_none.deadline, WorkflowStartDeadline::NoDeadline);
+    assert_eq!(req_none.deadline, ChildRunDeadline::NoDeadline);
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
@@ -463,7 +463,19 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let call_default =
         read_record::<ChildCall>(&members_default, &out.into_values()).expect("default child call");
     let req_default: DurableChildRequest = call_default.into();
-    assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
+    assert_eq!(req_default.deadline, ChildRunDeadline::OfVersion);
+
+    // A child deadline names no instant.
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members_at = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "at", "instant": 1_000_000},
+    });
+    assert!(read_record::<ChildCall>(&members_at, &out.into_values()).is_err());
 }
 
 fn sample_public_workflow_state(

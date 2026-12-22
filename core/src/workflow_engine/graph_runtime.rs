@@ -52,7 +52,7 @@ use crate::workflow_engine::join_tree::{
     validate_end_join_tree, validate_node_join_tree, StepGuarantee, StepGuarantees,
 };
 pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -383,7 +383,7 @@ pub struct GraphChildNodeSpec {
     /// Run deadline override of the child workflow (`OfVersion` uses the
     /// child version's run deadline).
     #[serde(default)]
-    pub deadline: WorkflowStartDeadline,
+    pub deadline: ChildRunDeadline,
 }
 
 impl GraphChildNodeSpec {
@@ -400,7 +400,7 @@ impl GraphChildNodeSpec {
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
             limit_key_json: None,
-            deadline: WorkflowStartDeadline::OfVersion,
+            deadline: ChildRunDeadline::OfVersion,
         }
     }
 }
@@ -1152,7 +1152,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         });
                     }
                 }
-                if let WorkflowStartDeadline::AfterDue(duration) = spec.deadline {
+                if let ChildRunDeadline::AfterDue(duration) = spec.deadline {
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,

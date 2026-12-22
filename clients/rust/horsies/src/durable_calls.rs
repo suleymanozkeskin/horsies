@@ -803,7 +803,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
         },
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline)?,
+        deadline: crate::wire::child_run_deadline_of(name, parts.options.deadline)?,
     })
 }
 

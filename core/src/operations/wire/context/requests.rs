@@ -31,10 +31,10 @@ use crate::operations::wire::context::members::{
     ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, ExpectedWorkflowWire,
-    HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire, ReadWhatWire, RefDefinitionWire,
-    RetryWire, SignalArrivalWire, SignalNameText, StartDeadlineWire, StepDatumWire,
-    TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
+    ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros,
+    ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire, ReadWhatWire,
+    RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText, StartDeadlineWire,
+    StepDatumWire, TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
     Count, EngineList, SlotNumber, Small, StepPriority,
@@ -48,7 +48,7 @@ use crate::workflow_engine::durable::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::signals::SignalSendRequest;
-use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartItem};
+use crate::workflow_engine::start::{ChildRunDeadline, WorkflowStartItem};
 
 /// The name of a queue.
 pub type QueueText = Text<QUEUE_NAME_MAX_BYTES>;
@@ -220,7 +220,7 @@ context_record! {
         /// an input field, as a send carries it; `null` for another limit.
         limit_key: Option<KeyTextWire> => Input,
         end_hooks: EndHooks => EndHooks,
-        deadline: Option<StartDeadlineWire> => Deadline,
+        deadline: Option<ChildDeadlineWire> => Deadline,
     }
 }
 
@@ -236,7 +236,7 @@ impl From<ChildCall> for DurableChildRequest {
             end_hooks: hook_specs(call.end_hooks),
             deadline: call
                 .deadline
-                .map_or(WorkflowStartDeadline::OfVersion, Into::into),
+                .map_or(ChildRunDeadline::OfVersion, Into::into),
         }
     }
 }
