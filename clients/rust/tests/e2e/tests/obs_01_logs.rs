@@ -304,7 +304,13 @@ async fn obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation() {
     let stuck_lines: Vec<_> = run_lines
         .iter()
         .copied()
-        .filter(|line| message_of(line).contains("did not stop within its cancel grace"))
+        .filter(|line| {
+            // The child reports the body that does not stop. A body that blocks the one thread of its child keeps the
+            // child from reporting: then the worker's own bound ends the wake-up.
+            let message = message_of(line);
+            message.contains("did not stop within its cancel grace")
+                || message.contains("the wake-up is stuck")
+        })
         .collect();
     // guarantee: E13p
     assert_eq!(stuck_lines.len(), 1, "{run_lines:?}");

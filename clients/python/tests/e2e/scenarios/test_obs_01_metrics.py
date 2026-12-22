@@ -16,7 +16,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end, wait_for_open_step
 from tests.e2e.scenarios.programs import observed_metrics
 from tests.e2e.scenarios.programs.fulfilment import (
     PACK_GATE,
@@ -26,7 +26,6 @@ from tests.e2e.scenarios.programs.fulfilment import (
     Order,
     program,
 )
-from tests.e2e.scenarios.test_composition import wait_open
 from tests.e2e.test_telemetry_and_health_live import HttpAnswered, _free_port, _http_get
 from tests.integration.test_pt_web_shell import _asgi_get
 
@@ -98,7 +97,7 @@ async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(sce
             return None if run_id is None else prog.fulfil_order.ref(run_id)
 
         order = await wait_until(order_run, bound=STEP_BOUND, what='the order durable run')
-        await wait_until(lambda: wait_open(app, order), bound=STEP_BOUND, what='the approval wait open')
+        await wait_for_open_step(app, order, horsies.StepKind.WAIT_FOR_FIRST, what='the approval wait open')
         sent = await app.signal(order, Approved(approver=APPROVER), match_key=ORDER_ID)
         assert isinstance(sent, horsies.Signaled), sent
         end = await wait_for_end(app, root, bound=STEP_BOUND + timedelta(seconds=10))
@@ -195,7 +194,7 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
         started = await when_range_open(lambda: app.start(prog.receiver, observed_metrics.ReceiverIn(awaited='second')))
         assert isinstance(started, horsies.Started), started
         run = started.run
-        await wait_until(lambda: wait_open(app, run), bound=STEP_BOUND, what='the wait for a letter open')
+        await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='the wait for a letter open')
         # guarantee: E10p
         assert await open_waits() == {**no_wait, 'WAIT_FOR_FIRST': 1}
 
