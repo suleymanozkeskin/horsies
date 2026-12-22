@@ -45,6 +45,7 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 | Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `horsies.core.logging` runs |
 | Channel full | A DEBUG or INFO record is dropped and counted. A WARNING or ERROR record waits up to 100 ms, then goes to stderr with the drop counts |
 | Waiting for the GIL | A core thread never waits for the GIL to log |
+| End of the process | The last records reach their handlers first: the process waits for the forwarder, at most 2 seconds, when the interpreter exits, when a child process ends and when the worker stops itself |
 | Size of a record | The message and the text values of its fields together hold at most 16 KiB. A longer text is cut at a character boundary and ends with ` [message cut]` or ` [value cut]` |
 | Fields of a record | At most 32 fields besides the message. The first 32 stay, the others are left out |
 
@@ -53,7 +54,7 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 A record goes to the logger of its component. The loggers are `horsies.app`, `horsies.bridge`, `horsies.broker`, `horsies.cli`, `horsies.codec`, `horsies.core`, `horsies.db`, `horsies.lifecycle`, `horsies.listener`, `horsies.monitoring`, `horsies.scheduler`, `horsies.scheduler.state`, `horsies.sql`, `horsies.web`, `horsies.worker`, `horsies.workflow.engine`, `horsies.workflow.handle` and `horsies.workflow.recovery`.
 
 - A level set on `horsies` applies to all of them. A level set on one of them applies to its records.
-- `horsies.sql` logs one record per statement with its name and SQL text, never its bound values. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`).
+- `horsies.sql` logs one record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`).
 
 ## The Fields of a Record
 

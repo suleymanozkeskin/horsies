@@ -4,10 +4,13 @@
 
 use std::time::Duration;
 
+use horsies_core::operations::reads::ExpectedForm;
+
 use crate::calls::BoxedCall;
 use crate::client::ClientShared;
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
+use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::{
     CommandApplied, CommandOutcome, PublishedAnswer, PublishedWaitAnswer, StepError, WaitAnswer,
@@ -21,28 +24,36 @@ use crate::{commands, reads};
 /// A stored error, read from its code and its data text. A declared error type reads its data (the code is inside the
 /// stored form of the enum); [`EncodedError`] keeps both as they are.
 pub trait StoredError: Sized {
-    fn read_stored(code: &str, data: &str) -> Result<Self, String>;
+    fn read_stored(code: &str, data: &str) -> Result<Self, StoredErrorUnread>;
+}
+
+/// Why a stored error does not read as an error type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredErrorUnread {
+    /// The type does not declare the stored code.
+    CodeNotDeclared,
+    /// The stored data does not read as the type; the text says why.
+    DataUnreadable(String),
 }
 
 impl<E: HorsiesError> StoredError for E {
-    fn read_stored(_code: &str, data: &str) -> Result<E, String> {
-        serde_json::from_str(data).map_err(|cause| cause.to_string())
+    fn read_stored(code: &str, data: &str) -> Result<E, StoredErrorUnread> {
+        if !E::CODES.contains(&code) {
+            return Err(StoredErrorUnread::CodeNotDeclared);
+        }
+        value_of_json(data.as_bytes()).map_err(StoredErrorUnread::DataUnreadable)
     }
 }
 
 impl StoredError for EncodedError {
-    fn read_stored(code: &str, data: &str) -> Result<EncodedError, String> {
-        let decoded = crate::runs::encoded_error_data_of_raw(data)?;
+    fn read_stored(code: &str, data: &str) -> Result<EncodedError, StoredErrorUnread> {
+        let decoded = crate::runs::encoded_error_data_of_raw(data)
+            .map_err(StoredErrorUnread::DataUnreadable)?;
         Ok(EncodedError {
             code: code.to_owned(),
             data: decoded,
         })
     }
-}
-
-/// A stored value, read from its bytes. Every `Deserialize` type reads as JSON; [`EncodedValue`] keeps the text.
-pub(crate) fn read_stored_value<V: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
-    serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
 }
 
 /// A step that a workflow run read names: a 1-based step number of a durable function, or a node id of a graph.
@@ -68,13 +79,48 @@ impl IntoStepAddress for String {
     }
 }
 
-/// A stored value of a step or a child that the core erased (its key was destroyed).
+/// Why the outcome of a step does not read as an outcome of the definition that the read named.
 #[derive(Debug, Clone)]
 pub enum StepReadFailure {
     /// The stored step value was erased by its codec.
     Erased,
-    /// The stored cause envelope of the step end is absent or does not decode.
+    /// The stored value, the data of the declared error, or the cause envelope of the step end does not read.
     Unreadable(String),
+    /// The step failed with this declared error code, which the error type of the definition does not name.
+    UnknownErrorCode(String),
+    /// A run of the definition cannot end like this: the step ran another definition, or none.
+    OfAnotherDefinition(String),
+}
+
+/// What a workflow run ref names for its run: the workflow (an empty name for a ref made by `of_id`) and the form. The
+/// core refuses a read or a wait of a run of another workflow or of the other form (`RunOfAnotherDefinition`).
+#[derive(Debug, Clone, Copy)]
+pub struct NamedWorkflow<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) form: ExpectedForm,
+}
+
+/// What a workflow run ref names. A supertrait of the public sealed trait [`WorkflowRef`](crate::WorkflowRef).
+pub trait WorkflowOps {
+    fn named_workflow(&self) -> NamedWorkflow<'_>;
+}
+
+impl<In, T, E> WorkflowOps for DurableRunRef<In, T, E> {
+    fn named_workflow(&self) -> NamedWorkflow<'_> {
+        NamedWorkflow {
+            name: self.workflow_name_str(),
+            form: ExpectedForm::DurableFunction,
+        }
+    }
+}
+
+impl<In, T> WorkflowOps for GraphRunRef<In, T> {
+    fn named_workflow(&self) -> NamedWorkflow<'_> {
+        NamedWorkflow {
+            name: self.workflow_name_str(),
+            form: ExpectedForm::Graph,
+        }
+    }
 }
 
 /// The code of a run ref that depends on its kind (a task run, a durable-function run, a graph run). The `Ops…`
@@ -95,8 +141,6 @@ pub trait RunOps: Sized {
 
     /// The name of the definition that the ref names; empty for a ref made by `of_id`.
     fn definition_name(&self) -> &str;
-    /// The version of the workflow that the ref names; `None` for a task run and for a ref made by `of_id`.
-    fn definition_version(&self) -> Option<u16>;
     /// The id of the run.
     fn to_run_id(&self) -> RunId;
     /// A ref of the same definition for the run `id`.
@@ -173,15 +217,16 @@ pub trait RepeatOps<O>: Sized {
         Self: 'a;
 }
 
-/// `RunOps` for one kind of ref. `task`/`workflow`: the functions of `reads` and `commands` of the kind.
+/// `RunOps` for one kind of ref. `task`/`workflow`: the functions of `reads` and `commands` of the kind. `named`: the
+/// method that gives what the ref names, as the reads of the kind take it.
 macro_rules! run_ops_impl {
     (
         $ref:ident < $($param:ident),* >,
         bounds: [$($bound:tt)*],
         name: $name:ident,
-        version: $version:expr,
         in: $in:ty, out: $out:ty, fail: $fail:ty, end: $end:ty, code: $code:ty, state: $state:ty,
         how: $how:ty, cancel: $cancel:ty, change_end: $change_end:ty, step: $step:ty,
+        named: $named:ident,
         wait: $wait:expr, state_fn: $state_fn:expr, input: $input:expr,
         published: $published:expr, wait_published: $wait_published:expr, wait_published_after: $wait_after:expr,
         cancel_fn: $cancel_fn:expr, step_outcome: $step_outcome:expr,
@@ -203,9 +248,6 @@ macro_rules! run_ops_impl {
             fn definition_name(&self) -> &str {
                 self.$name()
             }
-            fn definition_version(&self) -> Option<u16> {
-                $version(self)
-            }
             fn to_run_id(&self) -> RunId {
                 self.run_id()
             }
@@ -214,25 +256,25 @@ macro_rules! run_ops_impl {
             }
             fn wait<'a>(shared: &'a ClientShared, run: &'a Self, max_wait: Duration)
                 -> BoxedCall<'a, Result<WaitAnswer<$out, $code>, WaitError<$fail, $end>>> {
-                Box::pin($wait(shared, run.id(), run.$name(), max_wait))
+                Box::pin($wait(shared, run.id(), run.$named(), max_wait))
             }
             fn state<'a>(shared: &'a CallRunner, run: &'a Self) -> BoxedCall<'a, Result<$state, ReadReason>> {
-                Box::pin($state_fn(shared, run.id(), run.$name()))
+                Box::pin($state_fn(shared, run.id(), run.$named()))
             }
             fn input<'a>(shared: &'a ClientShared, run: &'a Self) -> BoxedCall<'a, Result<$in, ValueReadReason>> {
-                Box::pin($input(shared, run.id(), run.$name()))
+                Box::pin($input(shared, run.id(), run.$named()))
             }
             fn published<'a, V: Value>(shared: &'a CallRunner, run: &'a Self, value: PublishedValue<V>)
                 -> BoxedCall<'a, Result<PublishedAnswer<V>, PublishedReadReason>> {
-                Box::pin($published(shared, run.id(), run.$name(), value))
+                Box::pin($published(shared, run.id(), run.$named(), value))
             }
             fn wait_published<'a, V: Value>(shared: &'a ClientShared, run: &'a Self, value: PublishedValue<V>, max_wait: Duration)
                 -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, PublishedWaitReason>> {
-                Box::pin($wait_published(shared, run.id(), run.$name(), value, max_wait))
+                Box::pin($wait_published(shared, run.id(), run.$named(), value, max_wait))
             }
             fn wait_published_after<'a, V: Value>(shared: &'a ClientShared, run: &'a Self, value: PublishedValue<V>, after: &'a ChangeToken, max_wait: Duration)
                 -> BoxedCall<'a, Result<PublishedWaitAnswer<V, $code>, PublishedWaitAfterReason>> {
-                Box::pin($wait_after(shared, run.id(), run.$name(), value, after, max_wait))
+                Box::pin($wait_after(shared, run.id(), run.$named(), value, after, max_wait))
             }
             fn cancel<'a, N: FromAnyRefusal + 'a>(shared: &'a CallRunner, run: &'a Self, how: $how, reason: &'a str)
                 -> BoxedCall<'a, CommandOutcome<N>> {
@@ -269,9 +311,9 @@ run_ops_impl!(
     TaskRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: task_name_str,
-    version: |_: &Self| None,
     in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
     how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
+    named: task_name_str,
     wait: reads::wait_task::<T, E>, state_fn: reads::state_task, input: reads::input_task::<In>,
     published: reads::published_task, wait_published: reads::wait_published_task,
     wait_published_after: reads::wait_published_task_after,
@@ -284,9 +326,9 @@ run_ops_impl!(
     DurableRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: workflow_name_str,
-    version: |this: &Self| this.workflow_version_opt(),
     in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
+    named: named_workflow,
     wait: reads::wait_workflow::<T, E, DurableRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
     published: reads::published_workflow, wait_published: reads::wait_published_workflow,
     wait_published_after: reads::wait_published_workflow_after,
@@ -299,9 +341,9 @@ run_ops_impl!(
     GraphRunRef<In, T>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned],
     name: workflow_name_str,
-    version: |this: &Self| this.workflow_version_opt(),
     in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
+    named: named_workflow,
     wait: reads::wait_workflow::<T, NoError, GraphRunEndReason>, state_fn: reads::state_workflow, input: reads::input_workflow::<In>,
     published: reads::published_workflow, wait_published: reads::wait_published_workflow,
     wait_published_after: reads::wait_published_workflow_after,

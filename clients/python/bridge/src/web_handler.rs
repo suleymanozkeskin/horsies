@@ -217,18 +217,13 @@ impl WebHandler {
         allow_commands: bool,
         segment_limits: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let arc = client.get().standalone_arc().ok_or_else(|| {
-            PyValueError::new_err(
-                "WebHandler requires a standalone CoreClient (not a TestRuntime client)",
-            )
-        })?;
         let limits = match segment_limits {
             None => BTreeMap::new(),
             Some(value) => parse_segment_limits(value)?,
         };
         Ok(Self {
             inner: Arc::new(CoreWebHandler::from_client_with_segment_limits(
-                arc,
+                client.get().client(),
                 allow_commands,
                 limits,
             )),

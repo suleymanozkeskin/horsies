@@ -78,6 +78,26 @@ describe("end of body", () => {
     assert.deepEqual(judgeBodyEnd({ kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
   });
 
+  for (const [name, failed] of [
+    ["a failed outcome", (ledger: OutcomeLedger) => makeOutcome("NOT_COMPLETED", { reason: REASON }, ledger, "ctx.wait")],
+    ["a declared error", (ledger: OutcomeLedger) => makeDeclaredError("OUT_OF_STOCK", {}, ledger, "STEP")],
+  ] as const) {
+    it(`ignore of the numbered answer of a wait drops ${name} in it`, () => {
+      const ledger = new OutcomeLedger();
+
+      ignoreOutcome(makeOutcome("SECOND", { value: failed(ledger) }, ledger, "ctx.waitFirst"));
+      assert.deepEqual(judgeBodyEnd({ kind: "OK", value: 1 }, ledger), { kind: "CLEAN" });
+    });
+  }
+
+  it("a look at the numbered answer of a wait is no look at the failed outcome in it", () => {
+    const ledger = new OutcomeLedger();
+    const first = makeOutcome("FIRST", { value: makeOutcome("NOT_COMPLETED", { reason: REASON }, ledger, "ctx.wait") }, ledger, "ctx.waitFirst");
+
+    assert.equal(first.kind, "FIRST");
+    assert.equal(judgeBodyEnd({ kind: "OK", value: 1 }, ledger).kind, "UNLOOKED_FAILED_OUTCOME");
+  });
+
   it("a returned failed outcome is FAILED_OUTCOME_RETURNED and names the call that made it and its reason code", () => {
     const ledger = new OutcomeLedger();
     const outcome = makeOutcome("NOT_SENT", { reason: REASON }, ledger, "app.send");

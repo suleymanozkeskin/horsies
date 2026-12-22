@@ -1,5 +1,5 @@
 // Caller transactions (`CallerTransaction`, `OutboxTransaction`) and
-// database-step caller transaction adapter (`createDatabaseStepCallerTransaction`).
+// database-step caller transaction adapter (`inDatabaseStep`).
 
 import type { WireCall } from "../_catalog/wire_common.ts";
 import {
@@ -26,7 +26,6 @@ import type {
   SendTaskInCallerReqCallItemDue,
   SendTaskInCallerReqCallItemKey,
   SendTaskInCallerReqCallItemRetention,
-  SendTaskInCallerReqCallItemRunLimit,
   StartWorkflowInCallerReqCallItem,
   StartWorkflowInCallerReqCallItemDeadline,
 } from "../_catalog/wire_ops.ts";
@@ -38,6 +37,7 @@ import type {
   NativeCallerColumn,
   NativeCallerParam,
   NativeCallerStatement,
+  NativeCommandCount,
   NativeCoreClient,
   NativeCoreStepTx,
   NativeStepCell,
@@ -49,7 +49,6 @@ import type {
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   RetentionInternal,
-  RunLimitInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
@@ -66,16 +65,17 @@ import {
   UTF8_ENCODER,
   workflowRunIdToUuid,
 } from "./ids.ts";
-import { makeHeldDeferredCall } from "./ids.ts";
+import { heldRunsOfWire, makeHeldDeferredCall } from "./ids.ts";
 import type {
   HeldRunsOf,
   TaskRunRefInternal,
   WireHeldCall,
+  WireHeldDefinition,
   WorkflowRunRefInternal,
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
-import { HorsiesDefect, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, makeBatchItemRefused, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import { encodeSchemaBytes, schemaOk } from "./schema.ts";
 import type { SchemaResult } from "./schema.ts";
 import type {
@@ -83,6 +83,7 @@ import type {
   AnyTaskDefinition,
   AnyWorkflowDefinition,
   AnyWorkflowRunRef,
+  BatchItemRefused,
   CallName,
   CallerConnection,
   CallerTransaction,
@@ -92,6 +93,7 @@ import type {
   DurableRunRef,
   Duration,
   GraphRunRef,
+  InvalidCall,
   MaybeCommitted,
   NotCommitted,
   Once,
@@ -115,11 +117,13 @@ import type {
   WorkflowRunId,
   WorkflowRunRef,
 } from "./types.ts";
-import { firstSendOptionRefusal } from "./send_option_checks.ts";
-import { runLimitWireOf } from "./run_limit_key.ts";
+import { callRefusedHere } from "./call_arguments.ts";
+import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
+import { runLimitOrRefusal } from "./run_limit_key.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
 import { DurationNotWholeMicroseconds, durationToMicros } from "./units.ts";
+import { Instant, instantText } from "./value_kinds.ts";
 import { dateToMicros, workflowFormOnWire } from "./wire_convert.ts";
 
 type AnyWorkflowDefInternal =
@@ -139,18 +143,44 @@ const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 
+/** The SQLSTATE class of a connection exception. */
+const CONNECTION_EXCEPTION_CLASS = "08";
+
+/** The error codes of a statement whose answer did not come: of the socket and the name lookup of Node, then of
+ * postgres.js. */
 const CONNECTION_ERROR_CODES: ReadonlySet<string> = new Set([
   "ECONNRESET",
   "ECONNREFUSED",
+  "ECONNABORTED",
   "EPIPE",
   "ETIMEDOUT",
+  "ENOTCONN",
   "ENOTFOUND",
+  "EAI_AGAIN",
   "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "ENETRESET",
   "CONNECTION_ENDED",
   "CONNECTION_CLOSED",
   "CONNECTION_DESTROYED",
-  "CONNECTION_CONNECT_TIMEOUT",
+  "CONNECT_TIMEOUT",
 ]);
+
+/** The texts of a statement whose answer did not come, in lower case. An error of node-postgres for its own connection
+ * has a text and no code: `not queryable` is a client that is closed or lost its connection, `query read timeout` is
+ * the end of `query_timeout`. */
+const CONNECTION_ERROR_TEXTS: readonly string[] = [
+  "connection terminated",
+  "connection closed",
+  "connection ended",
+  "not queryable",
+  "query read timeout",
+  "broken pipe",
+  "socket hang up",
+  "econnreset",
+];
 
 // ---- Ref & definition encoding helpers ----
 
@@ -175,35 +205,54 @@ function expectedWorkflowNameOfRef(run: WorkflowRunRef<unknown, unknown, unknown
   return def?.name ?? null;
 }
 
-function makeRerunTaskRef<I, O, E>(source: TaskRunRef<I, O, E>, newRunUuid: string): TaskRunRef<I, O, E> {
-  const newId = makeTaskRunIdFromUuid(newRunUuid);
+/** The ref of the task run `id`, a run of the task of `ref`: typed by the definition of `ref`, or with the name that it
+ * has. */
+export function taskRefOfSameDefinition<I, O, E>(ref: TaskRunRef<I, O, E>, id: TaskRunId): TaskRunRef<I, O, E> {
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = source as TaskRunRefInternal<I, O, E>;
+  const internal = ref as TaskRunRefInternal<I, O, E>;
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const def = internal._definition as TaskDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
-    return def.ref(newId);
+    return def.ref(id);
   }
 
-  return makeTaskRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped);
+  return makeTaskRunRef<I, O, E>(id, internal._definition ?? factsDefinitionOf(ref), internal._isUntyped);
 }
 
-function makeRerunWorkflowRef<I, O, E>(
-  source: WorkflowRunRef<I, O, E>,
-  newRunUuid: string,
+/** The ref of the workflow run `id`, a run of the workflow version of `ref`: typed by the definition of `ref`, or with the
+ * name, version and form that it has. */
+export function workflowRefOfSameDefinition<I, O, E>(
+  ref: WorkflowRunRef<I, O, E>,
+  id: WorkflowRunId,
 ): WorkflowRunRef<I, O, E> {
-  const newId = makeWorkflowRunIdFromUuid(newRunUuid);
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
-  const internal = source as WorkflowRunRefInternal<I, O, E>;
+  const internal = ref as WorkflowRunRefInternal<I, O, E>;
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const def = internal._definition as WorkflowDefinition<I, O, E> | undefined;
 
   if (def !== undefined && typeof def.ref === "function") {
-    return def.ref(newId);
+    return def.ref(id);
   }
 
-  return makeWorkflowRunRef<I, O, E>(newId, internal._definition ?? factsDefinitionOf(source), internal._isUntyped, source.form);
+  return makeWorkflowRunRef<I, O, E>(id, internal._definition ?? factsDefinitionOf(ref), internal._isUntyped, ref.form);
+}
+
+/** The ref of the run `id` that a rerun of `source` makes: typed by the definition of `source`, and of the workflow and the
+ * version that the core recorded in the call. The core reruns the version of the source run, and the ref `source` can name
+ * another one. A call that records no workflow (a source from an id, in an outbox) gives the names of `source`. */
+function workflowRefOfRerun<I, O, E>(source: WorkflowRunRef<I, O, E>, id: WorkflowRunId, recorded: WireHeldDefinition): WorkflowRunRef<I, O, E> {
+  // SAFETY: public branded handle was constructed by this package with its internal metadata.
+  const { _definition, _isUntyped } = source as WorkflowRunRefInternal<I, O, E>;
+  const runsOf = heldRunsOfWire(recorded);
+
+  return makeWorkflowRunRef<I, O, E>(
+    id,
+    _definition ?? factsDefinitionOf(source),
+    _isUntyped,
+    source.form,
+    runsOf.kind === "WORKFLOW" ? runsOf : undefined,
+  );
 }
 
 function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention | null {
@@ -264,14 +313,7 @@ function encodeOnce(key: Once | undefined): SendTaskInCallerReqCallItemKey | nul
 
   return fact.keep.kind === "FOREVER"
     ? { key: fact.key, keep: { kind: "forever" } }
-    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.window") } };
-}
-
-function encodeRunLimit(
-  limit: RunLimitInternal | undefined,
-  input: unknown,
-): SendTaskInCallerReqCallItemRunLimit | null {
-  return limit === undefined ? null : runLimitWireOf(limit, input, "caller_tx");
+    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.keep") } };
 }
 
 // ---- NativeCallerStatement <-> JS PG driver adapter ----
@@ -286,6 +328,22 @@ function safeBigIntParam(v: bigint): number | bigint {
 
 function toNodeBuffer(bytes: Uint8Array): Uint8Array {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/** The text form of a PostgreSQL array. Each driver passes a text as it is; a driver that guesses the type of an array
+ * from its first item (postgres.js) declares a `bytea[]` parameter as `bytea`. */
+function arrayText(items: readonly string[]): string {
+  return `{${items.map((item) => `"${item.replace(/[\\"]/gu, "\\$&")}"`).join(",")}}`;
+}
+
+/** The `bytea` text of the bytes, in the hex form. */
+function byteaText(bytes: Uint8Array): string {
+  return `\\x${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("hex")}`;
+}
+
+/** The `timestamptz` text of a time of the core, with its microseconds (a `Date` has whole milliseconds). */
+function timestamptzText(micros: bigint): string {
+  return instantText(Instant.fromEpochMicroseconds(micros));
 }
 
 export function convertNativeCallerParam(param: NativeCallerParam): unknown {
@@ -307,19 +365,18 @@ export function convertNativeCallerParam(param: NativeCallerParam): unknown {
     case "BYTEA":
       return toNodeBuffer(bridgeSlot(param.bytesValue, "bytesValue", param.kind));
     case "TIMESTAMPTZ":
-      return new Date(Number(bridgeSlot(param.intValue, "intValue", param.kind) / 1_000n));
+      return timestamptzText(bridgeSlot(param.intValue, "intValue", param.kind));
     case "INT2_ARRAY":
     case "INT4_ARRAY":
-      return bridgeSlot(param.intArray, "intArray", param.kind).map((v) => Number(v));
     case "INT8_ARRAY":
-      return bridgeSlot(param.intArray, "intArray", param.kind).map(safeBigIntParam);
+      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(String));
     case "TEXT_ARRAY":
     case "UUID_ARRAY":
-      return [...bridgeSlot(param.textArray, "textArray", param.kind)];
+      return arrayText(bridgeSlot(param.textArray, "textArray", param.kind));
     case "BYTEA_ARRAY":
-      return bridgeSlot(param.bytesArray, "bytesArray", param.kind).map(toNodeBuffer);
+      return arrayText(bridgeSlot(param.bytesArray, "bytesArray", param.kind).map(byteaText));
     case "TIMESTAMPTZ_ARRAY":
-      return bridgeSlot(param.intArray, "intArray", param.kind).map((v) => new Date(Number(v / 1_000n)));
+      return arrayText(bridgeSlot(param.intArray, "intArray", param.kind).map(timestamptzText));
     default:
       throw new HorsiesDefect("caller_tx", `unsupported NativeCallerParam kind ${param.kind}`);
   }
@@ -608,68 +665,81 @@ export function convertDriverResultToNative(
   };
 }
 
-function extractPgDriverError(err: unknown): {
+/** What an error of the server ends: the statement (`ERROR`), or the session (`FATAL`, `PANIC`). `NOT_KNOWN`: the driver
+ * gives no severity, or it gives a word of the language of the server. */
+type ServerErrorSeverity = "ERROR" | "FATAL" | "PANIC" | "NOT_KNOWN";
+
+/** What the driver told about a failed statement. `sqlstate`: the SQLSTATE that the server answered, `null` when no
+ * answer has one. `severity`: the severity of that answer. `lostConnection`: the answer of the server did not come, or it
+ * says that the connection is lost. */
+interface DriverFailure {
   readonly sqlstate: string | null;
+  readonly severity: ServerErrorSeverity;
   readonly lostConnection: boolean;
   readonly message: string;
-} {
-  let sqlstate: string | null = null;
-  let lostConnection = false;
-  let codeText: string | undefined = undefined;
+}
 
-  const inspect = (obj: unknown, depth: number): void => {
-    if (depth > PG_ERROR_SEARCH_DEPTH_MAXIMUM || obj === null || obj === undefined || typeof obj !== "object") {
-      return;
-    }
+/** The error of a driver and its causes, outermost first. */
+function levelsOfDriverError(err: unknown): readonly Record<string, unknown>[] {
+  const levels: Record<string, unknown>[] = [];
+  let current: unknown = err;
 
-    // SAFETY: runtime check or wire JSON boundary guarantees an object/JSON value here.
-    const rec = obj as Record<string, unknown>;
-    const rawCode = rec["code"] ?? rec["sqlstate"];
+  while (levels.length <= PG_ERROR_SEARCH_DEPTH_MAXIMUM && current !== null && typeof current === "object") {
+    // SAFETY: the check above leaves a non-null object; each member is checked before its use.
+    const level = current as Record<string, unknown>;
 
-    if (typeof rawCode === "string") {
-      if (SQLSTATE_PATTERN.test(rawCode) && sqlstate === null) {
-        sqlstate = rawCode;
-
-        if (rawCode.startsWith("08")) {
-          lostConnection = true;
-        }
-      } else {
-        codeText = rawCode;
-
-        if (CONNECTION_ERROR_CODES.has(rawCode)) {
-          lostConnection = true;
-        }
-      }
-    }
-
-    if (rec["cause"] !== undefined) {
-      inspect(rec["cause"], depth + 1);
-    }
-  };
-
-  inspect(err, 0);
-
-  const message =
-    err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-
-  if (!lostConnection) {
-    const lower = message.toLowerCase();
-
-    if (
-      lower.includes("connection terminated") ||
-      lower.includes("connection closed") ||
-      lower.includes("connection ended") ||
-      lower.includes("client has encountered a connection error") ||
-      lower.includes("broken pipe") ||
-      lower.includes("socket hang up") ||
-      lower.includes("econnreset") ||
-      (codeText !== undefined && CONNECTION_ERROR_CODES.has(codeText))
-    ) {
-      lostConnection = true;
-    }
+    levels.push(level);
+    current = level["cause"];
   }
 
-  return { sqlstate, lostConnection, message };
+  return levels;
+}
+
+/** The code of one level of a driver error: a SQLSTATE of the server, or a code of the socket. */
+function codeOfLevel(level: Record<string, unknown>): string | undefined {
+  const code = level["code"] ?? level["sqlstate"];
+
+  return typeof code === "string" ? code : undefined;
+}
+
+/** Whether `code` is a SQLSTATE. `EPIPE` has the form of one, so a code of the socket is told apart by the list, not by its
+ * form. */
+function isSqlstate(code: string | undefined): code is string {
+  return code !== undefined && SQLSTATE_PATTERN.test(code) && !CONNECTION_ERROR_CODES.has(code);
+}
+
+function severityOf(word: unknown): ServerErrorSeverity {
+  switch (word) {
+    case "ERROR":
+    case "FATAL":
+    case "PANIC":
+      return word;
+    default:
+      return "NOT_KNOWN";
+  }
+}
+
+function extractPgDriverError(err: unknown): DriverFailure {
+  const levels = levelsOfDriverError(err);
+  const codes = levels.map(codeOfLevel).filter((code): code is string => code !== undefined);
+  const answer = levels.find((level) => isSqlstate(codeOfLevel(level)));
+  const sqlstate = codes.find(isSqlstate) ?? null;
+
+  return {
+    sqlstate,
+    severity: severityOf(answer?.["severity"]),
+    lostConnection:
+      codes.some((code) => CONNECTION_ERROR_CODES.has(code)) ||
+      (sqlstate === null ? levels.some(tellsNoAnswer) : sqlstate.startsWith(CONNECTION_EXCEPTION_CLASS)),
+    message: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+  };
+}
+
+/** Whether the text of a driver error says that the answer of the server did not come. */
+function tellsNoAnswer(level: Record<string, unknown>): boolean {
+  const message = level["message"];
+
+  return typeof message === "string" && CONNECTION_ERROR_TEXTS.some((known) => message.toLowerCase().includes(known));
 }
 
 function makeCallerStatementCallback(
@@ -788,12 +858,32 @@ function decodeStepCell(cell: NativeStepCell): unknown {
   }
 }
 
+/** The count of the command of a statement, as `rowCount` of node-postgres: `null` for a command that has none. */
+function rowCountOfCommand(count: NativeCommandCount): number | null {
+  switch (count.kind) {
+    case "ROWS":
+      return Number(bridgeSlot(count.rows, "rows", count.kind));
+    case "NO_COUNT":
+      return null;
+    default:
+      throw new HorsiesDefect("CoreStepTx.executeStatement", `unknown command count kind ${count.kind}`);
+  }
+}
+
+/** The error of a statement of a database step that did not run, or whose answer has no form: `code` says why. */
+function refusedStatement(code: string, message: string): Error & { readonly code: string } {
+  return Object.assign(new Error(`${code}: ${message}`), { code });
+}
+
+/** What a statement of a database step answers. A row is the list of its values in column order. */
+interface StepStatementAnswer {
+  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
+  readonly rowCount: number | null;
+}
+
 function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
   return Object.freeze({
-    async query(
-      text: string,
-      params?: readonly unknown[],
-    ): Promise<{ readonly rows: ReadonlyArray<ReadonlyArray<unknown>>; readonly rowCount: number }> {
+    async query(text: string, params?: readonly unknown[]): Promise<StepStatementAnswer> {
       const encodedParams: NativeStepParam[] = (params ?? []).map(encodeStepParam);
 
       const outcome = await unwrapAsync("CoreStepTx.executeStatement", () =>
@@ -803,7 +893,7 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       if (outcome.kind === "ROWS") {
         const rows = bridgeSlot(outcome.rows, "rows", outcome.kind).map((row) => row.map(decodeStepCell));
 
-        return { rows, rowCount: rows.length };
+        return { rows, rowCount: rowCountOfCommand(bridgeSlot(outcome.count, "count", outcome.kind)) };
       }
 
       if (outcome.kind === "FAILED") {
@@ -822,12 +912,10 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
         throw err;
       }
 
-      const refusal = bridgeSlot(outcome.refusal, "refusal", outcome.kind);
-      const msg = bridgeSlot(outcome.message, "message", outcome.kind);
-      // SAFETY: declared/system error union matches the validated error payload.
-      const err = new Error(`${refusal}: ${msg}`) as Error & { code?: string };
-      err.code = refusal;
-      throw err;
+      throw refusedStatement(
+        bridgeSlot(outcome.refusal, "refusal", outcome.kind),
+        bridgeSlot(outcome.message, "message", outcome.kind),
+      );
     },
   });
 }
@@ -848,11 +936,34 @@ interface TransactionState {
   failed: boolean;
   /** False once the body of the transaction has ended: a call after that writes nothing and answers `CALLER_TRANSACTION_NOT_OPEN`. */
   open: boolean;
+  /** The ends of the calls that still run. An end never rejects. */
+  readonly running: Set<Promise<void>>;
   readonly runIds: (TaskRunId | WorkflowRunId)[];
 }
 
 function newTransactionState(): TransactionState {
-  return { failed: false, open: true, runIds: [] };
+  return { failed: false, open: true, running: new Set(), runIds: [] };
+}
+
+/** Records `call` as a call that runs until it ends, and gives its outcome. */
+function runningCall<T>(state: TransactionState, call: Promise<T>): Promise<T> {
+  const forget = (): void => {
+    state.running.delete(ended);
+  };
+
+  const ended: Promise<void> = call.then(forget, forget);
+
+  state.running.add(ended);
+
+  // A promise of its own for the caller: a defect that no code looks at stays an unhandled rejection.
+  return call.then((outcome) => outcome);
+}
+
+/** Ends the calls of the transaction: a new call is refused, and a call that the body left running ends first, so that
+ * each of its statements runs inside the transaction. */
+async function endCalls(state: TransactionState): Promise<void> {
+  state.open = false;
+  await Promise.all(state.running);
 }
 
 /**
@@ -953,8 +1064,21 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     state: TransactionState,
   ) {
     this.connection = connection;
-    this.#dispatch = (call: WireCall): Promise<NativeWireReply> =>
-      state.open ? dispatch(call) : Promise.resolve(NOT_OPEN_REPLY);
+    this.#dispatch = async (call: WireCall): Promise<NativeWireReply> => {
+      if (!state.open) {
+        return NOT_OPEN_REPLY;
+      }
+
+      try {
+        return await dispatch(call);
+      } catch (defect) {
+        // The core raised in the middle of the call, so a part of it can be written: the transaction can only roll back.
+        state.failed = true;
+
+        throw defect;
+      }
+    };
+
     this.#database = database;
     this.#env = env;
     this.#state = state;
@@ -980,6 +1104,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return encodedInput;
     }
 
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "caller_tx");
+
+    if (!runLimit.ok) {
+      return runLimit;
+    }
+
     // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK".
     const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
 
@@ -993,7 +1123,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       due: encodeDue(options?.delay),
       deadline: encodeTaskDeadline(options?.deadline),
       key: encodeOnce(options?.key),
-      runLimit: encodeRunLimit(def._runLimit, input),
+      runLimit: runLimit.value,
       sentAt: null,
       run: null,
     });
@@ -1010,6 +1140,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return encodedInput;
     }
 
+    const runLimit = runLimitOrRefusal(def._runLimit, input, "caller_tx");
+
+    if (!runLimit.ok) {
+      return runLimit;
+    }
+
     return schemaOk({
       input: encodedInput.value,
       priority: options?.priority ?? null,
@@ -1017,41 +1153,69 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       due: encodeDue(options?.delay),
       deadline: encodeWorkflowDeadline(options?.deadline),
       key: encodeOnce(options?.key),
-      runLimit: encodeRunLimit(def._runLimit, input),
+      runLimit: runLimit.value,
       startedAt: null,
       run: null,
     });
   }
 
   /** The refusal of a call that holds a key or a name text that UTF-8 cannot encode, or `undefined` when every text
-   * can be encoded. The call is not written and the transaction can only roll back. */
+   * can be encoded. The call is not written and the transaction can only roll back.
+   *
+   * A call has no `await` before its dispatch: a call that the body made and did not await is a part of the
+   * transaction, so it must reach the core before the body returns. So this function is not `async`. */
   #textNotUtf8<K extends string>(
     kind: K,
     call: CallName,
     subject: string,
     texts: Readonly<Record<string, string | null | undefined>>,
-  ): { readonly kind: K; readonly reason: Reason } | undefined {
+  ): Promise<{ readonly kind: K; readonly reason: Reason }> | undefined {
     const refused = firstTextNotUtf8(texts);
 
     return refused === undefined
       ? undefined
-      : this.#notDone(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
+      : this.#refusedHere(kind, subject, makeInvalidCall("TEXT_NOT_UTF8", call, refused.message, refused.field));
   }
 
   /** The refusal of a call whose priority, retention or delay the wire cannot carry, or `undefined`. The call is not
-   * written and the transaction can only roll back. */
+   * written and the transaction can only roll back. It is not `async`, as `#textNotUtf8`. */
   #optionRefusal<K extends string>(
     kind: K,
     call: CallName,
     subject: string,
     options: Parameters<typeof firstSendOptionRefusal>[0],
-    fieldOverride: string | undefined,
-  ): { readonly kind: K; readonly reason: Reason } | undefined {
+  ): Promise<{ readonly kind: K; readonly reason: Reason }> | undefined {
     const refused = firstSendOptionRefusal(options);
 
     return refused === undefined
       ? undefined
-      : this.#notDone(kind, subject, makeInvalidCall(refused.code, call, refused.message, fieldOverride ?? refused.field));
+      : this.#refusedHere(kind, subject, makeInvalidCall(refused.code, call, refused.message, refused.field));
+  }
+
+  /** A batch that wrote nothing because the client refuses the item `item` (from 0). */
+  #itemRefusedHere<K extends string>(
+    kind: K,
+    subject: string,
+    item: number,
+    cause: InvalidCall,
+  ): Promise<{ readonly kind: K; readonly reason: Reason }> {
+    return this.#refusedHere(kind, subject, makeBatchItemRefused(item, cause));
+  }
+
+  /** A call that the client refuses itself. The core never sees the call, so it hears of the refusal here: the
+   * transaction can only roll back from now on, as after a refusal of the core, also when the body forgets the outcome.
+   * The transaction of a database step is one that the core commits. */
+  async #refusedHere<K extends string>(
+    kind: K,
+    subject: string,
+    reason: InvalidCall | BatchItemRefused,
+  ): Promise<{ readonly kind: K; readonly reason: Reason }> {
+    const outcome = this.#notDone(kind, subject, reason);
+
+    // The reply is empty: the reason of the call is the refusal of the client.
+    await this.#dispatch(callRefusedHere(reason.subject.call));
+
+    return outcome;
   }
 
   /** A failed call: the transaction can only roll back from now on. */
@@ -1116,7 +1280,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return notUtf8;
     }
 
-    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options, undefined);
+    const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND", subject, options);
 
     if (optionRefusal !== undefined) {
       return optionRefusal;
@@ -1130,14 +1294,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       built = this.#buildSendItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message, err.field));
+        return this.#refusedHere("NOT_SENT", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND", err.message, err.field));
       }
 
       throw err;
     }
 
     if (!built.ok) {
-      return this.#notDone("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", built.error.message, "input"));
+      return this.#refusedHere("NOT_SENT", subject, makeInvalidCall("INPUT_REFUSED", "SEND", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1185,7 +1349,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return notUtf8;
     }
 
-    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options, undefined);
+    const optionRefusal = this.#optionRefusal("NOT_STARTED", "START", subject, options);
 
     if (optionRefusal !== undefined) {
       return optionRefusal;
@@ -1199,14 +1363,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       built = this.#buildStartItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message, err.field));
+        return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START", err.message, err.field));
       }
 
       throw err;
     }
 
     if (!built.ok) {
-      return this.#notDone("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", built.error.message, "input"));
+      return this.#refusedHere("NOT_STARTED", subject, makeInvalidCall("INPUT_REFUSED", "START", built.error.message, "input"));
     }
 
     const item = built.value;
@@ -1257,7 +1421,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayload.ok) {
-      return this.#notDone("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayload.error.message, "payload"));
+      return this.#refusedHere("NOT_SIGNALED", subject, makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL", encodedPayload.error.message, "payload"));
     }
 
     const payloadBytes = encodedPayload.value;
@@ -1309,6 +1473,12 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return notUtf8;
     }
 
+    const optionRefusal = this.#optionRefusal("NOT_SIGNALED_OR_STARTED", "SIGNAL_OR_START", subject, options);
+
+    if (optionRefusal !== undefined) {
+      return optionRefusal;
+    }
+
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -1319,14 +1489,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       built = this.#buildStartItem(def, input, options);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message, err.field));
+        return this.#refusedHere("NOT_SIGNALED_OR_STARTED", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_OR_START", err.message, err.field));
       }
 
       throw err;
     }
 
     if (!built.ok) {
-      return this.#notDone(
+      return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
         makeInvalidCall("INPUT_REFUSED", "SIGNAL_OR_START", built.error.message, "input"),
@@ -1336,7 +1506,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     const encodedPayload = encodeSchemaBytes(sigDef._payloadSchema, payload);
 
     if (!encodedPayload.ok) {
-      return this.#notDone(
+      return this.#refusedHere(
         "NOT_SIGNALED_OR_STARTED",
         subject,
         makeInvalidCall("PAYLOAD_REFUSED", "SIGNAL_OR_START", encodedPayload.error.message, "payload"),
@@ -1406,7 +1576,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       encodedKey = encodeOnce(key);
     } catch (err) {
       if (err instanceof DurationNotWholeMicroseconds) {
-        return this.#notDone("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, err.field));
+        return this.#refusedHere("NOT_RERUN", subject, makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "RERUN", err.message, err.field));
       }
 
       throw err;
@@ -1456,21 +1626,18 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
           throw new HorsiesDefect(subject, `expected an inline written workflow rerun, got ${ans.kind}`);
         }
 
-        const run = makeRerunWorkflowRef(source, ans.run);
+        const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(ans.run), ans.call.definition);
 
         this.#remember(run.id);
 
         return makeOutcome("RERUN_ON_COMMIT", { run }, this.#env.ledger, subject);
       }
 
-      const run = makeRerunWorkflowRef(source, onlyRun(preAssignedRuns(ans.call, subject), subject));
+      const run = workflowRefOfRerun(source, makeWorkflowRunIdFromUuid(onlyRun(preAssignedRuns(ans.call, subject), subject)), ans.call.definition);
 
       this.#remember(run.id);
 
-      const expectedRunsOf =
-        wfName !== undefined && wfVersion !== undefined
-          ? runsOfWorkflow(wfName, wfVersion, source.form)
-          : undefined;
+      const expectedRunsOf = wfName !== undefined ? ({ kind: "WORKFLOW_OF_ANY_VERSION", workflowName: wfName, form: source.form } as const) : undefined;
 
       return makeOutcome(
         "RERUN_HELD",
@@ -1519,7 +1686,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, "expected an inline written task rerun");
       }
 
-      const run = makeRerunTaskRef(source, outcome.outcome.run);
+      const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(outcome.outcome.run));
 
       this.#remember(run.id);
 
@@ -1532,7 +1699,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       throw new HorsiesDefect(subject, "the core answered with no call");
     }
 
-    const run = makeRerunTaskRef(source, onlyRun(preAssignedRuns(call, subject), subject));
+    const run = taskRefOfSameDefinition(source, makeTaskRunIdFromUuid(onlyRun(preAssignedRuns(call, subject), subject)));
 
     this.#remember(run.id);
 
@@ -1573,16 +1740,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
-      const notUtf8 = this.#textNotUtf8("NOT_SENT", "SEND_BATCH", subject, { items: onceKeyText(it.key) });
+      const refused = firstItemRefusal(it);
 
-      if (notUtf8 !== undefined) {
-        return notUtf8;
-      }
-
-      const optionRefusal = this.#optionRefusal("NOT_SENT", "SEND_BATCH", subject, it, "items");
-
-      if (optionRefusal !== undefined) {
-        return optionRefusal;
+      if (refused !== undefined) {
+        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field));
       }
 
       let built: SchemaResult<SendTaskInCallerReqCallItem>;
@@ -1591,22 +1752,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         built = this.#buildSendItem(def, it.input, it);
       } catch (err) {
         if (err instanceof DurationNotWholeMicroseconds) {
-          return this.#notDone(
-            "NOT_SENT",
-            subject,
-            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "SEND_BATCH", `item ${i}: ${err.message}`, "items"),
-          );
+          return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall(err.code, "SEND_BATCH", err.message, err.field));
         }
 
         throw err;
       }
 
       if (!built.ok) {
-        return this.#notDone(
-          "NOT_SENT",
-          subject,
-          makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", `item ${i}: ${built.error.message}`, "items"),
-        );
+        return this.#itemRefusedHere("NOT_SENT", subject, i, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);
@@ -1665,16 +1818,10 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         throw new HorsiesDefect(subject, `item ${i} has no key: a keyed batch needs a key on every item`);
       }
 
-      const notUtf8 = this.#textNotUtf8("NOT_STARTED", "START_BATCH", subject, { items: onceKeyText(it.key) });
+      const refused = firstItemRefusal(it);
 
-      if (notUtf8 !== undefined) {
-        return notUtf8;
-      }
-
-      const optionRefusal = this.#optionRefusal("NOT_STARTED", "START_BATCH", subject, it, "items");
-
-      if (optionRefusal !== undefined) {
-        return optionRefusal;
+      if (refused !== undefined) {
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field));
       }
 
       let built: SchemaResult<StartWorkflowInCallerReqCallItem>;
@@ -1683,22 +1830,14 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
         built = this.#buildStartItem(def, it.input, it);
       } catch (err) {
         if (err instanceof DurationNotWholeMicroseconds) {
-          return this.#notDone(
-            "NOT_STARTED",
-            subject,
-            makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "START_BATCH", `item ${i}: ${err.message}`, "items"),
-          );
+          return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall(err.code, "START_BATCH", err.message, err.field));
         }
 
         throw err;
       }
 
       if (!built.ok) {
-        return this.#notDone(
-          "NOT_STARTED",
-          subject,
-          makeInvalidCall("INPUT_REFUSED", "START_BATCH", `item ${i}: ${built.error.message}`, "items"),
-        );
+        return this.#itemRefusedHere("NOT_STARTED", subject, i, makeInvalidCall("INPUT_REFUSED", "START_BATCH", built.error.message, "input"));
       }
 
       encodedItems.push(built.value);
@@ -1737,40 +1876,43 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
 
 /**
  * The public tx object of v10. The class above holds the calls; this adapter gives each public name its form (a
- * keyed name sets `keyed`). It has no state of its own.
+ * keyed name sets `keyed`) and records the call as running in `state`. It has no state of its own.
  */
 function publicTransaction<Conn extends CallerConnection>(
   connection: Conn,
   inner: HorsiesCallerTransaction<Conn>,
+  state: TransactionState,
 ): CallerTransaction<Conn> & OutboxTransaction<Conn> {
+  const running = (call: Promise<unknown>): Promise<unknown> => runningCall(state, call);
+
   const surface = {
     connection,
-    send: (task: AnyTaskDefinition, input: unknown, options?: SendOptionsOf) => inner.send(task, input, options, false),
-    sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => inner.send(task, input, options, true),
+    send: (task: AnyTaskDefinition, input: unknown, options?: SendOptionsOf) => running(inner.send(task, input, options, false)),
+    sendKeyed: (task: AnyTaskDefinition, input: unknown, options: SendOptionsOf) => running(inner.send(task, input, options, true)),
     sendBatch: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
-      inner.sendBatch(task, items, false),
+      running(inner.sendBatch(task, items, false)),
     sendBatchKeyed: (task: AnyTaskDefinition, items: readonly (SendOptionsOf & { readonly input: unknown })[]) =>
-      inner.sendBatch(task, items, true),
+      running(inner.sendBatch(task, items, true)),
     start: (workflow: AnyWorkflowDefinition, input: unknown, options?: StartOptionsOf) =>
-      inner.start(workflow, input, options, false),
+      running(inner.start(workflow, input, options, false)),
     startKeyed: (workflow: AnyWorkflowDefinition, input: unknown, options: StartOptionsOf) =>
-      inner.start(workflow, input, options, true),
+      running(inner.start(workflow, input, options, true)),
     startBatch: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
-      inner.startBatch(workflow, items, false),
+      running(inner.startBatch(workflow, items, false)),
     startBatchKeyed: (workflow: AnyWorkflowDefinition, items: readonly (StartOptionsOf & { readonly input: unknown })[]) =>
-      inner.startBatch(workflow, items, true),
+      running(inner.startBatch(workflow, items, true)),
     signal: (run: AnyWorkflowRunRef, signal: AnySignalDefinition, payload: unknown, options?: SignalOptions) =>
-      inner.signal(run, signal, payload, options),
+      running(inner.signal(run, signal, payload, options)),
     signalOrStart: (
       workflow: AnyWorkflowDefinition,
       input: unknown,
       signal: AnySignalDefinition,
       payload: unknown,
       options: SignalOrStartOptions,
-    ) => inner.signalOrStart(workflow, input, signal, payload, options),
-    rerun: (source: AnyRunRef, options: CommandOptions) => inner.rerun(source, options, undefined),
+    ) => running(inner.signalOrStart(workflow, input, signal, payload, options)),
+    rerun: (source: AnyRunRef, options: CommandOptions) => running(inner.rerun(source, options, undefined)),
     rerunKeyed: (source: AnyRunRef, options: CommandOptions & { readonly key: Once }) =>
-      inner.rerun(source, options, options.key),
+      running(inner.rerun(source, options, options.key)),
   };
 
   // SAFETY: each member is the call of the interface with its overloads erased to one implementation signature; the
@@ -1795,72 +1937,118 @@ function makeTransaction<Conn extends CallerConnection>(
   env: TransactionEnvironment,
   state: TransactionState,
 ): CallerTransaction<Conn> & OutboxTransaction<Conn> {
-  return publicTransaction(connection, new HorsiesCallerTransaction<Conn>(connection, dispatch, database, env, state));
+  return publicTransaction(connection, new HorsiesCallerTransaction<Conn>(connection, dispatch, database, env, state), state);
 }
 
-/** Build a `CallerTransaction` backed by a database step's active `NativeCoreStepTx`. */
-export function createDatabaseStepCallerTransaction(
+/** Runs the body of a database step with the transaction of the step. A statement or a call that the body left running
+ * ends first, so that each one is a part of the step, and a refusal of it reaches the core before the step ends. A
+ * statement or a call that starts after the body ended is refused. */
+export async function inDatabaseStep<T>(
   stepTx: NativeCoreStepTx,
   options: {
     readonly valueCodec?: ValueCodec | undefined;
     readonly defaultRetention?: Retention | undefined;
     readonly ledger?: LedgerSlot;
   },
-): CallerTransaction {
-  const connection = createStepConnection(stepTx);
+  body: (tx: CallerTransaction) => Promise<T>,
+): Promise<T> {
+  const state = newTransactionState();
+  const stepConnection = createStepConnection(stepTx);
+
+  const connection: CallerConnection = Object.freeze({
+    query: (text: string, params?: readonly unknown[]) =>
+      state.open
+        ? runningCall(state, stepConnection.query(text, params))
+        : Promise.reject(refusedStatement("NO_OPEN_STEP", "the body of the database step has ended")),
+  });
 
   const dispatch: CallerWireDispatcher = (call: WireCall): Promise<NativeWireReply> =>
     unwrapAsync("CoreStepTx.runCallerWire", () => stepTx.runCallerWire(call.meta, call.values));
 
-  return makeTransaction<CallerConnection>(
+  const tx = makeTransaction<CallerConnection>(
     connection,
     dispatch,
     { kind: "horsies" },
     { ledger: options.ledger, defaultRetention: options.defaultRetention, valueCodec: options.valueCodec },
-    newTransactionState(),
+    state,
   );
+
+  try {
+    return await body(tx);
+  } finally {
+    await endCalls(state);
+  }
 }
 
 // ---- app.inTransaction ----
 
-/** What the driver told about a failed statement, as a transient cause of v10, or `undefined` when the failure is not
- * a passing fault of the database. */
-function transientCodeOfDriverError(err: unknown): TxBeginCommitTransient | undefined {
-  const info = extractPgDriverError(err);
+/** The transient cause that each SQLSTATE names for `BEGIN` and `COMMIT`: the rows of the table of the core
+ * (`classify_transient_or_deploy`, core/src/db/failure.rs) whose code is a `TxBeginCommitTransient`. */
+const TRANSIENT_CODE_OF_SQLSTATE: ReadonlyMap<string, TxBeginCommitTransient> = new Map([
+  ["08000", "DATABASE_CONNECTION_EXCEPTION"],
+  ["08001", "DATABASE_UNREACHABLE"],
+  ["08003", "DATABASE_CONNECTION_CLOSED"],
+  ["08004", "DATABASE_CONNECTION_REJECTED"],
+  ["08006", "DATABASE_CONNECTION_LOST"],
+  ["08007", "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN"],
+  ["08P01", "DATABASE_PROTOCOL_VIOLATION"],
+  ["25P03", "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"],
+  ["40000", "DATABASE_TRANSACTION_ROLLED_BACK"],
+  ["40001", "DATABASE_TRANSACTION_CONFLICT"],
+  ["40002", "DATABASE_TRANSACTION_INTEGRITY_VIOLATION"],
+  ["40P01", "DATABASE_DEADLOCK_DETECTED"],
+  ["53000", "DATABASE_SERVER_RESOURCES_EXHAUSTED"],
+  ["53200", "DATABASE_SERVER_OUT_OF_MEMORY"],
+  ["53300", "DATABASE_CONNECTION_LIMIT_REACHED"],
+  ["55000", "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE"],
+  ["55006", "DATABASE_OBJECT_IN_USE"],
+  ["55P03", "DATABASE_LOCK_WAIT_TIMED_OUT"],
+  ["57014", "DATABASE_STATEMENT_TIMED_OUT"],
+  ["57P01", "DATABASE_SERVER_ADMIN_SHUTDOWN"],
+  ["57P02", "DATABASE_SERVER_CRASH_SHUTDOWN"],
+  ["57P03", "DATABASE_SERVER_UNAVAILABLE"],
+  ["58030", "DATABASE_STORAGE_FAILED"],
+  ["XX000", "DATABASE_SERVER_INTERNAL_ERROR"],
+]);
 
-  if (info.lostConnection) {
-    return "DATABASE_CONNECTION_LOST";
+/** What the driver told about a failed `BEGIN` or `COMMIT`, as a transient cause, or `undefined` when the failure is not
+ * a passing fault of the database. */
+function transientCodeOf(failure: DriverFailure): TxBeginCommitTransient | undefined {
+  const named = failure.sqlstate === null ? undefined : TRANSIENT_CODE_OF_SQLSTATE.get(failure.sqlstate);
+
+  return named ?? (failure.lostConnection ? "DATABASE_CONNECTION_LOST" : undefined);
+}
+
+/** SQLSTATE `statement_completion_unknown`: the server says that it does not know if the statement completed. */
+const STATEMENT_COMPLETION_UNKNOWN = "40003";
+
+/** SQLSTATE `idle_in_transaction_session_timeout`: the server ended the session while it waited for the next statement, so
+ * it did not run the `COMMIT`. */
+const IDLE_IN_TRANSACTION_SESSION_TIMEOUT = "25P03";
+
+/** The SQLSTATEs that the server also gives when it ends the session or stops: no resources (53), a stop by an operator or
+ * after a crash (57P), a failure of a file (58), an internal error (XX). */
+const SQLSTATE_OF_A_SESSION_END = /^(?:53|57P|58|XX)/;
+
+/**
+ * Whether a failed `COMMIT` can have committed: the server gave no answer, an answer that leaves it open, or an answer
+ * that ends the session. A server that ends a session, or stops, can do so after it wrote the commit: when the flush of the
+ * write-ahead log fails, the recovery can find the commit. Only an `ERROR` says that the transaction ended with nothing
+ * stored. When the severity is not known, a SQLSTATE that can end a session leaves it open.
+ */
+function commitMayHaveWorked(failure: DriverFailure): boolean {
+  if (failure.lostConnection || failure.sqlstate === null || failure.sqlstate === STATEMENT_COMPLETION_UNKNOWN) {
+    return true;
   }
 
-  switch (info.sqlstate) {
-    case null:
-      return undefined;
-    case "40001":
-      return "DATABASE_TRANSACTION_CONFLICT";
-    case "40P01":
-      return "DATABASE_DEADLOCK_DETECTED";
-    case "40002":
-      return "DATABASE_TRANSACTION_INTEGRITY_VIOLATION";
-    case "57014":
-      return "DATABASE_STATEMENT_TIMED_OUT";
-    case "55P03":
-      return "DATABASE_LOCK_WAIT_TIMED_OUT";
-    case "53300":
-      return "DATABASE_CONNECTION_LIMIT_REACHED";
-    case "53200":
-      return "DATABASE_SERVER_OUT_OF_MEMORY";
-    case "53000":
-      return "DATABASE_SERVER_RESOURCES_EXHAUSTED";
-    case "57P01":
-      return "DATABASE_SERVER_ADMIN_SHUTDOWN";
-    case "57P02":
-      return "DATABASE_SERVER_CRASH_SHUTDOWN";
-    case "57P03":
-      return "DATABASE_SERVER_UNAVAILABLE";
-    case "XX000":
-      return "DATABASE_SERVER_INTERNAL_ERROR";
-    default:
-      return undefined;
+  switch (failure.severity) {
+    case "ERROR":
+      return false;
+    case "FATAL":
+    case "PANIC":
+      return failure.sqlstate !== IDLE_IN_TRANSACTION_SESSION_TIMEOUT;
+    case "NOT_KNOWN":
+      return SQLSTATE_OF_A_SESSION_END.test(failure.sqlstate);
   }
 }
 
@@ -1891,7 +2079,8 @@ function maybeCommitted<T>(value: T, runIds: readonly (TaskRunId | WorkflowRunId
   return makeOutcome("MAYBE_COMMITTED", { reason, value }, ledger, "app.inTransaction");
 }
 
-/** The command tag of a driver result of `COMMIT`: `"ROLLBACK"` when PostgreSQL turned the commit into a rollback. */
+/** The command tag of the driver result of a transaction command: `"ROLLBACK"` for a `COMMIT` that PostgreSQL turned into
+ * a rollback; `undefined` when the driver gives no tag. */
 function commandTagOf(result: unknown): string | undefined {
   if (result !== null && typeof result === "object" && "command" in result && typeof result.command === "string") {
     return result.command;
@@ -1900,15 +2089,59 @@ function commandTagOf(result: unknown): string | undefined {
   return undefined;
 }
 
+/** Whether the open transaction is aborted: a statement that has no failure of its own fails. */
+async function isAborted(connection: CallerConnection): Promise<boolean> {
+  try {
+    await connection.query("SELECT 1");
+
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** Sends `COMMIT` and gives the outcome of the transaction. A failure that is no passing fault of the database (a
+ * deferred constraint of the application) rolls back and is thrown as it is. */
+async function commitTransaction<T>(
+  connection: CallerConnection,
+  state: TransactionState,
+  value: T,
+): Promise<TransactionOutcome<T>> {
+  try {
+    const result: unknown = await connection.query("COMMIT");
+
+    return commandTagOf(result) === "ROLLBACK"
+      ? makeOutcome("ROLLED_BACK", { value }, undefined, "app.inTransaction")
+      : makeOutcome("COMMITTED", { value }, undefined, "app.inTransaction");
+  } catch (err) {
+    const failure = extractPgDriverError(err);
+
+    if (commitMayHaveWorked(failure)) {
+      return maybeCommitted(value, state.runIds, `no answer says whether the COMMIT worked: ${failure.message}`, undefined);
+    }
+
+    const code = transientCodeOf(failure);
+
+    if (code !== undefined) {
+      return notCommitted(code, `COMMIT failed: ${failure.message}`, undefined);
+    }
+
+    await rollbackQuietly(connection);
+
+    throw err;
+  }
+}
+
 /**
  * Runs `body` in a transaction on `connection`: sends `BEGIN`, runs the body, then `COMMIT`, or `ROLLBACK` when a call
- * of the body failed.
+ * of the body failed. A call that the body left running ends first.
  *
  * Outcomes:
  * - `COMMITTED`: the commit worked; everything the body wrote or held is stored.
  * - `ROLLED_BACK`: a call or a statement of the body failed, so nothing is stored. `value` is what the body returned.
  * - `NOT_COMMITTED`: `BEGIN` or `COMMIT` failed with a passing fault of the database; nothing is stored.
- * - `MAYBE_COMMITTED`: the connection was lost during `COMMIT`; `reason.runIds` are the runs that the body wrote or held.
+ * - `MAYBE_COMMITTED`: the reply of `COMMIT` was lost, or the server ended the session at the `COMMIT`; `reason.runIds`
+ *   are the runs that the body wrote or held.
  *
  * An exception of the body rolls the transaction back and is thrown again. A driver failure that is no passing fault
  * of the database (a permission or syntax failure of `BEGIN`) is thrown as it is: it is not a horsies failure.
@@ -1921,16 +2154,19 @@ export async function runInTransaction<Conn extends CallerConnection, T>(
   env: TransactionEnvironment,
   body: (tx: CallerTransaction<Conn> & OutboxTransaction<Conn>) => Promise<T>,
 ): Promise<TransactionOutcome<T>> {
+  let begun: unknown;
+
   try {
-    await connection.query("BEGIN");
+    begun = await connection.query("BEGIN");
   } catch (err) {
-    const code = transientCodeOfDriverError(err);
+    const failure = extractPgDriverError(err);
+    const code = transientCodeOf(failure);
 
     if (code === undefined) {
       throw err;
     }
 
-    return notCommitted(code, `BEGIN failed: ${extractPgDriverError(err).message}`, undefined);
+    return notCommitted(code, `BEGIN failed: ${failure.message}`, undefined);
   }
 
   const state = newTransactionState();
@@ -1940,45 +2176,22 @@ export async function runInTransaction<Conn extends CallerConnection, T>(
   try {
     value = await body(tx);
   } catch (err) {
-    state.open = false;
+    await endCalls(state);
     await rollbackQuietly(connection);
 
     throw err;
   }
 
-  state.open = false;
+  await endCalls(state);
 
-  if (state.failed) {
+  // The tag of `COMMIT` tells that PostgreSQL rolled back. A driver with no tag (`BEGIN` had none) is asked before it.
+  if (state.failed || (commandTagOf(begun) === undefined && (await isAborted(connection)))) {
     await rollbackQuietly(connection);
 
     return makeOutcome("ROLLED_BACK", { value }, undefined, "app.inTransaction");
   }
 
-  try {
-    const result: unknown = await connection.query("COMMIT");
-
-    if (commandTagOf(result) === "ROLLBACK") {
-      return makeOutcome("ROLLED_BACK", { value }, undefined, "app.inTransaction");
-    }
-  } catch (err) {
-    const info = extractPgDriverError(err);
-
-    if (info.lostConnection) {
-      return maybeCommitted(value, state.runIds, `the reply of COMMIT was lost: ${info.message}`, undefined);
-    }
-
-    const code = transientCodeOfDriverError(err);
-
-    if (code === undefined) {
-      await rollbackQuietly(connection);
-
-      throw err;
-    }
-
-    return notCommitted(code, `COMMIT failed: ${info.message}`, undefined);
-  }
-
-  return makeOutcome("COMMITTED", { value }, undefined, "app.inTransaction");
+  return commitTransaction(connection, state, value);
 }
 
 /** `ROLLBACK` after a failure. A failed rollback leaves the connection to the caller: nothing is stored either way. */
@@ -1997,6 +2210,13 @@ export type InTransaction = <Conn extends CallerConnection, T>(
   bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | { readonly database: string },
   body?: (tx: OutboxTransaction<Conn>) => Promise<T>,
 ) => Promise<TransactionOutcome<T>>;
+
+/** Whether `connection` is a pool of node-postgres (or of a driver with its API). It fits the type of a connection, but
+ * its `BEGIN`, the statements of the body and its `COMMIT` would run on several connections. A pool counts its clients
+ * in `totalCount`; one client has no such member. */
+function isConnectionPool(connection: CallerConnection): boolean {
+  return "totalCount" in connection && typeof connection.totalCount === "number" && "connect" in connection && typeof connection.connect === "function";
+}
 
 /**
  * Makes `app.inTransaction` for an app: `inTransaction(connection, body)` runs `body` in a transaction on the horsies
@@ -2017,6 +2237,13 @@ export function createInTransaction(
     bodyOrOptions: ((tx: CallerTransaction<Conn>) => Promise<T>) | { readonly database: string },
     body?: (tx: OutboxTransaction<Conn>) => Promise<T>,
   ): Promise<TransactionOutcome<T>> => {
+    if (isConnectionPool(connection)) {
+      throw new HorsiesDefect(
+        "app.inTransaction",
+        "the connection is a pool, which runs each statement on a connection of its choice; give one client of it (`await pool.connect()`)",
+      );
+    }
+
     if (typeof bodyOrOptions === "function") {
       return runInTransaction(client, connection, { kind: "horsies" }, env, bodyOrOptions);
     }

@@ -34,7 +34,7 @@ const Probe = defineTask({
 });
 
 describe("the origin that the body of a rerun reads", () => {
-  test("a rerun names its source as its origin, and a rerun of a rerun keeps the first run as its root", async () => {
+  test("a rerun names its source as its origin and as the origin of its own tree, and so does a rerun of a rerun", async () => {
     const seen: SeenOrigin[] = [];
 
     const body = implement(Probe, async (attempt) => {
@@ -84,8 +84,8 @@ describe("the origin that the body of a rerun reads", () => {
 
         assert.deepEqual(seen, [
           { origin: "SENT_BY_CALLER", rootOrigin: "SENT_BY_CALLER" },
-          { origin: `RERUN_OF:${sent.run.id.toText()}`, rootOrigin: "SENT_BY_CALLER" },
-          { origin: `RERUN_OF:${first.run.id.toText()}`, rootOrigin: "SENT_BY_CALLER" },
+          { origin: `RERUN_OF:${sent.run.id.toText()}`, rootOrigin: `RERUN_OF:${sent.run.id.toText()}` },
+          { origin: `RERUN_OF:${first.run.id.toText()}`, rootOrigin: `RERUN_OF:${first.run.id.toText()}` },
         ]);
       } finally {
         await rt.close();

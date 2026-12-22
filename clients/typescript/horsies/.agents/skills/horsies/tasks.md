@@ -127,7 +127,8 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
-  An async attempt ends only after the timers that its body started end. Clear an interval before you return.
+  An async attempt ends only after the timers that its body started end. Clear an interval before you return: a timer that still runs after `cancelGrace` is cleared, and the child process is replaced. A timer with the mark of `unref()` does not hold the attempt (`pg`: `new Pool({ allowExitOnIdle: true })`).
+  JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. After a cancel the run ends cancelled at that moment, not before. A retry never starts beside the body. To retry after a timeout, list both codes; the retry of a stuck attempt waits until a worker has an `isolated` group.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),
@@ -378,7 +379,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
 }
 ```
 
-- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads any stored lost write, with encoded values.
+- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.

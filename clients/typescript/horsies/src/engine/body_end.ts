@@ -13,6 +13,7 @@
 import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 import { HorsiesDefect } from "../defect.ts";
+import { thrownText } from "../native/call/thrown-facts.ts";
 import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
 
 /** What the end of a body says. */
@@ -157,7 +158,7 @@ export function bodyOutcomeEndAnswer(
  * `Error` (the `Type: message` of the Python client, so a `HorsiesDefect` is named in both), else the text of the
  * thrown value. Pure. */
 export function thrownEndText(thrown: unknown): string {
-  return thrown instanceof Error ? `${thrown.name}: ${thrown.message}` : String(thrown);
+  return thrownText(thrown);
 }
 
 function reasonExtraDataText(reason: Record<string, unknown>): string | null {
@@ -196,7 +197,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function returnedOutcomeEnvelope(cause: unknown, depth = 1, seen: Set<object> = new Set()): Record<string, unknown> {
+/** The envelope of the outcome that a body returned, as the core stores it with `FAILED_OUTCOME_RETURNED`. */
+export function returnedOutcomeEnvelope(cause: unknown, depth = 1, seen: Set<object> = new Set()): Record<string, unknown> {
   if (!isObject(cause)) {
     throw new HorsiesDefect("body_end", "the returned failed outcome has no typed cause object");
   }
@@ -276,7 +278,7 @@ function declaredErrorDataText(result: object): string {
   const fields: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(result)) {
-    if (key !== "kind" && key !== "ok" && value !== undefined) {
+    if (key !== "kind" && value !== undefined) {
       fields[key] = value;
     }
   }

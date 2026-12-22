@@ -3,6 +3,7 @@
 
 import path from "node:path";
 
+import { reportSeatSetupRefused } from "./child_boot_failure.ts";
 import { CHILD_MODE_FLAG, childFlagIndex } from "./child_flag.ts";
 import { readChildProcessState } from "./child_process_state.ts";
 import { installDetachedFailureHandlers } from "./detached_failures.ts";
@@ -13,15 +14,15 @@ import { applyLogFormat } from "./log_format.ts";
 import { checkSeatSetup, createSeatRunner } from "./seat_pool.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "./loop_marks.ts";
 import type { NativeNoticeAnswer, NativeNoticeInvocation } from "./bridge.ts";
+import { OPEN_WORK_LIMIT_MS } from "./process_end.ts";
 import { HorsiesDefect } from "./results.ts";
 import type { TaskDefinitionInternal } from "./definitions.ts";
 import type { SeatTarget } from "./seat_marker.ts";
 import { serializeDefinitions } from "./serialize.ts";
-import { decodeFeedEventJson } from "./subsurfaces.ts";
+import { runNoticeHandler } from "./subsurfaces.ts";
 import type { Definitions, FeedEvent, LogFormat, ValueCodec } from "./types.ts";
 
 const LOOP_TURNED_INTERVAL_MS = 100;
-const DEFAULT_FLUSH_BOUND_MS = 5_000;
 
 function extractWorkerPidFromArgv(argv: readonly string[], socketFd: number): number | undefined {
   const fdStr = String(socketFd);
@@ -130,15 +131,15 @@ export async function serveChildProcess(options: {
   readonly socketFd: number;
   readonly workerPid: number;
   readonly definitions: Definitions;
-  readonly valueCodec?: ValueCodec | undefined;
-  readonly noticeHandlers?: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
+  readonly valueCodec: ValueCodec | undefined;
+  readonly noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void> | undefined;
   /** The `worker.childProcessStart.run` of the worker config: the child runs it once, before it serves a task. */
-  readonly childProcessStart?: (() => Promise<void>) | undefined;
+  readonly childProcessStart: (() => Promise<void>) | undefined;
   /** What a seat worker thread loads again: the CLI module and app name, or the user program script. */
   readonly seatTarget?: SeatTarget | undefined;
   readonly flushBoundMs?: number | undefined;
   /** The `telemetry.logs` of the app: the format of the stderr lines of the log of this process. Absent: text. */
-  readonly logs?: LogFormat | undefined;
+  readonly logs: LogFormat | undefined;
 }): Promise<number> {
   const addon = getAddon();
 
@@ -167,6 +168,7 @@ export async function serveChildProcess(options: {
     const check = checkSeatSetup(seatTargetOf);
 
     if (check.kind === "REFUSED") {
+      reportSeatSetupRefused({ socketFd: options.socketFd, workerPid: options.workerPid }, check.message);
       addon.endAtSeatSetupRefused(`the seat setup of this child is refused: ${check.message}`);
     }
   }
@@ -196,18 +198,7 @@ export async function serveChildProcess(options: {
             };
           }
 
-          try {
-            const event = decodeFeedEventJson(inv.eventJson);
-
-            handler(event);
-
-            return { ok: true };
-          } catch (err) {
-            return {
-              ok: false,
-              message: err instanceof Error ? err.message : String(err),
-            };
-          }
+          return runNoticeHandler(handler, inv.eventJson);
         })
       : null;
 
@@ -230,7 +221,7 @@ export async function serveChildProcess(options: {
         callbacks,
         noticeHandlerNames,
         noticeHandlerCallback,
-        options.flushBoundMs ?? DEFAULT_FLUSH_BOUND_MS,
+        options.flushBoundMs ?? OPEN_WORK_LIMIT_MS,
         null,
       ),
     );

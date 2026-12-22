@@ -567,6 +567,7 @@ describe("a child whose seat setup is wrong", () => {
             `the child did not end with BAD_ARGUMENTS: ${worker.stderr().slice(-2500)}`,
           );
           assert.ok(worker.stderr().includes("quote that is not closed"), worker.stderr().slice(-2500));
+          assert.match(worker.stderr(), /SeatSetupRefused: .*quote that is not closed/u, "the worker names the cause");
           assert.ok(!worker.stderr().includes("SEAT_LOST"), "a seat was started and lost");
         } finally {
           worker.child.kill("SIGKILL");

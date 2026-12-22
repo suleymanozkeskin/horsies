@@ -59,6 +59,48 @@ pub(super) struct InlineAttempt {
     pub phase: InlinePhase,
 }
 
+/// What the step and the superseded attempts of an inline step task run show
+/// after a look that found no end of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineLook {
+    /// An attempt runs, or waits for its retry.
+    Attempt(InlineAttempt),
+    /// The step holds no live attempt, and no attempt waits for a retry. The
+    /// run ended after the look for its end, or its stored data is broken.
+    NoAttempt,
+}
+
+impl InlineLook {
+    /// Whether an attempt runs. An attempt that waits for its retry does not
+    /// run, and the step shows it also while a later attempt just ended. Pure.
+    pub(super) fn shows_a_running_attempt(&self) -> bool {
+        match self {
+            Self::Attempt(attempt) => match attempt.phase {
+                InlinePhase::Running { .. } => true,
+                InlinePhase::WaitingForRetry { .. } => false,
+            },
+            Self::NoAttempt => false,
+        }
+    }
+
+    /// The attempt of the run `task_run_id`, which has no end.
+    ///
+    /// Errors: a step that holds no attempt is a defect of the stored data
+    /// (`HistoryReadContract`).
+    pub(super) fn attempt_of_run_with_no_end(
+        self,
+        task_run_id: Uuid,
+    ) -> Result<InlineAttempt, TaskReadError> {
+        match self {
+            Self::Attempt(attempt) => Ok(attempt),
+            Self::NoAttempt => Err(contract(
+                task_run_id,
+                "its step holds no live attempt and no attempt that waits for a retry",
+            )),
+        }
+    }
+}
+
 impl InlineAttempt {
     /// The live facts of the attempt, for a run that was due at `run_due_at`
     /// and has the deadline `deadline`. An inline run holds no run limit.
@@ -166,12 +208,11 @@ fn contract(task_run_id: Uuid, reason: &str) -> TaskReadError {
     .into()
 }
 
-/// Reads the live attempt of the inline step task run `task_run_id`, the work
-/// of `owner`, in `tx`. Reads only.
+/// Looks for the live attempt of the inline step task run `task_run_id`, the
+/// work of `owner`, in `tx`. Reads only.
 ///
-/// Errors: a task run with no queue row and no end row whose step holds no
-/// live attempt and no superseded attempt that waits for a retry is a defect
-/// of the stored data (`HistoryReadContract`).
+/// Errors: a step with no leaf or no row, or with a part of the facts of a live
+/// attempt, is a defect of the stored data (`HistoryReadContract`).
 pub(super) async fn read_inline_attempt_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -180,7 +221,7 @@ pub(super) async fn read_inline_attempt_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<InlineAttempt, TaskReadError> {
+) -> Result<InlineLook, TaskReadError> {
     let steps_leaf = retention_leaf_name(
         "horsies_workflow_run_steps",
         owner.workflow_run_id,
@@ -227,7 +268,7 @@ pub(super) async fn read_inline_attempt_in(
                 return Err(contract(task_run_id, "its live attempt facts are partial"));
             };
             let worker_id = wake_up_worker_in(tx, log, owner, generation, deadline).await?;
-            Ok(InlineAttempt {
+            Ok(InlineLook::Attempt(InlineAttempt {
                 attempt,
                 phase: InlinePhase::Running {
                     claimed_at,
@@ -235,18 +276,15 @@ pub(super) async fn read_inline_attempt_in(
                     claim_generation: generation,
                     worker_id,
                 },
-            })
+            }))
         }
-        None => match retry_due_at {
-            Some(due_at) => Ok(InlineAttempt {
+        None => Ok(match retry_due_at {
+            Some(due_at) => InlineLook::Attempt(InlineAttempt {
                 attempt,
                 phase: InlinePhase::WaitingForRetry { due_at },
             }),
-            None => Err(contract(
-                task_run_id,
-                "its step holds no live attempt and no attempt that waits for a retry",
-            )),
-        },
+            None => InlineLook::NoAttempt,
+        }),
     }
 }
 
@@ -321,5 +359,29 @@ async fn wake_up_worker_in(
     match held == Some(generation) {
         true => Ok(decode_col(&row, WAKE_UP_WORKER_STATEMENT, "worker_id")?),
         false => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A later attempt that just ended leaves the superseded attempt before it
+    /// with the time of a retry, so only an attempt that runs proves that the
+    /// run has no end.
+    #[test]
+    fn only_a_running_attempt_shows_that_the_run_has_no_end() {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        let running = InlinePhase::Running {
+            claimed_at: at,
+            began_at: at,
+            claim_generation: 1,
+            worker_id: None,
+        };
+        let waits = InlinePhase::WaitingForRetry { due_at: at };
+        let look = |phase| InlineLook::Attempt(InlineAttempt { attempt: 2, phase });
+        assert!(look(running).shows_a_running_attempt());
+        assert!(!look(waits).shows_a_running_attempt());
+        assert!(!InlineLook::NoAttempt.shows_a_running_attempt());
     }
 }

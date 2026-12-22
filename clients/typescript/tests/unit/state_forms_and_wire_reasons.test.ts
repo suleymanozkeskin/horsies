@@ -4,24 +4,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
+import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
 import { isWireReason, refusalFromRecord } from "../../horsies/src/engine/results.ts";
 import type { Quarantine } from "../../horsies/src/index.ts";
 import { taskRunStatus, workflowRunStatus } from "../../horsies/src/engine/wire_convert.ts";
+import { refusalRecordOf } from "../support/refusal_records.ts";
 
 const SAMPLE_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 
-function record(code: string, payload: RefusalRecord["payload"] = {}): RefusalRecord {
-  return {
-    refusalClass: "Refusal",
-    code,
-    retry: "NEVER",
-    call: "SEND",
-    target: null,
-    detail: "detail text",
-    field: null,
-    payload,
-  };
+function record(code: string, payload: WireJsonObject = {}): RefusalRecord {
+  return refusalRecordOf({ code, payload });
 }
 
 describe("isWireReason", () => {

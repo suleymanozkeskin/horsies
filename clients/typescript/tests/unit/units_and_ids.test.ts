@@ -381,6 +381,51 @@ describe("opaque text IDs, parsers, and refs via native bridge", () => {
     assert.equal(wrongKind.error.code, "TEXT_OF_ANOTHER_KIND");
   });
 
+  // A text above the bound of its kind is no text that horsies ever wrote. The core has a code of its own for it, which no
+  // parse declares: the parse answers that the text is malformed, with the size and the bound.
+  const BODY = "A".repeat(5_000);
+  const CALL_BODY = "A".repeat(32_768);
+
+  type Parsed =
+    | { readonly kind: "OK" }
+    | { readonly kind: "ERR"; readonly error: { readonly code: string; readonly field?: string | undefined; readonly detail: string } };
+
+  const TOO_LONG: readonly (readonly [name: string, parsed: Parsed, size: number, bound: number])[] = [
+    ["TaskRunId", TaskRunId.parse(`tr_${BODY}`), 5_003, 128],
+    ["WorkflowRunId", WorkflowRunId.parse(`wr_${BODY}`), 5_003, 128],
+    ["QuarantineId", QuarantineId.parse(`qr_${BODY}`), 5_003, 128],
+    ["WorkerId", WorkerId.parse(`wk_${BODY}`), 5_003, 64],
+    ["FeedPosition", FeedPosition.parse(`fp_${BODY}`), 5_003, 64],
+    ["ChangeToken", ChangeToken.parse(`ct_${BODY}`), 5_003, 256],
+    ["PageCursor", PageCursor.parse(`pc_${BODY}`), 5_003, 1_024],
+    ["DeferredCall", DeferredCall.parse(`dc_${CALL_BODY}`), 32_771, 32_768],
+  ];
+
+  for (const [name, parsed, size, bound] of TOO_LONG) {
+    it(`refuses a ${name} text of ${String(size)} bytes as malformed, with its size and its bound`, () => {
+      assert.ok(parsed.kind === "ERR", "the text was accepted");
+
+      const { error } = parsed;
+
+      assert.deepEqual([error.code, error.field], ["TEXT_FORM_MALFORMED", "text"]);
+      assert.match(error.detail, new RegExp(`${String(size)} UTF-8 bytes exceeds maximum of ${String(bound)} bytes`, "u"));
+    });
+  }
+
+  it("a refusal of a text with a code that its parse does not declare is a defect that names the code", () => {
+    // The test gives one function of the addon an answer that no text form has, and puts the function back.
+    const addon = getAddon();
+    const { parseTaskRunId } = addon;
+
+    addon.parseTaskRunId = () => ({ kind: "value", value: { ok: false, code: "NAME_INVALID", detail: "d" } });
+
+    try {
+      assert.throws(() => TaskRunId.parse("tr_x"), { name: "HorsiesDefect", message: /NAME_INVALID/u });
+    } finally {
+      addon.parseTaskRunId = parseTaskRunId;
+    }
+  });
+
   // A lost call text names its runs and their definition, so a text that the core reads comes from a real lost
   // reply: `tests/integration/lost_call_parse.test.ts` reads real texts back. These checks need no valid text.
   it("refuses a lost call text with an unknown subtag and a text of another kind", () => {

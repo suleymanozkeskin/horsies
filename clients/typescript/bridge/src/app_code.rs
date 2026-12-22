@@ -13,7 +13,7 @@ use horsies_core::client::{AttemptHandle, ClientFamily};
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::{
-    current_attempt, run_cancel_signal, run_stop_request, run_task_attempt, AppCodeParts, AppCodec,
+    current_attempt, end_path_latch, run_cancel_signal, run_task_attempt, AppCodeParts, AppCodec,
     AsyncTaskFn, BlockingTaskFn, BuiltInTaskCode, ChildHookFailure, ChildStartFacts,
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
@@ -21,9 +21,9 @@ use horsies_core::host::{
     GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
     GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
     OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
-    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
-    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
+    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
+    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -37,22 +37,16 @@ use napi_derive::napi;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::attempt::{CoreAttempt, StopSlot};
+use crate::attempt::CoreAttempt;
 use crate::call::callback::{CallbackWait, JsCallback};
+use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::run_work::RunWorkBody;
+use crate::run_work::body_answer;
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
 };
-
-const TASK_BODY_QUEUE: usize = 256;
-const DB_STEP_QUEUE: usize = 128;
-const DURABLE_BODY_QUEUE: usize = 256;
-const GRAPH_BUILDER_QUEUE: usize = 64;
-const CHILD_HOOK_QUEUE: usize = 32;
-const NOTICE_QUEUE: usize = 256;
 
 /// JSON descriptor of which code registrations exist in the TypeScript app.
 #[derive(Debug, Deserialize)]
@@ -119,13 +113,22 @@ pub enum ValueTypeOwnerDto {
     },
 }
 
+/// The place of a body in its process: whose code it is on the event loop, and the token of its work
+/// (`run_work::body_answer`), under which the package registers the timers that the body leaves.
+#[napi(object, object_from_js = false)]
+pub struct NativeBodyPlace {
+    pub occupant: LoopOccupant,
+    /// None for a body that is no work of a run or of a wake-up: a body on a thread seat, and the stand-in of a queued
+    /// task.
+    pub run_work_token: Option<BigInt>,
+}
+
 /// Argument passed to JS for a task body or stand-in invocation (Rust -> JS only).
 pub struct NativeTaskInvocation {
     pub task_name: String,
     pub attempt: CoreAttempt,
     pub input: Uint8Array,
-    /// The token of the host-held work session of this run, when the body runs in a run.
-    pub run_work_token: Option<BigInt>,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeTaskInvocation {
@@ -137,7 +140,7 @@ impl ToNapiValue for NativeTaskInvocation {
         obj.set("taskName", val.task_name)?;
         obj.set("attempt", val.attempt)?;
         obj.set("input", val.input)?;
-        obj.set("runWorkToken", val.run_work_token)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -147,6 +150,7 @@ pub struct NativeDbStepInvocation {
     pub task_name: String,
     pub tx: CoreStepTx,
     pub input: Uint8Array,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeDbStepInvocation {
@@ -158,6 +162,7 @@ impl ToNapiValue for NativeDbStepInvocation {
         obj.set("taskName", val.task_name)?;
         obj.set("tx", val.tx)?;
         obj.set("input", val.input)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -186,6 +191,7 @@ pub struct NativeDurableInvocation {
     pub workflow_name: String,
     pub version: i32,
     pub context: CoreDurableContext,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeDurableInvocation {
@@ -197,6 +203,7 @@ impl ToNapiValue for NativeDurableInvocation {
         obj.set("workflowName", val.workflow_name)?;
         obj.set("version", val.version)?;
         obj.set("context", val.context)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -229,13 +236,14 @@ pub struct NativeDurableAnswer {
 }
 
 /// Argument passed to JS for a graph builder invocation.
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct NativeGraphInvocation {
     pub workflow_name: String,
     pub version: i32,
     pub input: Uint8Array,
     pub origin_json: String,
     pub root_origin_json: String,
+    pub place: NativeBodyPlace,
 }
 
 /// Answer settled by JS for a graph builder invocation: a kind `BLUEPRINT` with the blueprint text, a kind `RAISED`
@@ -279,15 +287,11 @@ pub struct NativeNoticeAnswer {
 
 /// Registered JS dispatchers shared across all tasks, workflows, hooks, and codecs.
 pub struct RegisteredHostCallbacks {
-    pub task_body: Option<Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>>,
-    pub db_step_body:
-        Option<Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>>,
-    pub durable_body:
-        Option<Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer, DURABLE_BODY_QUEUE>>>,
-    pub graph_builder:
-        Option<Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>>,
-    pub child_start_hook:
-        Option<Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer, CHILD_HOOK_QUEUE>>>,
+    pub task_body: Option<Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>>,
+    pub db_step_body: Option<Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer>>>,
+    pub durable_body: Option<Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer>>>,
+    pub graph_builder: Option<Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer>>>,
+    pub child_start_hook: Option<Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer>>>,
     pub value_codec: Option<Arc<JsValueCodec>>,
     pub type_checker: Option<Arc<JsStoredValueTypeChecker>>,
 }
@@ -378,7 +382,7 @@ impl RegisteredHostCallbacks {
 fn build_task_registry(
     names: Vec<String>,
     blocking_names: &[String],
-    dispatcher: Option<&Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>>,
+    dispatcher: Option<&Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>>,
 ) -> Result<TaskRegistry, String> {
     let blocking: BTreeSet<&str> = blocking_names.iter().map(String::as_str).collect();
     let mut tasks = TaskRegistry::new();
@@ -423,7 +427,7 @@ fn build_task_registry(
 /// package).
 fn build_database_steps(
     names: Vec<String>,
-    dispatcher: Option<&Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>>,
+    dispatcher: Option<&Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer>>>,
 ) -> Result<BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>, String> {
     let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
     for name in names {
@@ -512,9 +516,7 @@ pub fn build_app_code_parts(
 /// Build a `ChildStartHook` from hook names and the shared JS dispatcher.
 pub fn build_child_start_hooks(
     hook_names: &[String],
-    hook_cb: Option<
-        &Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer, CHILD_HOOK_QUEUE>>,
-    >,
+    hook_cb: Option<&Arc<JsCallback<NativeChildHookInvocation, NativeChildHookAnswer>>>,
 ) -> Result<ChildStartHook, String> {
     if hook_names.is_empty() {
         return Ok(ChildStartHook::NoHook);
@@ -585,12 +587,8 @@ pub fn workflow_code_key(name: &str, version: &WideNumber) -> Option<WorkflowCod
 pub fn build_workflow_code(
     durable_entries: &[DurableWorkflowEntryDto],
     graph_entries: &[GraphWorkflowEntryDto],
-    durable_cb: Option<
-        &Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer, DURABLE_BODY_QUEUE>>,
-    >,
-    graph_cb: Option<
-        &Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>,
-    >,
+    durable_cb: Option<&Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer>>>,
+    graph_cb: Option<&Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer>>>,
 ) -> Result<WorkflowCode, String> {
     let mut workflows = WorkflowCode::new();
     for entry in durable_entries {
@@ -694,7 +692,7 @@ fn convert_value_type_owner(dto: ValueTypeOwnerDto) -> Option<(StoredValueOwner,
 pub fn add_js_notice_handler(
     set: &mut EventHandlerSet,
     name: String,
-    callback: Arc<JsCallback<NativeNoticeInvocation, NativeNoticeAnswer, NOTICE_QUEUE>>,
+    callback: Arc<JsCallback<NativeNoticeInvocation, NativeNoticeAnswer>>,
 ) -> Result<(), EventHandlerRefused> {
     let handler_name = name.clone();
     set.add_blocking::<FeedNotice>(name, move |notice: FeedNotice| {
@@ -721,7 +719,7 @@ pub fn add_js_notice_handler(
 /// Build a `TestRuntime` async stand-in backed by a JS callback.
 pub fn make_async_stand_in(
     task_name: String,
-    callback: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>,
+    callback: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
 ) -> AsyncStandIn {
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let cb = Arc::clone(&callback);
@@ -729,15 +727,20 @@ pub fn make_async_stand_in(
         Box::pin(async move {
             let input = view.input.clone();
             let attempt = CoreAttempt::from_test_view(&view, handle);
-            let inv = NativeTaskInvocation {
-                task_name: name,
+            let occupant = attempt.occupant();
+            let answer = body_answer(&cb, &name, |run_work_token| NativeTaskInvocation {
+                task_name: name.clone(),
                 attempt,
                 input: Uint8Array::new(input),
-                run_work_token: None,
-            };
-            match cb.call(inv, CallbackWait::NoBound).await {
+                place: NativeBodyPlace {
+                    occupant,
+                    run_work_token,
+                },
+            })
+            .await;
+            match answer {
                 Ok(ans) => decode_stand_in_answer(ans),
-                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure:?}")),
+                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure}")),
             }
         })
     })
@@ -746,7 +749,7 @@ pub fn make_async_stand_in(
 /// Build a `TestRuntime` database-step stand-in backed by a JS callback.
 pub fn make_db_step_stand_in(
     task_name: String,
-    callback: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>,
+    callback: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer>>,
 ) -> DatabaseStepStandIn {
     Arc::new(JsDatabaseStepBody {
         task_name,
@@ -756,7 +759,7 @@ pub fn make_db_step_stand_in(
 
 struct JsAsyncTask {
     task_name: String,
-    dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
 }
 
 impl AsyncTaskFn for JsAsyncTask {
@@ -767,45 +770,31 @@ impl AsyncTaskFn for JsAsyncTask {
                 panic!("client defect: no AttemptHandle in task scope");
             };
             let scope = run_task_attempt().ok();
-            let cancel_signal = run_cancel_signal().ok();
-            let stop_slot = StopSlot::default();
             let attempt = CoreAttempt::from_scope(
                 attempt_handle,
                 self.task_name.clone(),
                 scope,
-                cancel_signal.clone(),
-                stop_slot.clone(),
+                run_cancel_signal().ok(),
+                end_path_latch().ok(),
             );
-            let mut run_work = RunWorkBody::of_current_run();
-            let inv = NativeTaskInvocation {
-                task_name: self.task_name.clone(),
-                attempt,
-                input: Uint8Array::new(input),
-                run_work_token: run_work.as_ref().and_then(RunWorkBody::token),
-            };
-            let mut body_fut = Box::pin(self.dispatcher.call(inv, CallbackWait::NoBound));
-            let outcome = match cancel_signal {
-                Some(sig) => {
-                    tokio::select! {
-                        res = &mut body_fut => res,
-                        () = sig.cancelled() => {
-                            if let RunStopRequest::Requested { cause, requested_at } = run_stop_request() {
-                                stop_slot.record(cause, requested_at.timestamp_micros());
-                            }
-                            body_fut.await
-                        }
-                    }
+            let occupant = attempt.occupant();
+            // The body reads a stop through its attempt; the core drops this future after the cancel grace.
+            let answer = body_answer(&self.dispatcher, &self.task_name, |run_work_token| {
+                NativeTaskInvocation {
+                    task_name: self.task_name.clone(),
+                    attempt,
+                    input: Uint8Array::new(input),
+                    place: NativeBodyPlace {
+                        occupant,
+                        run_work_token,
+                    },
                 }
-                None => body_fut.await,
-            };
-            let result = match outcome {
+            })
+            .await;
+            match answer {
                 Ok(ans) => decode_raw_task_answer(ans),
-                Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
-            };
-            if let Some(work) = run_work.as_mut() {
-                work.finish();
+                Err(failure) => task_unhandled(&failure.to_string()),
             }
-            result
         })
     }
 }
@@ -815,7 +804,7 @@ impl AsyncTaskFn for JsAsyncTask {
 /// user's body in a worker-thread seat and settles the callback when the body returns.
 struct JsBlockingTask {
     task_name: String,
-    dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer, TASK_BODY_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeTaskInvocation, NativeTaskAnswer>>,
 }
 
 impl BlockingTaskFn for JsBlockingTask {
@@ -824,20 +813,22 @@ impl BlockingTaskFn for JsBlockingTask {
             panic!("client defect: no AttemptHandle in blocking task scope");
         };
         let scope = run_task_attempt().ok();
-        let cancel_signal = run_cancel_signal().ok();
-        let stop_slot = StopSlot::default();
         let attempt = CoreAttempt::from_scope(
             attempt_handle,
             self.task_name.clone(),
             scope,
-            cancel_signal,
-            stop_slot,
+            run_cancel_signal().ok(),
+            end_path_latch().ok(),
         );
+        let occupant = attempt.occupant();
         let inv = NativeTaskInvocation {
             task_name: self.task_name.clone(),
             attempt,
             input: Uint8Array::new(args.to_vec()),
-            run_work_token: None,
+            place: NativeBodyPlace {
+                occupant,
+                run_work_token: None,
+            },
         };
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
@@ -848,7 +839,7 @@ impl BlockingTaskFn for JsBlockingTask {
 
 struct JsDatabaseStepBody {
     task_name: String,
-    dispatcher: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer>>,
 }
 
 impl DatabaseStepBody for JsDatabaseStepBody {
@@ -868,18 +859,24 @@ impl DatabaseStepBody for JsDatabaseStepBody {
 
 fn run_js_db_step<'a, 'tx>(
     task_name: String,
-    dispatcher: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer, DB_STEP_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeDbStepInvocation, NativeTaskAnswer>>,
     mut tx: DatabaseStepTx<'a, 'tx>,
     plain_input: Vec<u8>,
 ) -> DatabaseStepFuture<'a> {
     Box::pin(async move {
         let (step_tx, mut stmt_rx) = CoreStepTx::pair();
-        let inv = NativeDbStepInvocation {
-            task_name,
-            tx: step_tx,
-            input: Uint8Array::new(plain_input),
-        };
-        let mut host_fut = Box::pin(dispatcher.call(inv, CallbackWait::NoBound));
+        let occupant = code_of_wake_up(tx.workflow_run_id());
+        let mut host_fut = Box::pin(body_answer(&dispatcher, &task_name, |run_work_token| {
+            NativeDbStepInvocation {
+                task_name: task_name.clone(),
+                tx: step_tx,
+                input: Uint8Array::new(plain_input),
+                place: NativeBodyPlace {
+                    occupant,
+                    run_work_token,
+                },
+            }
+        }));
         let raw_outcome = loop {
             tokio::select! {
                 biased;
@@ -900,17 +897,22 @@ fn run_js_db_step<'a, 'tx>(
         };
         match raw_outcome {
             Ok(ans) => decode_db_step_answer(ans),
-            Err(failure) => Err(DatabaseStepBodyError::Unhandled(format!(
-                "database step callback failed: {failure:?}"
-            ))),
+            Err(failure) => Err(DatabaseStepBodyError::Unhandled(failure.to_string())),
         }
     })
+}
+
+/// The occupant of the event loop for code that runs inside a wake-up of the workflow run `workflow_run_id`. Pure.
+fn code_of_wake_up(workflow_run_id: Uuid) -> LoopOccupant {
+    LoopOccupant::WakeUp {
+        workflow_run_id: workflow_run_id.to_string(),
+    }
 }
 
 struct JsDurableBody {
     workflow_name: String,
     version: i16,
-    dispatcher: Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer, DURABLE_BODY_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeDurableInvocation, NativeDurableAnswer>>,
 }
 
 impl DurableBody for JsDurableBody {
@@ -919,17 +921,23 @@ impl DurableBody for JsDurableBody {
         let version = i32::from(self.version);
         let dispatcher = Arc::clone(&self.dispatcher);
         Box::pin(async move {
-            let ctx = CoreDurableContext::new(context.clone());
-            let inv = NativeDurableInvocation {
-                workflow_name,
-                version,
-                context: ctx,
-            };
-            let end = match dispatcher.call(inv, CallbackWait::NoBound).await {
+            let answer = body_answer(&dispatcher, &workflow_name, |run_work_token| {
+                NativeDurableInvocation {
+                    workflow_name: workflow_name.clone(),
+                    version,
+                    context: CoreDurableContext::new(context.clone()),
+                    place: NativeBodyPlace {
+                        occupant: code_of_wake_up(context.workflow_run_id()),
+                        run_work_token,
+                    },
+                }
+            })
+            .await;
+            let end = match answer {
                 Ok(ans) => decode_durable_answer(ans),
                 Err(failure) => HostBodyEnd::Raised {
                     error_type: BoundedText::new("Error"),
-                    message: BoundedText::new(&format!("durable callback failed: {failure:?}")),
+                    message: BoundedText::new(&failure.to_string()),
                 },
             };
             context.settle_body_end(end).await
@@ -938,7 +946,7 @@ impl DurableBody for JsDurableBody {
 }
 
 struct JsGraphTextBuilder {
-    dispatcher: Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer, GRAPH_BUILDER_QUEUE>>,
+    dispatcher: Arc<JsCallback<NativeGraphInvocation, NativeGraphAnswer>>,
 }
 
 /// The plain input of a graph build. A stored input that is opaque has no plain bytes: the build fails instead of
@@ -959,22 +967,27 @@ impl GraphTextBuilder for JsGraphTextBuilder {
         let input = ctx.plain_input.clone();
         let origin_json = workflow_origin_json(&ctx.origin);
         let root_origin_json = workflow_origin_json(&ctx.root_origin);
+        let occupant = code_of_wake_up(ctx.workflow_run_id);
         let dispatcher = Arc::clone(&self.dispatcher);
         Box::pin(async move {
             let input = graph_plain_input(input)?;
-            let inv = NativeGraphInvocation {
-                workflow_name,
-                version,
-                input: Uint8Array::new(input),
-                origin_json,
-                root_origin_json,
-            };
-            match dispatcher.call(inv, CallbackWait::NoBound).await {
+            let answer = body_answer(&dispatcher, &workflow_name, |run_work_token| {
+                NativeGraphInvocation {
+                    workflow_name: workflow_name.clone(),
+                    version,
+                    input: Uint8Array::new(input),
+                    origin_json,
+                    root_origin_json,
+                    place: NativeBodyPlace {
+                        occupant,
+                        run_work_token,
+                    },
+                }
+            })
+            .await;
+            match answer {
                 Ok(answer) => decode_graph_answer(answer),
-                Err(failure) => Err(GraphBuildUserError::new(format!(
-                    "graph builder callback failed: {failure:?}"
-                ))
-                .into()),
+                Err(failure) => Err(GraphBuildUserError::new(failure.to_string()).into()),
             }
         })
     }
@@ -1214,6 +1227,7 @@ fn decode_stand_in_answer(ans: NativeTaskAnswer) -> StandInResult {
                 Err(refused) => stand_in_unhandled(&refused),
             }
         }
+        "STOP_REQUESTED" => StandInResult::StopRequested,
         other => stand_in_unhandled(&format!("unknown stand-in answer kind {other:?}")),
     }
 }
@@ -1257,6 +1271,11 @@ fn decode_db_step_answer(ans: NativeTaskAnswer) -> Result<Vec<u8>, DatabaseStepB
                 Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
             }
         }
+        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+            "a database step body returned StopRequested: only the body of a task attempt can \
+             stop at a stop request"
+                .to_owned(),
+        )),
         other => Err(DatabaseStepBodyError::Unhandled(format!(
             "unknown database step answer kind {other:?}"
         ))),
@@ -1494,6 +1513,24 @@ mod tests {
             ),
             "expected RawTaskResult::StopRequested"
         );
+    }
+
+    #[test]
+    fn a_stand_in_that_returns_a_stop_gives_the_result_of_a_registered_body_with_that_return() {
+        assert_eq!(
+            decode_stand_in_answer(task_answer("STOP_REQUESTED")),
+            StandInResult::StopRequested
+        );
+    }
+
+    #[test]
+    fn a_database_step_that_returns_a_stop_is_told_that_no_stop_request_reaches_it() {
+        match decode_db_step_answer(task_answer("STOP_REQUESTED")) {
+            Err(DatabaseStepBodyError::Unhandled(text)) => {
+                assert!(text.contains("returned StopRequested"), "{text}");
+            }
+            other => panic!("the step does not fail as unhandled: {other:?}"),
+        }
     }
 
     #[test]

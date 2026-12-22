@@ -18,6 +18,7 @@ import { parseWithAcorn } from "../../../../horsies/src/check/acorn_parser.ts";
 import { scanBody } from "../../../../horsies/src/check/body_scan.ts";
 import {
   identifierForm,
+  matchCall,
   unresolvedTargetReason,
   type SeenCallSites,
   type TargetCandidates,
@@ -245,11 +246,11 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
 
     const addAllTasks = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
-      || sites.calls.some((call) => STEP_METHODS.has(call.method) && !namedIn(call, candidates.tasks));
+      || sites.calls.some((call) => STEP_METHODS.has(call.method) && matchCall(candidates.tasks, call).length === 0);
 
     const addAllWorkflows = sites.kind === "NOT_SCANNED"
       || sites.contextUse === "PASSED_ON"
-      || sites.calls.some((call) => CHILD_METHODS.has(call.method) && !namedIn(call, candidates.workflows));
+      || sites.calls.some((call) => CHILD_METHODS.has(call.method) && matchCall(candidates.workflows, call).length === 0);
 
     const waits = workflow._definition._waitsOn;
 
@@ -268,17 +269,4 @@ export function scenarioDefinitions(input: Parameters<typeof Definitions>[0]): D
   }
 
   return definitions;
-}
-
-function namedIn(
-  call: { readonly target: string | undefined },
-  candidates: TargetCandidates["tasks"],
-): boolean {
-  if (call.target === undefined) {
-    return false;
-  }
-
-  const name = identifierForm(call.target.slice(call.target.lastIndexOf(".") + 1));
-
-  return candidates.some((candidate) => candidate.identifierForm === name);
 }

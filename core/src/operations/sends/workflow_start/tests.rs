@@ -35,7 +35,7 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, WorkflowRunId};
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start::{
     PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
@@ -77,6 +77,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
         crate::operations::reads::ReadWorkflowState {
             run: crate::refusal::WorkflowRunId::new(id),
             expected: crate::operations::reads::ExpectedDefinition::Any,
+            form: crate::operations::reads::ExpectedForm::Any,
         },
         CallMode::FIRST_FROM_APP,
         &FaultSeam::Production,
@@ -1064,11 +1065,12 @@ async fn the_definition_of_a_rerun_source_is_its_workflow_version_and_form() {
     let h = harness().await;
     let on = connected(&h).await;
     let source = failed_run(&h).await;
-    let request = rerun_request(&h, source, RerunKey::Unkeyed);
+    let pools = on.open_pools().expect("the pools are open");
     let definition = crate::operations::wire::families::sends::resolve::workflow_definition(
-        &on,
+        pools.main(),
+        on.statement_log(),
         CallName::Rerun,
-        &request.source,
+        rerun_request(&h, source, RerunKey::Unkeyed).source,
     )
     .await
     .expect("the source is read");

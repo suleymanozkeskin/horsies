@@ -15,7 +15,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::test_support::{
-    call, class_code_field, client_on, key, run_of, slot, whole, workflow_item,
+    assert_batch_item_refused, call, class_code_field, client_on, key, refused_item_members,
+    run_of, slot, whole, with_members, workflow_item, DUE_MICROS,
 };
 use crate::broker::registries::WorkflowForm;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
@@ -191,6 +192,28 @@ async fn a_wire_start_batch_answers_one_started_item_for_each_item() {
 }
 
 #[tokio::test]
+async fn a_wire_start_batch_with_a_refused_item_names_the_item_and_its_check_and_writes_nothing() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let input = b"{}";
+    let deadline = json!({ "kind": "at", "at": DUE_MICROS });
+    for (members, code, field) in refused_item_members(&deadline) {
+        let good = workflow_item(whole(input));
+        let bad = with_members(good.clone(), &members);
+        let args = json!({ "workflow": workflow(GRAPH), "items": [good, bad] });
+        let record = refused(call(&client, "start_workflow_batch", args, input).await);
+        assert_batch_item_refused(&record, 1, code, field);
+    }
+    let runs: i64 =
+        h.db.client()
+            .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+            .await
+            .expect("count the runs")
+            .get(0);
+    assert_eq!(runs, 0);
+}
+
+#[tokio::test]
 async fn a_keyed_wire_start_is_the_run_that_the_workflow_key_read_answers() {
     let h = harness().await;
     let client = client_on(h.db.url());
@@ -216,6 +239,72 @@ async fn a_wire_rerun_of_a_failed_workflow_run_answers_started_by_the_first_copy
     assert_eq!(answer["copy"]["kind"], "first_copy");
     assert_eq!(answer["answer"]["kind"], "started");
     assert_ne!(run_of(&answer["answer"]), source);
+}
+
+#[tokio::test]
+async fn a_wire_rerun_that_names_another_workflow_is_refused_and_names_the_workflow_of_its_source()
+{
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    let args = |workflow: Value| {
+        let mut args = json!({ "source": source.to_string(), "reason": "again" });
+        args["workflow"] = workflow;
+        args
+    };
+    let other = args(workflow(GRAPH));
+    let record = refused(call(&client, "rerun_workflow_run", other, &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], DURABLE, "{record}");
+    let own = args(json!({
+        "name": DURABLE,
+        "version": 1,
+        "form": { "kind": "durable_function" },
+    }));
+    let (answer, _) = answered(call(&client, "rerun_workflow_run", own, &[]).await);
+    assert_eq!(answer["answer"]["kind"], "started", "{answer}");
+}
+
+#[tokio::test]
+async fn a_wire_rerun_by_a_ref_made_from_an_id_is_refused_for_a_source_of_the_other_form() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    let by_ref_of = |form: &str| {
+        json!({
+            "source": source.to_string(),
+            "reason": "again",
+            "form": { "kind": form },
+        })
+    };
+    let graph = by_ref_of("graph");
+    let record = refused(call(&client, "rerun_workflow_run", graph, &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], DURABLE, "{record}");
+    let durable = by_ref_of("durable_function");
+    let (answer, _) = answered(call(&client, "rerun_workflow_run", durable, &[]).await);
+    assert_eq!(answer["answer"]["kind"], "started", "{answer}");
+}
+
+#[tokio::test]
+async fn a_wire_rerun_of_a_run_whose_key_text_no_codec_reads_starts() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    // The key text has the header of a codec, which this client does not have: a rerun does not need the key.
+    let written =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET key_digest = gen_random_uuid(), key_text = '\\x01ff'::bytea WHERE id = $1",
+                &[&source],
+            )
+            .await
+            .expect("write the key");
+    assert_eq!(written, 1);
+    let args = json!({ "source": source.to_string(), "reason": "again" });
+    let (answer, _) = answered(call(&client, "rerun_workflow_run", args, &[]).await);
+    assert_eq!(answer["answer"]["kind"], "started", "{answer}");
 }
 
 #[tokio::test]

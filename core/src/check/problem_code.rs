@@ -665,6 +665,11 @@ pub enum CheckProblemCode {
         remedy = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
     )]
     RecordUnionMembersOverlap,
+    /// A union has two members with one JSON form: a value of one member reads back as another value, because the wire does not say which member wrote it.
+    #[code_catalog(
+        remedy = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
+    )]
+    UnionMembersShareJsonForm,
     /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object).
     #[code_catalog(
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."

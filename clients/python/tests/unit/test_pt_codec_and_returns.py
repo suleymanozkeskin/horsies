@@ -38,30 +38,77 @@ class _KeptOk[T](Ok[T]):  # pyright: ignore[reportGeneralTypeIssues]  # SAFETY: 
     pass
 
 
-def _core_attempt() -> SimpleNamespace:
+def _core_attempt(end_path: str = 'ENTERED') -> SimpleNamespace:
+    """The members of a core attempt that the runner reads. `end_path` is the answer of the core at the return of the body."""
     return SimpleNamespace(
-        task_run_id=str(uuid.uuid4()), worker_id=None, origin=None, root_origin=None, retention_class_id=1
+        task_run_id=str(uuid.uuid4()),
+        worker_id=None,
+        origin=None,
+        root_origin=None,
+        retention_class_id=1,
+        enter_end_path=lambda: end_path,
     )
 
 
-def _end_of_async_body(returned: object) -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
+def _end_of_async_body(returned: object, end_path: str = 'ENTERED') -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
     async def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
         return returned
 
     runner, _is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
-    return asyncio.run(runner(_core_attempt(), b'null'))  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+    return asyncio.run(runner(_core_attempt(end_path), b'null'))  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
 
 
-def _end_of_blocking_body(returned: object) -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
+def _end_of_blocking_body(returned: object, end_path: str = 'ENTERED') -> dict[str, object]:  # SAFETY: `returned` is the value that the body returns, of any type; the result is the end record that the runner builds
     def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
         return returned
 
     runner, is_sync = wrap_task_body(cast('Any', SimpleNamespace(_body=body, _input_type=type(None), _ok_type=object)))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
     assert is_sync is True
-    return runner(_core_attempt(), b'null')  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+    return runner(_core_attempt(end_path), b'null')  # pyright: ignore[reportArgumentType]  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+
+
+def _ends_of_a_body_that_raises(raised: BaseException) -> tuple[dict[str, object], dict[str, object]]:  # SAFETY: an end record is a JSON object with values of different types
+    """The end records of an `async def` body and of a `def` body that raise `raised`."""
+
+    async def async_body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        raise raised
+
+    def body(attempt: object, value: object) -> object:  # SAFETY: the body takes the attempt and the value as the runner passes them: the test does not read them
+        raise raised
+
+    async_task, task = (SimpleNamespace(_body=each, _input_type=type(None), _ok_type=object) for each in (async_body, body))
+    async_runner, _ = wrap_task_body(cast('Any', async_task))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
+    runner, _ = wrap_task_body(cast('Any', task))  # SAFETY: a `SimpleNamespace` with the members that `wrap_task_body` reads stands in for a task definition
+    given = cast('Any', _core_attempt())  # SAFETY: a `SimpleNamespace` with the members that the runner reads stands in for the core attempt
+    return asyncio.run(async_runner(given, b'null')), runner(given, b'null')
+
+
+@pytest.mark.parametrize(
+    ('raised', 'text'),
+    [(SystemExit(3), 'SystemExit: 3'), (KeyboardInterrupt('stop'), 'KeyboardInterrupt: stop')],
+    ids=['sys_exit', 'keyboard_interrupt'],
+)
+def test_a_body_that_asks_the_interpreter_to_end_ends_its_attempt_as_an_unhandled_exception(
+    raised: BaseException, text: str
+) -> None:
+    end = {'kind': 'UNHANDLED', 'message': text}
+    assert _ends_of_a_body_that_raises(raised) == (end, end)
 
 
 _SECRET = 'secret-marker'
+
+
+class _NeverEncoded(pydantic.BaseModel):
+    @pydantic.model_serializer
+    def _write(self) -> dict[str, int]:
+        raise AssertionError('the value of a stopped attempt was encoded')
+
+
+@pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])
+def test_a_value_that_a_body_returns_after_its_run_was_stopped_is_not_encoded(
+    end_of: Callable[[object, str], dict[str, object]],  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
+) -> None:
+    assert end_of(Ok(_NeverEncoded()), 'ALREADY_STOPPED') == {'kind': 'STOP_REQUESTED'}
 
 
 @pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])

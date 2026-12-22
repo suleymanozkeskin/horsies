@@ -106,7 +106,7 @@ function runLimitFullReply(call: "SEND" | "START"): NativeWireReply {
     meta: jsonMeta({
       class: "RunLimitFull",
       code: "RUN_LIMIT_FULL",
-      retry: "NO_RETRY",
+      retry: "AFTER_TARGET_STATE_CHANGE",
       subject: { call, target: null },
       detail: "limit full",
       limit: "payments",
@@ -122,7 +122,7 @@ function keyConflictReply(call: "SEND" | "START"): NativeWireReply {
     meta: jsonMeta({
       class: "KeyConflict",
       code: "KEY_CONFLICT",
-      retry: "NO_RETRY",
+      retry: "AFTER_CALL_CHANGE",
       subject: { call, target: null },
       detail: "key conflict",
       existing: { kind: call === "SEND" ? "task" : "workflow", id: RUN_ID },

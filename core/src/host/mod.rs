@@ -17,6 +17,7 @@
 
 pub mod attempt_scope;
 pub mod body_end;
+pub mod call_name;
 pub mod callback_bound;
 pub mod callback_mark;
 pub mod code;
@@ -36,6 +37,7 @@ pub use body_end::{
     settle_by_seal, BodySeal, DurableSuspendToken, EndingFailure, HostBodyEnd, Keeping,
     RecordUnreadablePlace,
 };
+pub use call_name::{ContextCallName, RefusalOfCall};
 pub use callback_bound::{
     run_bounded_host_callback, HostCallbackGate, HostCallbackTimedOut, HOST_CALLBACK_BOUND,
 };
@@ -105,7 +107,12 @@ pub use crate::worker::executor::child_host::{
     RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
     WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
-pub use crate::worker::executor::child_host::{EndPathEntry, EndPathStep, LoopSpanDefect};
+// The end path of a body that returned: the client asks the latch before it
+// encodes what the body returned.
+pub use crate::worker::executor::child_host::{
+    end_path_latch, enter_end_path, in_end_path, EndPathEntry, EndPathLatch, EndPathRefused,
+    EndPathStep, LoopSpanDefect,
+};
 pub use crate::worker::executor::supervisor::ChildCommand;
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
@@ -176,8 +183,9 @@ pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
 };
 pub use crate::workflow_engine::quarantine::{
-    CodePlace, DetailProblem, DetailTarget, DetailText, NextCall, QuarantineDetail,
-    QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
+    render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
+    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
+    UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
     signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,

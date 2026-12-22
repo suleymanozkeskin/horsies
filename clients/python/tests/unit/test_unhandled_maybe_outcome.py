@@ -109,7 +109,12 @@ def test_a_returned_keyed_maybe_is_a_returned_failed_outcome_and_not_unhandled()
 def _core_attempt() -> SimpleNamespace:
     """The few facts of a core attempt that `AsyncAttempt` reads when it is made."""
     return SimpleNamespace(
-        task_run_id=str(uuid.uuid4()), worker_id=None, origin=None, root_origin=None, retention_class_id=1
+        task_run_id=str(uuid.uuid4()),
+        worker_id=None,
+        origin=None,
+        root_origin=None,
+        retention_class_id=1,
+        enter_end_path=lambda: 'ENTERED',
     )
 
 
@@ -139,7 +144,7 @@ def test_a_durable_body_that_forgets_a_maybe_ends_with_the_code_unhandled_maybe_
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
-        assert encode_durable_end(None, ledger) == {
+        assert encode_durable_end(None, ledger, object) == {
             'kind': 'UNHANDLED_MAYBE_OUTCOME',
             'call': 'SEND',
             'outcome': 'MaybeSent',
@@ -152,7 +157,7 @@ def test_a_durable_body_that_forgets_a_certain_failure_ends_with_the_code_unhand
     ledger, token = begin_ledger()
     try:
         _ = track_failed_outcome(_not_read(), 'WAIT')
-        assert encode_durable_end(None, ledger) == {
+        assert encode_durable_end(None, ledger, object) == {
             'kind': 'UNHANDLED_FAILED_OUTCOME',
             'call': 'WAIT',
             'outcome': 'NotRead',
@@ -165,10 +170,10 @@ def test_the_durable_runner_reports_a_forgotten_maybe_as_the_bridge_kind() -> No
     async def body(ctx: horsies.AsyncWorkflowContext, value: None) -> None:
         _ = track_failed_outcome(_maybe_sent(), 'SEND')
 
-    workflow = SimpleNamespace(name='w', _body=body, _input_type=type(None))
+    workflow = SimpleNamespace(name='w', _body=body, _input_type=type(None), _ok_type=type(None))
     core_context = SimpleNamespace(origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'}, input_bytes=b'null')
-    # SAFETY: the namespace has the three members that `wrap_async_durable_body` reads: `name`, `_body` and `_input_type`
-    runner = wrap_async_durable_body(cast('Any', workflow))
+    # SAFETY: the namespace has the four members that `wrap_async_durable_body` reads: `name`, `_body`, `_input_type` and `_ok_type`
+    runner = wrap_async_durable_body(cast('Any', workflow), stored_value_limit=1024)
     # SAFETY: the namespace has the three members that the runner reads from a core context: the origins and the input bytes
     end = asyncio.run(runner(cast('Any', core_context)))
     assert end == {'kind': 'UNHANDLED_MAYBE_OUTCOME', 'call': 'SEND', 'outcome': 'MaybeSent'}

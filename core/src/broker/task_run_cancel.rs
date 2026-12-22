@@ -316,6 +316,15 @@ pub(crate) enum CancelWrites {
     WrittenWithNotice,
 }
 
+/// Checks the reason of a cancel of a task run, whoever gives it. Pure.
+pub(crate) fn check_cancel_reason(reason: &str) -> Result<(), TaskRunCancelValidationError> {
+    let bytes = reason.len();
+    match (1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        true => Ok(()),
+        false => Err(TaskRunCancelValidationError::ReasonLength { bytes }),
+    }
+}
+
 /// Validates a cancel at the client boundary. Pure.
 ///
 /// Errors: a reason outside 1 to `OPERATOR_REASON_MAXIMUM` bytes; an
@@ -323,10 +332,7 @@ pub(crate) enum CancelWrites {
 pub fn validate_task_run_cancel(
     cancel: &TaskRunCancel,
 ) -> Result<(), TaskRunCancelValidationError> {
-    let bytes = cancel.operator_reason.len();
-    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
-        return Err(TaskRunCancelValidationError::ReasonLength { bytes });
-    }
+    check_cancel_reason(&cancel.operator_reason)?;
     let needs_client_id = match cancel.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,

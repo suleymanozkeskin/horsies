@@ -18,7 +18,10 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::WorkflowForm;
+use crate::client::CallForm;
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabasesManifest};
+use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE, GRAPH};
 use crate::operations::wire::families::sends::test_support::{
@@ -26,8 +29,11 @@ use crate::operations::wire::families::sends::test_support::{
     outbox_definitions, run_of, slot, task, task_item, task_runs_of, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
+use crate::operations::wire::WireCall;
+use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use crate::worker::relay::relay_same_db_commands;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -236,6 +242,45 @@ async fn an_unkeyed_wire_task_rerun_in_the_callers_transaction_is_written_with_i
 }
 
 #[tokio::test]
+async fn a_wire_rerun_in_the_callers_transaction_that_names_another_definition_is_refused() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let args = on_horsies(json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "task": "another_task",
+    }));
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    let record =
+        refused(call_in(&client, "rerun_task_run_in_caller", args, &[], &mut caller).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], "plain_task", "{record}");
+    caller.rollback().await;
+
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let source = failed_run(&h).await;
+    let args = on_horsies(json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": { "name": GRAPH, "version": 1, "form": { "kind": "graph" } },
+    }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let reply = call_in(
+        &client,
+        "rerun_workflow_run_in_caller",
+        args,
+        &[],
+        &mut caller,
+    );
+    let record = refused(reply.await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], DURABLE, "{record}");
+    caller.rollback().await;
+}
+
+#[tokio::test]
 async fn a_wire_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
     let h = harness().await;
     let client = client_on(h.db.url());
@@ -415,6 +460,60 @@ async fn a_wire_signal_to_a_run_that_does_not_exist_yet_is_held_and_its_run_is_f
     );
 }
 
+/// The id of a workflow run of an old day, whose id range retention purged.
+async fn dropped_run(h: &GraphTestHarness) -> Uuid {
+    let old_day = chrono::Utc::now() - chrono::TimeDelta::days(60);
+    let range = covered_workflow_range(&h.pool, h.workflow_class_id, old_day).await;
+    let purged = crate::test_support::connect(h.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 2, closed_at = horsies.horsies_now(), purged_at = horsies.horsies_now() \
+             WHERE range_id = $1",
+            &[&range.range_id],
+        )
+        .await
+        .expect("purge the range");
+    assert_eq!(purged, 1);
+    mint_task_id_at(old_day.timestamp_millis()).expect("an id of the old day")
+}
+
+#[tokio::test]
+async fn a_wire_signal_to_a_run_that_retention_dropped_is_held_and_its_answer_names_the_drop() {
+    let h = harness().await;
+    let client = client_on(h.db.url());
+    let run = dropped_run(&h).await;
+    let payload = b"\"late\"";
+    let args = on_horsies(json!({
+        "run": run.to_string(),
+        "workflow": DURABLE,
+        "signal": { "name": "approval", "payload": whole(payload) },
+    }));
+    let mut caller = TestCallerTransaction::begin(h.db.url()).await;
+    let (answer, _) = answered(
+        call_in(
+            &client,
+            "signal_workflow_in_caller",
+            args,
+            payload,
+            &mut caller,
+        )
+        .await,
+    );
+    assert_eq!(answer["kind"], "held", "{answer}");
+    let text = answer["call"]["text"]
+        .as_str()
+        .expect("the text form of the held call")
+        .to_owned();
+    caller.commit().await;
+    let report = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        .await
+        .expect("a relay pass");
+    assert_eq!((report.applied, report.refused), (0, 1));
+    let record = refused(call(&client, "call_answer", json!({ "call": text }), &[]).await);
+    assert_eq!(record["class"], "RunDroppedByRetention", "{record}");
+}
+
 #[tokio::test]
 async fn a_wire_signal_or_start_in_the_callers_transaction_is_held_on_the_horsies_database() {
     let h = harness().await;
@@ -465,6 +564,34 @@ async fn a_refused_wire_call_in_the_callers_transaction_leaves_it_able_only_to_r
         (class.as_str(), code.as_str()),
         ("InvalidCall", "APP_DATABASE_NOT_IN_CONFIG")
     );
+    let later = caller.client().batch_execute("SELECT 1").await;
+    let error = later.expect_err("a later statement fails in the aborted transaction");
+    assert_eq!(error.code().map(|code| code.code()), Some("25P02"));
+    caller.commit().await;
+    assert_eq!(rows(&fixture).await, Vec::<i32>::new());
+}
+
+#[tokio::test]
+async fn a_call_that_the_client_refused_leaves_the_callers_transaction_able_only_to_roll_back() {
+    use crate::operations::caller::rollback_only::tests::{fixture_with_rows_table, insert, rows};
+    let fixture = fixture_with_rows_table().await;
+    let client = client_on(fixture.pool.url());
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+    insert(&caller, 1).await;
+    // Each refusal of one transaction ends in the same state.
+    for call in ["SEND", "SIGNAL_OR_START"] {
+        let meta = json!({ "refused_by_client": call })
+            .to_string()
+            .into_bytes();
+        let refused_call = WireCall {
+            meta,
+            values: Vec::new(),
+        };
+        let reply = client
+            .run_caller_wire(refused_call, &mut caller, CallForm::Async)
+            .await;
+        assert_eq!(answered(reply).0, json!({}));
+    }
     let later = caller.client().batch_execute("SELECT 1").await;
     let error = later.expect_err("a later statement fails in the aborted transaction");
     assert_eq!(error.code().map(|code| code.code()), Some("25P02"));

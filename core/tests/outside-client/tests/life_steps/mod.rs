@@ -141,7 +141,7 @@ where
 pub fn created_client(url: &str, worker: WorkerChoice) -> Result<ClientCore, LifeFailure> {
     let inputs = ClientInputs {
         family: ClientFamily::Rust,
-        config: client_config(url, worker)?,
+        config: client_config(url, worker),
         definitions: definitions(),
         code: AppCode::new(app_code_parts()?),
         host_problems: Vec::new(),

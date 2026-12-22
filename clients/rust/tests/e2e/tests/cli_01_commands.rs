@@ -12,7 +12,9 @@
 //!   isolated task each end completed.
 //! - A command line that names no command is refused (exit 64).
 
+use std::ffi::OsStr;
 use std::fs::File;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -20,7 +22,7 @@ use std::time::{Duration, Instant};
 use horsies::{NoError, SendOutcome, Task, TaskCall, TaskRunRef, WaitAnswer};
 use horsies_e2e::harness::{live_worker_id, producer, when_range_open};
 use horsies_e2e::programs::command_line::{
-    self, IsolatedPing, Ping, SHARED_AND_ISOLATED, WorkerChoice,
+    self, IsolatedPing, Ping, REPEATED_TASK_NAME, SHARED_AND_ISOLATED, WorkerChoice,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 
@@ -61,7 +63,7 @@ impl Drop for OutputFolder {
     }
 }
 
-fn spawn(folder: &OutputFolder, url: &str, worker: &str, arguments: &[&str]) -> Child {
+fn spawn(folder: &OutputFolder, url: &str, worker: &str, arguments: &[impl AsRef<OsStr>]) -> Child {
     let out = File::create(folder.0.join("stdout")).expect("the stdout file");
     let err = File::create(folder.0.join("stderr")).expect("the stderr file");
     Command::new(PROGRAM)
@@ -105,7 +107,7 @@ fn finish(mut child: Child, folder: &OutputFolder, bound: Duration) -> Ran {
     }
 }
 
-fn run(label: &str, url: &str, worker: &str, arguments: &[&str]) -> Ran {
+fn run(label: &str, url: &str, worker: &str, arguments: &[impl AsRef<OsStr>]) -> Ran {
     let folder = OutputFolder::new(label);
     let child = spawn(&folder, url, worker, arguments);
     finish(child, &folder, STOP_BOUND)
@@ -145,6 +147,33 @@ fn a_command_line_with_no_command_or_a_wrong_one_prints_the_usage_and_exits_64()
             ran.stderr
         );
     }
+}
+
+#[test]
+fn an_argument_that_is_not_utf_8_prints_the_usage_and_exits_64() {
+    let argument = OsStr::from_bytes(b"\xff\xfe");
+    let ran = run("not-utf-8", UNREACHABLE_URL, "shared", &[argument]);
+    assert_eq!(ran.status, 64, "{}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+    assert!(ran.stderr.starts_with("usage: "), "{}", ran.stderr);
+}
+
+/// Expected failure: the documented `main` builds the client before `horsies::cli::run` reads the command line, so
+/// the client is refused first, and `check` ends with the exit of a refused config.
+#[test]
+#[should_panic(expected = "the exit of a check that found a problem")]
+fn a_check_of_definitions_with_a_problem_exits_2() {
+    let ran = run(
+        "check-problem",
+        UNREACHABLE_URL,
+        REPEATED_TASK_NAME,
+        &["check"],
+    );
+    assert_eq!(
+        ran.status, 2,
+        "the exit of a check that found a problem: {}",
+        ran.stderr
+    );
 }
 
 #[tokio::test]
@@ -216,8 +245,8 @@ async fn a_worker_stops_on_sigterm_with_its_line_and_exit_0_and_then_the_databas
     assert_eq!(ran.stdout.lines().count(), 1, "{}", ran.stdout);
 }
 
-/// The exit status of a live check that read the database follows its output: 2 when a line is a problem, 1 when every
-/// line is a finding, 0 when there is no line (and then the passed line is on standard output).
+/// The exit status of a live check that read the database follows its output: 2 when it names a problem, 1 when it names
+/// findings only, 0 when it names neither (and then the passed line is on standard output).
 fn check_live_output_matches_its_status(ran: &Ran) {
     assert!(
         ran.stdout.starts_with("installation id: "),
@@ -234,10 +263,16 @@ fn check_live_output_matches_its_status(ran: &Ran) {
         .lines()
         .filter(|line| line.starts_with("[FINDING] "))
         .count();
+    // The source of a problem or of a finding, and its fix, stand on indented lines below it.
+    let facts = ran
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("  "))
+        .count();
     assert_eq!(
-        problems + findings,
+        problems + findings + facts,
         ran.stderr.lines().count(),
-        "a line that is neither: {}",
+        "a line that is none of them: {}",
         ran.stderr
     );
     let expected = match (problems, findings) {

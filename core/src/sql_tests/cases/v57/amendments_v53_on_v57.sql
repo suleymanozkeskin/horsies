@@ -560,7 +560,7 @@ SELECT a_id(5, '0000000000b2') AS k2 \gset
 SELECT a_run(:'k2', 1::smallint, 0, NULL, 1::smallint, 1::smallint);
 SELECT a_request_end(:'k2', '00000000-0000-7000-8000-0000000c0004', interval '1 minute') AS res \gset
 SELECT a_check('K5 request_end to a graph run is refused; nothing is written',
-    :'res' = 'refused: GRAPH_RUN_REFUSES_END_REQUEST'
+    :'res' = 'refused: RUN_OF_ANOTHER_DEFINITION'
     AND (SELECT end_window_ends_at IS NULL FROM horsies_workflow_runs WHERE id = :'k2' AND retention_class_id = 3)
     AND NOT EXISTS (SELECT 1 FROM horsies_operator_commands WHERE command_id = '00000000-0000-7000-8000-0000000c0004'));
 SELECT a_phase1_wait(:'k1', 1) AS res \gset

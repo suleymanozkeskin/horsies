@@ -2,12 +2,12 @@
 // strategies. The fetch runs with a stand-in for git, curl and tar: no network.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 
-import { assembleOutput, isKeptPage, MAX_DOCS_DEPTH, pageSectionOf, stagingPathOf } from "../../../horsies/src/tools/docs-tree.ts";
+import { assembleOutput, isKeptPage, MAX_DOCS_DEPTH, pageSectionOf } from "../../../horsies/src/tools/docs-tree.ts";
 import {
   DOCS_REPO_PATH,
   docsErrorText,
@@ -120,21 +120,26 @@ describe("the kept pages", () => {
 });
 
 describe("assembleOutput", () => {
-  test("the output holds the kept pages and the TypeScript llms file, and an old output is replaced", () => {
+  test("the output holds the kept pages, the TypeScript llms file and the list of them, and an earlier copy is replaced", () => {
     const root = newFolder();
-    const output = join(newFolder(), ".horsies-docs");
+    const parent = newFolder();
+    const output = join(parent, ".horsies-docs");
 
     writeCheckout(root);
     writeFile(join(output, "stale.md"), "old");
+    writeFile(join(output, ".horsies-get-docs"), "v0.8.0\nstale.md\n");
 
-    assert.deepEqual(assembleOutput(join(root, DOCS_REPO_PATH), join(root, LLMS_REPO_PATH), output), { ok: true, value: 3 });
+    const copied = assembleOutput({ docs: join(root, DOCS_REPO_PATH), llms: join(root, LLMS_REPO_PATH), output, docsName: "v0.8.1" });
+
+    assert.deepEqual(copied, { ok: true, value: 3 });
     assert.ok(existsSync(join(output, "typescript/tasks/errors.md")));
     assert.ok(existsSync(join(output, "tasks/retry-policy.md")));
     assert.ok(!existsSync(join(output, "tasks/defining-tasks.md")));
     assert.ok(!existsSync(join(output, "rust/tasks/errors.md")));
     assert.ok(!existsSync(join(output, "stale.md")));
     assert.equal(readFileSync(join(output, "llms.txt"), "utf8"), "typescript pages");
-    assert.ok(!existsSync(stagingPathOf(output)));
+    assert.equal(readFileSync(join(output, ".horsies-get-docs"), "utf8"), "v0.8.1\nllms.txt\ntasks/retry-policy.md\ntypescript/tasks/errors.md\n");
+    assert.deepEqual(readdirSync(parent), [".horsies-docs"]);
   });
 
   test("a missing docs tree keeps the old output", () => {
@@ -143,7 +148,7 @@ describe("assembleOutput", () => {
 
     writeFile(join(output, "kept.md"), "old");
 
-    const refused = assembleOutput(join(folder, "missing"), join(folder, "llms.txt"), output);
+    const refused = assembleOutput({ docs: join(folder, "missing"), llms: join(folder, "llms.txt"), output, docsName: "main" });
 
     assert.deepEqual(refused, { ok: false, error: { kind: "sourceMissing", path: join(folder, "missing") } });
     assert.ok(existsSync(join(output, "kept.md")));
@@ -154,10 +159,10 @@ describe("assembleOutput", () => {
 
     writeFile(join(folder, "docs/tasks/defining-tasks.md"), "---\nsection: python\n---\n");
 
-    const refused = assembleOutput(join(folder, "docs"), join(folder, "llms.txt"), join(folder, "out"));
+    const refused = assembleOutput({ docs: join(folder, "docs"), llms: join(folder, "llms.txt"), output: join(folder, "out"), docsName: "main" });
 
     assert.deepEqual(refused, { ok: false, error: { kind: "noFiles" } });
-    assert.ok(!existsSync(join(folder, "out")));
+    assert.deepEqual(readdirSync(folder), ["docs"]);
   });
 
   test("a tree that nests deeper than the bound is refused and keeps the old output", () => {
@@ -168,7 +173,7 @@ describe("assembleOutput", () => {
     writeFile(join(deep, "page.md"), "---\nsection: shared\n---\n");
     writeFile(join(output, "kept.md"), "old");
 
-    const refused = assembleOutput(join(folder, "docs"), join(folder, "llms.txt"), output);
+    const refused = assembleOutput({ docs: join(folder, "docs"), llms: join(folder, "llms.txt"), output, docsName: "main" });
 
     assert.ok(!refused.ok && refused.error.kind === "treeBoundExceeded");
     assert.match(docsErrorText({ kind: "treeCopy", error: refused.error }), /nests deeper than 8 folders/u);

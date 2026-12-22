@@ -23,7 +23,9 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -83,7 +85,8 @@ pub(crate) enum ReplyFact {
     ReceiverAbsent(WorkflowAbsenceReason),
 }
 
-/// Reads the reply fact of one sent signal in one statement.
+/// Reads the reply fact of one sent signal in one statement. A receiver with no
+/// row is classified by the id range that covers its id, in a second one.
 pub(crate) async fn read_reply_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -113,12 +116,18 @@ pub(crate) async fn read_reply_fact_in_tx(
         deadline,
     )
     .await?;
-    match first_row(rows) {
-        Some(row) => Ok(decode_reply_fact(&row)?),
-        None => Ok(ReplyFact::ReceiverAbsent(
-            WorkflowAbsenceReason::RunNotFound,
-        )),
-    }
+    let Some(row) = first_row(rows) else {
+        // The purge removes an ended run from a leaf that an open run pins, so
+        // the leaf is there and the row is not.
+        let receiver = (
+            sent.receiver.workflow_run_id,
+            sent.receiver.retention_class_id,
+        );
+        let leaf = LeafPresence::Present;
+        let reason = classify_absent_run_in(tx, log, receiver, leaf, deadline).await?;
+        return Ok(ReplyFact::ReceiverAbsent(reason));
+    };
+    Ok(decode_reply_fact(&row)?)
 }
 
 fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {

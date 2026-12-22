@@ -15,8 +15,9 @@ use horsies_core::operations::commands::{
 use horsies_core::operations::ops::public_runs::PublicRunSummary;
 use horsies_core::operations::ops::{
     DrainWorker, ListRuns, NotCompletedEnd, OpenTaskState, ReadDatabaseTime,
-    ReadRegisteredWorkflow, RunFilter as CoreRunFilter, RunListCursor, RunPageScan, RunState,
-    RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
+    ReadRegisteredWorkflow, RunFilter as CoreRunFilter, RunForm as CoreRunForm, RunListCursor,
+    RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope,
+    WorkflowTarget,
 };
 use horsies_core::operations::wire::families::commands::{
     DefinitionArgs, FireArgs, FiresArgs, NameArgs, NamedCommandArgs,
@@ -33,7 +34,7 @@ use crate::commands::command_error;
 use crate::definitions::{Retention, Schedule};
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{AnyRefusal, any_refusal, from_any, refusal_of};
+use crate::refusal_map::{AnyRefusal, RefusalForm, any_refusal, from_any, refusal_of};
 use crate::registry::{CodeScheduleEntry, ListKind, PatternData, Registry, ScheduleTargetKind};
 use crate::runs::*;
 use crate::state_map::{
@@ -179,18 +180,20 @@ fn create_result(refusal: horsies_core::refusal::Refusal) -> ScheduleCreateOutco
 }
 
 fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
-    match any {
-        AnyRefusal::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
-        AnyRefusal::LostReplyRepeatable { reply, .. } => {
+    match any.form() {
+        RefusalForm::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
             ScheduleCreateOutcome::MaybeCreated(MaybeCreated {
                 reason: reply.calling_again("schedules.create"),
             })
         }
-        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
+        RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "schedules.create".to_owned(),
             "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
         ),
-        other => ScheduleCreateOutcome::NotCreated(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => ScheduleCreateOutcome::NotCreated(from_any(other.into())),
     }
 }
 
@@ -363,15 +366,18 @@ fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
 }
 
 fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
-    match any {
-        AnyRefusal::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
+    match any.form() {
+        RefusalForm::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
             reason: reply.calling_again("schedules.fire"),
         }),
-        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
+        RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "schedules.fire".to_owned(),
             "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
         ),
-        other => FireOutcome::NotFired(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => FireOutcome::NotFired(from_any(other.into())),
     }
 }
 
@@ -686,48 +692,21 @@ fn task_open_code(code: TaskRunStateCode) -> TaskRunOpenCode {
     }
 }
 
-/// The form of a workflow that a run list names: the form of the definition when this client lists it, else the form
-/// that a read of the run answers.
-// The core does not export the form of a run summary: `PublicRunSummary::form` holds a `RunForm`, and the core
-// exports `RunState` and `RunSubject` from `operations::ops`, not `RunForm` (it is `pub` in
-// `broker/ops/list_runs/summary.rs` and re-exported by no public path), so a client cannot match it. The pause reason
-// of the summary is read from `PublicRunSummary::pause_reason`.
-async fn form_of(
-    shared: &ClientShared,
-    run: &WorkflowRunId,
-    name: &str,
-    version: u16,
-) -> WorkflowForm {
-    let listed = shared
-        .registry
-        .workflow(name, version)
-        .map(|entry| match entry.kind {
-            crate::registry::WorkflowKindEntry::Durable { .. } => WorkflowForm::DurableFunction,
-            crate::registry::WorkflowKindEntry::Graph { .. } => WorkflowForm::Graph,
-        });
-    if let Some(form) = listed {
-        return form;
-    }
-    match crate::reads::state_workflow(
-        &crate::link::CallRunner::client(shared.link.clone()),
-        run,
-        "",
-    )
-    .await
-    {
-        Ok(state) => state.form,
-        Err(reason) => crate::link::defect(
+/// The form of a listed workflow run, as the core gives it: the list also shows a run whose workflow this client does
+/// not define.
+fn workflow_form_of(form: CoreRunForm) -> WorkflowForm {
+    match form {
+        CoreRunForm::DurableFunction => WorkflowForm::DurableFunction,
+        CoreRunForm::Graph => WorkflowForm::Graph,
+        CoreRunForm::Task => crate::link::defect(
             "list_runs".to_owned(),
-            format!("the form of the listed workflow run {run} could not be read: {reason}"),
+            "the form of a listed workflow run is a task".to_owned(),
         ),
     }
 }
 
 /// The summary of one listed run.
-pub(crate) async fn run_summary_of(
-    shared: &ClientShared,
-    summary: &PublicRunSummary,
-) -> RunSummary {
+pub(crate) fn run_summary_of(summary: &PublicRunSummary) -> RunSummary {
     match (summary.subject, summary.state) {
         (RunSubject::TaskRun(id), RunState::Task(code)) => {
             let code = crate::mirror::task_run_state_code_of_core(code);
@@ -760,7 +739,7 @@ pub(crate) async fn run_summary_of(
                 ),
             };
             let code = crate::mirror::workflow_run_state_code_of_core(code);
-            let form = form_of(shared, &run, &summary.name, version).await;
+            let form = workflow_form_of(summary.form);
             let pause_reason = || match summary.pause_reason {
                 Some(reason) => crate::mirror::pause_reason_of_core(reason),
                 None => crate::link::defect(
@@ -861,20 +840,14 @@ pub(crate) async fn list_runs(
         after,
     };
     match shared.link.run::<ListRuns>(request).await {
-        Ok(answer) => {
-            let mut items = Vec::with_capacity(answer.items.len());
-            for summary in &answer.items {
-                items.push(run_summary_of(shared, summary).await);
-            }
-            Ok(RunPage {
-                items,
-                next_page: answer
-                    .next_after
-                    .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
-                position: FeedPosition::of_core(answer.position),
-                scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
-            })
-        }
+        Ok(answer) => Ok(RunPage {
+            items: answer.items.iter().map(run_summary_of).collect(),
+            next_page: answer
+                .next_after
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+            position: FeedPosition::of_core(answer.position),
+            scan_limit_reached: matches!(answer.scan, RunPageScan::ScanLimitReached),
+        }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -984,7 +957,7 @@ fn feed_reader_name(
     horsies_core::operations::feed::FeedReaderName::parse(name).map_err(|error| {
         wire::invalid_call(
             call,
-            InvalidCallCode::TextSizeOutOfRange,
+            InvalidCallCode::NameInvalid,
             "name",
             error.to_string(),
         )
@@ -1055,18 +1028,21 @@ fn register_failure(refusal: horsies_core::refusal::Refusal) -> RegisterOutcome 
 }
 
 fn register_failure_of(any: AnyRefusal) -> RegisterOutcome {
-    match any {
-        AnyRefusal::LostReplySameCall(reply) => {
+    match any.form() {
+        RefusalForm::LostReplySameCall(reply) => {
             RegisterOutcome::MaybeRegistered(MaybeRegistered { reason: reply })
         }
-        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
             "feed.register".to_owned(),
             format!(
                 "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
                 reply.retry()
             ),
         ),
-        other => RegisterOutcome::NotRegistered(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => RegisterOutcome::NotRegistered(from_any(other.into())),
     }
 }
 
@@ -1096,18 +1072,21 @@ fn unregister_failure(refusal: horsies_core::refusal::Refusal) -> UnregisterOutc
 }
 
 fn unregister_failure_of(any: AnyRefusal) -> UnregisterOutcome {
-    match any {
-        AnyRefusal::LostReplySameCall(reply) => {
+    match any.form() {
+        RefusalForm::LostReplySameCall(reply) => {
             UnregisterOutcome::MaybeRemoved(MaybeRemoved { reason: reply })
         }
-        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
             "feed.unregister".to_owned(),
             format!(
                 "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
                 reply.retry()
             ),
         ),
-        other => UnregisterOutcome::NotRemoved(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => UnregisterOutcome::NotRemoved(from_any(other.into())),
     }
 }
 
@@ -1163,18 +1142,21 @@ fn feed_read_failure(refusal: horsies_core::refusal::Refusal) -> FeedReadOutcome
 }
 
 fn feed_read_failure_of(any: AnyRefusal) -> FeedReadOutcome {
-    match any {
-        AnyRefusal::LostReplySameCall(reply) => {
+    match any.form() {
+        RefusalForm::LostReplySameCall(reply) => {
             FeedReadOutcome::MaybeRead(MaybeRead { reason: reply })
         }
-        AnyRefusal::LostReplyRepeatable { reply, .. } => crate::link::defect(
+        RefusalForm::LostReplyRepeatable { reply, .. } => crate::link::defect(
             "feed.read".to_owned(),
             format!(
                 "expected a lost reply with retry SAME_CALL_AGAIN, got {:?}",
                 reply.retry()
             ),
         ),
-        other => FeedReadOutcome::NotRead(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => FeedReadOutcome::NotRead(from_any(other.into())),
     }
 }
 

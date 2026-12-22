@@ -5,24 +5,25 @@
 //!   own export object. A second load on the same thread (a direct
 //!   `process.dlopen` of the file that bypasses the package loader) throws at
 //!   once, and its load gets no export object; the refusal names its cause.
-//! - Only the first environment (the main thread's) registers the process
-//!   cleanup hook. A seat worker thread loads the addon for the pure
-//!   functions of its task body and never runs the core; its environment
-//!   ending does not end the main environment's calls or log forwarder.
-//! - When the first environment ends, the hook marks the environment closing
-//!   (a later core call into JavaScript is not run), ends every pending call
-//!   into JavaScript with `NotRun { envClosing }`, switches the log forwarder
-//!   to stderr, and waits for the forwarder to write the records in the
-//!   channel, up to [`ENVIRONMENT_LOG_DRAIN_BOUND`]. At the bound it writes
-//!   one stderr line with the count of records left. It does not stop the
-//!   core runtime: the runtime lives in a static, and a drop would wait for
-//!   its threads.
+//! - Each environment has a cleanup hook. When an environment ends, the hook
+//!   marks its JavaScript thread as ended (a later core call into it is not
+//!   run) and ends the pending calls that wait for that thread with
+//!   `NotRun { envClosing }`. The calls of the other threads go on: a program
+//!   may load the addon in a worker thread first (a test runner with a pool
+//!   of threads), end that thread, and use the core from another one.
+//! - The hook of the first environment, which is the main thread's in a
+//!   worker and in its children, also switches the log forwarder to stderr
+//!   and waits for the forwarder to write the records in the channel, up to
+//!   [`ENVIRONMENT_LOG_DRAIN_BOUND`]. At the bound it writes one stderr line
+//!   with the count of records left. No hook stops the core runtime: the
+//!   runtime lives in a static, and a drop would wait for its threads.
 //! - This is the one `#[napi(module_exports)]` function of the addon: napi-rs
 //!   keeps one such hook, the last one registered.
 
+use std::collections::HashSet;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -37,37 +38,44 @@ use crate::logging::bridge::{running_log, DrainOutcome};
 /// The Node-API environments that registered this addon in the process.
 static ENVIRONMENTS: AtomicU32 = AtomicU32::new(0);
 
-/// The thread of the first registration: the main thread of the process.
+/// The thread of the first registration: the main thread of a worker and of
+/// each of its children.
 static FIRST_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
-/// The main environment ended: no call into JavaScript runs any more.
-static ENVIRONMENT_CLOSING: AtomicBool = AtomicBool::new(false);
+/// The JavaScript threads whose environment ended: no call into JavaScript
+/// runs on them any more. A process never gives a thread id twice, so an
+/// entry stays true; the set grows by one entry for each thread that loaded
+/// the addon.
+static ENDED_THREADS: LazyLock<Mutex<HashSet<ThreadId>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// How long the cleanup hook of the main environment waits for the log
+/// How long the cleanup hook of the first environment waits for the log
 /// forwarder to write the records in the channel. A full channel is 8,192
 /// records in batches of 256; at tens of microseconds per record, the
 /// forwarder empties it well inside this bound.
 pub const ENVIRONMENT_LOG_DRAIN_BOUND: Duration = Duration::from_secs(2);
 
-/// Count the environment. The first environment (the main thread's) registers the process cleanup hook; a
-/// worker-thread environment is allowed once per thread, and a second load of the file on the thread of the first
-/// registration throws with its cause.
+/// Count the environment and register its cleanup hook ([`environment_closed`]). A worker-thread environment is allowed
+/// once per thread, and a second load of the file on the thread of the first registration throws with its cause.
 #[napi(module_exports)]
 pub fn register_environment(_exports: Object, env: Env) -> napi::Result<()> {
     let count = ENVIRONMENTS.fetch_add(1, Ordering::AcqRel) + 1;
     let this_thread = std::thread::current().id();
     if count == 1 {
         let _first = FIRST_THREAD.set(this_thread);
-        let _hook = env.add_env_cleanup_hook((), |()| environment_closed())?;
-        return Ok(());
-    }
-    match FIRST_THREAD.get() {
-        Some(first) if *first == this_thread => Err(napi::Error::new(
+    } else if is_first_thread(this_thread) {
+        return Err(napi::Error::new(
             Status::GenericFailure,
             twice_loaded_text(count),
-        )),
-        Some(_) | None => Ok(()),
+        ));
     }
+    let _hook = env.add_env_cleanup_hook(this_thread, environment_closed)?;
+    Ok(())
+}
+
+/// Whether `thread` loaded the addon first in this process.
+fn is_first_thread(thread: ThreadId) -> bool {
+    FIRST_THREAD.get() == Some(&thread)
 }
 
 /// The text of the refusal of a second load of the file on the main thread, registration number `count`. Pure.
@@ -79,14 +87,21 @@ fn twice_loaded_text(count: u32) -> String {
     )
 }
 
-/// The cleanup hook of the main environment: no later call into JavaScript
-/// runs, every pending call ends with `NotRun { envClosing }`, the log
-/// forwarder writes to stderr, and the hook waits for it within
+/// The cleanup hook of the environment of `thread`: no later call into
+/// JavaScript runs on that thread, and every pending call that waits for it
+/// ends with `NotRun { envClosing }`. For the first environment the log
+/// forwarder then writes to stderr, and the hook waits for it within
 /// [`ENVIRONMENT_LOG_DRAIN_BOUND`]. A drain that does not end writes one
 /// stderr line with the count of records left. It returns in every case.
-pub fn environment_closed() {
-    ENVIRONMENT_CLOSING.store(true, Ordering::SeqCst);
-    crate::call::callback::end_pending_calls();
+pub fn environment_closed(thread: ThreadId) {
+    let _new_entry = ENDED_THREADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(thread);
+    crate::call::callback::end_pending_calls(thread);
+    if !is_first_thread(thread) {
+        return;
+    }
     let Some(log) = running_log() else {
         return;
     };
@@ -114,15 +129,18 @@ fn undrained_line(outcome: DrainOutcome) -> Option<String> {
     }
 }
 
-/// Whether the main environment ended. A core call into JavaScript after it
-/// is not run.
-pub fn environment_closing() -> bool {
-    ENVIRONMENT_CLOSING.load(Ordering::SeqCst)
+/// Whether the environment of `thread` ended. A core call into JavaScript on
+/// that thread is not run after it.
+pub fn environment_ended(thread: ThreadId) -> bool {
+    ENDED_THREADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(&thread)
 }
 
 /// The count of Node-API environments that registered this addon in the
-/// process: 1 in a process that follows the main-thread rule. A test reads
-/// it. Starts nothing.
+/// process: 1 in a process whose main thread alone loads it. A test reads it.
+/// Starts nothing.
 #[napi(ts_return_type = "NativeEnvelope<number>")]
 pub fn environment_count() -> Envelope<u32> {
     sync_call("environment_count", || {
@@ -155,8 +173,10 @@ mod tests {
         for number in 0..CHILD_RECORD_COUNT {
             log.push_bridge_record(RecordLevel::Warning, format!("record-{number:03}"));
         }
-        environment_closed();
-        assert!(environment_closing());
+        let first = std::thread::current().id();
+        let _first = FIRST_THREAD.set(first);
+        environment_closed(first);
+        assert!(environment_ended(first));
         assert_eq!(log.sink().drain_state(), DrainOutcome::Drained);
     }
 

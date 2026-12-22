@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,7 @@ from horsies._runs import (
     EndHookNotStartedEvent,
     EndHookOf,
     EndRequestedEvent,
+    EndRequestReasonErased,
     FeedEvent,
     FireRefused,
     Origin,
@@ -80,6 +82,21 @@ def decode_feed_event_json(raw_json: str) -> FeedEvent:
     except json.JSONDecodeError as err:
         raise HorsiesDefect('events.decode', f'invalid notice JSON: {err}') from err
     return decode_feed_event_raw(parsed)
+
+
+# SAFETY: `handler` is what the caller gave to `on_notice`; this function only asks what kind of callable it is.
+def notice_handler_refusal(handler: object) -> str | None:
+    """Why `handler` cannot handle notices, or `None` when it can.
+
+    A handler does its work in the call. Nothing awaits or iterates what it returns, so an `async def` function or a
+    generator function would lose every notice.
+    """
+    if not callable(handler):
+        return f'the handler is {handler!r}; it is a function that takes one FeedEvent'
+    for function in (handler, handler.__call__):
+        if inspect.iscoroutinefunction(function) or inspect.isgeneratorfunction(function) or inspect.isasyncgenfunction(function):
+            return f'the handler {handler!r} runs nothing when it is called: it is an `async def` or a generator function; give a `def` function'
+    return None
 
 
 # SAFETY: `raw_wire` is the parsed JSON of a wire event, of unknown shape; `ev.decode_event` checks every part and returns a decode result, and a result that is no notice is a defect below.
@@ -275,7 +292,7 @@ def _convert_workflow_notice(notice: ev.WorkflowRunNotice) -> WorkflowRunEvent:
             return EndRequestedEvent(
                 run=run_id,
                 window_ends_at=notice.window_ends_at,
-                reason=notice.reason,
+                reason=_end_request_reason(notice.reason),
             )
         case ev.WorkflowRunNoticeSignalConsumed():
             return SignalConsumedEvent(
@@ -523,6 +540,14 @@ def _convert_command_issuer(cmd: ev.CommandNotice) -> WorkflowRunId | TaskRunId 
                     assert_never(issuer)
         case _:
             assert_never(cmd)
+
+
+def _end_request_reason(reason: ev.EndRequestReasonNotice) -> str | EndRequestReasonErased:
+    match reason:
+        case ev.EndRequestReasonNoticeGiven(value=text):
+            return text
+        case ev.EndRequestReasonNoticeErased():
+            return EndRequestReasonErased()
 
 
 def _unwrap_opt_step(field: ev.OptionalStep) -> int | None:

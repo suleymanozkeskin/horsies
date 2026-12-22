@@ -7,11 +7,13 @@
 //! `CALL_FIELDS` (rendered with `ClientFamily::TypeScript`) are exported as
 //! frozen readonly arrays.
 
+use std::collections::BTreeSet;
+
 use horsies_core::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, CodeCatalog, CodeEnum, DeadlineCause,
-    LimitPlace, QuarantineReason, RetryCondition, RunEndKind, SeatEndCode, TaskRunStateCode,
-    WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
-    WorkflowStateChangeCause, PROCESS_LOSS_CODES,
+    DeployCode, InvalidCallCode, LimitPlace, QuarantineReason, RetryCondition, RunEndKind,
+    SeatEndCode, TaskRunStateCode, TransientCode, WakeUpEndCode, WorkflowCommand,
+    WorkflowFailureCause, WorkflowRunStateCode, WorkflowStateChangeCause, PROCESS_LOSS_CODES,
 };
 use horsies_core::check::CheckProblemCode;
 use horsies_core::client::ClientFamily;
@@ -86,6 +88,26 @@ fn call_field_spec() -> CatalogSpec {
     }
 }
 
+/// The codes of the refusals with a kind of their own: every member of
+/// `RefusalCode` that is in none of the three shared code lists.
+fn domain_refusal_code_spec() -> CatalogSpec {
+    let shared: BTreeSet<&str> = TransientCode::ALL
+        .iter()
+        .map(|code| code.as_str())
+        .chain(DeployCode::ALL.iter().map(|code| code.as_str()))
+        .chain(InvalidCallCode::ALL.iter().map(|code| code.as_str()))
+        .collect();
+    let members = from_code_catalog(<RefusalCode as CodeEnum>::CATALOG)
+        .members
+        .into_iter()
+        .filter(|member| !shared.contains(member.value.as_str()))
+        .collect();
+    CatalogSpec {
+        type_name: "DomainRefusalCode",
+        members,
+    }
+}
+
 /// All closed code catalogs in deterministic order.
 fn all_catalog_specs() -> Vec<CatalogSpec> {
     let mut specs = core_catalog_specs();
@@ -108,6 +130,7 @@ fn core_catalog_specs() -> Vec<CatalogSpec> {
         from_code_catalog(<CallName as CodeEnum>::CATALOG),
         call_field_spec(),
         from_code_catalog(<RefusalCode as CodeEnum>::CATALOG),
+        domain_refusal_code_spec(),
         from_code_catalog(<DefectCauseCode as CodeEnum>::CATALOG),
         from_code_catalog(<CheckProblemCode as CodeEnum>::CATALOG),
         from_code_catalog(<ClientFamily as CodeEnum>::CATALOG),
@@ -291,6 +314,7 @@ mod tests {
             "CallField",
             "DefectCauseCode",
             "RefusalCode",
+            "DomainRefusalCode",
             "CrashPoint",
         ] {
             assert!(
@@ -315,5 +339,19 @@ mod tests {
                 code.as_str()
             );
         }
+    }
+
+    #[test]
+    fn each_refusal_code_is_in_one_shared_code_list_or_is_a_domain_code() {
+        let shared = TransientCode::ALL.len() + DeployCode::ALL.len() + InvalidCallCode::ALL.len();
+        let domain: Vec<String> = domain_refusal_code_spec()
+            .members
+            .into_iter()
+            .map(|member| member.value)
+            .collect();
+        let every = <RefusalCode as CodeEnum>::CATALOG.members.len();
+        assert_eq!(domain.len() + shared, every);
+        assert!(domain.contains(&"KEY_CONFLICT".to_owned()));
+        assert!(!domain.contains(&"DATABASE_UNREACHABLE".to_owned()));
     }
 }

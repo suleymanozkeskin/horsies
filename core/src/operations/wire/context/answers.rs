@@ -134,7 +134,8 @@ context_union! {
 impl From<StepStatementOutcome> for StatementOutcomeWire {
     fn from(outcome: StepStatementOutcome) -> Self {
         match outcome {
-            StepStatementOutcome::Rows(rows) => Self::Rows {
+            // This form has no count: a bridge reads it from the outcome.
+            StepStatementOutcome::Rows { rows, count: _ } => Self::Rows {
                 rows: Items(rows.into_iter().map(Into::into).collect()),
             },
             StepStatementOutcome::Failed(failure) => Self::Failed {

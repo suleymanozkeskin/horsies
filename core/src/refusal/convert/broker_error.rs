@@ -70,7 +70,9 @@ impl RefusalOf for PoolSettingsError {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            PoolSettingsError::Environment(_) | PoolSettingsError::Plan { .. } => Failure::refused(
+            PoolSettingsError::Environment(_)
+            | PoolSettingsError::LibpqVariable { .. }
+            | PoolSettingsError::Plan { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
                 &detail,
             ),

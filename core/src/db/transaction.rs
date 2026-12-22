@@ -28,12 +28,13 @@ use uuid::Uuid;
 
 use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
-use super::failure::{NotSentCause, StatementFailure};
+use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::pool::PooledConnection;
-use super::statement::{BoundStatement, ParameterType, SqlScript};
+use super::statement::{BoundStatement, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
+use crate::core::history::rerun::SqlStateOf;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,9 +128,9 @@ impl TransactionCommand {
 enum TransactionState {
     /// Statements may run.
     Open,
-    /// A statement failed; the server aborted the transaction. Only a
-    /// rollback is possible.
-    Aborted { failed_statement: &'static str },
+    /// Only a rollback is possible: the server refused a statement of the
+    /// transaction, or a call of horsies in it was refused.
+    Aborted { by: AbortedBy },
     /// The connection was discarded; the server ends the transaction when
     /// the socket closes.
     Broken,
@@ -233,7 +234,8 @@ impl Transaction<'_> {
     }
 
     /// Runs a leaf-targeted query in the transaction using the unnamed
-    /// statement protocol. Failures as in [`Transaction::query`].
+    /// statement protocol, and reads every row and the count of the command.
+    /// Failures as in [`Transaction::query`].
     pub(crate) async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -241,7 +243,7 @@ impl Transaction<'_> {
         parameter_types: &[ParameterType],
         values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
         deadline: WorkDeadline,
-    ) -> Result<Vec<Row>, StatementFailure> {
+    ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
         let result = self
             .connection
@@ -311,10 +313,37 @@ impl Transaction<'_> {
         result
     }
 
+    /// Makes the transaction able only to roll back, because a call of
+    /// horsies in it was refused: no later statement is sent, and a commit
+    /// rolls back. It sends nothing itself. A transaction that is not open
+    /// stays as it is.
+    pub(crate) fn abort_for_refused_call(&mut self) {
+        match self.state {
+            TransactionState::Open => {
+                self.state = TransactionState::Aborted {
+                    by: AbortedBy::RefusedCall,
+                };
+            }
+            TransactionState::Aborted { .. }
+            | TransactionState::Broken
+            | TransactionState::Ended => {}
+        }
+    }
+
+    /// What made the transaction able only to roll back. `None` for a
+    /// transaction whose statements may run, and for one whose connection is
+    /// gone or that ended.
+    pub(crate) fn aborted_by(&self) -> Option<AbortedBy> {
+        match self.state {
+            TransactionState::Aborted { by } => Some(by),
+            TransactionState::Open | TransactionState::Broken | TransactionState::Ended => None,
+        }
+    }
+
     /// Rolls back to a previously established savepoint using `script` (e.g.
     /// `ROLLBACK TO SAVEPOINT <name>`), recovering the outer transaction from
-    /// either `Open` or `Aborted` (after a statement error inside the
-    /// savepoint) back to `Open`.
+    /// either `Open` or `Aborted` (after a statement error or a refused call
+    /// inside the savepoint) back to `Open`.
     ///
     /// A `Broken` or `Ended` transaction cannot recover and fails with
     /// [`NotSentCause::ConnectionDiscarded`].
@@ -395,14 +424,14 @@ impl Transaction<'_> {
                 }
                 result
             }
-            TransactionState::Aborted { failed_statement } => {
+            TransactionState::Aborted { by } => {
                 // A failed ROLLBACK discards the connection, and the server
                 // ends the transaction when the socket closes; the answer to
                 // the caller is the same either way.
                 let _rollback = self.finish_with_rollback(deadline).await;
                 Err(StatementFailure::NotSent {
                     statement: name,
-                    cause: NotSentCause::TransactionAborted { failed_statement },
+                    cause: NotSentCause::TransactionAborted { by },
                 })
             }
             TransactionState::Broken | TransactionState::Ended => {
@@ -517,9 +546,9 @@ impl Transaction<'_> {
     fn ensure_open(&self, statement: &'static str) -> Result<(), StatementFailure> {
         match self.state {
             TransactionState::Open => Ok(()),
-            TransactionState::Aborted { failed_statement } => Err(StatementFailure::NotSent {
+            TransactionState::Aborted { by } => Err(StatementFailure::NotSent {
                 statement,
-                cause: NotSentCause::TransactionAborted { failed_statement },
+                cause: NotSentCause::TransactionAborted { by },
             }),
             TransactionState::Broken | TransactionState::Ended => Err(StatementFailure::NotSent {
                 statement,
@@ -533,9 +562,13 @@ impl Transaction<'_> {
     fn observe<T>(&mut self, statement: &'static str, result: &Result<T, StatementFailure>) {
         match result {
             Ok(_) => {}
-            Err(StatementFailure::StatementRefused { .. }) => {
+            Err(StatementFailure::StatementRefused { cause, .. }) => {
+                let code = cause.server_error().code().code();
                 self.state = TransactionState::Aborted {
-                    failed_statement: statement,
+                    by: AbortedBy::Statement {
+                        name: statement,
+                        state: SqlStateOf::of_database_error_code(Some(code)),
+                    },
                 };
             }
             // The transaction is open on the server, or may be: a statement
@@ -630,7 +663,10 @@ mod tests {
         let failure = StatementFailure::NotSent {
             statement: COMMIT_STATEMENT_NAME,
             cause: NotSentCause::TransactionAborted {
-                failed_statement: "rerun_enqueue",
+                by: AbortedBy::Statement {
+                    name: "rerun_enqueue",
+                    state: SqlStateOf::DatabaseCodeAbsent,
+                },
             },
         };
         assert_eq!(

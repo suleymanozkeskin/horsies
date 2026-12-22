@@ -73,8 +73,8 @@ use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, 
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
     execute_count, execute_count_unnamed, query_rows, query_rows_unnamed, run_command,
-    AttemptError, BoundStatement, LargestRow, ParameterBytes, ParameterType, SqlScript, Stage,
-    StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    AttemptError, BoundStatement, CountedRows, LargestRow, ParameterBytes, ParameterType,
+    SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -1539,7 +1539,7 @@ impl PooledConnection {
 
     /// Runs a leaf-targeted query using the unnamed statement protocol so
     /// runtime-validated relation names do not accumulate in the connection's
-    /// prepared statement cache.
+    /// prepared statement cache. Reads every row and the count of the command.
     pub(crate) async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -1547,7 +1547,7 @@ impl PooledConnection {
         parameter_types: &[ParameterType],
         values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
         deadline: WorkDeadline,
-    ) -> Result<Vec<Row>, StatementFailure> {
+    ) -> Result<CountedRows, StatementFailure> {
         self.ensure_usable(name)?;
         #[cfg(test)]
         self.wait_at_step_gate(name).await;

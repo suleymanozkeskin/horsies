@@ -14,10 +14,8 @@ use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
 use napi_derive::napi;
 use uuid::Uuid;
 
-use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback};
+use crate::call::callback::{CallbackFailure, CallbackWait, JsCallback, NotRunCause};
 use crate::values::boundary::{bigint_of_i64, i64_of_bigint};
-
-const CALLER_TX_QUEUE: usize = 32;
 
 /// One typed parameter sent to JS for a `CallerStatement`.
 #[napi(object)]
@@ -92,7 +90,7 @@ impl std::error::Error for JsDriverError {}
 
 /// Async `CallerTransaction` backed by a JS `JsCallback`.
 pub struct JsCallerTransaction {
-    callback: Arc<JsCallback<NativeCallerStatement, NativeCallerAnswer, CALLER_TX_QUEUE>>,
+    callback: Arc<JsCallback<NativeCallerStatement, NativeCallerAnswer>>,
 }
 
 impl JsCallerTransaction {
@@ -138,6 +136,7 @@ impl CallerTransaction for JsCallerTransaction {
     }
 }
 
+/// The driver error of a statement that the callback did not answer. Pure.
 fn callback_failure_to_driver_err(failure: CallbackFailure) -> JsDriverError {
     match failure {
         CallbackFailure::Threw { name, message, .. } => JsDriverError {
@@ -145,7 +144,27 @@ fn callback_failure_to_driver_err(failure: CallbackFailure) -> JsDriverError {
             lost_connection: false,
             message: format!("{name}: {message}"),
         },
-        other => JsDriverError {
+        // The connection ends with its JavaScript environment, and the server
+        // rolls its transaction back.
+        CallbackFailure::NotRun {
+            cause: NotRunCause::EnvClosing,
+        } => JsDriverError {
+            sqlstate: None,
+            lost_connection: true,
+            message: "the JavaScript environment of the caller's connection ended".to_owned(),
+        },
+        // A full queue is no lost connection: the statement did not run, and
+        // the transaction is still open. The core takes a lost connection as a
+        // rollback by the server, so the caller could commit a part of the
+        // call.
+        other @ (CallbackFailure::NotRun {
+            cause: NotRunCause::QueueFull,
+        }
+        | CallbackFailure::NoAnswer { .. }
+        | CallbackFailure::Panicked { .. }
+        | CallbackFailure::AnswerRefused { .. }
+        | CallbackFailure::NodeApiRefused { .. }
+        | CallbackFailure::OnJavaScriptThread) => JsDriverError {
             sqlstate: None,
             lost_connection: false,
             message: format!("caller statement callback failed: {other:?}"),
@@ -475,5 +494,30 @@ fn driver_err(message: &str) -> JsDriverError {
         sqlstate: None,
         lost_connection: false,
         message: message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sql_state_of(failure: CallbackFailure) -> SqlStateOf {
+        JsCallerTransaction::sql_state(&callback_failure_to_driver_err(failure))
+    }
+
+    #[test]
+    fn the_end_of_the_environment_is_a_lost_connection() {
+        let ended = sql_state_of(CallbackFailure::NotRun {
+            cause: NotRunCause::EnvClosing,
+        });
+        assert_eq!(ended, SqlStateOf::ConnectionLost);
+    }
+
+    #[test]
+    fn a_full_queue_is_no_lost_connection_because_the_transaction_is_still_open() {
+        let full = sql_state_of(CallbackFailure::NotRun {
+            cause: NotRunCause::QueueFull,
+        });
+        assert_eq!(full, SqlStateOf::NotADatabaseError);
     }
 }

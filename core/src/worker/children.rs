@@ -39,6 +39,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::client::SendsAndStarts;
 use crate::core::config::worker_profile::{
     ChildPreload, IsolatedSetting, MemoryLimitSetting, ParentCpu, PoolMinAboveMax, ResolvedPool,
     SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
@@ -331,6 +332,7 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
         child_kind,
         start_hook: launch.start_hook,
         stored_value_limit: facts.stored_value_limit,
+        sends_and_starts: facts.sends_and_starts,
         notice_forwarding: match facts.workload {
             WorkerWorkloadKind::TasksOnly => NoticeForwarding::NotForwarded,
             WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
@@ -425,6 +427,9 @@ pub struct PoolFacts {
     /// The registered stored value limit of the cluster, which every init
     /// frame carries.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the client that serves the worker runs the creating calls, which
+    /// every init frame carries.
+    pub sends_and_starts: SendsAndStarts,
     /// Where the `notice_events` frames of the children go.
     pub notices: NoticeRoute,
     /// Where the `attempt_call` frames of the children go.

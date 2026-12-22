@@ -5,8 +5,8 @@ use horsies_core::catalog::{
     WakeUpEndCode as CoreWakeUpEndCode, WorkflowStateChangeCause as CoreStateChangeCause,
 };
 use horsies_core::events::{
-    CommandIssuerNotice, CommandNotice, FailureNotice, FeedEventNotice, FeedNotice,
-    FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
+    CommandIssuerNotice, CommandNotice, EndRequestReasonNotice, FailureNotice, FeedEventNotice,
+    FeedNotice, FireRefusalNotice, HookNotStartedNotice, InboxItemNotice, IncidentModeNotice,
     IncidentSuspectsNotice, OptionalCount, OptionalExitKind, OptionalReason, OptionalStep,
     OriginNotice, RunRefNotice, SignalDeliveryNotice, StepKindNotice, StepStateNotice,
     SuspectGroupNotice, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice,
@@ -18,9 +18,10 @@ use crate::definitions::ExecutionKind;
 use crate::outcomes::SignalDelivery;
 use crate::reasons::RunId;
 use crate::runs::{
-    AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, FeedEvent, FireRefusalCode,
-    FireRefused, InboxItemKind, IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind,
-    StepStateCode, SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
+    AttemptFailureCode, DeclaredErrorCode, EndHookNotStartedCause, EndRequestReason,
+    EndRequestReasonErased, FeedEvent, FireRefusalCode, FireRefused, InboxItemKind,
+    IncidentSuspects, Origin, QuarantineId, StateChangeCause, StepKind, StepStateCode,
+    SuspectGroup, TaskRunEndCause, TaskRunEvent, TaskRunId, WakeUpEndCode, WorkerId,
     WorkflowRunEndCause, WorkflowRunEvent, WorkflowRunId,
 };
 
@@ -75,7 +76,9 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
 pub(crate) fn workflow_run_event_of_notice(notice: &FeedNotice) -> WorkflowRunEvent {
     match &notice.event {
         FeedEventNotice::WorkflowRun { event } => workflow_run_event_of(event),
-        other => crate::link::defect(
+        other @ (FeedEventNotice::TaskRun { .. }
+        | FeedEventNotice::ChildProcessIncident { .. }
+        | FeedEventNotice::ScheduleFireRefused { .. }) => crate::link::defect(
             "history".to_owned(),
             format!("workflow history returned non-workflow event: {other:?}"),
         ),
@@ -124,6 +127,15 @@ fn optional_reason_of(reason: &OptionalReason) -> String {
     match reason {
         OptionalReason::Absent => String::new(),
         OptionalReason::Present { value } => value.as_str().to_owned(),
+    }
+}
+
+fn end_request_reason_of(reason: &EndRequestReasonNotice) -> EndRequestReason {
+    match reason {
+        EndRequestReasonNotice::Given { value } => {
+            EndRequestReason::Given(value.as_str().to_owned())
+        }
+        EndRequestReasonNotice::Erased => EndRequestReason::Erased(EndRequestReasonErased),
     }
 }
 
@@ -356,7 +368,7 @@ pub(crate) fn workflow_run_event_of(event: &WorkflowRunNotice) -> WorkflowRunEve
         } => WorkflowRunEvent::EndRequested {
             run: workflow_run_id_of(*run),
             window_ends_at: *window_ends_at,
-            reason: reason.as_str().to_owned(),
+            reason: end_request_reason_of(reason),
         },
         WorkflowRunNotice::EndHookNotStarted {
             run,

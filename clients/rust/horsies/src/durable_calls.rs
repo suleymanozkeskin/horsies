@@ -8,16 +8,17 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    ChildAtParentEnd as CoreChildAtParentEnd, ContextAnswer, ContextReply,
+    ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer, ContextReply,
     DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -30,6 +31,9 @@ use horsies_core::operations::wire::context::requests::{WaitAllCall, WaitFirstCa
 use horsies_core::operations::wire::context::scalars::EngineList;
 use horsies_core::operations::wire::context::scalars::SignedMicros;
 use horsies_core::operations::wire::context::scalars::TextSlot;
+use horsies_core::operations::wire::scalars::instant_of_micros;
+use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
+use horsies_core::refusal::BoundedText;
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
@@ -37,20 +41,29 @@ use crate::code_sets::*;
 use crate::context::{
     ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
 };
+use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
 };
 use crate::error_codec::{EndReasonWire, EndWire};
+use crate::json_values::{json_bytes_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
+use crate::panics::UnreadableRecordDefect;
 use crate::reasons::*;
 use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
 use crate::runs::{ChildOutcome, Origin, RunRef};
 
+/// Whether the future of an async body still lives: the host holds the sender beside the body, and the channel closes
+/// when the engine drops both.
+pub(crate) type BodyAlive = tokio::sync::watch::Receiver<()>;
+
 /// How a durable body yields control when the core seals or suspends its context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum SuspendMode {
-    /// An `async fn` body stays pending, so the wake-up host sees a sealed and idle context.
-    AsyncPending,
+    /// An `async fn` body stays pending, so the wake-up host sees a sealed and idle context, and the engine drops the
+    /// body. A task that the body started is not dropped with it: a call in such a task unwinds when the body is gone,
+    /// so the task ends and the process keeps nothing of the wake-up.
+    AsyncPending(BodyAlive),
     /// A blocking body unwinds with the suspend token.
     BlockingUnwind,
 }
@@ -110,15 +123,15 @@ impl DurableInner {
 
     /// Suspends the body according to its mode. Never returns.
     pub(crate) async fn suspend_now(&self) -> ! {
-        match self.suspend_mode {
-            SuspendMode::AsyncPending => {
-                std::future::pending::<()>().await;
-                unreachable!("a pending future never resolves")
+        match &self.suspend_mode {
+            SuspendMode::AsyncPending(alive) => {
+                let mut alive = alive.clone();
+                // The host sends nothing: only the end of the body ends this wait.
+                while alive.changed().await.is_ok() {}
             }
-            SuspendMode::BlockingUnwind => {
-                std::panic::resume_unwind(Box::new(horsies_core::host::DurableSuspendToken))
-            }
+            SuspendMode::BlockingUnwind => {}
         }
+        std::panic::resume_unwind(Box::new(horsies_core::host::DurableSuspendToken))
     }
 
     /// Dispatches a named wire call. A wake-up that ends suspends the body; a call that the core refuses is an
@@ -194,6 +207,72 @@ impl DurableInner {
             },
         }
     }
+
+    /// What `read` makes of the answer of a call. A record that it cannot read as the declared type ends the wake-up: the
+    /// core keeps it before the panic goes on, because code of the app can take the panic (a call in a spawned task gives
+    /// it as a `JoinError`), and a body that goes on would complete without the record.
+    pub(crate) fn reading<T>(&self, read: impl FnOnce() -> T) -> T {
+        match std::panic::catch_unwind(AssertUnwindSafe(read)) {
+            Ok(value) => value,
+            Err(payload) => {
+                if let Some(unreadable) = payload.downcast_ref::<UnreadableRecordDefect>() {
+                    self.handle.keep_unreadable_record(
+                        unreadable.record,
+                        &BoundedText::new(&unreadable.declared_type),
+                        &BoundedText::new(&unreadable.cause),
+                    );
+                }
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
+    /// The answer of a call that gives the body no value (`publish`, `reply`, `sleep`, `stop_steps`), as
+    /// [`Self::answer`]. `None`: the call failed while a blocking body unwinds, so a destructor of the body made it.
+    ///
+    /// Rust ends the process when a second unwind leaves a destructor, and every other body of the process with it. So
+    /// the call returns there and the first unwind goes on. Nothing is lost: the seal of the context holds a call after
+    /// a suspend, and a defect of the call is printed, as a panic prints it.
+    pub(crate) async fn answer_unless_unwinding<T>(
+        &self,
+        call: CallName,
+        result: Result<T, DurableBodyError>,
+    ) -> Option<T> {
+        let error = match result {
+            Ok(value) => return Some(value),
+            Err(error) => error,
+        };
+        if !self.unwinds() {
+            return Some(self.answer(call, Err(error)).await);
+        }
+        match body_call_action(call, error) {
+            BodyCallAction::Suspend => {}
+            BodyCallAction::Invalid(invalid) => {
+                crate::panics::print_defect(&defect_of_invalid(call, &invalid));
+            }
+            BodyCallAction::Defect { subject, cause } => {
+                crate::panics::print_defect(&crate::HorsiesDefect { subject, cause });
+            }
+        }
+        None
+    }
+
+    /// Raises `defect`, a defect of a call that gives the body no value. While a blocking body unwinds, the defect is
+    /// printed and the call returns, for the reason of [`Self::answer_unless_unwinding`].
+    pub(crate) fn defect_unless_unwinding(&self, defect: crate::HorsiesDefect) {
+        match self.unwinds() {
+            true => crate::panics::print_defect(&defect),
+            false => crate::link::defect(defect.subject, defect.cause),
+        }
+    }
+
+    /// Whether the thread of a blocking body unwinds now, by a suspend or by a panic of the body.
+    fn unwinds(&self) -> bool {
+        match self.suspend_mode {
+            SuspendMode::AsyncPending(_) => false,
+            SuspendMode::BlockingUnwind => std::thread::panicking(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -214,9 +293,10 @@ enum BodyCallAction {
 /// The action of a body call error. Pure.
 ///
 /// A `Suspend`, a `WakeUpTimeLimit`, a kept wake-up failure (including `DatabaseFailureOfCall`, whose seal already
-/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. A latch
-/// quarantine and a client-closed quarantine have no seal: they raise the durable-context defect as the wire
-/// clients do. A `WorkflowFailed` error has no seal either: it raises the defect of the call, as Python does.
+/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. Every other
+/// quarantine (a second call at the same time, a record that does not read) raises its defect ([`quarantine_defect`]):
+/// the seal holds it too, except the quarantine of a closed client. A `WorkflowFailed` error has no seal: it raises the
+/// defect of the call, as Python does.
 fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     let rendered = error.to_string();
     match error {
@@ -236,10 +316,7 @@ fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
         DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed { .. }) => {
             BodyCallAction::Suspend
         }
-        DurableBodyError::Quarantine(detail) => BodyCallAction::Defect {
-            subject: "durable context".to_owned(),
-            cause: quarantine_defect_cause(&detail),
-        },
+        DurableBodyError::Quarantine(detail) => quarantine_defect(call, &detail),
         DurableBodyError::NewSegment(refused) => BodyCallAction::Defect {
             subject: format!("{call:?}"),
             cause: format!(
@@ -253,11 +330,46 @@ fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     }
 }
 
-/// The defect cause of a guard quarantine: the wire defect text of the durable context. Pure.
-fn quarantine_defect_cause(detail: &QuarantineDetail) -> String {
+/// The defect that a quarantine of the run raises in the body, with the subject and the text of the Python and
+/// TypeScript clients. Pure.
+///
+/// A call that the context does not take (a second call at the same time, a call of a closed client) is a defect of the
+/// durable context, with its own text. Every other quarantine is a defect of the call: it names the reason, and the core
+/// gives the text.
+fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallAction {
     match detail {
-        QuarantineDetail::WorkflowCodeRaised { message, .. } => message.as_str().to_owned(),
-        other => format!("{other:?}"),
+        QuarantineDetail::WorkflowCodeRaised {
+            place: CodePlace::DurableFunctionBody,
+            message,
+        } => BodyCallAction::Defect {
+            subject: "durable context".to_owned(),
+            cause: message.as_str().to_owned(),
+        },
+        QuarantineDetail::WorkflowCodeRaised {
+            place: CodePlace::GraphBuilder | CodePlace::RecordedFunction,
+            ..
+        }
+        | QuarantineDetail::JournalMismatch { .. }
+        | QuarantineDetail::StepInputChanged { .. }
+        | QuarantineDetail::WakeUpCrashLimitReached { .. }
+        | QuarantineDetail::StepNotInDefinitions { .. }
+        | QuarantineDetail::SegmentFull { .. }
+        | QuarantineDetail::RecordUnreadable { .. }
+        | QuarantineDetail::WakeUpEndNotRecorded { .. }
+        | QuarantineDetail::NewSegmentVersionNotRegistered { .. }
+        | QuarantineDetail::GraphBuildRefused { .. }
+        | QuarantineDetail::DurableSuspendSwallowed { .. }
+        | QuarantineDetail::EndHookTargetNotInDefinitions { .. }
+        | QuarantineDetail::StepStartDeploymentProblem { .. }
+        | QuarantineDetail::ObservedRunNotInDefinitions { .. }
+        | QuarantineDetail::SentRunNotInDefinitions { .. } => BodyCallAction::Defect {
+            subject: format!("ctx.{}", call.wire_text()),
+            cause: format!(
+                "the run is quarantined ({}): {}",
+                detail.reason().as_str(),
+                render_quarantine_detail(detail)
+            ),
+        },
     }
 }
 
@@ -283,15 +395,20 @@ fn invalid_from_durable(call: CallName, invalid: &InvalidDurableCall) -> Invalid
 /// A refused call of a method that the API gives no failure is a defect of the body. The subject and the cause
 /// have the Python text: `ctx.PUBLISH` and `VALUE_TOO_LARGE (value): <detail>`.
 pub(crate) fn defect_on_invalid(call: CallName, invalid: InvalidCall) -> ! {
-    crate::link::defect(
-        format!("ctx.{}", call.wire_text()),
-        format!(
+    std::panic::panic_any(defect_of_invalid(call, &invalid))
+}
+
+/// The defect of [`defect_on_invalid`]. Pure.
+fn defect_of_invalid(call: CallName, invalid: &InvalidCall) -> crate::HorsiesDefect {
+    crate::HorsiesDefect {
+        subject: format!("ctx.{}", call.wire_text()),
+        cause: format!(
             "{} ({}): {}",
             invalid.code.text(),
             invalid.field,
             invalid.detail
         ),
-    )
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -320,86 +437,24 @@ fn end_reason_of<N: EndReasonWire>(subject: &str, wire: EndWire) -> N {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct EndJoinNotMetData {
-    not_completed_node_ids: Vec<String>,
-    total_not_completed: usize,
-}
-
-/// The wire form of a failed durable end that no declared error took.
+/// The end of a failed step or child that no declared error took: an end reason of the catalog. A code that is in no
+/// catalog, or one whose record is not whole, is an unreadable record: `declared` is the error type that the current
+/// code declares, and another version of the code wrote the error.
 fn end_wire_of_failed(
-    subject: &str,
+    declared: &str,
     error_code: &str,
     error_message: Option<String>,
-    error_data: Option<&[u8]>,
+    error_data: Option<&serde_json::value::RawValue>,
     ended_at: Option<DateTime<Utc>>,
-    deadline_cause: Option<horsies_core::catalog::DeadlineCause>,
 ) -> EndWire {
-    if error_code == "END_JOIN_NOT_MET" {
-        let detail =
-            error_data.and_then(|bytes| serde_json::from_slice::<EndJoinNotMetData>(bytes).ok());
-        let (not_completed, total) = match detail {
-            Some(detail) => (
-                detail.not_completed_node_ids,
-                crate::link::narrowed::<usize, u32>(subject, detail.total_not_completed),
-            ),
-            None => (Vec::new(), 0),
-        };
-        return EndWire::EndJoinNotMet {
-            not_completed,
-            total,
-            ended_at: need_ended_at(subject, ended_at),
-        };
-    }
-    if let Some(cause) = deadline_cause {
-        return EndWire::DeadlinePassed {
-            cause: crate::mirror::deadline_cause_of_core(cause),
-            ended_at: need_ended_at(subject, ended_at),
-        };
-    }
-    if let Some(cause) = crate::error_codec::cancel_cause_from_str(error_code) {
-        return EndWire::Cancelled {
-            cause,
-            ended_at: need_ended_at(subject, ended_at),
-        };
-    }
-    if error_code == "FAILED_OUTCOME_RETURNED" {
-        let Some(error_data) = error_data else {
-            crate::link::defect(
-                subject.to_owned(),
-                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
-            );
-        };
-        let cause = match crate::error_codec::returned_outcome_from_bytes(error_data) {
-            Ok(cause) => cause,
-            Err(cause) => crate::link::defect(
-                subject.to_owned(),
-                format!("the returned failed outcome has no valid cause envelope: {cause}"),
-            ),
-        };
-        let Some(detail) = error_message else {
-            crate::link::defect(
-                subject.to_owned(),
-                "a FAILED_OUTCOME_RETURNED end holds no message".to_owned(),
-            );
-        };
-        return EndWire::FailedOutcomeReturned {
-            cause,
-            detail,
-            ended_at: need_ended_at(subject, ended_at),
-        };
-    }
-    match crate::error_codec::failure_cause_from_str(error_code) {
-        Some(cause) => EndWire::SystemFailure {
-            cause,
-            detail: error_message,
-            ended_at: need_ended_at(subject, ended_at),
-        },
-        None => crate::link::defect(
-            subject.to_owned(),
-            format!(
-                "the core ended a step with the code `{error_code}`, which API v10 does not list"
-            ),
+    let read: Result<EndWire, serde_json::Error> =
+        crate::error_codec::end_wire_of_err(error_code, error_message, error_data, ended_at);
+    match read {
+        Ok(wire) => wire,
+        Err(cause) => crate::link::unreadable_record(
+            UnreadableRecord::StepOutcome,
+            declared,
+            format!("the error `{error_code}` of a step does not read: {cause}"),
         ),
     }
 }
@@ -411,7 +466,7 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
 ) -> Result<T, StepError<E, N>> {
     const SUBJECT: &str = "step outcome";
     match outcome {
-        DurableStepOutcome::Succeeded(bytes) => match serde_json::from_slice::<T>(&bytes) {
+        DurableStepOutcome::Succeeded(bytes) => match value_of_json::<T>(&bytes) {
             Ok(value) => Ok(value),
             Err(cause) => crate::link::unreadable_record(
                 UnreadableRecord::StepOutcome,
@@ -429,7 +484,7 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
             // The data stays raw text: a `serde_json::Value` does not keep an integer wider than 64 bits.
             let data = error_data
                 .as_deref()
-                .map(serde_json::from_slice::<Box<serde_json::value::RawValue>>)
+                .map(value_of_json::<Box<serde_json::value::RawValue>>)
                 .transpose();
             let data = match data {
                 Ok(data) => data,
@@ -448,14 +503,19 @@ pub(crate) fn decode_step_end<T: Value, E: HorsiesError, N: EndReasonWire>(
                     format!("the declared error `{error_code}` does not read: {cause}"),
                 ),
             }
-            let wire = end_wire_of_failed(
-                SUBJECT,
-                &error_code,
-                error_message,
-                error_data.as_deref(),
-                ended_at,
-                deadline_cause,
-            );
+            let wire = match deadline_cause {
+                Some(cause) => EndWire::DeadlinePassed {
+                    cause: crate::mirror::deadline_cause_of_core(cause),
+                    ended_at: need_ended_at(SUBJECT, ended_at),
+                },
+                None => end_wire_of_failed(
+                    std::any::type_name::<E>(),
+                    &error_code,
+                    error_message,
+                    data.as_deref(),
+                    ended_at,
+                ),
+            };
             Err(StepError::NotCompleted(NotCompleted {
                 reason: end_reason_of::<N>(SUBJECT, wire),
             }))
@@ -622,7 +682,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(CallName::Send, inner.handle.run_step(request).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
@@ -667,7 +727,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(name, inner.handle.run_inline_step(step).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
@@ -699,7 +759,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(name, inner.handle.run_database_step(step).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 fn build_child_request<S: crate::definitions::StartCall>(
@@ -760,7 +820,7 @@ where
     let outcome = inner
         .answer(CallName::Start, inner.handle.run_child(request).await)
         .await;
-    <S::Run as StartCallRunTypes>::decode_child(outcome)
+    inner.reading(|| <S::Run as StartCallRunTypes>::decode_child(outcome))
 }
 
 pub(crate) async fn start_child<S: crate::definitions::StartCall>(
@@ -801,99 +861,129 @@ where
 /// body (the core refuses it as an invalid call).
 pub(crate) async fn publish<V: Value>(inner: &DurableInner, value: PublishedValue<V>, current: V) {
     let call = CallName::Publish;
-    let plain = match serde_json::to_vec(&current) {
+    let plain = match json_bytes_of(&current) {
         Ok(plain) => plain,
-        Err(cause) => crate::link::defect(
-            format!("{call:?}"),
-            format!("the value does not encode: {cause}"),
-        ),
+        Err(cause) => {
+            inner.defect_unless_unwinding(crate::HorsiesDefect {
+                subject: format!("{call:?}"),
+                cause: format!("the value does not encode: {cause}"),
+            });
+            return;
+        }
     };
-    inner
-        .answer(
+    let _published = inner
+        .answer_unless_unwinding(
             call,
             inner.handle.publish(value.name().to_owned(), plain).await,
         )
         .await;
 }
 
+/// The timer of `bound`. A bound that the wire does not hold is a defect of the body.
 pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {
-    match crate::wire::wire_bound(call, "until", bound) {
-        Ok(Bound::After(duration)) => GraphTimerTarget::AfterDuration {
-            duration_micros: crate::link::narrowed::<u128, i64>("until", duration.as_micros()),
-        },
-        Ok(Bound::At(instant)) => GraphTimerTarget::Until(instant),
+    match checked_timer_of(call, bound) {
+        Ok(target) => target,
         Err(invalid) => defect_on_invalid(call, invalid),
     }
 }
 
-pub(crate) async fn sleep(inner: &DurableInner, until: Bound) {
-    let call = CallName::Wait;
-    let request = DurableSleepRequest {
-        target: timer_of(call, until),
-    };
-    inner.answer(call, inner.handle.sleep(request).await).await;
-}
+/// The longest length that the wire carries: 285 years.
+const LONGEST_LENGTH: Duration = Duration::from_micros(JSON_INTEGER_MAXIMUM.unsigned_abs());
 
-pub(crate) async fn stop_steps(inner: &DurableInner, handles: Vec<DurableHandle>) {
-    inner
-        .answer(CallName::CancelRun, inner.handle.stop_steps(handles).await)
-        .await;
-}
-
-fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
-    match (
-        payload.downcast_ref::<&str>(),
-        payload.downcast_ref::<String>(),
-    ) {
-        (Some(text), _) => (*text).to_owned(),
-        (None, Some(text)) => text.clone(),
-        (None, None) => "a panic with a payload that is no text".to_owned(),
+/// `bound`, or the longest bound that the wire carries when `bound` is past it. A wait and a sleep have no maximum, so
+/// `Duration::MAX`, and an instant after the year 2255, wait until that one. Pure.
+fn at_most_the_longest(bound: Bound) -> Bound {
+    match bound {
+        Bound::After(length) => Bound::After(length.min(LONGEST_LENGTH)),
+        Bound::At(instant) => Bound::At(match instant_of_micros(JSON_INTEGER_MAXIMUM) {
+            Ok(latest) => instant.min(latest),
+            // The wire refuses `instant` then, with its own cause.
+            Err(_not_an_instant) => instant,
+        }),
     }
 }
 
+/// The timer of `bound`, or the refusal of a bound that the wire does not hold: a part below one microsecond, or an
+/// instant before 1970. Pure.
+fn checked_timer_of(call: CallName, bound: Bound) -> Result<GraphTimerTarget, InvalidCall> {
+    let target = match crate::wire::wire_bound(call, "until", at_most_the_longest(bound))? {
+        Bound::After(duration) => GraphTimerTarget::AfterDuration {
+            duration_micros: crate::link::narrowed::<u128, i64>("until", duration.as_micros()),
+        },
+        Bound::At(instant) => GraphTimerTarget::Until(instant),
+    };
+    Ok(target)
+}
+
+pub(crate) async fn sleep(inner: &DurableInner, until: Bound) {
+    let call = CallName::Wait;
+    let target = match checked_timer_of(call, until) {
+        Ok(target) => target,
+        Err(invalid) => {
+            inner.defect_unless_unwinding(defect_of_invalid(call, &invalid));
+            return;
+        }
+    };
+    let _slept = inner
+        .answer_unless_unwinding(
+            call,
+            inner.handle.sleep(DurableSleepRequest { target }).await,
+        )
+        .await;
+}
+
+pub(crate) async fn stop_steps(inner: &DurableInner, handles: Vec<DurableHandle>) {
+    let _stopped = inner
+        .answer_unless_unwinding(CallName::CancelRun, inner.handle.stop_steps(handles).await)
+        .await;
+}
+
+/// What the compute function of `record` gave: its encoded value, or the panic or the encode failure that ends the run.
+fn computed_of<V: Value>(compute: impl FnOnce() -> V + Send) -> RecordComputed {
+    let raised = |error_type: &str, message: &str| RecordComputed::Raised {
+        error_type: BoundedText::new(error_type),
+        message: BoundedText::new(message),
+    };
+    match std::panic::catch_unwind(AssertUnwindSafe(compute)) {
+        Ok(value) => match json_bytes_of(&value) {
+            Ok(bytes) => RecordComputed::Value(bytes),
+            Err(cause) => raised("EncodeFailure", &cause),
+        },
+        Err(payload) => match crate::panics::defect_of_payload(payload.as_ref()) {
+            Some(defect) => raised(&defect.error_type, &defect.message),
+            None => raised("panic", &crate::panics::payload_text(payload.as_ref())),
+        },
+    }
+}
+
+/// Records the value of `compute` once; a replay gives the recorded value. A compute that panics, and a value that does
+/// not encode, quarantine the run with the code raised in the recorded function.
 pub(crate) async fn record<V: Value>(
     inner: &DurableInner,
     compute: impl FnOnce() -> V + Send,
 ) -> Result<V, InvalidCall<RecordedValueInvalid>> {
-    let call = CallName::Publish;
+    let call = CallName::Start;
     let begun = inner.answer(call, inner.handle.record_begin().await).await;
     let outcome = match begun {
         RecordBegun::Recorded(outcome) => outcome,
         RecordBegun::ComputeNow(slot) => {
-            let computed = match std::panic::catch_unwind(AssertUnwindSafe(compute)) {
-                Ok(value) => match serde_json::to_vec(&value) {
-                    Ok(bytes) => RecordComputed::Value(bytes),
-                    Err(cause) => crate::link::defect(
-                        format!("{call:?}"),
-                        format!("the computed value does not encode: {cause}"),
-                    ),
-                },
-                Err(payload) => match crate::panics::defect_of_payload(payload.as_ref()) {
-                    Some(defect) => RecordComputed::Raised {
-                        error_type: horsies_core::refusal::BoundedText::new(&defect.error_type),
-                        message: horsies_core::refusal::BoundedText::new(&defect.message),
-                    },
-                    None => RecordComputed::Raised {
-                        error_type: horsies_core::refusal::BoundedText::new("panic"),
-                        message: horsies_core::refusal::BoundedText::new(&panic_payload_text(
-                            payload.as_ref(),
-                        )),
-                    },
-                },
-            };
+            let computed = computed_of(compute);
             inner
                 .answer(call, inner.handle.record_finish(slot, computed).await)
                 .await
         }
     };
     match outcome {
-        DurableStepOutcome::Succeeded(bytes) => match serde_json::from_slice::<V>(&bytes) {
-            Ok(value) => Ok(value),
-            Err(cause) => crate::link::defect(
-                "record".to_owned(),
-                format!("the recorded value does not read as its type: {cause}"),
-            ),
-        },
+        DurableStepOutcome::Succeeded(bytes) => {
+            inner.reading(|| match value_of_json::<V>(&bytes) {
+                Ok(value) => Ok(value),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::RecordedValue,
+                    std::any::type_name::<V>(),
+                    format!("the recorded value does not decode: {cause}"),
+                ),
+            })
+        }
         DurableStepOutcome::Failed {
             error_code,
             error_message,
@@ -904,7 +994,9 @@ pub(crate) async fn record<V: Value>(
             subject: subject_none(call),
             detail: error_message.unwrap_or(error_code),
         }),
-        other => crate::link::defect(
+        other @ (DurableStepOutcome::Failed { .. }
+        | DurableStepOutcome::Cancelled { .. }
+        | DurableStepOutcome::Released { .. }) => crate::link::defect(
             "record".to_owned(),
             format!("the core gave the recorded value the outcome {other:?}"),
         ),
@@ -961,7 +1053,7 @@ pub(crate) fn new_segment<In: Value>(
             format!("the target version {target_version} is above 32,767"),
         )
     };
-    let carry = match serde_json::to_vec(input) {
+    let carry = match json_bytes_of(input) {
         Ok(bytes) => bytes,
         Err(cause) => crate::link::defect(
             "new_segment".to_owned(),
@@ -1029,7 +1121,6 @@ fn match_key_wire(call: CallName, key: Option<String>) -> Result<MatchKeyWire, I
 /// The wire form of a wait member.
 pub(crate) fn wait_member_wire_of(
     call: CallName,
-    specs: &CallSpecs,
     kind: &WaitMemberKind,
 ) -> Result<WaitMemberWire, InvalidCall> {
     match kind {
@@ -1046,7 +1137,7 @@ pub(crate) fn wait_member_wire_of(
         | WaitMemberKind::ChangeState { .. }
         | WaitMemberKind::ChangePublished { .. }
         | WaitMemberKind::ChangeReply { .. } => {
-            crate::change_waits::change_member_wire_of(specs, call, kind)
+            crate::change_waits::change_member_wire_of(call, kind)
         }
     }
 }
@@ -1108,18 +1199,11 @@ pub(crate) async fn run_wait_first(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitFirst(answer) => {
-            if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_first the answer {other:?}"),
-        ),
+    let answer = wait_first_answer(call, answer);
+    if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 pub(crate) async fn run_wait_all(
@@ -1147,18 +1231,11 @@ pub(crate) async fn run_wait_all(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitAll(answer) => {
-            if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_all the answer {other:?}"),
-        ),
+    let answer = wait_all_answer(call, answer);
+    if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 #[cfg(test)]
@@ -1232,6 +1309,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_wait_past_the_longest_bound_of_the_wire_waits_until_that_bound() {
+        let timer = |bound| checked_timer_of(CallName::Wait, bound).expect("a timer");
+        match timer(Bound::After(Duration::MAX)) {
+            GraphTimerTarget::AfterDuration { duration_micros } => {
+                assert_eq!(duration_micros, JSON_INTEGER_MAXIMUM);
+            }
+            other => panic!("a length gives a length: {other:?}"),
+        }
+        match timer(Bound::At(DateTime::<Utc>::MAX_UTC)) {
+            GraphTimerTarget::Until(instant) => {
+                assert_eq!(instant.timestamp_micros(), JSON_INTEGER_MAXIMUM);
+            }
+            other => panic!("an instant gives an instant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wait_within_the_bounds_of_the_wire_keeps_its_bound() {
+        let timer = |bound| checked_timer_of(CallName::Wait, bound).expect("a timer");
+        match timer(Bound::After(Duration::from_secs(3_600))) {
+            GraphTimerTarget::AfterDuration { duration_micros } => {
+                assert_eq!(duration_micros, 3_600_000_000);
+            }
+            other => panic!("a length gives a length: {other:?}"),
+        }
+        match timer(Bound::At(at())) {
+            GraphTimerTarget::Until(instant) => assert_eq!(instant, at()),
+            other => panic!("an instant gives an instant: {other:?}"),
+        }
+    }
+
     fn at() -> DateTime<Utc> {
         "2026-12-17T10:00:00Z".parse().expect("an instant")
     }
@@ -1246,27 +1355,34 @@ mod tests {
         }
     }
 
+    /// The unreadable record that `attempt` ends the wake-up with.
+    fn unreadable_of(
+        attempt: impl FnOnce() + std::panic::UnwindSafe,
+    ) -> crate::panics::UnreadableRecordDefect {
+        std::panic::catch_unwind(attempt)
+            .expect_err("the record does not read")
+            .downcast_ref::<crate::panics::UnreadableRecordDefect>()
+            .expect("the payload is an unreadable record")
+            .clone()
+    }
+
     #[test]
-    fn a_returned_failed_outcome_end_with_no_message_is_a_defect_with_subject_and_cause() {
+    fn a_returned_failed_outcome_end_with_no_message_is_an_unreadable_record() {
         let envelope = br#"{"v":1,"kind":"FAILED_OUTCOME","outcome":"FailedOutcome","code":"UNHANDLED_EXCEPTION","message":null,"data_text":null,"ended_at_micros":null,"cause":null}"#.to_vec();
-        let caught = std::panic::catch_unwind(|| {
-            end_wire_of_failed(
-                "ctx.RUN_CHILD",
-                "FAILED_OUTCOME_RETURNED",
-                None,
-                Some(&envelope),
-                Some(at()),
-                None,
-            )
+        let ended = DurableStepOutcome::Failed {
+            error_code: "FAILED_OUTCOME_RETURNED".to_owned(),
+            error_message: None,
+            error_data: Some(envelope),
+            ended_at: Some(at()),
+            deadline_cause: None,
+        };
+        let unreadable = unreadable_of(|| {
+            let _ = decode_step_end::<u32, Declined, StepEndReason>(ended);
         });
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("a HorsiesDefect");
-        assert_eq!(defect.subject, "ctx.RUN_CHILD");
-        assert_eq!(
-            defect.cause,
-            "a FAILED_OUTCOME_RETURNED end holds no message"
+        assert_eq!(unreadable.record, UnreadableRecord::StepOutcome);
+        assert!(
+            unreadable.cause.contains("FAILED_OUTCOME_RETURNED message"),
+            "{unreadable:?}"
         );
     }
 
@@ -1358,16 +1474,34 @@ mod tests {
         }
     }
 
+    /// Another version of the code declared the error, or its code left the catalog.
     #[test]
-    fn a_code_that_the_client_does_not_list_is_a_defect_that_names_the_code() {
-        let caught = std::panic::catch_unwind(|| {
-            decode_step_end::<u32, Declined, StepEndReason>(failed("NOT_A_CODE", None))
+    fn a_code_that_the_step_does_not_declare_any_more_is_an_unreadable_record_that_names_the_code()
+    {
+        register_error::<Declined>();
+        let data = br#"{"code":"CARD_EXPIRED","data":{"year":2025}}"#.to_vec();
+        for data in [None, Some(data)] {
+            let unreadable = unreadable_of(|| {
+                let _ =
+                    decode_step_end::<u32, Declined, StepEndReason>(failed("CARD_EXPIRED", data));
+            });
+            assert_eq!(unreadable.record, UnreadableRecord::StepOutcome);
+            assert!(unreadable.cause.contains("CARD_EXPIRED"), "{unreadable:?}");
+        }
+    }
+
+    #[test]
+    fn an_end_join_that_did_not_hold_with_no_detail_is_an_unreadable_record() {
+        let unreadable = unreadable_of(|| {
+            let _ = decode_step_end::<u32, Declined, GraphChildEndReason>(failed(
+                "END_JOIN_NOT_MET",
+                None,
+            ));
         });
-        let defect = caught
-            .expect_err("a defect")
-            .downcast::<crate::HorsiesDefect>()
-            .expect("a HorsiesDefect");
-        assert!(defect.cause.contains("NOT_A_CODE"), "{}", defect.cause);
+        assert!(
+            unreadable.cause.contains("END_JOIN_NOT_MET detail"),
+            "{unreadable:?}"
+        );
     }
 
     #[test]
@@ -1402,6 +1536,39 @@ mod tests {
                 );
             }
             other => panic!("a guard quarantine is not a suspend: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_quarantine_of_the_run_raises_a_defect_that_names_the_call_the_reason_and_the_facts() {
+        let full = QuarantineDetail::SegmentFull {
+            step_seq: 1_001,
+            segment: 2,
+            step_limit: 1_000,
+        };
+        let raised = QuarantineDetail::code_raised(CodePlace::RecordedFunction, "panic: no rate");
+        let expected = [
+            (
+                CallName::Wait,
+                full,
+                "ctx.WAIT",
+                "the run is quarantined (SEGMENT_FULL): step 1001: segment 2 reached its step limit of 1000",
+            ),
+            (
+                CallName::Start,
+                raised,
+                "ctx.START",
+                "the run is quarantined (WORKFLOW_CODE_RAISED): the compute function of a recorded value raised: panic: no rate",
+            ),
+        ];
+        for (call, detail, subject_wanted, cause_wanted) in expected {
+            match body_call_action(call, DurableBodyError::Quarantine(detail)) {
+                BodyCallAction::Defect { subject, cause } => {
+                    assert_eq!(subject, subject_wanted);
+                    assert_eq!(cause, cause_wanted);
+                }
+                other => panic!("a quarantine is a defect in the body: {other:?}"),
+            }
         }
     }
 

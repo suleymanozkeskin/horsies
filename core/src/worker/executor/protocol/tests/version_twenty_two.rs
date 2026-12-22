@@ -1,14 +1,102 @@
-//! The content that version 22 adds: the child frame `feed_written`, which
-//! has no member and no body.
+//! The content that version 22 adds: `sends_and_starts` in the init frame, the
+//! setting of the client that serves the worker. Pinned bytes, the refusal of
+//! a missing or unknown setting, and the named mismatch of a peer of version
+//! 21.
 
+use serde_json::json;
+
+use super::version_three::handler_init;
 use super::*;
+use crate::client::SendsAndStarts;
+
+/// The bytes of an init frame with `setting`, and the frame.
+fn init_with(setting: SendsAndStarts) -> (Vec<u8>, ParentFrame) {
+    let frame = ParentFrame::Init(InitFrame {
+        sends_and_starts: setting,
+        ..handler_init()
+    });
+    let bytes = encode_parent_frame(&frame).unwrap().to_bytes();
+    (bytes, frame)
+}
+
+/// The metadata of an init frame, for a test that changes a member.
+fn init_meta() -> serde_json::Value {
+    let (bytes, _frame) = init_with(SendsAndStarts::Allowed);
+    serde_json::from_slice(&split(&bytes).0).unwrap()
+}
 
 #[test]
-fn a_feed_written_frame_keeps_its_form_and_has_nothing_but_its_kind() {
-    assert_child_bytes(
-        &ChildFrame::FeedWritten,
-        &framed(r#"{"kind":"feed_written"}"#, b""),
+fn an_init_frame_carries_each_sends_and_starts_setting_and_reads_it_back() {
+    for (setting, text) in [
+        (SendsAndStarts::Allowed, "allowed"),
+        (SendsAndStarts::TurnedOff, "turned_off"),
+    ] {
+        let (bytes, frame) = init_with(setting);
+        let meta = String::from_utf8(split(&bytes).0).unwrap();
+        let expected = format!(
+            r#""stored_value_limit_bytes":1048576,"sends_and_starts":"{text}","notice_forwarding":"#
+        );
+        assert!(meta.contains(&expected), "{meta}");
+        assert_eq!(decode_parent_bytes(&bytes), Ok(frame));
+    }
+}
+
+#[test]
+fn an_init_frame_without_the_sends_and_starts_setting_is_malformed() {
+    let mut meta = init_meta();
+    meta.as_object_mut().unwrap().remove("sends_and_starts");
+    assert_eq!(
+        malformed_parent(&framed(&meta.to_string(), b"")),
+        MalformedFrame::MissingField {
+            field: "sends_and_starts".to_owned(),
+        },
     );
-    let _member = malformed_child(&framed(r#"{"kind":"feed_written","count":1}"#, b""));
-    let _body = malformed_child(&framed(r#"{"kind":"feed_written"}"#, b"x"));
+}
+
+#[test]
+fn an_unknown_sends_and_starts_setting_is_refused_with_its_field() {
+    let field = || "sends_and_starts".to_owned();
+    let cases = [
+        (
+            json!("off"),
+            MalformedFrame::BrokenRule {
+                field: field(),
+                rule: "is not one of allowed, turned_off",
+            },
+        ),
+        (
+            json!(true),
+            MalformedFrame::WrongType {
+                field: field(),
+                expected: ExpectedType::Text,
+            },
+        ),
+    ];
+    for (setting, expected) in cases {
+        let mut meta = init_meta();
+        meta["sends_and_starts"] = setting.clone();
+        assert_eq!(
+            malformed_parent(&framed(&meta.to_string(), b"")),
+            expected,
+            "{setting}"
+        );
+    }
+}
+
+#[test]
+fn a_peer_of_version_twenty_one_is_a_protocol_mismatch() {
+    let init = framed(r#"{"kind":"init","protocol":21}"#, b"");
+    assert_eq!(
+        decode_parent_bytes(&init),
+        Err(ParentFrameRefusal::ProtocolMismatch(ProtocolMismatch {
+            received: ReceivedProtocol::Named(21),
+        })),
+    );
+    let ready = framed(r#"{"kind":"ready","protocol":21,"pid":5}"#, b"");
+    assert_eq!(
+        decode_child_bytes(&ready),
+        Err(ChildFrameRefusal::ProtocolMismatch(ProtocolMismatch {
+            received: ReceivedProtocol::Named(21),
+        })),
+    );
 }

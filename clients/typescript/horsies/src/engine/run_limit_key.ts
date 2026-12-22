@@ -5,6 +5,7 @@
 
 import type { RunLimitInternal } from "./definitions.ts";
 import { HorsiesDefect } from "./results.ts";
+import type { SchemaResult } from "./schema.ts";
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -89,6 +90,28 @@ export function runLimitWireOf<I>(limit: RunLimitInternal, input: I, subject: st
 
       return { kind: "input_field", limit: limit.name, field: limit._keyField, value: limitKeyJson(limit, input, subject) };
     }
+  }
+}
+
+/** The run limit of a definition for `input` (`null`: the definition names none), or why the input is refused: the key
+ * function threw, or it gave no text and no whole number. Effects: runs the key function. */
+export function runLimitOrRefusal<I>(limit: RunLimitInternal | undefined, input: I, subject: string): SchemaResult<RunLimitWireForm | null> {
+  if (limit === undefined) {
+    return { ok: true, value: null };
+  }
+
+  try {
+    return { ok: true, value: runLimitWireOf(limit, input, subject) };
+  } catch (cause) {
+    return {
+      ok: false,
+      error: {
+        kind: "VALUE_DOES_NOT_FIT",
+        path: "$",
+        expected: "an input with a run limit key",
+        message: cause instanceof Error ? cause.message : String(cause),
+      },
+    };
   }
 }
 

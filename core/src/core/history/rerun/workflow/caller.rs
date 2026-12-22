@@ -33,9 +33,10 @@ use uuid::Uuid;
 
 use super::{
     eligible_source, prepare_rerun_start, read_rerun_source, rerun_root_of, source_plain_input,
-    validate_rerun, RerunKey, WorkflowRerunError, WorkflowRerunRefusal, WorkflowRerunRequest,
+    validate_rerun, RerunKey, RerunSource, WorkflowRerunError, WorkflowRerunRefusal,
+    WorkflowRerunRequest,
 };
-use crate::broker::core_rows::{checkout_batch, query_on, StatementLog};
+use crate::broker::core_rows::{checkout_batch, query_in, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
     encode_workflow_rerun_payload, hold_starts_in_caller, write_outbox_row_in_caller,
@@ -47,7 +48,7 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerTransaction};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::db::{CorePool, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::workflow_engine::start_statement::inline::{
@@ -129,20 +130,30 @@ pub(crate) async fn prepare_workflow_rerun_in_caller(
     let source = read_rerun_source(horsies_pool, log, request.source).await?;
     let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
     let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
-    let start = prepare_rerun_start(request, &source, &plain_input, codec)?;
-    let command = WorkflowRerunCommand {
-        source: source.location,
-        rerun_root_workflow_run_id: rerun_root_of(&source),
-        start,
-    };
-    let definition = source.definition();
+    let command = rerun_command(request, &source, &plain_input, codec)?;
     match (database, &request.key) {
         (CallerDatabase::Horsies, RerunKey::Unkeyed) => {
             ensure_route_priority(horsies_pool, log, &command).await?;
         }
         (CallerDatabase::Horsies, RerunKey::Keyed(_)) | (CallerDatabase::App(_), _) => {}
     }
-    Ok((command, definition))
+    Ok((command, source.definition()))
+}
+
+/// The rerun command of `request` for `source` with its plain input. Pure.
+///
+/// Errors: an invalid start.
+pub(super) fn rerun_command(
+    request: &WorkflowRerunRequest,
+    source: &RerunSource,
+    plain_input: &[u8],
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowRerunCommand, WorkflowRerunError> {
+    Ok(WorkflowRerunCommand {
+        source: source.location,
+        rerun_root_workflow_run_id: rerun_root_of(source),
+        start: prepare_rerun_start(request, source, plain_input, codec)?,
+    })
 }
 
 /// Reads the source and prepares the rerun command of a workflow rerun from
@@ -181,14 +192,8 @@ pub(crate) async fn prepare_workflow_rerun_for_relay(
     let source = read_rerun_source(horsies_pool, log, request.source).await?;
     let source = eligible_source(source).map_err(WorkflowRerunError::Refused)?;
     let plain_input = source_plain_input(horsies_pool, log, codec, &source).await?;
-    let start = prepare_rerun_start(&request, &source, &plain_input, codec)?;
-    let form = source.form();
-    let command = WorkflowRerunCommand {
-        source: source.location,
-        rerun_root_workflow_run_id: rerun_root_of(&source),
-        start,
-    };
-    Ok((command, form))
+    let command = rerun_command(&request, &source, &plain_input, codec)?;
+    Ok((command, source.form()))
 }
 
 /// Writes the rerun `command` in the caller's open transaction `run`: inline
@@ -331,12 +336,7 @@ async fn ensure_route_priority(
     log: StatementLog,
     command: &WorkflowRerunCommand,
 ) -> Result<(), WorkflowRerunError> {
-    let Some(version) = command.start.version else {
-        panic!(
-            "the rerun {} prepared a start with no version: a rerun runs its source's version",
-            command.start.workflow_run_id
-        );
-    };
+    let version = version_of(command);
     let deadline = horsies_pool.caller_work_deadline();
     let mut conn = checkout_batch(horsies_pool, &ENSURE_RERUN_ROUTE_PRIORITY, deadline).await?;
     let statement = ENSURE_RERUN_ROUTE_PRIORITY
@@ -348,4 +348,39 @@ async fn ensure_route_priority(
         .await
         .map_err(BrokerError::from)?;
     Ok(())
+}
+
+/// Writes the route priority pair of the new run's version in the open
+/// transaction `tx` of a database step, as its sends do. A pair that exists is
+/// not written.
+pub(super) async fn ensure_route_priority_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    command: &WorkflowRerunCommand,
+    deadline: WorkDeadline,
+) -> Result<(), WorkflowRerunError> {
+    let version = version_of(command);
+    let statement = ENSURE_RERUN_ROUTE_PRIORITY
+        .bind()
+        .value(&command.start.workflow_name)
+        .value(&version)
+        .finish();
+    let _no_rows = query_in(tx, log, &statement, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
+}
+
+/// The version of the new run of the rerun `command`. Pure.
+///
+/// Panics (a defect) on a start with no version: a rerun runs the version of
+/// its source.
+fn version_of(command: &WorkflowRerunCommand) -> i16 {
+    match command.start.version {
+        Some(version) => version,
+        None => panic!(
+            "the rerun {} prepared a start with no version: a rerun runs its source's version",
+            command.start.workflow_run_id
+        ),
+    }
 }

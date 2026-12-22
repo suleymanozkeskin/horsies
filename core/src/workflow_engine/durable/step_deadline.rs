@@ -47,29 +47,35 @@ impl ResolvedStepDeadline {
     }
 }
 
-/// The deadline of a step due at `due_at`. Errors: a deadline at or before
-/// the due time, the refusal of the send's rule
-/// ([`InvalidDurableCall::StepDeadlineNotAfterDueTime`]). Pure.
+/// Why a deadline leaves a step no time to begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoTimeToBegin {
+    /// The call names the instant `deadline`, and the step is not due before
+    /// it. The clock decides this, not the code.
+    DeadlinePassed { deadline: DateTime<Utc> },
+    /// The call names a length that gives no instant after the due time
+    /// `due_at`: zero, or one past the time range. It is so at each time.
+    LengthGivesNoLaterTime { due_at: DateTime<Utc> },
+}
+
+/// The deadline of a step due at `due_at`. Errors: a deadline that is not
+/// after the due time ([`NoTimeToBegin`]). Pure.
 pub(crate) fn resolve_step_deadline(
     deadline: Option<TaskSendDeadline>,
     due_at: DateTime<Utc>,
-) -> Result<ResolvedStepDeadline, InvalidDurableCall> {
-    let (instant, scope) = match deadline {
-        None => return Ok(ResolvedStepDeadline::NoDeadline),
-        Some(TaskSendDeadline::At { instant, scope }) => (Some(instant), scope),
-        Some(TaskSendDeadline::AfterDue { duration, scope }) => {
-            let instant = match ChronoDuration::from_std(duration) {
-                Ok(length) => due_at.checked_add_signed(length),
-                // A length past the time range has no instant: the send's
-                // rule refuses it the same way.
-                Err(_past_range) => None,
-            };
-            (instant, scope)
-        }
-    };
-    match instant {
-        Some(instant) if instant > due_at => Ok(ResolvedStepDeadline::At { instant, scope }),
-        Some(_) | None => Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at }),
+) -> Result<ResolvedStepDeadline, NoTimeToBegin> {
+    match deadline {
+        None => Ok(ResolvedStepDeadline::NoDeadline),
+        Some(TaskSendDeadline::At { instant, scope }) => match instant > due_at {
+            true => Ok(ResolvedStepDeadline::At { instant, scope }),
+            false => Err(NoTimeToBegin::DeadlinePassed { deadline: instant }),
+        },
+        Some(TaskSendDeadline::AfterDue { duration, scope }) => ChronoDuration::from_std(duration)
+            .ok()
+            .and_then(|length| due_at.checked_add_signed(length))
+            .filter(|instant| *instant > due_at)
+            .map(|instant| ResolvedStepDeadline::At { instant, scope })
+            .ok_or(NoTimeToBegin::LengthGivesNoLaterTime { due_at }),
     }
 }
 
@@ -152,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_deadline_is_after_its_due_time_or_refused() {
+    fn a_step_deadline_is_after_its_due_time_or_leaves_no_time_to_begin() {
         let due = utc(1_000);
         let every = DeadlineScope::BeforeEveryAttempt;
         assert_eq!(
@@ -189,19 +195,24 @@ mod tests {
                 scope: first
             })
         );
-        let refused = at(due).expect_err("a deadline at the due time");
-        assert_eq!(
-            refused,
-            InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due }
-        );
-        assert!(resolve_step_deadline(
-            Some(TaskSendDeadline::AfterDue {
-                duration: Duration::ZERO,
-                scope: every
-            }),
-            due
-        )
-        .is_err());
+        for passed in [due, utc(999)] {
+            assert_eq!(
+                at(passed),
+                Err(NoTimeToBegin::DeadlinePassed { deadline: passed })
+            );
+        }
+        for length in [Duration::ZERO, Duration::MAX] {
+            assert_eq!(
+                resolve_step_deadline(
+                    Some(TaskSendDeadline::AfterDue {
+                        duration: length,
+                        scope: every
+                    }),
+                    due
+                ),
+                Err(NoTimeToBegin::LengthGivesNoLaterTime { due_at: due })
+            );
+        }
         assert_eq!(
             ResolvedStepDeadline::At {
                 instant: utc(1_030),

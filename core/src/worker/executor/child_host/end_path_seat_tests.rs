@@ -29,7 +29,9 @@ use super::cancel_tests::{
 };
 use super::deadline_hold;
 use super::end_path::{EndPathEntry, EndPathStep};
-use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
+use super::run_work::{
+    end_path_latch, end_path_step, enter_end_path, run_cancel_signal, CancelCause,
+};
 use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
@@ -55,10 +57,14 @@ struct EndPathLog {
 }
 
 impl EndPathLog {
-    /// Enter the end path as a client does, and count an encode when the
-    /// latch answers `Latched`.
+    /// Enter the end path as a client does, and note the answer.
     fn enter(&self) -> EndPathEntry {
-        let entry = enter_end_path().expect("a body enters the end path of its run");
+        self.note(enter_end_path().expect("a body enters the end path of its run"))
+    }
+
+    /// Note the answer of the latch, and count an encode when it is
+    /// `Latched`.
+    fn note(&self, entry: EndPathEntry) -> EndPathEntry {
         match entry {
             EndPathEntry::Latched => {
                 let _earlier = self.encodes.fetch_add(1, Ordering::AcqRel);
@@ -219,14 +225,37 @@ struct ThreadWorksInItsEndPath {
     release: ThreadRelease,
 }
 
-impl BlockingTaskFn for ThreadWorksInItsEndPath {
-    fn execute(&self, _args: &[u8]) -> RawTaskResult {
-        let _entry = self.log.enter();
+impl ThreadWorksInItsEndPath {
+    fn work_until_released(&self) -> RawTaskResult {
         let _first = self.log.step();
         thread_released(&self.grow);
         let _second = self.log.step();
         thread_released(&self.release);
         returns_one()
+    }
+}
+
+impl BlockingTaskFn for ThreadWorksInItsEndPath {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        let _entry = self.log.enter();
+        self.work_until_released()
+    }
+}
+
+/// A blocking body of a host that runs it on a thread of its own: the latch
+/// is asked there, while the thread of the seat waits. Then the script of
+/// [`WorksInItsEndPath`].
+struct ReturnsOnAThreadOfItsHost(ThreadWorksInItsEndPath);
+
+impl BlockingTaskFn for ReturnsOnAThreadOfItsHost {
+    fn execute(&self, _args: &[u8]) -> RawTaskResult {
+        let Self(script) = self;
+        let latch = end_path_latch().expect("the thread of the seat is in its run");
+        let entry = std::thread::spawn(move || latch.enter())
+            .join()
+            .expect("the thread of the host ends");
+        let _entry = script.log.note(entry);
+        script.work_until_released()
     }
 }
 
@@ -458,10 +487,25 @@ async fn a_deadline_after_the_return_of_an_async_body_keeps_the_result() {
 /// Latch, thread gate: the same for a thread run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_return_of_a_thread_body_keeps_the_result() {
+    a_thread_run_keeps_its_result_past_the_deadline(blocking_task).await;
+}
+
+/// Latch, thread gate, asked from a thread of the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deadline_after_the_return_of_a_body_on_a_thread_of_its_host_keeps_the_result() {
+    a_thread_run_keeps_its_result_past_the_deadline(|script| {
+        blocking_task(ReturnsOnAThreadOfItsHost(script))
+    })
+    .await;
+}
+
+async fn a_thread_run_keeps_its_result_past_the_deadline(
+    task_of: impl FnOnce(ThreadWorksInItsEndPath) -> RegisteredTask,
+) {
     let log = EndPathLog::default();
     let (grow, grow_receiver) = thread_release();
     let (release, release_receiver) = thread_release();
-    let task = blocking_task(ThreadWorksInItsEndPath {
+    let task = task_of(ThreadWorksInItsEndPath {
         log: log.clone(),
         grow: grow_receiver,
         release: release_receiver,

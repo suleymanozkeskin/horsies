@@ -42,9 +42,9 @@
 //! while its stop is not reported: a run that passed its deadline, or whose
 //! body returned and has no end path in progress, is ending already. The cancel reports keep the cause of
 //! the stop. Once the parent sent the stop, every end of the run at a kill
-//! or a loss of its child is the end of that stop: `Cancelled` (the cancel
-//! statement recorded the attempt) or `ClaimLost` (the claim is lost); no
-//! write depends on it.
+//! or a loss of its child is the end of that stop. After a stop request the
+//! end statement ends the run as cancelled, whatever the seat end is. After
+//! the loss of the claim (`ClaimLost`) nothing is written.
 
 use std::collections::BTreeMap;
 use std::fmt;

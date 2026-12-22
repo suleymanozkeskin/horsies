@@ -157,6 +157,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -1615,16 +1616,18 @@ async fn children_released_at_once_take_each_ticket_once() {
 
 /// An isolated pool of `slots` slots, alone on its board, whose children
 /// come from `source`; its runner beats go to `live`.
-pub(super) fn start_isolated_from(
+pub(super) fn start_isolated_from<S>(
     spawner: &Spawner,
-    source: &Arc<super::held_exits::HeldExits>,
+    source: &Arc<S>,
     slots: usize,
     config: IsolatedPoolConfig,
     live: LiveDispatches,
-) -> (IsolatedPool, Arc<PoolBoard>) {
+) -> (IsolatedPool, Arc<PoolBoard>)
+where
+    S: crate::worker::executor::supervisor::ChildSource + 'static,
+{
     let board = Arc::new(PoolBoard::new(layout(slots, 0, 0)));
-    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> =
-        Arc::<super::held_exits::HeldExits>::clone(source);
+    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> = Arc::<S>::clone(source);
     let pool =
         IsolatedPool::start_from_source(config, Arc::clone(&board), spawner.handle(), source, live);
     (pool, board)

@@ -3,7 +3,8 @@ Fetch horsies documentation locally for AI agents.
 
 Two strategies: git sparse checkout (primary, fast) with
 urllib tarball fallback (no git required). Idempotent —
-run once to download, run again to update.
+run once to download, run again to update. It never deletes a
+file that it did not write: see ``check_output_folder``.
 
 The docs match the installed version: the download uses the release tag
 ``v{version}``. The ``main`` branch is used only when the caller asks for it.
@@ -11,6 +12,7 @@ The docs match the installed version: the download uses the release tag
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -34,6 +36,12 @@ DOCS_REPO_PATH = 'website/src/content/docs'
 LLMS_REPO_PATH = 'website/public/llms.txt'
 MAIN_BRANCH = 'main'
 RELEASE_VERSION_PATTERN: Final = re.compile(r'\d+\.\d+\.\d+')
+
+WRITTEN_FILES_LIST: Final = '.horsies-get-docs'
+"""The file in the output folder that lists what get-docs wrote there: the git name of the docs on the first line, then
+one path per line. The TypeScript client writes and reads the same list."""
+
+_NEW_COPY_PREFIX: Final = '.horsies-docs-new-'
 
 _GIT_TIMEOUT_SECONDS = 60
 _TARBALL_TIMEOUT_SECONDS = 60
@@ -90,6 +98,87 @@ class VersionHasNoTag:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class OutputNotFolder:
+    """The output path exists and is not a folder."""
+
+    output: Path
+
+
+@dataclass(frozen=True, slots=True)
+class OutputHasNoList:
+    """The output folder is not empty, and no list says that get-docs wrote its files."""
+
+    output: Path
+
+
+@dataclass(frozen=True, slots=True)
+class OutputHoldsOtherEntry:
+    """The output folder holds a copy of get-docs and `other`, the path of an entry that get-docs did not write."""
+
+    output: Path
+    other: str
+
+
+OutputRefusal = OutputNotFolder | OutputHasNoList | OutputHoldsOtherEntry
+
+
+def describe_output_refusal(refusal: OutputRefusal) -> str:
+    """Return the message that the CLI prints for ``refusal``."""
+    match refusal:
+        case OutputNotFolder(output=output):
+            return f'{output} exists and is not a folder. Nothing was changed. Give a folder with --output.'
+        case OutputHasNoList(output=output):
+            return (
+                f'{output} is not empty, and it has no list of files from get-docs ({WRITTEN_FILES_LIST}). '
+                f'Nothing was changed. Give a new or empty folder with --output, or remove {output} if you do not '
+                'need its files.'
+            )
+        case OutputHoldsOtherEntry(output=output, other=other):
+            return (
+                f'{output} holds {other}, which get-docs did not write. Nothing was changed. '
+                f'Move it out of {output}, or give another folder with --output.'
+            )
+        case _:
+            assert_never(refusal)
+
+
+def check_output_folder(output: Path) -> Result[None, OutputRefusal]:
+    """Whether get-docs may write to ``output``: no entry is there, the folder is empty, or the list of an earlier run
+    names each entry of it. Reads the folder and writes nothing.
+
+    A symbolic link in the folder is never an entry of get-docs. A line of the list with a path outside the folder
+    names no entry, so it has no effect.
+
+    Raises:
+        OSError: the folder or its list cannot be read.
+    """
+    if not os.path.lexists(output):
+        return Ok(None)
+    if not output.is_dir():
+        return Err(OutputNotFolder(output=output))
+    if next(output.iterdir(), None) is None:
+        return Ok(None)
+    list_path = output / WRITTEN_FILES_LIST
+    if list_path.is_symlink() or not list_path.is_file():
+        return Err(OutputHasNoList(output=output))
+    known = _entries_named_by(list_path.read_text(encoding='utf-8', errors='replace'))
+    for entry in output.rglob('*'):
+        name = entry.relative_to(output).as_posix()
+        if entry.is_symlink() or name not in known:
+            return Err(OutputHoldsOtherEntry(output=output, other=name))
+    return Ok(None)
+
+
+def _entries_named_by(list_text: str) -> frozenset[str]:
+    """The list itself, each path that ``list_text`` names, and each folder on the way to it. Pure."""
+    entries = {WRITTEN_FILES_LIST}
+    for path in list_text.split('\n')[1:]:
+        parts = path.split('/')
+        entries.update('/'.join(parts[: depth + 1]) for depth in range(len(parts)))
+    return frozenset(entries)
+
+
 def resolve_docs_ref(
     *,
     installed_version: str,
@@ -134,13 +223,17 @@ def fetch_docs(*, ref: DocsRef, output_dir: str = DEFAULT_OUTPUT_DIR) -> int:
 
     Strategy: git sparse checkout, falling back to tarball on
     DocsFetchError (the one type-branching seam in this module).
+    A failure leaves the output folder as it was.
 
     Raises:
-        DocsFetchError: both strategies failed.
+        DocsFetchError: get-docs may not write to output_dir (raised before the
+            download), or both strategies failed.
         OSError: filesystem failure (mkdir/copy/swap). Recovery seam is
             ``get_docs_command``: print and exit 1.
     """
-    output_path = Path(output_dir)
+    named_path = Path(output_dir).absolute()
+    _refuse_entries_of_others(named_path)
+    output_path = named_path.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     match _probe_git():
@@ -234,7 +327,7 @@ def _fetch_via_sparse_checkout(output_dir: Path, ref: DocsRef) -> int:
 
         docs_src = clone_dir / DOCS_REPO_PATH
         llms_src = clone_dir / LLMS_REPO_PATH
-        return _assemble_output(docs_src, llms_src, output_dir)
+        return _assemble_output(docs_src, llms_src, output_dir, ref)
 
 
 def _fetch_via_tarball(output_dir: Path, ref: DocsRef) -> int:
@@ -281,42 +374,92 @@ def _fetch_via_tarball(output_dir: Path, ref: DocsRef) -> int:
 
         docs_src = tmp / prefix / DOCS_REPO_PATH
         llms_src = tmp / prefix / LLMS_REPO_PATH
-        return _assemble_output(docs_src, llms_src, output_dir)
+        return _assemble_output(docs_src, llms_src, output_dir, ref)
+
+
+def _refuse_entries_of_others(output: Path) -> None:
+    """Raise the refusal of ``check_output_folder`` as the error of the fetch."""
+    match check_output_folder(output):
+        case Err(refusal):
+            raise DocsFetchError(describe_output_refusal(refusal))
+        case Ok():
+            return
 
 
 def _assemble_output(
     docs_src: Path,
     llms_src: Path,
     output_dir: Path,
+    ref: DocsRef,
 ) -> int:
-    """Copy docs tree and llms.txt into output_dir. Returns file count."""
+    """Copy docs tree and llms.txt into output_dir. Returns the count of docs files.
+
+    The new copy and its list are complete in a new folder beside output_dir
+    before the old copy moves, so a failure leaves output_dir as it was. The
+    one exception is an old copy that cannot go back: ``_move_back`` names its
+    place, and that folder stays.
+    """
     if not docs_src.is_dir():
         raise DocsFetchError(
             f'docs source directory not found: {docs_src}',
         )
 
-    # Atomic-ish swap: copy into a temp sibling first so that a copytree
-    # failure does not destroy the existing output_dir.
-    tmp_output = output_dir.with_name(output_dir.name + '.tmp')
-    if tmp_output.exists():
-        shutil.rmtree(tmp_output)
+    beside = Path(tempfile.mkdtemp(prefix=_NEW_COPY_PREFIX, dir=output_dir.parent))
+    old_copy = beside / 'old'
+    try:
+        new_copy = beside / 'new'
+        shutil.copytree(docs_src, new_copy)
 
-    shutil.copytree(docs_src, tmp_output)
+        # Copy llms.txt if it exists (not fatal if missing)
+        if llms_src.is_file():
+            shutil.copy2(llms_src, new_copy / 'llms.txt')
 
-    # Copy llms.txt if it exists (not fatal if missing)
-    if llms_src.is_file():
-        shutil.copy2(llms_src, tmp_output / 'llms.txt')
+        written = sorted(path.relative_to(new_copy).as_posix() for path in new_copy.rglob('*') if path.is_file())
+        if not written:
+            raise DocsFetchError('no files were copied to output directory')
+        list_text = '\n'.join([_git_ref_name(ref), *written, ''])
+        (new_copy / WRITTEN_FILES_LIST).write_text(list_text, encoding='utf-8')
 
-    # Swap: remove old, rename new
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
-    tmp_output.rename(output_dir)
+        # The download took time: a file that came into the folder since the first check is not deleted.
+        _refuse_entries_of_others(output_dir)
+        _swap_in(new_copy, output_dir, old_copy=old_copy)
+    finally:
+        # The old copy is deleted only when a copy stands at output_dir.
+        if output_dir.exists() or not old_copy.exists():
+            shutil.rmtree(beside)
+    return len(written)
 
-    file_count = sum(1 for _ in output_dir.rglob('*') if _.is_file())
-    if file_count == 0:
-        raise DocsFetchError('no files were copied to output directory')
 
-    return file_count
+def _swap_in(new_copy: Path, output_dir: Path, *, old_copy: Path) -> None:
+    """Move ``output_dir`` to ``old_copy`` when it exists, and ``new_copy`` to ``output_dir``.
+
+    Raises:
+        OSError: a move failed. ``output_dir`` is as it was, or ``_move_back`` names the place of the old copy.
+    """
+    if not output_dir.exists():
+        new_copy.rename(output_dir)
+        return
+    output_dir.rename(old_copy)
+    try:
+        new_copy.rename(output_dir)
+    finally:
+        if not output_dir.exists():
+            _move_back(old_copy, output_dir)
+
+
+def _move_back(old_copy: Path, output_dir: Path) -> None:
+    """Move the old copy back to ``output_dir`` after a failed swap.
+
+    Raises:
+        OSError: the move failed. The old copy is at ``old_copy``, and the message names that place.
+    """
+    try:
+        old_copy.rename(output_dir)
+    except OSError as error:
+        raise OSError(
+            f'the new copy was not moved to {output_dir}, and the old copy could not go back: {error}. '
+            f'The old copy is at {old_copy}. Move it to {output_dir} by hand.'
+        ) from error
 
 
 def _print_status(message: str) -> None:

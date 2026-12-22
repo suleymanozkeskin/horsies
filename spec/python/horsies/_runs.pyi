@@ -65,8 +65,8 @@ class DurableRunRef[In, T, E]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
-        """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
-        `RunOfAnotherDefinition` at its first read."""
+        """A ref from an id alone, for a durable-function run: it names no workflow, and the stored values are left
+        encoded. A read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T, E]: ...
 
 @final
@@ -80,7 +80,8 @@ class GraphRunRef[In, T]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
-        """A ref from an id alone: no definition check, stored values left encoded."""
+        """A ref from an id alone, for a graph run: it names no workflow, and the stored values are left encoded. A
+        read, a wait or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T]: ...
 
 type AnyTaskRunRef = TaskRunRef[object, object, object]
@@ -1159,10 +1160,16 @@ class CommandAppliedEvent:
 
 @final
 @dataclass(frozen=True)
+class EndRequestReasonErased:
+    """The reason of an end request was erased: the value codec of the app no longer has the key of the run."""
+
+@final
+@dataclass(frozen=True)
 class EndRequestedEvent:
+    """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
     run: WorkflowRunId
     window_ends_at: datetime
-    reason: str
+    reason: str | EndRequestReasonErased
 
 @final
 @dataclass(frozen=True)

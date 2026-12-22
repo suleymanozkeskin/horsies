@@ -49,7 +49,7 @@ surfaces = ["task_run_ref", "durable_run_ref", "graph_run_ref"]
 name = "of_id"
 family = "value"
 inputs = [{ name = "id", type = "TaskRunId or WorkflowRunId" }]
-returns = "a ref of the named form with its values left encoded; no definition check (a ref from an id names its form)"
+returns = "a ref of the named form with its values left encoded; it names the form of the run and no definition"
 
 [[call]]
 id = "app.input"

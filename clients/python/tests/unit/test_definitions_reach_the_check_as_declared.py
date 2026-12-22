@@ -8,6 +8,8 @@
   value twice is one `SIGNAL_NAME_REPEATED` or `PUBLISHED_VALUE_NAME_REPEATED`.
 - Each distinct queue and run limit declaration is listed once: a name with two settings is one `QUEUE_NAME_REPEATED`
   or `RUN_LIMIT_NAME_REPEATED`.
+- The default retention is a fact of one `Definitions`: a task or a workflow that is part of two of them has the default
+  of each one.
 - A cluster window that is not whole days is sent as its days with the fraction: one `DURATION_NOT_WHOLE_DAYS`.
 - A task name that the code registry refuses, or a repeated task name, registers no body and raises nothing.
 - A text of the definitions that UTF-8 cannot encode is one problem of its owner, and the bridge never reads it.
@@ -271,6 +273,67 @@ def test_one_run_limit_used_by_two_tasks_is_one_entry() -> None:
     limits = _compiled(definitions)['run_limits']
     assert [limit['name'] for limit in limits] == ['rcd_same_limit']
     assert isinstance(horsies.check(definitions), horsies.Ok)
+
+
+# --- the default retention: a fact of the definitions, not of the shared task or workflow ------------------------------
+
+
+@horsies.task('rcd_no_retention', execution=horsies.Execution.SHARED, timeout=10 * SECOND)
+async def _task_without_retention(attempt: horsies.AsyncAttempt, value: Num) -> horsies.TaskResult[int]:
+    _ = attempt
+    return horsies.Ok(value.n)
+
+
+@horsies.durable_function('rcd_no_retention_flow', version=1, execution=horsies.Execution.SHARED, deadline=None)
+async def _flow_without_retention(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(value)
+
+
+def _definitions_without_retention(*, default_retention: horsies.Retention | None) -> horsies.Definitions:
+    """One task, one workflow and one schedule with no retention of their own; `None` names no default retention."""
+    nightly = horsies.Schedule(
+        'rcd_nightly',
+        target=_task_without_retention,
+        input=Num(1),
+        pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+        timezone=ZoneInfo('UTC'),
+        catch_up=1,
+    )
+    tasks, workflows, schedules = (_task_without_retention,), (_flow_without_retention,), (nightly,)
+    if default_retention is None:
+        return horsies.Definitions(tasks=tasks, workflows=workflows, schedules=schedules)
+    return horsies.Definitions(
+        tasks=tasks, workflows=workflows, schedules=schedules, default_retention=default_retention
+    )
+
+
+def _retention_days(definitions: horsies.Definitions) -> tuple[list[tuple[str, int]], int]:
+    """The family and the days of each retention class, and the days that the schedule names."""
+    compiled = _compiled(definitions)
+    (schedule,) = compiled['code_schedules']
+    return [(entry['family'], entry['days']) for entry in compiled['retention_classes']], schedule['target']['retention']['days']
+
+
+@pytest.mark.parametrize('second_default', [None, horsies.Retention.days(90)], ids=['no default', 'another default'])
+def test_a_second_definitions_of_the_same_task_leaves_the_default_retention_of_the_first(
+    second_default: horsies.Retention | None,
+) -> None:
+    first = _definitions_without_retention(default_retention=horsies.Retention.days(30))
+    alone = _retention_days(first)
+    second = _definitions_without_retention(default_retention=second_default)
+    assert alone == ([('TASK', 30), ('WORKFLOW', 30)], 30)
+    assert _retention_days(first) == alone
+    second_days = 7 if second_default is None else 90
+    assert _retention_days(second) == ([('TASK', second_days), ('WORKFLOW', second_days)], second_days)
+
+
+def test_two_definitions_of_one_task_with_two_default_retentions_both_pass_the_check() -> None:
+    first = _definitions_without_retention(default_retention=horsies.Retention.days(30))
+    second = _definitions_without_retention(default_retention=None)
+    assert isinstance(horsies.check(first), horsies.Ok)
+    assert isinstance(horsies.check(second), horsies.Ok)
+    assert isinstance(horsies.AsyncHorsies.create(first, database=horsies.Database(url=URL)), horsies.Ok)
 
 
 # --- the windows of the cluster: whole days, a fraction is sent as it is ------------------------------------------
