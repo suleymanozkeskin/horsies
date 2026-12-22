@@ -1,8 +1,8 @@
-"""Tasks and worker apps of the live tests of stopped bodies: a body that goes on after its cancel, a body that waits for
-a busy loop, a task of a body that blocks the loop, a stop request read in a helper thread and in a draining worker, a body whose value is slow to encode, a
-body that ends the interpreter or stops the loop, a body that leaves output for the end of its child, a start hook that
-gives an awaitable, a start hook that sets a task factory with a coroutine of its own, a start hook that raises under a slow
-log handler, and an app that only a child cannot load."""
+"""Tasks and worker apps of the live tests of stopped bodies: a call in a thread that goes on after the cancel of its body, a
+body that waits for a busy loop, a task of a body that blocks the loop, a stop request read in a helper thread and in a
+draining worker, a body whose value is slow to encode, a body that ends the interpreter or stops the loop, a body that leaves
+output for the end of its child, a start hook that gives an awaitable, a start hook that sets a task factory with a coroutine
+of its own, a start hook that raises under a slow log handler, and an app that only a child cannot load."""
 
 from __future__ import annotations
 
@@ -60,33 +60,7 @@ def _shared_thread(name: str, timeout_s: float) -> horsies.TaskDecorator:
     return horsies.task(name, execution=horsies.Execution.SHARED, timeout=timedelta(seconds=timeout_s), retention=WEEK)
 
 
-# --- a body that goes on after its cancel, and a body whose loop was busy
-
-
-async def _go_on_after_each_cancel(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
-    """Attempt 1 catches every cancel and writes a line each 50 ms for `trace.seconds`. Attempt 2 writes a line and ends."""
-    append_line(trace.path, f'{attempt.number}:{time.time()}')
-    if attempt.number > 1:
-        await asyncio.sleep(0.5)
-        return horsies.Ok(attempt.number)
-    until = time.time() + trace.seconds
-    while time.time() < until:
-        try:
-            await asyncio.sleep(0.05)
-        except asyncio.CancelledError:  # kein-slop: ignore[no-swallowed-failure] -- the body ignores every cancel on purpose: the test checks what ends it
-            continue
-        append_line(trace.path, f'1:{time.time()}')
-    return horsies.Ok(attempt.number)
-
-
-@_shared('bs_goes_on_after_its_cancel', 1.0, retry=ONCE_MORE_AFTER_A_TIMEOUT)
-async def goes_on_after_its_cancel(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
-    return await _go_on_after_each_cancel(attempt, trace)
-
-
-@_shared('bs_inline_goes_on_after_its_cancel', 1.0, retry=ONCE_MORE_AFTER_A_TIMEOUT)
-async def inline_goes_on_after_its_cancel(attempt: horsies.AsyncAttempt, trace: Trace) -> horsies.TaskResult[int]:
-    return await _go_on_after_each_cancel(attempt, trace)
+# --- a call in a thread that goes on after the cancel of its body, and a body whose loop was busy
 
 
 def _write_lines(trace: Trace) -> None:
@@ -112,23 +86,6 @@ async def leaves_a_call_in_a_thread(attempt: horsies.AsyncAttempt, trace: Trace)
     _ = asyncio.get_running_loop().run_in_executor(None, _write_lines, trace)
     await asyncio.sleep(0.2)
     return horsies.Ok(attempt.number)
-
-
-@horsies.durable_function(
-    'bs_runs_the_inline_step_that_goes_on',
-    version=1,
-    execution=horsies.Execution.SHARED,
-    deadline=timedelta(minutes=2),
-    retention=WEEK,
-)
-async def runs_the_inline_step_that_goes_on(
-    ctx: horsies.AsyncWorkflowContext, trace: Trace
-) -> horsies.WorkflowResult[int]:
-    match await ctx.run_inline_step(inline_goes_on_after_its_cancel, trace):
-        case horsies.Completed(number):
-            return horsies.Ok(number)
-        case horsies.NotCompleted() as failure:
-            return failure
 
 
 @_shared('bs_holds_the_loop', 30.0)
@@ -495,8 +452,6 @@ async def runs_on_the_loop_of_the_start_hook(attempt: horsies.AsyncAttempt, valu
 
 STOP_DEFS = horsies.Definitions(
     tasks=(
-        goes_on_after_its_cancel,
-        inline_goes_on_after_its_cancel,
         awaits_a_call_in_a_thread,
         leaves_a_call_in_a_thread,
         holds_the_loop,
@@ -521,7 +476,6 @@ STOP_DEFS = horsies.Definitions(
         names_its_traced_tasks,
     ),
     workflows=(
-        runs_the_inline_step_that_goes_on,
         a_durable_body_blocks_the_loop_once,
         an_inline_step_blocks_the_loop_once,
         a_durable_body_names_its_traced_tasks,

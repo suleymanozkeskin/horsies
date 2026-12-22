@@ -1,5 +1,5 @@
-"""Live-worker tests of bodies that are stopped, that go on after a stop, that return just before their deadline, or that
-end the interpreter or the loop."""
+"""Live-worker tests of bodies that are stopped, that return just before their deadline, or that end the interpreter or the
+loop. `test_body_ends_live.py` has the cases of how each kind of body ends, which the suites of the three clients share."""
 
 from __future__ import annotations
 
@@ -29,24 +29,19 @@ def _times_of_attempt(path: pathlib.Path, number: int) -> list[float]:
     return [float(line.split(':')[1]) for line in _lines(path) if line.split(':')[0] == str(number)]
 
 
-# --- a body that goes on after its cancel, and a body whose loop was busy
+# --- a call in a thread that goes on after the cancel of its body, and a body whose loop was busy
 
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'task',
-    [apps.goes_on_after_its_cancel, apps.awaits_a_call_in_a_thread],
-    ids=['body_that_goes_on', 'call_in_a_thread'],
-)
-async def test_a_retry_of_a_shared_async_task_starts_only_after_the_work_of_the_earlier_attempt_stopped(
-    db_url: str, tmp_path: pathlib.Path, task: horsies.Task[apps.Trace, int, Never]
+async def test_a_retry_of_a_shared_async_task_starts_only_after_the_call_in_a_thread_of_the_earlier_attempt_ended(
+    db_url: str, tmp_path: pathlib.Path
 ) -> None:
     path = tmp_path / 'lines'
     async with running_worker(_locator('stops_app'), db_url):
         async with producer(apps.STOP_DEFS, db_url) as app:
             await wait_for_live_worker(app)
-            run = await sent(app, task, apps.Trace(path=str(path), seconds=12.0))
+            run = await sent(app, apps.awaits_a_call_in_a_thread, apps.Trace(path=str(path), seconds=12.0))
             out = await end(app, run, seconds=60)
             attempts = await app.attempts(run)
             await asyncio.sleep(1.0)
@@ -76,24 +71,6 @@ async def test_a_body_that_leaves_a_call_in_a_thread_completes_with_what_it_retu
     assert _times_of_attempt(path, 1), 'the call in the thread did not run'
     # guarantee: X8
     assert out == horsies.Completed(1), out
-
-
-@pytest.mark.e2e
-@pytest.mark.asyncio
-async def test_a_retry_of_an_inline_step_starts_only_after_the_body_of_the_earlier_attempt_stopped(
-    db_url: str, tmp_path: pathlib.Path
-) -> None:
-    path = tmp_path / 'lines'
-    async with running_worker(_locator('stops_app'), db_url):
-        async with producer(apps.STOP_DEFS, db_url) as app:
-            await wait_for_live_worker(app)
-            # An idle worker claims the due retry at its next poll, up to 5 s later: the first attempt works longer than that.
-            started = await app.start(apps.runs_the_inline_step_that_goes_on, apps.Trace(path=str(path), seconds=15.0))
-            assert isinstance(started, horsies.Started), started
-            await until(lambda: bool(_times_of_attempt(path, 2)), seconds=40, what='the second attempt ran')
-            await asyncio.sleep(1.5)
-    first, second = _times_of_attempt(path, 1), _times_of_attempt(path, 2)
-    assert max(first) < min(second), f'attempt 1 ran on for {max(first) - min(second):.1f} s beside its retry'
 
 
 @pytest.mark.e2e
