@@ -860,7 +860,7 @@ fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFai
     };
     let kind = required_text(d, "kind", "graph builder result");
     match kind.as_str() {
-        "BLUEPRINT" => Ok(required_text(d, "text", "graph builder result BLUEPRINT")),
+        "BLUEPRINT" => blueprint_text(d),
         "INPUT_UNREADABLE" => {
             const SUBJECT: &str = "graph builder result INPUT_UNREADABLE";
             Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
@@ -872,6 +872,28 @@ fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFai
             "graph builder result of unknown kind {other:?}"
         ))
         .into()),
+    }
+}
+
+/// The blueprint text of an answer of the kind `BLUEPRINT`. It takes no escape
+/// for a code point that UTF-8 cannot encode ([`wire_text`] writes one): in a
+/// JSON text the escape is another text.
+///
+/// Errors: a failed build with the error of Python for such a code point. The
+/// code of the builder gave it, for example in the id of a node.
+fn blueprint_text(answer: &Bound<'_, PyDict>) -> Result<String, GraphTextFailure> {
+    const SUBJECT: &str = "graph builder result BLUEPRINT";
+    let text = match answer.get_item("text") {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("client defect: {SUBJECT} names no text"),
+        Err(err) => panic!("client defect: cannot read {SUBJECT}.text: {err}"),
+    };
+    let Ok(text) = text.cast::<PyString>() else {
+        panic!("client defect: {SUBJECT}.text is not text");
+    };
+    match text.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(refused) => Err(GraphBuildUserError::new(format_py_err(answer.py(), &refused)).into()),
     }
 }
 
