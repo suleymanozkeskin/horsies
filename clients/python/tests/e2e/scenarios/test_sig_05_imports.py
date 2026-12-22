@@ -222,6 +222,7 @@ async def test_sig_05_a_parent_signals_its_own_child_through_its_run_ref_and_nev
         await wait_end(app, child)
         expected = horsies.Completed(ChildSignalOut(note='forwarded:for-parent'))
         assert await app.wait(root, max_wait=timedelta(0)) == expected
+        # guarantee: R16b
         assert await app.wait(child, max_wait=timedelta(0)) == expected
         parent_events = await inv.history(app, root)
         child_events = await inv.history(app, child)
