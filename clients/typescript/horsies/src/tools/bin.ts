@@ -7,10 +7,12 @@ import { pathToFileURL } from "node:url";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
+import type { NativeCheckProblem } from "../engine/bridge.ts";
+import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
-import type { CheckExits, RenderedCheckReport, ReportDefault, ReportProblem } from "./check-exit.ts";
+import type { CheckExits, RenderedCheckReport, ReportDefault } from "./check-exit.ts";
 import type { DefinitionDefaults } from "../api/types.ts";
 import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
@@ -105,17 +107,6 @@ const CONFIG_INVALID_EXIT_STATUS = 1;
 /** The exit status of a command line called wrong (`EX_USAGE` of sysexits.h), used before loading the addon. */
 const USAGE_INVALID_EXIT_STATUS = 64;
 
-function toReportProblems(
-  problems: readonly { readonly severity: "PROBLEM" | "FINDING"; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }[],
-): ReportProblem[] {
-  return problems.map((p) => ({
-    code: p.code,
-    severity: p.severity,
-    subject: p.subject.text,
-    detail: p.detail,
-  }));
-}
-
 function toReportDefaults(defaults: readonly DefinitionDefaults[]): ReportDefault[] {
   const out: ReportDefault[] = [];
 
@@ -159,16 +150,22 @@ const DATABASE_UNREACHABLE_EXIT_STATUS = 4;
 
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
-  | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string };
+  | { readonly kind: "UNKNOWN_FLAG"; readonly flag: string }
+  | { readonly kind: "EXTRA_ARGUMENT"; readonly argument: string };
 
-/** Splits the arguments after the command into the module path and the flags; a flag outside `knownFlags` is refused. Pure. */
+/** Splits the arguments after the command into the module path and the flags; a flag outside `knownFlags` and a second
+ * module path are refused. Pure. */
 function parseCommandArguments(rest: readonly string[], knownFlags: readonly string[]): CommandArguments {
   const flags: string[] = [];
   let modulePath: string | undefined;
 
   for (const argument of rest) {
     if (!argument.startsWith("-")) {
-      modulePath ??= argument;
+      if (modulePath !== undefined) {
+        return { kind: "EXTRA_ARGUMENT", argument };
+      }
+
+      modulePath = argument;
 
       continue;
     }
@@ -202,7 +199,7 @@ async function runLiveCheck(
   mod: Record<string, unknown>,
   modulePath: string,
   exits: CheckExits,
-  staticFindings: readonly ReportProblem[],
+  staticFindings: readonly NativeCheckProblem[],
   renderLive: typeof import("./check-exit.ts").renderLiveCheckReport,
 ): Promise<number> {
   const app = findExport<Horsies>(mod, ["app", "default"]);
@@ -221,7 +218,7 @@ async function runLiveCheck(
         return writeReport(renderLive("PASSED", outcome.installation, staticFindings, []));
       case "LIVE_CHECK_FOUND_PROBLEMS":
         return writeReport(
-          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, toReportProblems(outcome.problems)),
+          renderLive("FOUND_PROBLEMS", outcome.installation, staticFindings, outcome.problems.map((problem) => nativeProblemOf(problem))),
         );
       case "NOT_CHECKED":
         return writeReport(
@@ -270,7 +267,14 @@ async function run(): Promise<number | CommandEnd> {
     return 0;
   }
 
-  if ((command === "worker" || command === "check") && args.slice(1).some((a) => a === "--help" || a === "-h")) {
+  if (command !== "worker" && command !== "check") {
+    process.stderr.write(`horsies: unknown command ${command}\n`);
+    printUsage();
+
+    return USAGE_INVALID_EXIT_STATUS;
+  }
+
+  if (args.slice(1).some((a) => a === "--help" || a === "-h")) {
     printUsage();
 
     return 0;
@@ -335,8 +339,10 @@ async function run(): Promise<number | CommandEnd> {
 
   const parsed = parseCommandArguments(args.slice(1), command === "check" ? ["--live"] : []);
 
-  if (parsed.kind === "UNKNOWN_FLAG") {
-    process.stderr.write(`horsies ${command ?? ""}: unknown option ${parsed.flag}\n`);
+  if (parsed.kind !== "PARSED") {
+    const refused = parsed.kind === "UNKNOWN_FLAG" ? `unknown option ${parsed.flag}` : `unexpected argument ${parsed.argument}`;
+
+    process.stderr.write(`horsies ${command}: ${refused}\n`);
     printUsage();
 
     return exits.usageInvalid;
@@ -376,9 +382,9 @@ async function run(): Promise<number | CommandEnd> {
 
     switch (result.kind) {
       case "ERR":
-        return writeReport(renderStaticCheckReport(false, 0, 0, toReportProblems(result.error.problems), []));
+        return writeReport(renderStaticCheckReport(false, 0, 0, result.error.problems.map((problem) => nativeProblemOf(problem)), []));
       case "OK": {
-        const staticFindings = toReportProblems(result.value.findings);
+        const staticFindings = result.value.findings.map((finding) => nativeProblemOf(finding));
 
         if (live) {
           return await runLiveCheck(mod, modulePath, exits, staticFindings, renderLiveCheckReport);
@@ -400,33 +406,27 @@ async function run(): Promise<number | CommandEnd> {
     }
   }
 
-  if (command === "worker") {
-    const app = findExport<Horsies>(mod, ["app", "default"]);
+  const app = findExport<Horsies>(mod, ["app", "default"]);
 
-    if (app === undefined || typeof app.serve !== "function") {
-      process.stderr.write(`horsies worker: no Horsies 'app' export found in ${modulePath}\n`);
+  if (app === undefined || typeof app.serve !== "function") {
+    process.stderr.write(`horsies worker: no Horsies 'app' export found in ${modulePath}\n`);
 
-      return 2;
-    }
-
-    const listenedBefore = moduleListensToStopSignals();
-    const result = await app.serve();
-
-    switch (result.kind) {
-      case "ERR":
-        process.stderr.write(`horsies worker refused [${result.error.code}]: ${result.error.detail}\n`);
-
-        return workerExitStatusOf(result.error);
-      case "OK":
-        return endOfStoppedWorker(app, result.value.cause === "STOP_SIGNAL" && (listenedBefore || moduleListensToStopSignals()));
-      default:
-        return result satisfies never;
-    }
+    return 2;
   }
 
-  printUsage();
+  const listenedBefore = moduleListensToStopSignals();
+  const result = await app.serve();
 
-  return exits.usageInvalid;
+  switch (result.kind) {
+    case "ERR":
+      process.stderr.write(`horsies worker refused [${result.error.code}]: ${result.error.detail}\n`);
+
+      return workerExitStatusOf(result.error);
+    case "OK":
+      return endOfStoppedWorker(app, result.value.cause === "STOP_SIGNAL" && (listenedBefore || moduleListensToStopSignals()));
+    default:
+      return result satisfies never;
+  }
 }
 
 /** The limits of this process when `run` gives an exit status only. A child has the arguments of the worker command. */

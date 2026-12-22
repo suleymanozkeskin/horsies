@@ -19,7 +19,7 @@ The `horsies` bin of the package has two commands for a module, and two tool com
 
 `<module>` is the path of a TypeScript or JavaScript module. The command imports it. The runtime that starts the bin must run the module: Bun runs `.ts` files, and Node 26 strips the types of `.ts` files.
 
-`horsies --help` and `horsies -h` print the usage and exit with 0. No command, a missing module path, an unknown command and an unknown option print the usage and exit with 64 (`USAGE_INVALID`).
+`horsies --help` and `horsies -h` print the usage and exit with 0. No command, a missing module path, a second module path, an unknown command and an unknown option print the usage and exit with 64 (`USAGE_INVALID`). The command then imports no module.
 
 `get-docs`, `skills install` and `--version` load no native addon. They exit with 0 when they succeed, with 1 when they fail, and with 2 when their arguments do not parse.
 
@@ -62,13 +62,15 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] cancel_grace (task charge): 5 s
 ```
 
-Each finding is one line on stderr:
+Each finding is three lines on stderr:
 
 ```text
 [PROBLEM] EXECUTION_MODE_BODY_KIND_MISMATCH (task slow): a shared thread definition needs a blocking body
+  --> src/tasks.ts:12:14
+  = fix: Match the body to its execution mode: an async body for a shared async definition, a blocking body for a shared thread definition.
 ```
 
-The line has the severity, the code, the subject in parentheses and the detail. A finding of the severity `FINDING` has the same form.
+The first line has the severity, the code, the subject in parentheses and the detail. The second line has the place of the definition, or `no source:` and the cause. The third line says what to do. A finding of the severity `FINDING` has the same form.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -94,8 +96,8 @@ live check passed
 | Result | Output | Exit code |
 |--------|--------|-----------|
 | Passed | `installation id: <id>` and `live check passed` on stdout | 0 |
-| Findings only | the `installation id` line on stdout and one line per finding on stderr | 1 |
-| At least one problem | the `installation id` line on stdout and one line per problem on stderr | 2 |
+| Findings only | the `installation id` line on stdout and the lines of each finding on stderr | 1 |
+| At least one problem | the `installation id` line on stdout and the lines of each problem on stderr | 2 |
 | The live check did not run, for a transient cause | `transient error (CODE): detail` on stderr | 3 |
 | The live check did not run, because the deployment refused it (for example, a database with no schema: `DATABASE_SCHEMA_OBJECT_MISSING`) | `deploy error (CODE): detail` on stderr | 2 |
 | No `app` export | a message on stderr | 64 |

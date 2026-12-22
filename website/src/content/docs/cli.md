@@ -109,6 +109,8 @@ The static check validates the definitions with no database connection. It runs 
 | `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
 | `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
 | `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
+| `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, below each problem and finding: its place |
+| `  = fix: <what to do>` | stderr, below the place |
 
 A definition uses a default when it does not set the option. A value that equals the default, set by the definition, is not a default. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`). A definition that uses no default has no line.
 
@@ -127,7 +129,11 @@ check passed: 2 definitions, 0 builders
 ```text
 installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
+  --> no source: a setting of the database server
+  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
+  --> no source: a setting of the database server
+  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
 ```
 

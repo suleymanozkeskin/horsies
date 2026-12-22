@@ -192,6 +192,33 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
     assert.match(missingModule.stderr, /Usage:/);
   });
 
+  it("exits 64 on a second module path and on an unknown command, and imports no module", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-words-"));
+
+    try {
+      const first = path.join(tmpDir, "first.ts");
+      const second = path.join(tmpDir, "second.ts");
+
+      writeFileSync(first, 'process.stdout.write("imported");\n', "utf8");
+      writeFileSync(second, 'process.stdout.write("imported");\n', "utf8");
+
+      for (const [args, named] of [
+        [["check", first, second], `horsies check: unexpected argument ${second}`],
+        [["check", first, "--live", second], `horsies check: unexpected argument ${second}`],
+        [["worker", first, second], `horsies worker: unexpected argument ${second}`],
+        [["bogus", first], "horsies: unknown command bogus"],
+      ] as const) {
+        const refused = runCli(args);
+
+        assert.equal(refused.status, 64, refused.stderr);
+        assert.equal(refused.stdout, "");
+        assert.ok(refused.stderr.startsWith(`${named}\nUsage:`), refused.stderr);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("exits 0 on `check` for a valid definitions module, 2 for invalid definitions, and 5 if the export is missing (the table of the Python command)", () => {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "horsies-cli-test-"));
 
@@ -255,6 +282,7 @@ describe("CLI horsies/src/tools/bin.ts subprocess execution", () => {
 
       assert.equal(invalidRes.status, 2, invalidRes.stdout);
       assert.match(invalidRes.stderr, /^\[PROBLEM\] NAME_INVALID \(.*\): /mu);
+      assert.match(invalidRes.stderr, /^ {2}--> .*invalid_defs\.ts:\d+:\d+$/mu);
 
       const missingExportRes = runCli(["check", emptyMod]);
 
