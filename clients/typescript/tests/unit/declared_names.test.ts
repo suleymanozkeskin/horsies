@@ -124,7 +124,7 @@ const factoryBody = implement(orderFlow, async (ctx, x) => {
 
 interface Bundle {
   readonly definitions: { readonly workflow_versions: readonly { readonly workflow_name: string; readonly step_definitions: readonly { readonly name: string }[] }[] };
-  readonly body_scans: readonly { readonly workflow_name: string; readonly inline_step_tasks: readonly string[] }[];
+  readonly body_scans: readonly { readonly workflow_name: string; readonly step_calls: readonly { readonly name: string }[]; readonly inline_step_tasks: readonly string[] }[];
   readonly host_problems: readonly { readonly code: string; readonly detail: string }[];
 }
 
@@ -135,6 +135,10 @@ function bundleOf(definitions: Definitions, readSource: ReadSource | undefined =
 
 function edgesOf(bundle: Bundle, workflow: string): readonly string[] | undefined {
   return bundle.definitions.workflow_versions.find((version) => version.workflow_name === workflow)?.step_definitions.map((target) => target.name);
+}
+
+function stepCallsOf(bundle: Bundle, workflow: string): readonly string[] | undefined {
+  return bundle.body_scans.find((scan) => scan.workflow_name === workflow)?.step_calls.map((call) => call.name);
 }
 
 describe("the targets of a durable body", () => {
@@ -162,10 +166,13 @@ describe("the targets of a durable body", () => {
     const definitions = Definitions({ tasks: [taskOf(emailOfLastYear)], workflows: [body] });
     const bundle = bundleOf(definitions);
     assert.deepEqual(edgesOf(bundle, "declared_order_flow"), []);
-    assert.deepEqual(bundle.host_problems.map((problem) => problem.code), ["WAIT_TARGETS_NOT_DECLARED"]);
+    assert.deepEqual(bundle.host_problems, []);
+
+    // The core refuses the call that no step definition of the version answers.
+    assert.deepEqual(stepCallsOf(bundle, "declared_order_flow"), ["declaredSendEmail"]);
 
     const checked = check(definitions);
-    assert.ok(checked.kind === "ERR" && checked.error.problems.some((problem) => problem.code === "WAIT_TARGETS_NOT_DECLARED"));
+    assert.ok(checked.kind === "ERR" && checked.error.problems.some((problem) => problem.code === "STEP_CALL_NOT_IN_DEFINITIONS"));
   });
 
   it("are compared by the name of the definition for a factory, whose variable holds each definition for a moment", () => {
