@@ -11,18 +11,18 @@ use horsies::{
     WaitError, WebUi, WorkflowRef,
 };
 use horsies_e2e::harness::{
-    live_worker_id, producer, wait_until, when_range_open, Scenario, WorkerExit,
+    Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{self, StepAddress};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::fulfilment::{
-    self, order_input, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, Plan,
-    Prices, PACK_GATE, UNIT_PRICE_CENTS,
+    self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE, Plan,
+    Prices, UNIT_PRICE_CENTS, order_input,
 };
 use horsies_e2e::programs::observed_metrics::{
-    self, Letter, ReceiverIn, ReceiverOut, LETTER, METRICS_PORT_VARIABLE,
+    self, LETTER, Letter, METRICS_PORT_VARIABLE, ReceiverIn, ReceiverOut,
 };
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};

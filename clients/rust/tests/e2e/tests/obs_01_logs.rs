@@ -7,8 +7,8 @@ use horsies::{
 use horsies_core::text_forms::TaskRunIdText;
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
-    live_worker_id, producer, try_wait_until, when_range_open, Scenario, WorkerExit,
-    WORKER_STOP_BOUND,
+    Scenario, WORKER_STOP_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
+    when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants;

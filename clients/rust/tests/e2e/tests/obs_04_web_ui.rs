@@ -10,18 +10,18 @@ use horsies::{
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
-    live_worker_id, producer, wait_until, when_range_open, Scenario, WorkerExit,
+    Scenario, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants;
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::price_watch::{
-    self as watch, quote_gate, QuotesDone, WatchIn, PERSIST_GATE, QUOTE, QUOTE_COUNT, WATCH,
+    self as watch, PERSIST_GATE, QUOTE, QUOTE_COUNT, QuotesDone, WATCH, WatchIn, quote_gate,
 };
 use horsies_e2e::programs::web_ui::{self as obs, Go, WorkOut};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "obs04watch";
