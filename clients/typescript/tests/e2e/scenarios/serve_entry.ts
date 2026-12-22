@@ -35,7 +35,7 @@ import { program as oneSeatProgram, worker as oneSeatWorker } from "./programs/o
 import { program as renderJobsProgram, workerName as renderJobsWorkerName, workerProfile as renderJobsWorkerProfile } from "./programs/render_jobs.ts";
 import { program as topologiesProgram, worker as topologiesWorker } from "./programs/topologies.ts";
 
-import { program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
+import { ONE_SEAT_PROFILE, ONE_SEAT_WORKER_NAME, program as approvalsProgram, workerName as approvalsWorkerName, workerProfile as approvalsWorkerProfile } from "./programs/approvals.ts";
 import { program as auditProgram, workerName as auditWorkerName, workerProfile as auditWorkerProfile } from "./programs/audit.ts";
 import { program as backOfficeProgram, workerName as backOfficeWorkerName, workerProfile as backOfficeWorkerProfile } from "./programs/back_office.ts";
 import { program as campaignProgram, workerName as campaignWorkerName, workerProfile as campaignWorkerProfile } from "./programs/campaign.ts";
@@ -74,6 +74,7 @@ import { program as repricingProgram, workerName as repricingWorkerName, workerP
 import { program as schedOpsProgram, workerName as schedOpsWorkerName, workerProfile as schedOpsWorkerProfile } from "./programs/sched_ops.ts";
 import { program as oneKeyProgram, workerName as oneKeyWorkerName, workerProfile as oneKeyWorkerProfile } from "./programs/one_key.ts";
 import { program as wholeKeyProgram, workerName as wholeKeyWorkerName, workerProfile as wholeKeyWorkerProfile } from "./programs/whole_key.ts";
+import { PROFILE as signalWindowProfile, WORKER_NAME as signalWindowWorkerName, program as signalWindowProgram } from "./programs/signal_window.ts";
 import { program as ticketsProgram, workerName as ticketsWorkerName, workerProfile as ticketsWorkerProfile } from "./programs/tickets.ts";
 import { BUILD_VARIABLE as CLAIM_FLOW_BUILD_VARIABLE, program as claimFlowProgram, workerName as claimFlowWorkerName, workerProfile as claimFlowWorkerProfile } from "./programs/claim_flow.ts";
 import { installNoticeHandlers } from "./programs/console.ts";
@@ -319,6 +320,22 @@ function build(locator: string): Built {
       definitions = prog.definitions;
       profile = approvalsWorkerProfile(mode);
       workerName = approvalsWorkerName(mode);
+      break;
+    }
+
+    case "approvals_one_seat": {
+      const prog = approvalsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = ONE_SEAT_PROFILE;
+      workerName = ONE_SEAT_WORKER_NAME;
+      break;
+    }
+
+    case "signal_window": {
+      definitions = signalWindowProgram().definitions;
+      profile = signalWindowProfile;
+      workerName = signalWindowWorkerName;
       break;
     }
 

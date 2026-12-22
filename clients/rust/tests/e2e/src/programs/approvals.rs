@@ -1,22 +1,29 @@
 //! Scenario SIG-03: expense approval. Graph `expense_approval` waits for a manager signal with the expense id as
 //! match key, sleeps, pays, times out on its finance signal (skipping book), and audits after both wait nodes end.
+//! Graph `sleep_then_observe` has the sleep node `nap`, then the task `observe`.
 
 use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
-    GraphSpec, NoError, NodeValue, Signal, StopRequestAnswer, Task, TaskSpec, Worker,
+    GraphSpec, NoError, NodeValue, SharedAsyncProcesses, Signal, StopRequestAnswer, Task, TaskCall,
+    TaskSpec, Worker, WorkflowPolicy,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::{self, StoppableGateAnswer};
+use crate::liveness::{MAX_DRAIN_TIME, WAKE_UP_CRASH_LIMIT};
+use crate::mod_helpers::{scenario_liveness, shared_spec};
 use crate::programs::common::{BODY_TIMEOUT, GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, mixed_worker};
 use crate::selection::Mode;
 
 pub const MANAGER_WINDOW: Duration = Duration::from_secs(60);
 pub const FINANCE_WINDOW: Duration = Duration::from_secs(3);
 pub const COOL_OFF: Duration = Duration::from_secs(2);
+/// The sleep of the node `nap`: long enough for one send, one claim and one short body on a loaded machine. Measured in
+/// the Python client with three test files at a time: that body begins 4.8 s before the sleep ends.
+pub const NAP: Duration = Duration::from_secs(5);
 pub const ISOLATED_PROCESSES: u32 = 6;
 
 pub const MANAGER_APPROVAL: Signal<ManagerApproval, Infallible> =
@@ -234,6 +241,36 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct SleepThenObserve;
+
+            #[horsies::workflow]
+            impl Graph for SleepThenObserve {
+                const NAME: &'static str = "sig03_sleep_then_observe";
+                const VERSION: u16 = 1;
+                type Input = RaceDone;
+                type Output = RaceDone;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new(
+                        $execution,
+                        WORKFLOW_DEADLINE,
+                        RaceDone {
+                            label: "check".to_owned(),
+                        },
+                    )
+                }
+
+                fn build(g: &mut GraphBuilder, value: RaceDone) -> GraphEnd<RaceDone> {
+                    let nap = g.sleep("nap", NAP);
+                    let observe = g.task_after(
+                        "observe",
+                        RaceObserve::call(value),
+                        AllOf::new().completed(&nap),
+                    );
+                    g.end(&observe, AllOf::new().completed(&observe))
+                }
+            }
+
             pub struct ExpenseApproval;
 
             #[horsies::workflow]
@@ -315,6 +352,7 @@ macro_rules! async_program {
                     .task::<RaceObserve>()
                     .graph::<ExpenseApproval>()
                     .graph::<SignalRace>()
+                    .graph::<SleepThenObserve>()
             }
 
             pub fn expense_call(value: Expense) -> GraphCall<Expense, Payment> {
@@ -346,6 +384,25 @@ pub fn worker(mode: Mode) -> Worker {
         }
         Mode::SharedThread => panic!("SIG-03 runs on isolated and shared_async seats"),
     }
+}
+
+/// A worker with one shared async seat, for the wake-ups of the graphs and for the tasks.
+pub fn one_seat_worker() -> Worker {
+    scenario_liveness(
+        Worker::new("sig03-one-seat")
+            .shared_async(SharedAsyncProcesses::new(shared_spec(1, 1, MAX_DRAIN_TIME)))
+            .workflows(WorkflowPolicy::new(WAKE_UP_CRASH_LIMIT)),
+    )
+}
+
+/// The graph `sleep_then_observe` on the shared async seats.
+pub fn sleep_then_observe_call(input: RaceDone) -> GraphCall<RaceDone, RaceDone> {
+    shared_async::SleepThenObserve::call(input)
+}
+
+/// The task `observe` as a task run of its own, on the shared async seats.
+pub fn observe_call(input: RaceDone) -> TaskCall<RaceDone, RaceDone, NoError> {
+    shared_async::RaceObserve::call(input)
 }
 
 pub fn expense_call(mode: Mode, input: Expense) -> GraphCall<Expense, Payment> {

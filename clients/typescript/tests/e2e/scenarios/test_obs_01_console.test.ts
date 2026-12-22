@@ -4,7 +4,6 @@
 // test_ts_bug_child_graph_end_join.test.ts and test_ts_bug_returned_failed_outcome.test.ts).
 
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
@@ -13,6 +12,7 @@ import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 
 import * as helpersH from "./helpers_h.ts";
+import { unknownTaskRunRef, unknownWorkflowRunRef } from "./helpers_unknown_runs.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -410,57 +410,6 @@ function noticeCounts(noticesPath: string): Map<string, number> {
   return counted;
 }
 
-function uuid7BornAt(born: Date): string {
-  const raw = Buffer.alloc(16);
-
-  raw.writeUIntBE(born.getTime(), 0, 6);
-  randomBytes(10).copy(raw, 6);
-  raw[6] = ((raw[6] ?? 0) & 0x0f) | 0x70;
-  raw[8] = ((raw[8] ?? 0) & 0x3f) | 0x80;
-  const hex = raw.toString("hex");
-
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-function formattedUuid(kind: "workflow" | "task", uuid: string): string {
-  const addon = getAddon();
-
-  const result = kind === "workflow"
-    ? unwrapSync("formatWorkflowRunId", () => addon.formatWorkflowRunId(uuid))
-    : unwrapSync("formatTaskRunId", () => addon.formatTaskRunId(uuid));
-
-  const value = result.value;
-
-  assert.ok(value !== undefined && value !== null && value.length > 0, JSON.stringify(result));
-
-  return helpersH.must(value, `no formatted ${kind} id`);
-}
-
-function unknownWorkflowRunRef(born?: Date): H.GraphRunRef<any, any> {
-  const when = born ?? new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-  const parsed = H.WorkflowRunId.parse(formattedUuid("workflow", uuid7BornAt(when)));
-
-  assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
-
-  if (parsed.kind !== "OK") {
-    throw new Error(JSON.stringify(parsed));
-  }
-
-  return H.GraphRunRef.ofId(parsed.value);
-}
-
-function unknownTaskRunRef(born: Date): H.TaskRunRef<any, any, any> {
-  const parsed = H.TaskRunId.parse(formattedUuid("task", uuid7BornAt(born)));
-
-  assert.equal(parsed.kind, "OK", JSON.stringify(parsed));
-
-  if (parsed.kind !== "OK") {
-    throw new Error(JSON.stringify(parsed));
-  }
-
-  return H.TaskRunRef.ofId(parsed.value);
-}
-
 test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_absent_ids", async () => {
   await harness.withScenario("obs01_console", async ({ url, workers }) => {
     const prog = program(PLAN);
@@ -769,7 +718,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       // Ids that no run has: every read answers RunNotFound, never a retry.
       const absentGraph = unknownWorkflowRunRef();
-      const absentTask = unknownTaskRunRef(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000));
+      const absentTask = unknownTaskRunRef();
       const reads = new Map<string, unknown>();
 
       reads.set("graph state", await app.state(absentGraph));

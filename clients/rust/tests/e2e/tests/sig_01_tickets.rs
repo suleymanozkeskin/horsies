@@ -2,10 +2,12 @@
 //! deduplicated, sent while no worker lives, and left unconsumed at the end.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, Origin, RunEndKind, SignalDelivery, SignalOutcome,
-    StartOutcome, StepKind, WaitError, WakeUpEndCode, WorkflowRunEvent,
+    AttemptEnd, AttemptFacts, Client, DurableFunction, Origin, RunEndKind, SignalDelivery,
+    SignalOutcome, SignalReason, StartOutcome, StepKind, WaitError, WakeUpEndCode,
+    WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
@@ -14,9 +16,11 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::RECOVERY_BOUND;
+use horsies_e2e::mix;
+use horsies_e2e::obs_ver_helpers::unknown_workflow_run_ref;
 use horsies_e2e::programs::tickets::{
-    self as program, CUSTOMER_REPLY, CustomerReply, REPLIES_PER_TICKET, TicketIn, TicketRunRef,
-    Transcript,
+    self as program, CUSTOMER_NOTE, CUSTOMER_REPLY, CustomerNote, CustomerReply, Notes, NotesIn,
+    REPLIES_PER_TICKET, TakeNotes, TicketIn, TicketRunRef, Transcript,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -97,6 +101,22 @@ async fn wait_parked(app: &Client, run: &TicketRunRef, consumed: u32, what: &str
         what,
     )
     .await;
+}
+
+fn reply(text: &str, match_key: &str) -> horsies::SignalCall<CustomerReply, Infallible> {
+    CUSTOMER_REPLY
+        .with(CustomerReply {
+            text: text.to_owned(),
+        })
+        .match_key(match_key)
+}
+
+/// Send a note, a signal that no wait of a ticket asks for, with the match key of T1: it waits in the buffer.
+async fn send_note(app: &Client, run: &TicketRunRef, text: &str) {
+    let note = CUSTOMER_NOTE.with(CustomerNote {
+        text: text.to_owned(),
+    });
+    assert_buffered(&app.signal(run, note.match_key(T1)).await, text);
 }
 
 async fn send_reply(
@@ -219,9 +239,12 @@ async fn scenario(mode: Mode) {
         .await;
     }
 
-    // Replies before the first wait opens are buffered: two for T1 in order, and one that carries the match key of
-    // T2 (it stays in the buffer of T1: no wait of T1 asks for that key).
+    // Signals before the first wait opens are buffered: for T1 two replies in order, each after a note of another signal
+    // name (no wait asks for a note), and one reply that carries the match key of T2 (it stays in the buffer of T1: no
+    // wait of T1 asks for that key).
+    send_note(&app, &runs[T1], "note-1").await;
     send_reply(&app, &runs[T1], &texts(T1)[0], T1, SignalDelivery::Buffered).await;
+    send_note(&app, &runs[T1], "note-2").await;
     send_reply(&app, &runs[T1], &texts(T1)[1], T1, SignalDelivery::Buffered).await;
     send_reply(&app, &runs[T1], "for-t2", T2, SignalDelivery::Buffered).await;
     for ticket_id in [T1, T2] {
@@ -259,6 +282,28 @@ async fn scenario(mode: Mode) {
         "dup-c",
     )
     .await;
+    let conflict = app
+        .signal(&runs[T1], reply("other", T1).dedup_key("dup-c"))
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &conflict,
+            SignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
+        ),
+        "another payload for the key of a run that waits: {conflict:?}"
+    );
+    let ghost = app
+        .signal(&unknown_workflow_run_ref(), reply("ghost", "ghost"))
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &ghost,
+            SignalOutcome::NotSignaled(SignalReason::RunNotFound(_))
+        ),
+        "a signal to a run that never was: {ghost:?}"
+    );
 
     // Both tickets wait with no seat (T1 for its fourth reply, T2 for its second): kill the worker tree, and send
     // one reply to each ticket while no worker lives.
@@ -372,6 +417,8 @@ async fn scenario(mode: Mode) {
         };
         match ends.get(ticket_id) {
             Some(Ok(actual)) => {
+                // guarantee: D24p
+                // guarantee: R15p
                 assert_eq!(actual, &expected, "{ticket_id}: {actual:?}");
             }
             other => panic!("{ticket_id}: {other:?}"),
@@ -391,8 +438,41 @@ async fn scenario(mode: Mode) {
     }
     fresh.close().await;
 
-    // signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the reply with the
-    // key of the other ticket and the two extra replies end unconsumed.
+    // Known dedup keys are checked before RunAlreadyEnded; a new key sees RunAlreadyEnded.
+    send_dedup_reply(
+        &app,
+        &runs[T1],
+        &texts(T1)[2],
+        T1,
+        SignalDelivery::Duplicate,
+        "dup-c",
+    )
+    .await;
+    let conflict = app
+        .signal(&runs[T1], reply("other", T1).dedup_key("dup-c"))
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &conflict,
+            SignalOutcome::NotSignaled(SignalReason::SignalDedupKeyConflict(_))
+        ),
+        "another payload for the key of an ended run: {conflict:?}"
+    );
+    let late = app
+        .signal(&runs[T1], reply("late", T1).dedup_key("after-end"))
+        .await;
+    // guarantee: R14p
+    assert!(
+        matches!(
+            &late,
+            SignalOutcome::NotSignaled(SignalReason::RunAlreadyEnded(_))
+        ),
+        "a new key for an ended run: {late:?}"
+    );
+
+    // signals_once: the accepted signals of each ticket in order; the duplicate wrote no event; the two notes, the
+    // reply with the key of the other ticket and the two extra replies end unconsumed.
     let buffered = SignalDelivery::Buffered;
     let delivered = SignalDelivery::Delivered;
     let consumed = invariants::SignalResolution::Consumed;
@@ -401,7 +481,9 @@ async fn scenario(mode: Mode) {
         &app,
         &runs[T1],
         &[
+            (buffered, left),
             (buffered, consumed),
+            (buffered, left),
             (buffered, consumed),
             (buffered, left),
             (delivered, consumed),
@@ -422,7 +504,15 @@ async fn scenario(mode: Mode) {
         ],
     )
     .await;
-    for (ticket_id, left) in [(T1, 1usize), (T2, 2usize)] {
+    let t1_expected_names = std::collections::BTreeSet::from([
+        CUSTOMER_REPLY.name().to_owned(),
+        CUSTOMER_NOTE.name().to_owned(),
+    ]);
+    let t2_expected_names = std::collections::BTreeSet::from([CUSTOMER_REPLY.name().to_owned()]);
+    for (ticket_id, left_count, expected_names) in [
+        (T1, 3usize, t1_expected_names),
+        (T2, 2usize, t2_expected_names),
+    ] {
         let events = invariants::history(&app, &runs[ticket_id]).await;
         let consumed_events: Vec<&horsies::HistoryRow> = events
             .iter()
@@ -437,7 +527,7 @@ async fn scenario(mode: Mode) {
             .iter()
             .filter(|row| matches!(row.event, WorkflowRunEvent::SignalNotConsumedAtEnd { .. }))
             .collect();
-        assert_eq!(left_events.len(), left, "{ticket_id}");
+        assert_eq!(left_events.len(), left_count, "{ticket_id}");
         let accepted_names: std::collections::BTreeSet<String> = events
             .iter()
             .filter_map(|row| match &row.event {
@@ -446,8 +536,7 @@ async fn scenario(mode: Mode) {
             })
             .collect();
         assert_eq!(
-            accepted_names,
-            std::collections::BTreeSet::from([CUSTOMER_REPLY.name().to_owned()]),
+            accepted_names, expected_names,
             "{ticket_id}: accepted signal names"
         );
         let consumed_names: std::collections::BTreeSet<String> = consumed_events
@@ -457,8 +546,10 @@ async fn scenario(mode: Mode) {
                 _ => None,
             })
             .collect();
+        // guarantee: R15p
         assert_eq!(
-            consumed_names, accepted_names,
+            consumed_names,
+            std::collections::BTreeSet::from([CUSTOMER_REPLY.name().to_owned()]),
             "{ticket_id}: consumed signal names"
         );
         let left_names: std::collections::BTreeSet<String> = left_events
@@ -469,7 +560,7 @@ async fn scenario(mode: Mode) {
             })
             .collect();
         assert_eq!(
-            left_names, accepted_names,
+            left_names, expected_names,
             "{ticket_id}: unconsumed signal names"
         );
     }
@@ -563,3 +654,134 @@ scenario_per_mode!(
         SharedThread => sig_01_tickets_take_buffered_matched_deduplicated_and_offline_replies_in_order_shared_thread,
     ]
 );
+
+const KEY: &str = "k";
+
+/// What is sent while the ticket opens, in order, and what each wait then takes: the oldest note of its own match key.
+/// A reply that carries the key of the first wait is older than every note; no wait asks for a reply.
+struct NoteCase {
+    label: &'static str,
+    reply_key: Option<&'static str>,
+    notes: [(&'static str, Option<&'static str>); 4],
+    waits: [Option<&'static str>; 4],
+    taken: [&'static str; 4],
+}
+
+const NOTE_CASES: [NoteCase; 2] = [
+    NoteCase {
+        label: "no-key-wait-first",
+        reply_key: None,
+        notes: [
+            ("keyed-1", Some(KEY)),
+            ("plain-1", None),
+            ("keyed-2", Some(KEY)),
+            ("plain-2", None),
+        ],
+        waits: [None, Some(KEY), Some(KEY), None],
+        taken: ["plain-1", "keyed-1", "keyed-2", "plain-2"],
+    },
+    NoteCase {
+        label: "keyed-wait-first",
+        reply_key: Some(KEY),
+        notes: [
+            ("plain-1", None),
+            ("keyed-1", Some(KEY)),
+            ("plain-2", None),
+            ("keyed-2", Some(KEY)),
+        ],
+        waits: [Some(KEY), None, None, Some(KEY)],
+        taken: ["keyed-1", "plain-1", "plain-2", "keyed-2"],
+    },
+];
+
+fn assert_buffered<R: std::fmt::Debug>(answer: &SignalOutcome<R>, subject: &str) {
+    assert!(
+        matches!(answer, SignalOutcome::Signaled(sent) if sent.delivery == SignalDelivery::Buffered),
+        "{subject}: {answer:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sig_01_a_wait_takes_the_oldest_signal_of_its_own_name_and_match_key() {
+    let mut scenario = Scenario::start(WORKER, "sig01_notes")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Tickets, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(Mode::SharedAsync), &url).expect("the producer");
+    let _worker = live_worker_id(&app, pid).await;
+    for case in &NOTE_CASES {
+        let label = case.label;
+        let run = mix::start_run(&app, || {
+            TakeNotes::call(NotesIn {
+                ticket_id: label.to_owned(),
+                match_keys: case
+                    .waits
+                    .iter()
+                    .map(|key| key.map(str::to_owned))
+                    .collect(),
+            })
+        })
+        .await;
+        wait_for_body(
+            &url,
+            "open",
+            label,
+            &format!("{label}: the ticket standing at its open gate"),
+        )
+        .await;
+        let reply = CUSTOMER_REPLY.with(CustomerReply {
+            text: "reply".to_owned(),
+        });
+        let reply = match case.reply_key {
+            Some(key) => reply.match_key(key),
+            None => reply,
+        };
+        assert_buffered(&app.signal(&run, reply).await, "the reply");
+        for (text, match_key) in case.notes {
+            let note = CUSTOMER_NOTE.with(CustomerNote {
+                text: text.to_owned(),
+            });
+            let note = match match_key {
+                Some(key) => note.match_key(key),
+                None => note,
+            };
+            assert_buffered(&app.signal(&run, note).await, text);
+        }
+        ledger::open_gate(&url, &program::open_gate(label))
+            .await
+            .expect("open the ticket");
+        let end = wait_for_end(&app, &run, RECOVERY_BOUND).await;
+        let taken = Notes {
+            texts: case.taken.iter().map(|text| (*text).to_owned()).collect(),
+        };
+        // guarantee: D24p
+        // guarantee: R15p
+        assert!(
+            matches!(&end, Ok(notes) if *notes == taken),
+            "{label}: {end:?}"
+        );
+        let mut resolved = vec![(
+            SignalDelivery::Buffered,
+            invariants::SignalResolution::NotConsumedAtEnd,
+        )];
+        resolved.extend(case.taken.iter().map(|_| {
+            (
+                SignalDelivery::Buffered,
+                invariants::SignalResolution::Consumed,
+            )
+        }));
+        invariants::check_signals_once(&app, &run, &resolved).await;
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}

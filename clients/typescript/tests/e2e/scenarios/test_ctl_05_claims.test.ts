@@ -14,6 +14,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersL from "./helpers_l.ts";
+import { waitForStepAtRest, withRunLockHeld } from "./helpers_run_lock.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -419,4 +420,102 @@ describe("CTL-05 a paused durable run takes signals, timers and ends but starts 
       });
     }, 300_000);
   }
+});
+
+describe("CTL-05 a signal and a cancel are ordered by the run lock", () => {
+  test("ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock", async () => {
+    // A signal and a cancel of one run wait for its lock together. The signal that gets the lock first is accepted and
+    // stands before the cancel in the history; the signal that gets it after the cancel is refused and leaves no event.
+    await harness.withScenario("ctl05_lock_order", async ({ url, workers }) => {
+      const prog = claims.program("shared_async");
+      const worker = workers.start("claims_desk:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        /** A claim that waits for its Evidence: no transaction of it needs the lock. */
+        const waitingClaim = async (label: string): Promise<helpersL.ClaimRun> => {
+          const run = await helpersL.startClaim(app, prog, url, label, helpersL.SHORT_SLEEP_SECONDS);
+
+          await waitForStepAtRest(app, run, "WAIT_FOR_FIRST", `${label}: the wait for Evidence`);
+
+          return run;
+        };
+
+        /** Wait for the cancelled end of `run`; give its history. */
+        const endedByTheCancel = async (run: helpersL.ClaimRun): Promise<readonly invariants.HistoryEntry[]> => {
+          await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+          await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+
+          return await invariants.history(app, run);
+        };
+
+        // 1. The signal gets the lock first.
+        const first = await waitingClaim("L1");
+
+        const signalFirst = await withRunLockHeld(url, first, async (lock) => {
+          const signalling = await lock.queue(
+            () => app.signal(first, claims.Evidence, { note: "L1" }, { matchKey: "L1" }),
+            "the signal",
+          );
+
+          const cancelling = await lock.queue(
+            () => app.cancel(first, { runningSteps: "STOP_RUNNING_STEPS", reason: "L1" }),
+            "the cancel",
+          );
+
+          return { signalling, cancelling };
+        });
+
+        const accepted = await signalFirst.signalling.answer;
+        const cancelled = await signalFirst.cancelling.answer;
+
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+        // guarantee: R31p
+        assert.equal(helpers.signalAnswer(accepted), "DELIVERED", `the signal held the lock first: ${JSON.stringify(accepted)}`);
+        const events = await endedByTheCancel(first);
+        const acceptedAt = onePosition(events, (event) => event.kind === "SIGNAL_ACCEPTED_EVENT", "SIGNAL_ACCEPTED");
+        const cancelledAt = causePosition(events, "ENDING_BY_OPERATOR_CANCEL");
+
+        // guarantee: R31p
+        assert.ok(
+          acceptedAt < cancelledAt,
+          `the history shows the cancel before the signal that held the lock first: ${JSON.stringify(events)}`,
+        );
+
+        // 2. The cancel gets the lock first.
+        const second = await waitingClaim("L2");
+
+        const cancelFirst = await withRunLockHeld(url, second, async (lock) => {
+          const cancelling = await lock.queue(
+            () => app.cancel(second, { runningSteps: "STOP_RUNNING_STEPS", reason: "L2" }),
+            "the cancel",
+          );
+
+          const signalling = await lock.queue(
+            () => app.signal(second, claims.Evidence, { note: "L2" }, { matchKey: "L2" }),
+            "the signal",
+          );
+
+          return { cancelling, signalling };
+        });
+
+        const cancelledFirst = await cancelFirst.cancelling.answer;
+        const refused = await cancelFirst.signalling.answer;
+
+        assert.equal(cancelledFirst.kind, "APPLIED", JSON.stringify(cancelledFirst));
+        // guarantee: R31p
+        assert.equal(
+          helpers.signalAnswer(refused),
+          "SIGNAL_REFUSED_WORKFLOW_RUN_ENDING",
+          `the cancel held the lock first: ${JSON.stringify(refused)}`,
+        );
+        const acceptedEvents = invariants.eventsOf(await endedByTheCancel(second), "SIGNAL_ACCEPTED_EVENT");
+
+        // guarantee: R31p
+        assert.deepEqual(acceptedEvents, [], `a refused signal stands in the history: ${JSON.stringify(acceptedEvents)}`);
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
 });

@@ -4,6 +4,9 @@
 //! replies in order: each time it waits for the signal `CustomerReply` of its own match key (the ticket id) and logs
 //! the reply in a task. The log of the fourth reply waits at the gate `last_<ticket>`, so a ticket stays open while
 //! the harness sends more replies. The run returns the transcript: the four reply texts in the order that it took them.
+//!
+//! Durable function `take_notes` (shared async seats) opens a ticket in the same way, then waits for one note (the
+//! signal `CustomerNote`) for each match key of its input, in order, and returns the texts that the waits took.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -30,11 +33,23 @@ pub const REPLIES_PER_TICKET: u32 = 4;
 /// only a reply ends a wait during the scenario.
 pub const REPLY_WINDOW: Duration = Duration::from_secs(10 * 60);
 
+/// The until bound of each wait for a note. Every note is buffered before the first wait opens, so a wait ends at once;
+/// only a wait that takes none of them reaches the bound.
+pub const BUFFERED_NOTE_WINDOW: Duration = Duration::from_secs(5);
+
 pub const ISOLATED_PROCESSES: u32 = 2;
 
 /// The signal of a customer reply: its payload is the reply text and it has no reply type.
 pub const CUSTOMER_REPLY: Signal<CustomerReply, Infallible> =
     Signal::new("sig01_customer_reply", 8);
+
+/// The signal of a note. `ticket` declares it and never waits for it; `take_notes` waits for it.
+pub const CUSTOMER_NOTE: Signal<CustomerNote, Infallible> = Signal::new("sig01_customer_note", 4);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomerNote {
+    pub text: String,
+}
 
 pub fn open_gate(ticket_id: &str) -> String {
     format!("open_{ticket_id}")
@@ -47,6 +62,18 @@ pub fn last_gate(ticket_id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketIn {
     pub ticket_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotesIn {
+    pub ticket_id: String,
+    /// The match key of each wait for a note, in order; `None`: a wait with no match key.
+    pub match_keys: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notes {
+    pub texts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,7 +187,9 @@ macro_rules! async_program {
                 type Error = TicketError;
 
                 fn spec() -> DurableFunctionSpec<Self> {
-                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(CUSTOMER_REPLY)
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .signal(CUSTOMER_REPLY)
+                        .signal(CUSTOMER_NOTE)
                 }
 
                 async fn run(
@@ -219,6 +248,46 @@ macro_rules! async_program {
 
 async_program!(isolated, Execution::Isolated);
 async_program!(shared_async, Execution::Shared);
+
+pub struct TakeNotes;
+
+#[horsies::workflow]
+impl DurableFunction for TakeNotes {
+    const NAME: &'static str = "sig01_take_notes";
+    const VERSION: u16 = 1;
+    type Input = NotesIn;
+    type Output = Notes;
+    type Error = TicketError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+            .signal(CUSTOMER_NOTE)
+            .signal(CUSTOMER_REPLY)
+    }
+
+    async fn run(ctx: WorkflowContext, input: NotesIn) -> Result<Notes, RunStop<TicketError>> {
+        let ticket_id = input.ticket_id;
+        let _opened = ctx
+            .run_step(shared_async::OpenTicket::call(TicketIn {
+                ticket_id: ticket_id.clone(),
+            }))
+            .await?;
+        let mut texts: Vec<String> = Vec::new();
+        for match_key in input.match_keys {
+            let arrival = match &match_key {
+                Some(key) => CUSTOMER_NOTE.arrival_matching(key),
+                None => CUSTOMER_NOTE.arrival(),
+            };
+            match ctx.wait_first((arrival,), BUFFERED_NOTE_WINDOW).await {
+                FirstOf1::First(received) => texts.push(received.payload.text),
+                FirstOf1::TimeReached(_) => {
+                    return Err(TicketError::NoReply { ticket_id }.into());
+                }
+            }
+        }
+        Ok(Notes { texts })
+    }
+}
 
 /// The blocking program: the same tasks and durable function on the thread seats.
 pub mod shared_thread {
@@ -289,6 +358,7 @@ pub mod shared_thread {
         fn spec() -> BlockingDurableFunctionSpec<Self> {
             BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
                 .signal(CUSTOMER_REPLY)
+                .signal(CUSTOMER_NOTE)
         }
 
         fn run(
@@ -339,7 +409,7 @@ pub mod shared_thread {
 pub fn definitions(mode: Mode) -> Definitions {
     match mode {
         Mode::Isolated => isolated::definitions(),
-        Mode::SharedAsync => shared_async::definitions(),
+        Mode::SharedAsync => shared_async::definitions().durable_function::<TakeNotes>(),
         Mode::SharedThread => shared_thread::definitions(),
     }
 }
