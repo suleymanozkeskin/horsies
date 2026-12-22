@@ -150,7 +150,12 @@ def parse_deferred_call(
     | DeferredTaskByIdFacts
     | DeferredWorkflowByIdFacts
 ): ...
-def lost_call_subtag(text: str) -> str: ...
+LostTaskCallName = Literal['TASK_SEND', 'TASK_SEND_BATCH', 'TASK_RERUN']
+LostWorkflowCallName = Literal['WORKFLOW_START', 'WORKFLOW_START_BATCH', 'WORKFLOW_RERUN']
+LostCallName = Literal[LostTaskCallName, LostWorkflowCallName, 'SIGNAL', 'SIGNAL_OR_START']
+
+
+def lost_call_subtag(text: str) -> LostCallName: ...
 LostTaskRuns = TypedDict('LostTaskRuns', {'kind': Literal['TASK'], 'runs': list[uuid.UUID], 'task_name': str})
 LostWorkflowRuns = TypedDict(
     'LostWorkflowRuns',
