@@ -37,6 +37,9 @@ END_BOUND: Final = timedelta(minutes=10)
 READS: Final = 10
 STARTS_AT_ONCE: Final = 20
 BATCH_BOUND_SECONDS: Final = 60.0
+LIST_BOUND_SECONDS: Final = 150.0
+LONG_IDLE_SECONDS: Final = 95.0
+"""Above three beats of the default liveness (30 s), so that each periodic pass of a worker runs in the window."""
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,12 @@ class Measure:
         assert row is not None
         return int(row[0])
 
+    def open_wake_ups(self) -> int:
+        """The workflow runs that did not end, read beside the proxies."""
+        row = self.counters.connection.execute('SELECT count(*) FROM horsies.horsies_wake_up_queue').fetchone()
+        assert row is not None
+        return int(row[0])
+
     async def task_batch(self, units: int) -> None:
         """One batch of `units` tasks: the seats are full while it runs."""
         before = self.ended_task_runs()
@@ -305,6 +314,9 @@ class Measure:
             await asyncio.gather(
                 *(self.app.start(programs.nothing, programs.Units(count=0)) for _ in range(min(more, STARTS_AT_ONCE)))
             )
+        async with asyncio.timeout(LIST_BOUND_SECONDS):
+            while self.open_wake_ups() > 0:
+                await asyncio.sleep(0.2)
         await asyncio.sleep(QUIET_SECONDS)
         active = horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE)
         every = horsies.RunFilter.workflow_runs()
@@ -351,6 +363,8 @@ async def measure(
     # Each program runs once before its windows, so that every connection has prepared its statements.
     if not wanted or 'idle' in wanted:
         await measured.window('idle', 1, lambda: asyncio.sleep(sizes.idle_seconds))
+    if 'long_idle' in wanted:
+        await measured.window('long_idle', 1, lambda: asyncio.sleep(LONG_IDLE_SECONDS))
     if not wanted or 'tasks' in wanted:
         await measured.tasks(20)
         for units in sizes.units:
