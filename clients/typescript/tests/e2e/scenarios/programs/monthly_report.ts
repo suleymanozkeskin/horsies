@@ -20,7 +20,6 @@ import {
 import * as ledger from "../ledger.ts";
 import {
   BODY_TIMEOUT,
-  RETENTION,
   WORKFLOW_DEADLINE,
   executionOf,
   factsOf,
