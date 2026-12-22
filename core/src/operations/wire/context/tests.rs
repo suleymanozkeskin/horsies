@@ -415,6 +415,25 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
     );
 }
 
+/// The longest window of a key in a body is the longest one of an app call.
+#[test]
+fn a_key_window_of_a_recorded_call_has_the_bound_of_an_app_call() {
+    use crate::core::task::SendOnce;
+    use crate::operations::wire::context::request_members::OnceWire;
+    use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
+
+    let read = |micros: i64| {
+        let keep = json!({"kind": "after_end", "micros": micros.to_string()});
+        read_record::<OnceWire>(&json!({"key": "k", "keep": keep}), &[])
+    };
+    let longest: SendOnce = read(JSON_INTEGER_MAXIMUM).expect("the longest window").into();
+    assert_eq!(
+        longest.keep_micros,
+        Some(JSON_INTEGER_MAXIMUM.unsigned_abs())
+    );
+    assert!(read(JSON_INTEGER_MAXIMUM + 1).is_err());
+}
+
 #[test]
 fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     use std::time::Duration;
