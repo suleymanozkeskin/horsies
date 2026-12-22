@@ -3,8 +3,9 @@
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry, EndPathLatch,
-    FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
+    run_cancel_signal, run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
+    EndPathLatch, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
+    TestRunPlace,
 };
 use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::RunId;
@@ -83,7 +84,8 @@ pub enum EndPathAnswer {
 pub struct CoreAttempt {
     handle: AttemptHandle,
     meta: AttemptMeta,
-    /// The cancel signal of the run; none for a stand-in of the test runtime.
+    /// The cancel signal of the run. None for the stand-in of a queued task:
+    /// a test runtime stops no queued attempt.
     cancel_signal: Option<RunCancelSignal>,
     /// The latch of the end path of the run; none for a stand-in of the test
     /// runtime.
@@ -144,7 +146,10 @@ impl CoreAttempt {
         }
     }
 
-    /// Build from a `TestRuntime` stand-in's `AttemptView`.
+    /// Build from a `TestRuntime` stand-in's `AttemptView`. Call it where the
+    /// core calls the stand-in: a stand-in that runs as an inline step is there
+    /// in the run of its step, and the attempt takes the cancel signal of that
+    /// run.
     pub fn from_test_view(view: &AttemptView, handle: AttemptHandle) -> Self {
         let meta = AttemptMeta {
             task_run_id: view.task_run_id.to_string(),
@@ -162,7 +167,7 @@ impl CoreAttempt {
         Self {
             handle,
             meta,
-            cancel_signal: None,
+            cancel_signal: run_cancel_signal().ok(),
             end_path: None,
         }
     }
@@ -255,7 +260,9 @@ impl CoreAttempt {
     /// attempt, so call this before the encode of the result: the timeout
     /// does not count the encode, and nothing is encoded after a stop.
     ///
-    /// A stand-in body has no run: nothing stops it before its return.
+    /// The stand-in of a queued task has no run: nothing stops it before its
+    /// return. A stand-in that runs as an inline step gets `ENTERED` after a
+    /// stop too, and the core drops what it returned.
     #[napi(ts_return_type = "NativeEnvelope<EndPathAnswer>")]
     pub fn enter_end_path(&self) -> Envelope<EndPathAnswer> {
         sync_call("CoreAttempt.enter_end_path", || {

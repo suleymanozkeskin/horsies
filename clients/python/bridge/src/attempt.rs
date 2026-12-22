@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    enter_end_path, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry, EndPathRefused,
-    FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt, TestRunPlace,
+    enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
+    EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
+    TestRunPlace,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::operations::CallOrigin;
@@ -90,8 +91,8 @@ fn required_i32(value: u64, what: &str) -> i32 {
 pub struct CoreAttempt {
     handle: AttemptHandle,
     meta: AttemptMeta,
-    /// The cancel signal of the run; none for a stand-in body of a test
-    /// runtime, which no stop reaches.
+    /// The cancel signal of the run. None for the stand-in of a queued task:
+    /// a test runtime stops no queued attempt.
     cancel_signal: Option<RunCancelSignal>,
     /// The run of an async body, whose work is on the event loop. None for
     /// the body of a thread, which is in its run on its own thread, and for a
@@ -156,7 +157,10 @@ impl CoreAttempt {
         }
     }
 
-    /// Build from a `TestRuntime` stand-in `AttemptView`.
+    /// Build from a `TestRuntime` stand-in `AttemptView`. Call it where the
+    /// core calls the stand-in: a stand-in that runs as an inline step is there
+    /// in the run of its step, and the attempt takes the cancel signal of that
+    /// run.
     pub fn from_view(handle: AttemptHandle, view: &AttemptView) -> Self {
         Self {
             handle,
@@ -174,7 +178,7 @@ impl CoreAttempt {
                 origin: Some(view.origin.clone()),
                 root_origin: Some(view.root_origin.clone()),
             },
-            cancel_signal: None,
+            cancel_signal: run_cancel_signal().ok(),
             async_run: None,
         }
     }
@@ -330,7 +334,9 @@ impl CoreAttempt {
     /// - `"ALREADY_STOPPED"`: the deadline or a stop ended the run before. The
     ///   core drops what the body returned, so nothing is encoded.
     ///
-    /// A stand-in body has no run: nothing ends it before its return.
+    /// The stand-in of a queued task has no run: nothing ends it before its
+    /// return. An async stand-in that runs as an inline step gets `"ENTERED"`
+    /// after a stop too, and the core drops what it returned.
     fn enter_end_path(&self) -> &'static str {
         let entry = match &self.async_run {
             Some(run) => Ok(run.enter_end_path()),

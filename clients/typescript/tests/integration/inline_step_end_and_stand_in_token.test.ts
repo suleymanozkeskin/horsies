@@ -1,11 +1,13 @@
 // On the test runtime: an inline step whose body returns the failed outcome of one of its calls ends with that reason,
-// the stand-in of a task runs in its inline step too, and the fencing token of a stand-in attempt grows across a rerun.
+// the stand-in of a task runs in its inline step too and sees the stop of that step, and the fencing token of a stand-in
+// attempt grows across a rerun.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import {
+  type Attempt,
   Definitions,
   Duration,
   Retention,
@@ -68,6 +70,47 @@ const Flow = defineDurableFunction({
   waitsOn: [ReturnsRefusedSend],
 });
 
+const Hold = defineTask({
+  name: "stand_in_hold",
+  input: h.string(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(1),
+  retry: Retry.none(),
+  retention: Retention.days(1),
+});
+
+const HoldFlow = defineDurableFunction({
+  name: "stand_in_hold_flow",
+  version: 1,
+  input: h.string(),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+  retention: Retention.days(1),
+  waitsOn: [Hold],
+});
+
+/** How long the stand-in of `Hold` waits for a stop: longer than the timeout of its step. */
+const LONGEST_HOLD_MS = 10_000;
+
+/** The cause of the stop that reached `attempt`, or that none came within `LONGEST_HOLD_MS`. */
+async function heldUntilAStop(attempt: Attempt): Promise<string> {
+  const giveUpAt = Date.now() + LONGEST_HOLD_MS;
+
+  while (Date.now() < giveUpAt) {
+    const request = attempt.stopRequest();
+
+    if (request.kind === "STOP_REQUESTED") {
+      return request.cause;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  return "no stop came";
+}
+
 describe("the end of an inline step and the facts of a stand-in", () => {
   test("an inline step ends with the reason that its body returned, and runs the stand-in of its task", async () => {
     const noop = implement(Noop, async (_attempt, input) => ok(input));
@@ -117,6 +160,36 @@ describe("the end of an inline step and the facts of a stand-in", () => {
           assertOk(await rt.app.wait(again.run, { maxWait: Duration.seconds(5) })),
           "the stand-in of attempt 1 got y",
         );
+      } finally {
+        await rt.close();
+      }
+    });
+  });
+
+  test("the stand-in of a task in an inline step sees the timeout of its step", async () => {
+    const hold = implement(Hold, async (_attempt, input) => ok(input));
+    const flow = implement(HoldFlow, async (ctx, input) => ok(JSON.stringify(await ctx.runInlineStep(Hold, input))));
+    const seen = Promise.withResolvers<string>();
+
+    await withTempDatabase("stand_in_stop", async (url) => {
+      const rt = assertOk(await TestRuntime.create(Definitions({ tasks: [hold], workflows: [flow] }), { url }));
+
+      try {
+        rt.withBody(Hold, async (attempt, input) => {
+          seen.resolve(await heldUntilAStop(attempt));
+
+          return ok(input);
+        });
+
+        const started = assertOk(await rt.app.start(HoldFlow, "x"));
+
+        assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
+
+        const end = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
+
+        assert.match(end, /TASK_TIMEOUT/, end);
+        // The step ends at its timeout. The stand-in goes on until it sees the stop.
+        assert.equal(await seen.promise, "TIMEOUT_PASSED");
       } finally {
         await rt.close();
       }
