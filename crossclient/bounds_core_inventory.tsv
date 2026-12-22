@@ -1,6 +1,5 @@
 file	line	name	type	initializer	registered
 core/src/broker/claims/fresh_rule_walk.rs	33	FRESH_RULE_PROBE_DEPTH	i16	8	no
-core/src/broker/claims/take.rs	55	MORE_STRIPES_PER_STATEMENT	usize	64	no
 core/src/broker/class_coverage_reads.rs	25	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
 core/src/broker/class_coverage_reads.rs	28	PENDING_STREAM_LIMIT	usize	3_000	no
 core/src/broker/class_coverage_reads.rs	30	LIVE_WINDOW_SECONDS	f64	WORKER_STATE_LIVE_WINDOW_SECONDS as f64	no
@@ -578,6 +577,7 @@ core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
 core/src/telemetry/trace_carrier.rs	24	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
 core/src/telemetry/trace_carrier.rs	27	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
 core/src/telemetry/trace_carrier.rs	35	TRACE_ID_BYTES	usize	16	no
+core/src/test_runtime/attempts.rs	59	ENDING_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
 core/src/test_runtime/clock.rs	58	ADVANCE_MAXIMUM_MICROS	u128	i64::MAX as u128	no
 core/src/test_runtime/day_ranges.rs	47	PLANNED_AT_ONCE	usize	10_000	no
 core/src/test_runtime/engine.rs	60	WORKER_CAPABILITIES	[u8; 3]	[1, 2, 3]	no
@@ -853,10 +853,11 @@ core/src/workflow_engine/durable/database_step.rs	1541	SERVER_TIMEOUT_FIRST	Dura
 core/src/workflow_engine/durable/frontier/dry_replay.rs	58	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/journal_state.rs	69	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
 core/src/workflow_engine/durable/observed_definitions.rs	43	EDGE_KIND_OBSERVED	i16	2	no
-core/src/workflow_engine/durable/recorded_calls.rs	90	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/durable/recorded_calls.rs	95	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
+core/src/workflow_engine/durable/waits/answers.rs	124	ROOM_OF_EACH_MEMBER	usize	128	no
 core/src/workflow_engine/graph_blueprint_data.rs	69	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	75	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
 core/src/workflow_engine/graph_runtime.rs	59	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
