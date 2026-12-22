@@ -20,6 +20,8 @@ pub(super) enum RunningSteps {
 /// The end that an ending run is to reach (`intended_end`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum EndsAs {
+    /// The code of the run returned while a step was open.
+    Completed,
     Failed,
     Cancelled,
     Expired,
@@ -55,6 +57,7 @@ impl EndsAs {
     /// The end that a run in this ending reaches.
     pub(super) const fn end(self) -> End {
         match self {
+            Self::Completed => End::Completed,
             Self::Failed => End::Failed,
             Self::Cancelled => End::Cancelled,
             Self::Expired => End::Expired,

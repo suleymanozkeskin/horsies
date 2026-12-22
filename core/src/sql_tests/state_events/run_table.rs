@@ -793,6 +793,7 @@ fn drain(run: OpenRun, ending: Ending) -> Row {
 
 const fn ends_as(ending: Ending) -> Row {
     let answer = match ending.to {
+        EndsAs::Completed => RunAnswer::ReturnedCompleted,
         EndsAs::Failed | EndsAs::Expired => RunAnswer::ReturnedFailed,
         EndsAs::Cancelled => RunAnswer::ReturnedCancelled,
     };

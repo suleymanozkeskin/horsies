@@ -25,6 +25,7 @@
 //! | a graph run | `graph_table`, on top of `run_table` | `graph_machine` |
 //! | a workflow run at its run limit, up to its first wake-up | `limit_table` | `limit_machine` |
 //! | a durable function run that moves to another version | `move_table` | `move_machine` |
+//! | a parent run with its child run | `family_table`, on top of `run_table` | `family_machine` |
 //!
 //! `standing` holds what a command does to a workflow run, for every such table.
 
@@ -38,6 +39,9 @@
 )]
 
 mod attempt_worker;
+mod family_machine;
+mod family_table;
+mod family_walks;
 mod graph_machine;
 mod graph_table;
 mod graph_turn;

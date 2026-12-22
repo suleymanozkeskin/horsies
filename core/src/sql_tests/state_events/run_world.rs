@@ -24,7 +24,9 @@ use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
 use super::standing::{Command, End, EndsAs, NothingChanged, RunningSteps};
 use super::task_table::EndOfBody;
 use super::task_world::one_place_limit;
-use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, SkippedTaskNameIds};
+use crate::broker::claims::{
+    claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, SkippedTaskNameIds, WakeUpClaimRouteInput,
+};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
@@ -109,6 +111,17 @@ pub(super) enum HeldWakeUp {
 }
 
 impl RunSubject {
+    /// A run that no worker took yet.
+    pub(super) const fn new(workflow: WalkWorkflow, run: Uuid) -> Self {
+        Self {
+            workflow,
+            run,
+            calls: Vec::new(),
+            wake_up: HeldWakeUp::Nothing,
+            step: RunningStep::Nothing,
+        }
+    }
+
     /// The turn of the begun wake-up ran, so the worker holds none any more.
     pub(super) fn gave_its_wake_up_back(&mut self) {
         self.wake_up = HeldWakeUp::Nothing;
@@ -130,6 +143,8 @@ impl HeldWakeUp {
 pub(super) enum WalkWorkflow {
     /// The durable function whose code the events choose ([`Does`]).
     Function,
+    /// The durable function that starts [`Self::Function`] as its child.
+    Parent,
     Graph(GraphOfTheWalk),
 }
 
@@ -141,6 +156,7 @@ impl WalkWorkflow {
             LimitOfTheWalk::OnePlace => &[Self::Function],
             LimitOfTheWalk::NoLimit => &[
                 Self::Function,
+                Self::Parent,
                 Self::Graph(GraphOfTheWalk::SignalWait),
                 Self::Graph(GraphOfTheWalk::Sleep),
                 Self::Graph(GraphOfTheWalk::Task),
@@ -148,9 +164,10 @@ impl WalkWorkflow {
         }
     }
 
-    const fn name(self) -> &'static str {
+    pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Function => "walk.function",
+            Self::Parent => "walk.parent",
             Self::Graph(GraphOfTheWalk::SignalWait) => "walk.graph_of_a_signal_wait",
             Self::Graph(GraphOfTheWalk::Sleep) => "walk.graph_of_a_sleep",
             Self::Graph(GraphOfTheWalk::Task) => "walk.graph_of_a_task",
@@ -159,7 +176,7 @@ impl WalkWorkflow {
 
     const fn form(self) -> WorkflowForm {
         match self {
-            Self::Function => WorkflowForm::DurableFunction,
+            Self::Function | Self::Parent => WorkflowForm::DurableFunction,
             Self::Graph(_) => WorkflowForm::Graph,
         }
     }
@@ -211,7 +228,7 @@ impl RunWorld {
         let mut h = GraphTestHarness::new(config).await;
         for workflow in workflows {
             match workflow {
-                WalkWorkflow::Function => {}
+                WalkWorkflow::Function | WalkWorkflow::Parent => {}
                 WalkWorkflow::Graph(graph) => register_graph(&mut h, workflow.name(), *graph),
             }
         }
@@ -306,13 +323,7 @@ impl RunWorld {
         else {
             panic!("the start gives {:?}", started.item);
         };
-        RunSubject {
-            workflow,
-            run: workflow_run_id,
-            calls: Vec::new(),
-            wake_up: HeldWakeUp::Nothing,
-            step: RunningStep::Nothing,
-        }
+        RunSubject::new(workflow, workflow_run_id)
     }
 
     pub(super) async fn send_event(&self, subject: &mut RunSubject, event: RunEvent) -> RunAnswer {
@@ -338,7 +349,9 @@ impl RunWorld {
             RunEvent::Turn(does) => {
                 let begun = self.begun_of(subject);
                 match subject.workflow {
-                    WalkWorkflow::Function => self.turn(subject, begun, does, None).await,
+                    WalkWorkflow::Function | WalkWorkflow::Parent => {
+                        self.turn(subject, begun, does, None).await
+                    }
                     // The node of the graph is the call.
                     WalkWorkflow::Graph(_) => self.graph_turn(subject, &begun).await,
                 }
@@ -351,7 +364,9 @@ impl RunWorld {
             RunEvent::LateTurn => {
                 let begun = self.gone_wake_up(subject);
                 match subject.workflow {
-                    WalkWorkflow::Function => self.turn(subject, begun, Does::Return, None).await,
+                    WalkWorkflow::Function | WalkWorkflow::Parent => {
+                        self.turn(subject, begun, Does::Return, None).await
+                    }
                     WalkWorkflow::Graph(_) => self.graph_turn(subject, &begun).await,
                 }
             }
@@ -539,10 +554,26 @@ impl RunWorld {
 
     // --- the wake-up --------------------------------------------------------
 
+    /// The routes of the wake-ups of `workflow`: a claim for one run of a walk takes no
+    /// wake-up of another one.
+    fn routes_of(&self, workflow: WalkWorkflow) -> Vec<WakeUpClaimRouteInput> {
+        let versions: Vec<i32> = self
+            .h
+            .ids
+            .workflow_versions
+            .iter()
+            .filter(|((name, _version), _id)| name == workflow.name())
+            .map(|(_, id)| *id)
+            .collect();
+        let mut routes = self.h.all_wake_up_routes();
+        routes.retain(|route| versions.contains(&route.workflow_version_id));
+        routes
+    }
+
     async fn claim(&self, subject: &mut RunSubject) -> RunAnswer {
         let request = ClaimWakeUpsRequest {
             worker_id: self.h.ids.worker_id,
-            routes: self.h.all_wake_up_routes(),
+            routes: self.routes_of(subject.workflow),
             limit: ClaimLimit::from_constant(1),
             runs_held_by_worker: Vec::new(),
         };
@@ -553,7 +584,10 @@ impl RunWorld {
         let Some(entry) = taken.into_iter().next() else {
             return RunAnswer::NothingDue;
         };
-        assert_eq!(entry.workflow_run_id, subject.run, "the only open run");
+        assert_eq!(
+            entry.workflow_run_id, subject.run,
+            "the only open run of its workflow"
+        );
         subject.wake_up = HeldWakeUp::Claimed {
             generation: entry.claim_generation,
         };
@@ -734,12 +768,12 @@ fn answer_of_release(subject: &mut RunSubject, outcome: WakeUpReleaseOutcome) ->
     }
 }
 
-/// The registered versions of a workflow of the walk. A graph run moves to no other
-/// version, so a graph has one.
+/// The registered versions of a workflow of the walk. Only a run of the durable function
+/// moves to another version, so the others have one.
 fn definitions_of(workflow: WalkWorkflow, limit: LimitOfTheWalk) -> Vec<WorkflowSpecConfig> {
     let versions: &[i16] = match workflow {
         WalkWorkflow::Function => &[WORKFLOW_VERSION, OTHER_VERSION],
-        WalkWorkflow::Graph(_) => &[WORKFLOW_VERSION],
+        WalkWorkflow::Parent | WalkWorkflow::Graph(_) => &[WORKFLOW_VERSION],
     };
     versions
         .iter()
@@ -797,7 +831,7 @@ fn answer_of_command(answer: Result<CommandAnswer, CommandError>) -> RunAnswer {
     RunAnswer::CommandRefused(refused)
 }
 
-fn answer_of_turn(outcome: &DurableTurnOutcome) -> RunAnswer {
+pub(super) fn answer_of_turn(outcome: &DurableTurnOutcome) -> RunAnswer {
     match outcome {
         DurableTurnOutcome::Suspend { .. } => RunAnswer::Suspended,
         DurableTurnOutcome::Yield { .. } => RunAnswer::Yielded,
@@ -843,6 +877,6 @@ pub(super) fn ends_as_of(intended: WorkflowRunState) -> Result<EndsAs, String> {
         End::Failed => Ok(EndsAs::Failed),
         End::Cancelled => Ok(EndsAs::Cancelled),
         End::Expired => Ok(EndsAs::Expired),
-        End::Completed => Err("an ending of the walk never completes its run".to_owned()),
+        End::Completed => Ok(EndsAs::Completed),
     }
 }

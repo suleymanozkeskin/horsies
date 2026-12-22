@@ -99,7 +99,10 @@ const fn why_never_ending(ending: Ending, entry: MoveEntry) -> Option<&'static s
         (MoveEntry::ClaimedForAnotherVersion, EndsAs::Expired) => {
             Some("a deadline ends the run at a begin, where no claim waits")
         }
-        (MoveEntry::ClaimedForAnotherVersion, EndsAs::Cancelled | EndsAs::Failed)
+        (
+            MoveEntry::ClaimedForAnotherVersion,
+            EndsAs::Completed | EndsAs::Cancelled | EndsAs::Failed,
+        )
         | (
             MoveEntry::Due
             | MoveEntry::ClaimedForItsVersion
