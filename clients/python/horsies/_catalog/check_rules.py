@@ -75,6 +75,12 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
+        code=CheckProblemCode.NODE_INPUT_TYPE_MISMATCH,
+        text='A static node input of a graph builder does not decode as the input type of its task or workflow.',
+        replacement='give the node an input that the input type of its target accepts',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
         code=CheckProblemCode.TYPE_CANNOT_CROSS_WIRE,
         text='A declared type does not round-trip through the codec of this client.',
         replacement='declare a type that the codec of this client can round-trip',

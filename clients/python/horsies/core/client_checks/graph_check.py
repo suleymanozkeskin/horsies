@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
+import typing
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final, TypedDict
+from typing import TYPE_CHECKING, Any, Final, TypedDict, cast, get_args, get_origin
 
 import horsies._core as _core
 from horsies._catalog.catalog import CheckProblemCode
@@ -16,9 +18,10 @@ from horsies.core.client_checks.bounds import is_unencodable_text
 from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
-from horsies._outcomes import Err
-from horsies.core.codec import encode_value
-from horsies.core.graph import GraphBuildState
+from horsies._outcomes import Err, Ok
+from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
+from horsies.core.codec_failures import MemberNotInType
+from horsies.core.graph import GraphBuildState, NodeTarget
 from horsies.core.graph_mistake import GraphBuildMistake
 
 if TYPE_CHECKING:
@@ -111,6 +114,7 @@ def check_graph_workflow(
                 )
             )
             continue
+        problems.extend(_node_static_input_problems(subject, state.node_targets))
         blueprints.append(
             {
                 'workflow_name': wf.name,
@@ -139,12 +143,84 @@ def check_graph_workflow(
 _PLAIN_STORED_HEADER: Final[bytes] = b'\x00'
 
 
+def _node_static_input_problems(subject: HostSubject, node_targets: Sequence[NodeTarget]) -> list[HostProblem]:
+    """`NODE_INPUT_TYPE_MISMATCH`: a static node input does not decode as the input type of its task or workflow."""
+    found: list[HostProblem] = []
+    for target in node_targets:
+        mismatch = _static_input_mismatch(target)
+        if mismatch is None:
+            continue
+        found.append(
+            host_problem(
+                CheckProblemCode.NODE_INPUT_TYPE_MISMATCH,
+                subject,
+                f'node {target.node_id!r} input for {target.kind.lower()} {target.target_name!r}: {mismatch}',
+            )
+        )
+    return found
+
+
+# SAFETY: `target.static_json` is the JSON text that the builder encoded for the node; `decode_bytes` and `decode_parsed` check the value against the target's declared input type.
+def _static_input_mismatch(target: NodeTarget) -> str | None:
+    if target.static_json is None:
+        return None
+    raw = target.static_json.encode('utf-8')
+    if not target.has_bindings:
+        decoded = decode_bytes(raw, target.input_type)
+        return None if isinstance(decoded, Ok) else decoded.error.message
+    return _partial_static_mismatch(raw, target.input_type)
+
+
+# SAFETY: `raw` is JSON text that the builder encoded for the static members of a node; its parsed value is checked against the declared input type.
+def _partial_static_mismatch(raw: bytes, declared: object) -> str | None:
+    parsed = parse_json_bytes(raw)
+    if isinstance(parsed, Err):
+        return parsed.error.message
+    value = parsed.value
+    if not isinstance(value, dict):
+        decoded = decode_parsed(value, declared)
+        return None if isinstance(decoded, Ok) else decoded.error.message
+    tp = unwrap_type(declared)
+    origin = get_origin(tp)
+    args = get_args(tp)
+    # SAFETY: the `isinstance(value, dict)` check above proves that the JSON object keys are text.
+    static = cast('dict[str, object]', value)
+    if origin in (dict, Mapping, typing.Mapping):
+        value_type = args[1] if len(args) > 1 else object
+        for value in static.values():
+            decoded = decode_parsed(value, value_type)
+            if isinstance(decoded, Err):
+                return decoded.error.message
+        return None
+    member_types = _record_member_types(tp, origin)
+    if member_types is None:
+        return None
+    for key, value in static.items():
+        if key not in member_types:
+            return MemberNotInType(str(key)).message
+        decoded = decode_parsed(value, member_types[key])
+        if isinstance(decoded, Err):
+            return decoded.error.message
+    return None
+
+
+# SAFETY: `tp` and `origin` are Python type expressions of the declared input of a node; the function reads only TypedDict and dataclass forms.
+def _record_member_types(tp: object, origin: object) -> Mapping[str, object] | None:
+    if typing.is_typeddict(tp):
+        # SAFETY: `typing.is_typeddict` above proves that `tp` is a TypedDict class.
+        return _safe_type_hints(cast('type[object]', tp))
+    record = origin if isinstance(origin, type) else tp
+    if isinstance(record, type) and dataclasses.is_dataclass(record):
+        return _safe_type_hints(record)
+    return None
+
+
 def _walk_child_nesting(
     *,
     wf_name: str,
     version: int,
     input_bytes: bytes,
-    node_targets: Sequence[tuple[str, str, int | None, bool, bool, object]],
+    node_targets: Sequence[NodeTarget],
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
     visited: set[tuple[str, int, bytes]],
     depth: int,
@@ -153,37 +229,38 @@ def _walk_child_nesting(
 ) -> None:
     from horsies._context import GraphBuilder
 
-    for kind, target_name, target_ver, has_waits, has_bindings, child_input in node_targets:
-        if kind != 'WORKFLOW' or has_waits or has_bindings or target_ver is None:
+    for target in node_targets:
+        target_ver = target.target_version
+        if target.kind != 'WORKFLOW' or target.has_waits or target.has_bindings or target_ver is None:
             continue
-        child_graph = graphs_by_key.get((target_name, target_ver))
+        child_graph = graphs_by_key.get((target.target_name, target_ver))
         if child_graph is None:
             continue
-        encoded_child = encode_value(child_input)
+        encoded_child = encode_value(target.input_value)
         if isinstance(encoded_child, Err):
             continue
         child_bytes = encoded_child.value
-        if target_name == wf_name and target_ver == version and child_bytes == input_bytes:
+        if target.target_name == wf_name and target_ver == version and child_bytes == input_bytes:
             # The core answers GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR for this node; the walk reports no second code.
             continue
-        key = (target_name, target_ver, child_bytes)
+        key = (target.target_name, target_ver, child_bytes)
         if key in visited or depth + 1 > _MAX_NESTING_WALK_DEPTH:
             problems.append(
                 host_problem(
                     CheckProblemCode.CHILD_NESTING_CANNOT_END,
                     subject,
-                    f'unbounded child graph nesting at {target_name} v{target_ver}',
+                    f'unbounded child graph nesting at {target.target_name} v{target_ver}',
                 )
             )
             return
         child_state = GraphBuildState()
         try:
-            child_graph._builder(GraphBuilder(child_state), child_input)
+            child_graph._builder(GraphBuilder(child_state), target.input_value)
         # kein-slop: ignore[no-swallowed-failure] -- a child builder that raises on this input yields no node targets to follow; the check of the child graph itself reports that build
         except Exception:
             continue
         _walk_child_nesting(
-            wf_name=target_name,
+            wf_name=target.target_name,
             version=target_ver,
             input_bytes=child_bytes,
             node_targets=child_state.node_targets,

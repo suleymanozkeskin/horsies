@@ -8,7 +8,7 @@ import itertools
 import json
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol, TypeIs, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol, TypeIs, cast
 
 from horsies.core.bridge_dict import BridgeDict
 from horsies._catalog.defaults import GRAPH_BLUEPRINT_DATA_VERSION
@@ -176,6 +176,21 @@ def _extract_top_level_fields(input_val: object) -> BridgeDict | None:
     return None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class NodeTarget:
+    """What one node of a graph blueprint targets, for the host checks that read the blueprint."""
+
+    node_id: str
+    kind: Literal['TASK', 'WORKFLOW']
+    target_name: str
+    target_version: int | None
+    has_waits: bool
+    has_bindings: bool
+    static_json: str | None
+    input_value: object
+    input_type: object
+
+
 class GraphBuildState:
     """Mutable state behind one `GraphBuilder` invocation."""
 
@@ -193,7 +208,7 @@ class GraphBuildState:
     root_origin: Origin
     nodes: list[BridgeDict]
     step_by_node_id: dict[str, int]
-    node_targets: list[tuple[str, str, int | None, bool, bool, object]]
+    node_targets: list[NodeTarget]
     final_end: BridgeDict | None
 
     def __init__(self, *, origin: Origin | None = None, root_origin: Origin | None = None) -> None:
@@ -357,7 +372,19 @@ class GraphBuildState:
                 },
             }
         )
-        self.node_targets.append(('TASK', task.name, None, join_tree is not None, bool(bindings), input_val))
+        self.node_targets.append(
+            NodeTarget(
+                node_id=node_id,
+                kind='TASK',
+                target_name=task.name,
+                target_version=None,
+                has_waits=join_tree is not None,
+                has_bindings=bool(bindings),
+                static_json=static_json,
+                input_value=input_val,
+                input_type=task._input_type,
+            )
+        )
         return seq
 
     def add_child(
@@ -401,7 +428,17 @@ class GraphBuildState:
             }
         )
         self.node_targets.append(
-            ('WORKFLOW', workflow.name, workflow.version, join_tree is not None, bool(bindings), input_val)
+            NodeTarget(
+                node_id=node_id,
+                kind='WORKFLOW',
+                target_name=workflow.name,
+                target_version=workflow.version,
+                has_waits=join_tree is not None,
+                has_bindings=bool(bindings),
+                static_json=static_json,
+                input_value=input_val,
+                input_type=workflow._input_type,
+            )
         )
         return seq
 

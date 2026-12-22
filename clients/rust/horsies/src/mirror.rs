@@ -2190,6 +2190,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::NodeIdInvalid => {
             Some(CheckProblemCode::NodeIdInvalid)
         }
+        horsies_core::check::CheckProblemCode::NodeInputTypeMismatch => None,
         horsies_core::check::CheckProblemCode::NodeValueUsedOutsideInput => {
             Some(CheckProblemCode::NodeValueUsedOutsideInput)
         }

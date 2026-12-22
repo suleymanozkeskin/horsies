@@ -31,7 +31,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 149 codes of the closed catalog"
+        reason = "one arm for each of the 152 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -105,6 +105,7 @@ impl CheckProblemCode {
             CheckProblemCode::GraphBuilderReadsClock => CheckOrigin::Client,
             CheckProblemCode::GraphBuilderRaisedOnCheckInput => CheckOrigin::Client,
             CheckProblemCode::GraphCheckInputDoesNotEncode => CheckOrigin::Client,
+            CheckProblemCode::NodeInputTypeMismatch => CheckOrigin::Client,
             CheckProblemCode::TypeCannotCrossWire => CheckOrigin::Client,
             CheckProblemCode::RunLimitKeyOfAnotherInput => CheckOrigin::Client,
             CheckProblemCode::ScheduleInputDoesNotFit => CheckOrigin::Client,

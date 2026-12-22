@@ -20,6 +20,8 @@ pub enum CheckProblemCode {
     NodeIdRepeated,
     /// The check problem `NODE_ID_INVALID`.
     NodeIdInvalid,
+    /// A static node input of a graph builder does not decode as the input type of its task or workflow.
+    NodeInputTypeMismatch,
     /// The check problem `NODE_VALUE_USED_OUTSIDE_INPUT`.
     NodeValueUsedOutsideInput,
     /// The check problem `NODE_INPUT_NOT_A_DEPENDENCY`.

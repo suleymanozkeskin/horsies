@@ -45,7 +45,6 @@ CheckProblemCode = [
   { remove = "SIGNAL_REPLY_ON_GRAPH", source = "typed code cannot write it" },
   { remove = "INLINE_STEP_HAS_DEADLINE", source = "typed code cannot write it" },
   { remove = "INLINE_STEP_HAS_PRIORITY", source = "typed code cannot write it" },
-  { remove = "NODE_INPUT_TYPE_MISMATCH", source = "typed code cannot write it" },
   { add = "BODY_SOURCE_NOT_AVAILABLE", source = "a finding of horsies check, never a refusal at create" },
   { add = "BODY_SCAN_BOUND_REACHED", source = "a finding of horsies check, never a refusal at create" },
   { add = "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", source = "the sibling of GRAPH_BUILDER_RAISED_ON_CHECK_INPUT" },
@@ -273,7 +272,7 @@ members = [
 
 [catalog.CheckProblemCode]
 members = [
-  "NODE_ID_REPEATED", "NODE_ID_INVALID", "NODE_VALUE_USED_OUTSIDE_INPUT",
+  "NODE_ID_REPEATED", "NODE_ID_INVALID", "NODE_INPUT_TYPE_MISMATCH", "NODE_VALUE_USED_OUTSIDE_INPUT",
   "NODE_INPUT_NOT_A_DEPENDENCY", "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR", "NODE_OF_ANOTHER_BUILDER",
   "QUORUM_ABOVE_DEPENDENCY_COUNT", "QUORUM_NOT_ABOVE_ZERO", "GRAPH_TOO_MANY_NODES",
   "GRAPH_TOO_LARGE", "GRAPH_JOIN_TREE_TOO_DEEP", "GRAPH_JOIN_TREE_TOO_LARGE",
@@ -352,6 +351,7 @@ TEXT_NOT_UTF8 = ["python", "typescript"]  # a Rust String cannot hold a text tha
 CALLER_TRANSACTION_NOT_OPEN = ["python", "typescript"]  # a Rust adapter whose type guarantees a transaction has no producer
 [catalog_client_only.CheckProblemCode]
 OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
+NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
 BODY_SOURCE_NOT_AVAILABLE = ["python", "typescript"]  # a Rust body always carries its tokens at compile time (the attribute is required)
 DECLARED_ERROR_IS_FINAL = ["python"]
 SCHEDULE_OPTION_NOT_FOR_TARGET = ["rust"]  # a Python and a TypeScript schedule type takes no option that its target refuses
