@@ -268,7 +268,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await 
 | `runtime.crashAt(point)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.loseWorker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.loseNextReply(callName)` | Commit the next call of that name and lose one reply. The library repairs it inside the call. |
-| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. |
+| `runtime.loseReplyUntilGiveUp(callName)` | Commit the next call of that name and lose every reply until `giveUpAfter` passes. The app then sees the `MAYBE_...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.withBody(task, standIn)` | Replace a task body in this runtime with a stand-in function. |
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),

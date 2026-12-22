@@ -339,7 +339,7 @@ Registered task bodies run in the test process, with no child process.
 | `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. |
-| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. |
+| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body` and `with_database_step_body` are the other forms. |
 
 A crash point is a place where the engine can die: `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `ChildProcessDiesInBody`, `BeforeEndCommit`, `AfterEndCommit`,

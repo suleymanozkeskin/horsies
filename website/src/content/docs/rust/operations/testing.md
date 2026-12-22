@@ -76,6 +76,7 @@ async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
 - `rt.crash_at(CrashPoint::ChildProcessDiesInBody)` makes the next pass that reaches the point die as a process crash would; a fresh worker recovers. Other points include `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `BeforeEndCommit`, `AfterEndCommit`, the wake-up commits and `AfterQuarantineCommit`. See `CrashPoint`.
 - `rt.lose_worker().await` loses the worker with its claims. The next step recovers as a new worker.
 - `rt.lose_next_reply(CallName::Send)` commits the next call and loses its reply. The library repairs it inside the call. `rt.lose_reply_until_give_up(CallName::Send)` loses every reply until `give_up_after` passes; the app sees the `Maybe` outcome.
+- A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, `TestRuntime::run` panics with a `HorsiesDefect` that names the fault. Such a test would pass and prove nothing. After a body that gave `Err`, that error stays the answer, and the fault is one line on standard error.
 - `rt.with_body::<Task, _, _>(stand_in)` replaces a task body in this runtime with a stand-in closure. `with_blocking_body`, `with_database_step_body` and `with_blocking_database_step_body` are the other forms.
 - A body that panics inside the scope does not close the runtime: its schema stays in the test database. A client that the body keeps past its end is a defect.
 

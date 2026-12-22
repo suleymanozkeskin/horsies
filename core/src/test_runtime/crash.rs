@@ -19,8 +19,10 @@
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
+
+use super::faults_not_met::note_not_met;
 
 /// Where the next run of the engine dies, as a process crash would.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,7 +105,15 @@ pub struct CrashUnwind {
 /// tasks that run the engine for it. At most one point is armed.
 #[derive(Debug, Clone, Default)]
 pub struct CrashPlan {
-    armed: Arc<Mutex<Option<CrashPoint>>>,
+    arms: Arc<Mutex<CrashArms>>,
+}
+
+/// The armed point, and the points that another point replaced before a pass
+/// reached them.
+#[derive(Debug, Default)]
+struct CrashArms {
+    armed: Option<CrashPoint>,
+    replaced: Vec<CrashPoint>,
 }
 
 impl CrashPlan {
@@ -112,22 +122,42 @@ impl CrashPlan {
         Self::default()
     }
 
-    /// Arms `point`; an earlier armed point is replaced.
+    fn lock(&self) -> MutexGuard<'_, CrashArms> {
+        self.arms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Arms `point`; an earlier armed point is replaced, and stands in
+    /// [`CrashPlan::not_met`]. A point that is armed already stays armed.
     pub fn arm(&self, point: CrashPoint) {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some(point);
+        let mut arms = self.lock();
+        match arms.armed.replace(point) {
+            Some(earlier) if earlier != point => note_not_met(&mut arms.replaced, earlier),
+            Some(_) | None => {}
+        }
     }
 
     /// The armed point, if any.
     pub fn armed(&self) -> Option<CrashPoint> {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lock().armed
+    }
+
+    /// The points that were armed and that no pass reached: the replaced
+    /// ones, then the one that is still armed.
+    pub(super) fn not_met(&self) -> Vec<CrashPoint> {
+        let arms = self.lock();
+        let mut points = arms.replaced.clone();
+        if let Some(armed) = arms.armed {
+            note_not_met(&mut points, armed);
+        }
+        points
     }
 
     /// Disarms the plan when `point` is armed; true when it was.
     pub(crate) fn take_if(&self, point: CrashPoint) -> bool {
-        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
-        match *armed == Some(point) {
+        let mut arms = self.lock();
+        match arms.armed == Some(point) {
             true => {
-                *armed = None;
+                arms.armed = None;
                 true
             }
             false => false,
@@ -249,6 +279,26 @@ mod tests {
             })
         );
         assert_eq!(plan.armed(), None);
+    }
+
+    /// A point that another point replaced, or that is still armed, was not
+    /// met. A point that is armed again before it fired is one arm.
+    #[test]
+    fn a_replaced_point_and_a_point_that_is_still_armed_are_not_met() {
+        let plan = CrashPlan::new();
+        assert!(plan.not_met().is_empty());
+        plan.arm(CrashPoint::AfterClaimCommit);
+        plan.arm(CrashPoint::AfterClaimCommit);
+        assert!(plan.take_if(CrashPoint::AfterClaimCommit));
+        assert!(plan.not_met().is_empty());
+        plan.arm(CrashPoint::AfterBeginCommit);
+        plan.arm(CrashPoint::BeforeEndCommit);
+        assert_eq!(
+            plan.not_met(),
+            [CrashPoint::AfterBeginCommit, CrashPoint::BeforeEndCommit]
+        );
+        assert!(plan.take_if(CrashPoint::BeforeEndCommit));
+        assert_eq!(plan.not_met(), [CrashPoint::AfterBeginCommit]);
     }
 
     /// Every other panic goes on unwinding past the crash catch.

@@ -108,6 +108,18 @@ function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]])
   };
 }
 
+/** Closes the runtime, then reports the faults that the test armed and that never happened: such a test proved nothing
+ * with them. A test that failed before the armed work leaves its fault armed too; `await using` keeps both errors. */
+async function closeRuntime(nativeRt: NativeCoreTestRuntime): Promise<void> {
+  const faults = unwrapSync("CoreTestRuntime.faultsNotMet", () => nativeRt.faultsNotMet());
+
+  await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
+
+  if (faults !== null && faults !== undefined) {
+    throw new HorsiesDefect("TestRuntime", faults);
+  }
+}
+
 function buildTestRuntimeInstance(
   nativeRt: NativeCoreTestRuntime,
   definitions: Definitions,
@@ -371,13 +383,8 @@ function buildTestRuntimeInstance(
       return ok(decodeTestRunUntilIdleAnswer(reply.meta, reply.values));
     },
 
-    async close(): Promise<void> {
-      await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
-    },
-
-    async [Symbol.asyncDispose](): Promise<void> {
-      await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
-    },
+    close: () => closeRuntime(nativeRt),
+    [Symbol.asyncDispose]: () => closeRuntime(nativeRt),
   };
 }
 

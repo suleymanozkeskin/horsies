@@ -37,6 +37,7 @@ mod connection;
 mod crash;
 mod engine;
 mod faults;
+mod faults_not_met;
 #[cfg(test)]
 mod feed_tests;
 mod guard;
@@ -72,6 +73,7 @@ use engine::{BootInputs, Worker};
 use faults::{
     BootFacts, EngineState, LostReplyReach, LostReplyTable, RuntimeShared, LOST_REPLY_NOT_ARMABLE,
 };
+pub use faults_not_met::{FaultNotMet, FaultsNotMet};
 pub use guard::GuardRefusal;
 use guard::{hold_database, read_schema_state, DatabaseGuard, SchemaState};
 
@@ -537,6 +539,14 @@ impl TestRuntime {
     /// The call whose lost reply is armed: `None` once a call used it.
     pub fn lost_reply_armed(&self) -> Option<CallName> {
         self.shared.lost_replies.armed()
+    }
+
+    /// The faults that the test armed and that did not happen: the point that
+    /// is still armed, the call whose reply was not lost, and each fault that
+    /// another one replaced before it happened. A client reads it at the end
+    /// of the test; `None` when each armed fault happened.
+    pub fn faults_not_met(&self) -> Option<FaultsNotMet> {
+        self.shared.faults_not_met()
     }
 
     /// Runs `body` in place of the body of the async task `task_name`.

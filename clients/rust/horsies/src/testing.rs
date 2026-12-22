@@ -156,6 +156,10 @@ impl TestRuntime {
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
     ///
+    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened,
+    /// or that another armed fault replaced before it happened, is a defect after a body that worked: the panic names
+    /// each fault. After a body that failed, the faults are one line on standard error.
+    ///
     /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
     /// keeps (a clone of `app()`) past the end of the body is a defect at the close.
     pub async fn run<T, E, F>(
@@ -171,7 +175,15 @@ impl TestRuntime {
             .await
             .map_err(E::from)?;
         let answer = body(&runtime).await;
+        let faults_not_met = runtime.runtime.faults_not_met();
         let closed = runtime.close().await;
+        match (&answer, faults_not_met) {
+            (_, None) => {}
+            (Ok(_), Some(faults)) => {
+                crate::link::defect("TestRuntime::run".to_owned(), faults.to_string())
+            }
+            (Err(_), Some(faults)) => eprintln!("horsies test runtime: {faults}"),
+        }
         match (answer, closed) {
             (Ok(value), Ok(())) => Ok(value),
             (Ok(_), Err(reason)) => Err(E::from(reason)),

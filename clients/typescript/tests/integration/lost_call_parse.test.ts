@@ -362,6 +362,21 @@ describe("a lost call read back from its text", () => {
     });
   });
 
+  test("a fault that never happened is a defect at the end of the runtime, and a fault that happened is none", async () => {
+    await assert.rejects(
+      withApp("fault_not_met", async (app, rt) => {
+        rt.crashAt("AFTER_QUARANTINE_COMMIT");
+        rt.loseNextReply("SIGNAL");
+        assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
+      }),
+      /HorsiesDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
+    );
+    await withApp("fault_met", async (app, rt) => {
+      rt.loseNextReply("SEND");
+      assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
+    });
+  });
+
   test("a text of an older format version is malformed, of a newer one is from a newer format", async () => {
     await withApp("version", async (app, rt) => {
       rt.loseReplyUntilGiveUp("SEND");

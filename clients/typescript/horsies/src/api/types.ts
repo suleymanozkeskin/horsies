@@ -5673,7 +5673,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the step count. `maxSteps`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxSteps: number }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. */
+   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
+   * before it happened, is a `HorsiesDefect` after the close. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
