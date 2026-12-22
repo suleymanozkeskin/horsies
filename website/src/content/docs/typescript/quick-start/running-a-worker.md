@@ -16,12 +16,12 @@ A task declares where it runs with `execution`.
 | Declaration | The run gets | Child process group of the worker |
 |-------------|--------------|-----------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` |
-| `"ISOLATED"` | a whole child process, for one run at a time | `isolated: { count }` |
+| `"ISOLATED"` | a child process that serves one run at a time | `isolated: { count }` |
 | `"SHARED_THREAD"` | a thread seat in a shared child process | `sharedThread: { count, seatsPerProcess, maxDrainTime }` |
 
 The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
 
-A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind.
+A worker has one or more groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the kind of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any kind. Give at least one worker an isolated group: after a crash of a shared child process, the next attempt of a run [waits for one](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 
 A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -29,8 +29,8 @@ A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A defini
 |-------|-------|---------|
 | `count` | all | The number of child processes. |
 | `seatsPerProcess` | shared | The number of runs that one child process serves at the same time. |
-| `maxDrainTime` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
-| `databaseStepConnections` | shared | The database connections of a child process for database step tasks. The default is 0. |
+| `maxDrainTime` | shared | The bound for a child process with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. At a stop of the worker, `shutdownWaitLimit` counts, not this time. |
+| `databaseStepConnections` | shared | A number that `horsies check --live` adds to the connections of each child process. The default is 0. A database step runs with every value. |
 | `recycleAfterCount` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycleAboveMemoryBytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 
@@ -113,7 +113,7 @@ These fields of `Worker` have defaults. Change them only for a reason that you c
 | `beatInterval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
 | `selfStopAfter` | 120 s | 2 s to 1 h | The time after which the worker stops itself, before its leases expire. |
 | `livenessMargin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `selfStopAfter`. |
-| `shutdownWaitLimit` | 300 s | | The drain timeout of the worker. |
+| `shutdownWaitLimit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
 
 See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do to a crashed worker.
 
@@ -169,7 +169,7 @@ Each child process starts the same command again with the child marker after its
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again.
+Send `SIGTERM` or `SIGINT` to the process. The worker drains and the process exits with the code 0. A second signal does not end the stop again. A supervisor must give the worker more time to stop than `shutdownWaitLimit`: see [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ## Next Steps
 

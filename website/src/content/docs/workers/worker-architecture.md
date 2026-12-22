@@ -77,7 +77,24 @@ User code never runs in the worker process. A crash, an out-of-memory kill or a 
 
 After a child exits, the worker reads the result frames that the child already wrote until the reader ends or the drain deadline passes (5 s), counted once from the observed exit. A result frame from a finished attempt is not read as a lost channel under load; a helper that keeps the socket open still reports the child's death at the latest at the drain deadline.
 
-A task-only child holds no database connection. A child that serves workflow wake-ups holds one connection for the wake-up transaction and `database_step_connections` connections for database steps.
+## Connections of a Worker
+
+One worker opens at most these connections to the horsies database:
+
+| Part | Connections |
+|------|-------------|
+| Pool of the worker process | 1 for each 10 seats of the worker, at least 5 and at most 20 |
+| Listener | 1 |
+| Heartbeat | 1 |
+| Child process, when `Definitions` holds no workflow | 0 |
+| Isolated child process, when `Definitions` holds a workflow | 1 |
+| Shared child process, when `Definitions` holds a workflow | 1 for each 10 seats of the child, at least 2 and at most 40 (async seats) or 26 (thread seats). Count each shared child process twice: a child that drains runs beside its replacement. |
+
+Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
+
+- `Database(pool_size=)` is the pool for the calls of your own code. The pool opens at most `pool_size` + 10 connections. It does not change the pools of the worker.
+- `horsies check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
+- With `pooler_session_url`, the worker opens a second pool of the same size as its own pool on that URL. The live check does not compare the connections of such a worker, because a pooled connection is not a connection of the server.
 
 ## Where the Time Limits Live
 
@@ -107,7 +124,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
-| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | The idle wait of a wake-up for quick completions before it releases its seat. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
+| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while the task steps that it waits for run or are ready to run. A wait for a signal, a child run, another run or a time gives the seat back at once. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
 | `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
@@ -126,7 +143,29 @@ A database call that fails is no time limit. When a database call of a wake-up f
 
 ## Stop the Worker
 
-`SIGTERM` or `SIGINT` starts a drain: the worker stops claiming, waits for the running work up to `shutdown_wait_limit`, ends the work that is still running as lost at the worker shutdown (`ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, never blamed), and exits with the code 0. `app.ops.drain_worker(worker_id, reason=)` starts the same drain from another process.
+`SIGTERM` or `SIGINT` starts a drain. `app.ops.drain_worker(worker_id, reason=)` starts the same drain from another process.
+
+1. The worker stops claiming. Each run that it claimed and did not begin goes back to the queue, with the same attempt number.
+2. Each running body gets a stop request with the cause `WORKER_DRAINING`. A body may finish its work and return its result. A body that returns the stop request releases its attempt: the run has no failure and no retry, and a worker claims it again.
+3. The worker waits for the running work up to `shutdown_wait_limit`. Then it ends the work that is still running as lost at the worker shutdown (`ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, never blamed).
+4. The worker exits with the code 0.
+
+## Run the Worker under a Supervisor
+
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. See [CLI Reference](/horsies/cli/).
+- Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
+
+### Out-of-Memory Kills on Linux
+
+Each child process sets its own `oom_score_adj` to 1000 before its program runs. The worker process keeps its own value, normally 0. So the kernel ends a child before the worker, whatever their sizes, and among the children the one that uses the most memory. The runs of that child end as after any other death of a child process, and the worker starts a new child. One out-of-memory event can end a second child.
+
+- Give the worker a memory limit of its own: a container limit, or `MemoryMax=` of a systemd unit. Without it, the children are also the first victims of an out-of-memory kill of the whole host.
+- Let one kill end one process only: `OOMPolicy=continue` in the systemd unit, and `singleProcessOOMKill: true` in the kubelet configuration of Kubernetes nodes with cgroup v2.
+- Kubernetes: set `requests.memory` equal to `limits.memory`. The `Guaranteed` QoS class also needs equal CPU values. A `Burstable` pod gets an `oom_score_adj` of up to 999 and a `BestEffort` pod gets 1000, so the kernel hardly prefers a child over the worker.
+- At its start, the worker writes one WARNING record when its own `oom_score_adj` is above 500, or when it cannot read the value.
+- `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
+
+Other platforms have no `oom_score_adj`.
 
 ## Read the State of a Worker
 

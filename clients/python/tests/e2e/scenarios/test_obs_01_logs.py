@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
 from typing import Final
 
 import pytest
@@ -23,6 +22,13 @@ LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_shared_async'
 HELD_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_isolated'
 LABEL: Final = 'e13p'
 CLEAN_EXIT: Final = 0
+WORKER_LOGGER: Final = 'horsies.worker'
+BOOT_LINE_START: Final = 'worker boot: '
+BOOT_STEPS: Final = (
+    'memory_fit', 'database_start', 'connection_fit', 'registration', 'beat_runtime', 'partition_coverage',
+    'app_outbox_relays', 'notices', 'children', 'serving',
+)
+"""The steps of a worker boot, in their order. The worker logs one line for each step."""
 
 
 def json_lines_of(worker: WorkerProcess) -> list[JsonObject]:
@@ -91,6 +97,10 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
         assert drain_lines, worker_lines
         # guarantee: E13p
         assert drain_lines[0]['worker_id'] == worker_text, drain_lines[0]
+
+        boot_lines = [line for line in lines if str(line.get('message', '')).startswith(BOOT_LINE_START)]
+        assert [line['message'] for line in boot_lines] == [f'{BOOT_LINE_START}{step}' for step in BOOT_STEPS], boot_lines
+        assert all(line['logger'] == WORKER_LOGGER for line in boot_lines), boot_lines
 
         assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'
 

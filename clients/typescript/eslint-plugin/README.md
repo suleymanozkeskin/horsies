@@ -1,7 +1,7 @@
 # @horsies/eslint-plugin
 
-ESLint rules for the horsies TypeScript client. The package has three rules: `horsies/no-dropped-result`, `horsies/no-made-up-fact` and `horsies/no-default-value-on-closed-union`. The config
-below also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
+ESLint rules for the horsies TypeScript client. The package has four rules: `horsies/no-dropped-result`, `horsies/no-made-up-fact`, `horsies/no-default-value-on-closed-union` and `horsies/only-defects-thrown`. An app needs the first one. The config
+below turns it on, and also turns on `@typescript-eslint/switch-exhaustiveness-check` of typescript-eslint: a `switch` over a union
 that misses a member is an error. The version of the package is the version of `horsies`.
 
 ## Install
@@ -51,19 +51,19 @@ stops with the error of typescript-eslint: "You have used a rule which requires 
 
 ### `no-dropped-result`
 
-An expression statement whose value is a horsies `Result`, or a `Promise` of a `Result`, is an error. The statement
-drops the value, so the code never reads which error the call gave.
+An expression statement whose value is a horsies outcome, or a `Promise` of an outcome, is an error. The statement
+drops the value, so the code never reads whether the call worked.
 
 ```ts
-await app.send(report, { n: 1 }); // error: the statement drops the Result
-app.send(report, { n: 1 }); // error: the statement drops a Promise of a Result
-await handle.get(); // error: the statement drops the Result
-await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of Results
+await app.send(report, { n: 1 }); // error: the statement drops the outcome
+app.send(report, { n: 1 }); // error: the statement drops a Promise of an outcome
+await app.wait(run, { maxWait }); // error: the statement drops the outcome
+await Promise.all([app.send(report, { n: 1 }), app.send(report, { n: 2 })]); // error: the statement drops an array of outcomes
 
 ignore(await app.send(report, { n: 1 })); // passes: `ignore(...)` is the one discard
 void (await app.send(report, { n: 1 })); // error: `void` hides the outcome from this rule, never from the run-time rule
 
-const sent = await app.send(report, { n: 1 }); // passes: the code reads the Result
+const sent = await app.send(report, { n: 1 }); // passes: the code reads the outcome
 
 if (sent.kind !== "SENT") {
   return sent.kind;
@@ -73,18 +73,18 @@ if (sent.kind !== "SENT") {
 Passes:
 - `ignore(outcome)`: the one deliberate discard.
 - A call that gives no outcome (`ctx.publish`, `output.write`).
-- An assignment: `outcome = await handle.get();` stores the value.
+- An assignment: `outcome = await app.wait(run, { maxWait });` stores the value.
 - A value that is not in an expression statement: a declaration, a `return`, an argument.
 
 How the rule finds the type: horsies marks every outcome type (`Ok`, `Err`, `Sent`, `NotSent`, ...) with a property that exists only in the types. Its key is a
 `unique symbol` and its type is `"horsies.Result"`. The rule reads this mark from the type checker. It does not read
-the name of a type, of a method or of an import, so it finds the `Result` of every call and of every installed copy
-of horsies. A union that has a `Result` member is a `Result` for the rule (`flag ? parse(text) : undefined`). An array
-or a tuple whose element type is a `Result` (`Result[]`, `[Result, Result]`) holds a `Result` for the rule, to a nesting
-depth of 3. The settled array of `Promise.allSettled` over Results (`PromiseSettledResult<Result>[]`) is such a collection; the rule does not read its `value`.
+the name of a type, of a method or of an import, so it finds the outcome of every call and of every installed copy
+of horsies. A union that has an outcome member is an outcome for the rule (`flag ? parse(text) : undefined`). An array
+or a tuple whose element type is an outcome (`SendOutcome[]`) holds an outcome for the rule, to a nesting
+depth of 3. The settled array of `Promise.allSettled` over outcomes is such a collection; the rule does not read its `value`.
 
-`@typescript-eslint/no-floating-promises` refuses a `Promise` that is not awaited, of any type. This rule refuses a
-`Result` that is dropped, awaited or not. The two rules can run together.
+`@typescript-eslint/no-floating-promises` refuses a `Promise` that is not awaited, of any type. This rule refuses an
+outcome that is dropped, awaited or not. The two rules can run together.
 
 ### `no-made-up-fact`
 
@@ -123,20 +123,17 @@ rule on for `horsies/src` in `lint-client.ts`, with its boundaries.
 
 ### `@typescript-eslint/switch-exhaustiveness-check`
 
-A rule of typescript-eslint, with its default options. A `switch` over a union (for example the `kind` of a
-`ReadError` or of a send error) that has no `case` for a member is an error, also when the `switch` has a `default`.
+A rule of typescript-eslint, with its default options. A `switch` over a union (for example the `kind` of the outcome
+of a send or of a wait) that has no `case` for a member is an error, also when the `switch` has a `default`.
 Write a `case` for each member, and a `never` check in `default`, so that a new member fails the type check:
 
 ```ts
-switch (error.kind) {
-  case "waitTimeout":
-    return "the task is still running";
+switch (sent.kind) {
+  case "SENT":
+    return sent.run.id.toText();
   // ... a case for each other kind
-  default: {
-    const unreachable: never = error;
-
-    return unreachable;
-  }
+  default:
+    return sent satisfies never;
 }
 ```
 

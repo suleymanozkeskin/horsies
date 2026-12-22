@@ -215,7 +215,7 @@ async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_
     let recorded: Vec<_> = capture
         .events()
         .into_iter()
-        .filter(|event| event.target == "horsies.progress_write")
+        .filter(|event| event.target == "horsies_core::operations::dispatch")
         .collect();
     assert_eq!(recorded.len(), 1, "one record of the failed write");
     assert_eq!(recorded[0].field("cause"), Some("ATTEMPT_LOST_CLAIM"));

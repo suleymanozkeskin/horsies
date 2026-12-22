@@ -82,7 +82,9 @@ pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> 
 
 ## Keyed Send: One Run per Key
 
-While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
+A key names one request of one task or workflow. The same key text of two definitions names two requests. A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue.
+
+While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another input or another option under the same key gives `KeyConflict`. Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a keyed call: a `HashMap` or a `HashSet` writes its entries in another order in each process, and that is another input. Give the delay and the deadline as a `Duration`: an instant that the code computes from its clock is another request at each call. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
 
 ```rust
 use std::time::Duration;
@@ -100,11 +102,11 @@ pub async fn send_once(app: &Client, order_id: &str) -> String {
 }
 ```
 
-A call is identified by its pre-assigned run id: two calls with the same run id are the same call. A repeat that the library makes inside the call answers `Sent` with `already_sent: false`. A second `send_keyed` after a committed first call answers `Sent` with `already_sent: true`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
+A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent` with `already_sent: false`. A second `send_keyed` after a committed first call answers `Sent` with `already_sent: true`. `app.run_for_key(SendReceipt::definition(), "key-text")` reads the run that a key names.
 
 ## Batches
 
-`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order, or one `NotSent` for the whole batch.
+`app.send_batch(calls)` writes 1 to 1,000 runs of one task in one transaction. `send_batch_keyed` takes `Vec<(TaskCall, Once)>`. The outcome is `BatchSent` with one `Sent` per item in input order, or one `NotSent` for the whole batch: a batch commits every item or none. These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused` with its `cause`, `BatchItemKeyConflict` with the run `existing` that the key names, or `BatchItemRunLimitFull` with the `limit`.
 
 ```rust
 use horsies::{BatchSendOutcome, Client};

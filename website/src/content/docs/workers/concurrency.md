@@ -13,8 +13,8 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 | Limit | Declared on | Bounds | Scope |
 |-------|-------------|--------|-------|
 | Seats | the child process groups of `Worker` | The runs that one worker executes at once, per mode | One worker |
-| Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | The claimed or running runs of one queue | All workers |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running task attempts of all queues together, capped or not | All workers |
+| Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | The claimed or running task attempts and workflow wake-ups of one queue | All workers |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
 | Run limit | `RunLimit(...)` on a task or a workflow | The open runs that name the limit, or the open runs per key | All workers |
 
 ## Client Forms
@@ -51,7 +51,7 @@ A queue is a name, a priority and a cap. A definition names its queue with `queu
 
 - `priority` is from 1 (served first) to 100.
 - `Cap.UNLIMITED` is the default cap. `Cap.at_most(limit)` takes 1 to 2,147,483,647.
-- A claim takes the due runs in the order of queue priority, then run priority, then due time.
+- A claim takes the due runs in the order of queue priority, then run priority, then due time, then run id.
 - A worker serves the queues of the definitions that it holds.
 
 ## Run Limits
@@ -65,7 +65,9 @@ A `RunLimit` bounds the open runs that name it.
 | `when_full` | `WhenFull.WAIT`: a new run waits for a place, in arrival order, bounded by its deadline. `WhenFull.REFUSE`: the send gives `NotSent` with `RUN_LIMIT_FULL`, and nothing is written. A delayed or caller-transaction run that arrives at a full limit ends `Cancelled(REFUSED_BY_RUN_LIMIT)`. |
 | `place_reuse_delay` | A place is taken until the run ends, or until this time after it was taken, whichever is later. |
 
-`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(function, field="name")` applies the bound per key. `function` reads the key (a text or an integer, 1 to 255 bytes) from the input, and `field` names the top-level input field that it reads. `limit.per_creating_run()` applies the bound per creating run.
+`place_reuse_delay` spaces the times at which one place is taken. It is not a pause between two runs: a run that took longer than the delay frees its place at its end, and the next run can start at once. For a pause between two runs, the body waits at its end while it still holds the place.
+
+`run_limit=limit` applies one bound to all runs of the definition. `run_limit=limit.per_key(function, field="name")` applies the bound per key. `function` reads the key (a text or an integer, 1 to 255 bytes) from the input, and `field` names the top-level input field that it reads. `limit.per_creating_run()` applies the bound per creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
 A workflow with a `WhenFull.WAIT` limit needs a finite `deadline` (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 

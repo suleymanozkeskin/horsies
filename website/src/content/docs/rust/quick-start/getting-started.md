@@ -76,25 +76,25 @@ pub fn build_app(database_url: &str) -> Result<Client, horsies::InvalidConfig> {
     Client::create(definitions(), config)
 }
 
-pub async fn send_greeting(app: &Client) -> String {
+pub async fn send_greeting(app: &Client) -> Result<String, String> {
     let run = match app.send(Greet::call(Greeting { name: "world".to_owned() })).await {
         SendOutcome::Sent(sent) => sent.run,
-        SendOutcome::NotSent(reason) => return format!("not sent: {}", reason.code()),
-        SendOutcome::MaybeSent(maybe) => return format!("reply lost, repair with app.repeat: {}", maybe.reason),
+        SendOutcome::NotSent(reason) => return Err(format!("not sent: {}", reason.code())),
+        SendOutcome::MaybeSent(maybe) => return Err(format!("reply lost, repair with app.repeat: {}", maybe.reason)),
     };
     match app.wait(&run, Duration::from_secs(30)).await {
-        Ok(WaitAnswer::Completed(greeting)) => greeting,
-        Ok(WaitAnswer::StillOpen(open)) => format!("still open: {}", open.state),
-        Err(WaitError::Failed(_)) => "greet failed".to_owned(),
-        Err(WaitError::NotCompleted(failure)) => format!("greet ended without a value: {}", failure.reason),
-        Err(WaitError::NotRead(reason)) => format!("wait failed: {}", reason.code()),
+        Ok(WaitAnswer::Completed(greeting)) => Ok(greeting),
+        Ok(WaitAnswer::StillOpen(open)) => Err(format!("still open: {}", open.state)),
+        Err(WaitError::Failed(_)) => Err("greet failed".to_owned()),
+        Err(WaitError::NotCompleted(failure)) => Err(format!("greet ended without a value: {}", failure.reason)),
+        Err(WaitError::NotRead(reason)) => Err(format!("wait failed: {}", reason.code())),
     }
 }
 ```
 
 ## Run the Worker and Send the Task
 
-Build the binary with `main` that calls `app.serve().await`:
+One `main` runs both. With the argument `send` it sends one task and prints the result. With no argument it is the worker and calls `app.serve().await`:
 
 ```rust
 use std::process::ExitCode;
@@ -112,6 +112,20 @@ async fn main() -> ExitCode {
             return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number());
         }
     };
+    if std::env::args().nth(1).as_deref() == Some("send") {
+        let answer = send_greeting(&app).await;
+        app.close().await;
+        return match answer {
+            Ok(greeting) => {
+                println!("{greeting}");
+                ExitCode::SUCCESS
+            }
+            Err(cause) => {
+                eprintln!("{cause}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let served = app.serve().await;
     app.close().await;
     match served {
@@ -127,11 +141,27 @@ async fn main() -> ExitCode {
 }
 ```
 
+Start the worker first, because it installs the schema in the database:
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+cargo run
+```
+
+Then send one task from a second terminal:
+
+```bash
+export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/horsies
+cargo run -- send
+```
+
+The second program prints `hello world`.
+
 - `#[horsies::task]` is required on `impl Task` and `impl BlockingTask`. It denies `unused_must_use` on the body `run`, so a dropped outcome fails to compile. An impl without it fails with E0046 and names the hidden item `TASK_ATTRIBUTE`; that error means the attribute is missing. See [Defining Tasks](/horsies/rust/tasks/defining-tasks/).
 - `Client::create` does no I/O. It checks the settings and the definitions and returns `Ok(client)` or `Err(InvalidConfig)` with every problem at once. The client connects at its first operation. See [App Config](/horsies/rust/configuration/app-config/).
 - The worker has one shared async child process with 16 seats. A task of `Execution::Shared` with `impl Task` runs in an async seat of that process. See [Worker Setup](/horsies/rust/workers/worker-setup/).
 - `app.send(Greet::call(input))` does not wait for the result; it answers `SendOutcome`. `app.wait(&run, max_wait)` waits for the end and answers `WaitAnswer` or `WaitError`. See [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and [Retrieving Results](/horsies/rust/tasks/retrieving-results/).
-- A task body runs in a child process. The worker starts this binary again with child arguments. Build the client in `main` before any work with side effects. `horsies::check(&definitions())` checks the app without a database.
+- A task body runs in a child process. The worker starts this binary again with child arguments, and `app.serve()` runs the child. Build the client in `main` before any work with side effects. `horsies::check(&definitions())` checks the app without a database.
 
 ## Next Steps
 
