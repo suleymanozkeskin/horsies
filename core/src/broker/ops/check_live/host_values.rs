@@ -394,7 +394,8 @@ impl StoredOutput {
         let owner_root: Option<Uuid> = column(row, statement, "owner_root_workflow_run_id")?;
         let chain_root: Option<Uuid> = column(row, statement, "rerun_root_task_run_id")?;
         let codec_root = value_tree_root(owner_root, chain_root, run_id);
-        let reader = match column(row, statement, "open_run_reads_it")? {
+        let open_run_reads_it: bool = column(row, statement, "open_run_reads_it")?;
+        let reader = match open_run_reads_it {
             true => StoredValueReader::OpenRun,
             false => StoredValueReader::NoOpenRun,
         };

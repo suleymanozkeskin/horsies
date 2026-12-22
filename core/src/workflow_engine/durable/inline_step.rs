@@ -53,7 +53,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::step_input_not_encoded;
 use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -429,7 +429,7 @@ where
         },
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+    .map_err(|err| step_input_not_encoded(req.step_seq, &err))?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
