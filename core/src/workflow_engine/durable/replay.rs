@@ -34,6 +34,7 @@ use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
+use crate::workflow_engine::durable::replay_words::{another_call, another_input, returned_at};
 use crate::workflow_engine::durable::{
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendSignal,
@@ -263,6 +264,28 @@ impl DurableReplayOp {
             Self::WaitFirst { .. } => DurableStepKind::WaitFirst,
             Self::WaitAll { .. } => DurableStepKind::WaitAll,
             Self::RecordedCall { kind, .. } => *kind,
+        }
+    }
+
+    /// The digest of what the call carries. `None`: the call has nothing but
+    /// its kind and its name.
+    pub const fn input_digest(&self) -> Option<Uuid> {
+        match self {
+            Self::TaskStep { input_digest, .. }
+            | Self::ChildWorkflow { input_digest, .. }
+            | Self::Sleep { input_digest }
+            | Self::InlineStep { input_digest, .. }
+            | Self::DatabaseStep { input_digest, .. }
+            | Self::Publish { input_digest, .. }
+            | Self::WaitFirst { input_digest }
+            | Self::WaitAll { input_digest } => Some(*input_digest),
+            Self::RecordedCall { input_digest, .. } => *input_digest,
+            Self::Record
+            | Self::Patch { .. }
+            | Self::Now
+            | Self::NewId
+            | Self::SegmentRefusal
+            | Self::StopSteps { .. } => None,
         }
     }
 }
@@ -584,12 +607,10 @@ impl ReplayCursor {
             ));
         }
         if let Some((&unconsumed_seq, step)) = self.recorded_steps.range(self.next_seq..).next() {
-            return Err(ReplayMismatch::of(unconsumed_seq, QuarantineDetail::journal_mismatch(unconsumed_seq, &format!(
-                    "durable body returned at step {} while recorded step {} ({}) remained unconsumed",
-                    self.next_seq,
-                    unconsumed_seq,
-                    step.kind.label()
-                ))));
+            return Err(ReplayMismatch::of(
+                unconsumed_seq,
+                QuarantineDetail::journal_mismatch(unconsumed_seq, &returned_at(step)),
+            ));
         }
         Ok(())
     }
@@ -802,175 +823,92 @@ fn is_patch_marker_of(recorded: &RecordedStepRow, patch_id: &str) -> bool {
         })
 }
 
-/// Checks one live durable call against its persisted journal row at `seq`,
-/// returning `JournalMismatch` (`2`) for kind/target/identity divergence and
-/// `StepInputChanged` (`3`) when kind & target match but `input_digest` changed.
+/// Checks one live durable call against its persisted journal row at `seq`:
+/// `JournalMismatch` (`2`) for another call, and `StepInputChanged` (`3`) for
+/// the same call with another input. The words of both are in
+/// [`super::replay_words`].
 fn verify_replay_match(
     seq: i32,
     op: &DurableReplayOp,
     recorded: &RecordedStepRow,
 ) -> Result<(), ReplayMismatch> {
-    let expected_kind = op.step_kind();
-    if recorded.kind != expected_kind {
+    if !is_recorded_call(seq, op, recorded)? {
         return Err(ReplayMismatch::of(
             seq,
-            QuarantineDetail::journal_mismatch(
-                seq,
-                &format!(
-                    "kind mismatch: recorded {} ({}), live {} ({})",
-                    recorded.kind.label(),
-                    recorded.kind.to_db_code(),
-                    expected_kind.label(),
-                    expected_kind.to_db_code()
-                ),
-            ),
+            QuarantineDetail::journal_mismatch(seq, &another_call(recorded, op)),
         ));
     }
+    match op.input_digest() {
+        Some(live) if recorded.input_digest != Some(live) => Err(ReplayMismatch::of(
+            seq,
+            QuarantineDetail::step_input_changed(seq, &another_input(op)),
+        )),
+        Some(_) | None => Ok(()),
+    }
+}
 
+/// Whether the record at `seq` is the call `op`: its kind, the name that the
+/// code gave it, the version of a child run, what a recorded value is, and the
+/// steps of a stop. A record with no name of the call says nothing about the
+/// name: the input digest, which covers it, decides.
+///
+/// Errors: `RecordUnreadable` for a recorded value with no metadata.
+fn is_recorded_call(
+    seq: i32,
+    op: &DurableReplayOp,
+    recorded: &RecordedStepRow,
+) -> Result<bool, ReplayMismatch> {
+    if recorded.kind != op.step_kind() {
+        return Ok(false);
+    }
+    let meta = recorded.metadata.as_ref();
+    let has_name = |name: &str| meta.is_none_or(|meta| meta.target_name == name);
     match op {
-        DurableReplayOp::TaskStep {
-            task_name,
-            input_digest,
-        }
-        | DurableReplayOp::InlineStep {
-            task_name,
-            input_digest,
-        }
-        | DurableReplayOp::DatabaseStep {
-            task_name,
-            input_digest,
-        } => {
-            if let Some(meta) = &recorded.metadata {
-                if meta.target_name != *task_name {
-                    return Err(ReplayMismatch::of(
-                        seq,
-                        QuarantineDetail::journal_mismatch(
-                            seq,
-                            &format!(
-                                "task target mismatch: recorded {:?}, live {:?}",
-                                meta.target_name, task_name
-                            ),
-                        ),
-                    ));
-                }
-            }
-            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
-        }
+        DurableReplayOp::TaskStep { task_name, .. }
+        | DurableReplayOp::InlineStep { task_name, .. }
+        | DurableReplayOp::DatabaseStep { task_name, .. } => Ok(has_name(task_name)),
         DurableReplayOp::ChildWorkflow {
             workflow_name,
             version,
-            input_digest,
-        } => {
-            if let Some(meta) = &recorded.metadata {
-                if meta.target_name != *workflow_name || meta.target_version != *version {
-                    return Err(ReplayMismatch::of(
-                        seq,
-                        QuarantineDetail::journal_mismatch(
-                            seq,
-                            &format!(
-                                "child workflow mismatch: recorded ({:?}, {:?}), live ({:?}, {:?})",
-                                meta.target_name, meta.target_version, workflow_name, version
-                            ),
-                        ),
-                    ));
-                }
-            }
-            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
+            ..
+        } => Ok(has_name(workflow_name) && meta.is_none_or(|meta| meta.target_version == *version)),
+        DurableReplayOp::Publish { name, .. } => Ok(has_name(name)),
+        DurableReplayOp::RecordedCall { target, .. } => Ok(has_name(target)),
+        DurableReplayOp::Sleep { .. }
+        | DurableReplayOp::WaitFirst { .. }
+        | DurableReplayOp::WaitAll { .. } => Ok(true),
+        DurableReplayOp::StopSteps { member_step_seqs } => {
+            Ok(recorded.wait_member_step_seqs.as_ref() == Some(member_step_seqs))
         }
-        DurableReplayOp::Sleep { input_digest } => {
-            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
-        }
-        DurableReplayOp::Record => check_record_identity(
+        DurableReplayOp::Record => is_record_of(
             seq,
             DurableRecordSubtype::UserRecord,
             USER_RECORD_NAME,
             recorded,
         ),
         DurableReplayOp::Patch { patch_id } => {
-            check_record_identity(seq, DurableRecordSubtype::Patch, patch_id, recorded)
+            is_record_of(seq, DurableRecordSubtype::Patch, patch_id, recorded)
         }
-        DurableReplayOp::Now => {
-            check_record_identity(seq, DurableRecordSubtype::Now, "now", recorded)
-        }
+        DurableReplayOp::Now => is_record_of(seq, DurableRecordSubtype::Now, "now", recorded),
         DurableReplayOp::NewId => {
-            check_record_identity(seq, DurableRecordSubtype::NewId, "new_id", recorded)
+            is_record_of(seq, DurableRecordSubtype::NewId, "new_id", recorded)
         }
-        DurableReplayOp::SegmentRefusal => check_record_identity(
+        DurableReplayOp::SegmentRefusal => is_record_of(
             seq,
             DurableRecordSubtype::SegmentRefusal,
             SEGMENT_REFUSAL_NAME,
             recorded,
         ),
-        DurableReplayOp::Publish { name, input_digest } => {
-            if let Some(meta) = &recorded.metadata {
-                if meta.target_name != *name {
-                    return Err(ReplayMismatch::of(
-                        seq,
-                        QuarantineDetail::journal_mismatch(
-                            seq,
-                            &format!(
-                                "publish name mismatch: recorded {:?}, live {:?}",
-                                meta.target_name, name
-                            ),
-                        ),
-                    ));
-                }
-            }
-            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
-        }
-        DurableReplayOp::StopSteps { member_step_seqs } => {
-            if recorded.wait_member_step_seqs.as_deref() != Some(member_step_seqs.as_slice()) {
-                return Err(ReplayMismatch::of(
-                    seq,
-                    QuarantineDetail::journal_mismatch(
-                        seq,
-                        &format!(
-                            "stop_steps targets mismatch: recorded {:?}, live {:?}",
-                            recorded.wait_member_step_seqs, member_step_seqs
-                        ),
-                    ),
-                ));
-            }
-            Ok(())
-        }
-        DurableReplayOp::WaitFirst { input_digest } | DurableReplayOp::WaitAll { input_digest } => {
-            check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
-        }
-        DurableReplayOp::RecordedCall {
-            kind,
-            target,
-            input_digest,
-        } => {
-            if let Some(meta) = &recorded.metadata {
-                if meta.target_name != *target {
-                    return Err(ReplayMismatch::of(
-                        seq,
-                        QuarantineDetail::journal_mismatch(
-                            seq,
-                            &format!(
-                                "{} target mismatch: recorded {:?}, live {:?}",
-                                kind.label(),
-                                meta.target_name,
-                                target
-                            ),
-                        ),
-                    ));
-                }
-            }
-            if let Some(expected_digest) = input_digest {
-                check_input_digest(seq, *expected_digest, recorded.input_digest, *kind)?;
-            }
-            Ok(())
-        }
     }
 }
 
-fn check_record_identity(
+/// Whether the recorded value at `seq` is a `subtype` with the name `name`.
+fn is_record_of(
     seq: i32,
-    expected_subtype: DurableRecordSubtype,
-    expected_name: &str,
+    subtype: DurableRecordSubtype,
+    name: &str,
     recorded: &RecordedStepRow,
-) -> Result<(), ReplayMismatch> {
+) -> Result<bool, ReplayMismatch> {
     let Some(meta) = &recorded.metadata else {
         return Err(ReplayMismatch::of(
             seq,
@@ -980,54 +918,7 @@ fn check_record_identity(
             ),
         ));
     };
-    if meta.record_subtype != expected_subtype {
-        return Err(ReplayMismatch::of(
-            seq,
-            QuarantineDetail::journal_mismatch(
-                seq,
-                &format!(
-                    "recorded-value subtype mismatch: recorded {:?}, live {:?}",
-                    meta.record_subtype, expected_subtype
-                ),
-            ),
-        ));
-    }
-    if meta.target_name != expected_name {
-        return Err(ReplayMismatch::of(
-            seq,
-            QuarantineDetail::journal_mismatch(
-                seq,
-                &format!(
-                    "{:?} name mismatch: recorded {:?}, live {:?}",
-                    expected_subtype, meta.target_name, expected_name
-                ),
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn check_input_digest(
-    seq: i32,
-    live_digest: Uuid,
-    recorded_digest: Option<Uuid>,
-    kind: DurableStepKind,
-) -> Result<(), ReplayMismatch> {
-    if recorded_digest != Some(live_digest) {
-        return Err(ReplayMismatch::of(
-            seq,
-            QuarantineDetail::step_input_changed(
-                seq,
-                &format!(
-                    "{} input digest changed: recorded {:?}, live {}",
-                    kind.label(),
-                    recorded_digest,
-                    live_digest
-                ),
-            ),
-        ));
-    }
-    Ok(())
+    Ok(meta.record_subtype == subtype && meta.target_name == name)
 }
 
 #[cfg(test)]

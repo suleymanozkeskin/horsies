@@ -550,7 +550,7 @@ export const quarantinedDurableRun = {
     "failed_steps": 1,
     "pause_reason": null,
     "quarantine_reason": "JOURNAL_MISMATCH",
-    "quarantine_detail": "step 2: task target mismatch: recorded \"assess_claim\", live \"review_claim\"",
+    "quarantine_detail": "step 2: the record has the task step \"assess_claim\", and the code now has the task step \"review_claim\"",
     "quarantine_id": 11,
     "quarantined_at": "2026-12-23T04:28:40Z",
     "wait_summary": null,
@@ -1148,7 +1148,7 @@ export const quarantinePage = {
       "quarantine_id": 11,
       "since": "2026-12-23T04:28:40Z",
       "started_at": "2026-12-23T04:26:40Z",
-      "detail": "step 2: task target mismatch: recorded \"assess_claim\", live \"review_claim\""
+      "detail": "step 2: the record has the task step \"assess_claim\", and the code now has the task step \"review_claim\""
     }
   ],
   "next_cursor": null,

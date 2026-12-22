@@ -293,6 +293,13 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               );
 
               assert.equal(r5Quarantine.reason, "STEP_INPUT_CHANGED", JSON.stringify(r5Quarantine));
+              // The detail names the changed field, and no value of it.
+              // guarantee: D37p
+              assert.equal(
+                r5Quarantine.detail,
+                'step 2: the task step "ver02_assess" has another input than in the record. Changed: rules.',
+                JSON.stringify(r5Quarantine),
+              );
               const r5Run = helpersH.must(runs.get(R5), `missing ${R5}`);
 
               const cancelled = await app.cancel(r5Run, {
@@ -498,7 +505,7 @@ describe("VER-02 a body that returns over recorded steps quarantines with JOURNA
             assert.equal(held.reason, "JOURNAL_MISMATCH", JSON.stringify(held));
             assert.equal(
               held.detail,
-              "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
+              'step 2: the code returned at step 2, where the record has the task step "ver02_assess"',
               held.detail,
             );
 

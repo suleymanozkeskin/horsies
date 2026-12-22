@@ -18,8 +18,8 @@ use crate::web::view::{
     WorkflowRunView,
 };
 
-const MISMATCH_DETAIL: &str = "step 2: task target mismatch: recorded \"assess_claim\", \
-                               live \"review_claim\"";
+const MISMATCH_DETAIL: &str = "step 2: the record has the task step \"assess_claim\", and the \
+                               code now has the task step \"review_claim\"";
 
 /// A durable function run that is active and has recorded nothing yet.
 fn active_durable_run() -> WorkflowRunView {

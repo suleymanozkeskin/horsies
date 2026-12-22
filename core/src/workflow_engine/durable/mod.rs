@@ -21,6 +21,8 @@
 
 mod body_panic;
 #[cfg(test)]
+mod changed_input_tests;
+#[cfg(test)]
 mod claim_fence_tests;
 #[cfg(test)]
 mod context_wire_not_known_tests;
@@ -39,6 +41,7 @@ mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
 pub mod inline_step;
+mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
@@ -53,6 +56,7 @@ mod paused_queue_timer_tests;
 pub mod recorded_calls;
 pub(crate) mod registry_cache;
 pub mod replay;
+mod replay_words;
 #[cfg(test)]
 mod replay_test_op_tests;
 #[cfg(test)]
