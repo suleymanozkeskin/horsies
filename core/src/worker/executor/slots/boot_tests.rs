@@ -11,11 +11,11 @@ use super::booting::{
     DownRecord,
 };
 use super::scripted::{
-    answer_of, answer_runs, boot, boot_failed, ended, fail_boot, idle_child, input,
+    answer_of, answer_runs, async_work, boot, boot_failed, ended, fail_boot, idle_child, input,
     isolated_config, isolated_init, layout, reported, result_frame, send, serving,
     shared_async_init, shared_config, shared_thread_init, shell, short_of_descriptors,
-    start_isolated, start_isolated_from, start_shared, submit_isolated, take_init, task, ticket,
-    tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    start_isolated, start_isolated_from, start_shared, submit_isolated, submit_shared, take_init,
+    task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 const CHILD_PROCESS_NAME: &str = "horsies-child";
@@ -605,6 +605,52 @@ async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down
     assert_eq!(board.health(), PoolHealth::Serving);
     assert!(board.down_slots().is_empty());
     stop_pool(pool, spawner).await;
+}
+
+/// A board of `layout` whose begun work waits a short time without a child.
+fn board_with_a_short_wait(layout: ChildLayout) -> Arc<PoolBoard> {
+    let wait = WaitWithoutChild::for_tests(Duration::from_millis(500));
+    Arc::new(PoolBoard::new(layout).with_wait_without_child(wait))
+}
+
+/// The one child of the pool does not get ready: the begun run that waits for it
+/// goes back to the queue, where a worker with a child takes it, and the pool goes
+/// on with its boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_begun_run_behind_an_isolated_slot_with_no_child_goes_back() {
+    let first = task(1, ExecutionMode::Isolated);
+    let script = format!("{}exec sleep 60", take_init());
+    let spawner = Spawner::start().unwrap();
+    let board = board_with_a_short_wait(layout(1, 0, 0));
+    let pool = IsolatedPool::start(
+        isolated_config(shell(&script)),
+        Arc::clone(&board),
+        spawner.handle(),
+        LiveDispatches::default(),
+    );
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+
+    assert_eq!(answer, AttemptEnd::NotDispatched(NotRunCause::PoolFailed));
+    assert_eq!(board.health(), PoolHealth::Serving);
+    stop_pool(pool, spawner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_begun_run_behind_a_shared_slot_with_no_child_goes_back() {
+    let first = task(1, ExecutionMode::SharedAsync);
+    let script = format!("{}exec sleep 60", take_init());
+    let spawner = Spawner::start().unwrap();
+    let board = board_with_a_short_wait(layout(0, 1, 0));
+    let config = shared_config(shell(&script), shared_async_init(2));
+    let pool = start_shared(&spawner, &board, config);
+
+    let answer = answer_of(submit_shared(&pool, &first, async_work(60_000, 1_000))).await;
+
+    assert_eq!(answer, AttemptEnd::NotDispatched(NotRunCause::PoolFailed));
+    assert_eq!(board.health(), PoolHealth::Serving);
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
 /// Python `TestDownSlots::test_the_first_start_stops_when_no_slot_boots`:

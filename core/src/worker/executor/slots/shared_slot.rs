@@ -81,7 +81,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::board::{ChildDrain, DrainClockRun, KilledChild, SlotPhase};
-use super::booting::{boot_child, AfterFailedBoot, BootSlot, Booted};
+use super::booting::{boot_child_releasing_waiting, AfterFailedBoot, BootSlot, Booted};
 use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, SlotOccupant};
 use super::defects::{AfterDefect, CatchPanic, GenerationEnd, SharedSlotDefects, SlotDefect};
 use super::dispatch::{AttemptEnd, AttemptLog, NotRunCause, ReportedEnd};
@@ -473,7 +473,7 @@ async fn boot_and_serve(
         cpus: &pool.config.child_cpus,
         kill_wait: pool.config.kill_wait,
     };
-    match boot_child(&boot).await {
+    match boot_child_releasing_waiting(&boot, || pool.release_waiting()).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
             serve_generation(pool, local, channel, defects, idle_deaths, drain).await

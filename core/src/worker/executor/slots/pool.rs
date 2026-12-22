@@ -730,6 +730,22 @@ impl PoolShared {
         u32::try_from(past).unwrap_or(u32::MAX)
     }
 
+    /// Gives the work that waits for a child back, because no child of the pool
+    /// could start for so long: a worker with a child takes it. Writes one line
+    /// when work waited.
+    pub(super) fn release_waiting(&self) {
+        let waiting = self.waiting();
+        if waiting > 0 {
+            tracing::warn!(
+                waiting,
+                "no child of the isolated pool could start for {}s: the {waiting} begun runs that wait \
+                 for one go back to the queue",
+                self.board.wait_without_child().get().as_secs(),
+            );
+            self.answer_waiting(NotRunCause::PoolFailed);
+        }
+    }
+
     fn answer_waiting(&self, cause: NotRunCause) {
         let waiting: Vec<QueuedOccupant> = lock(&self.queue).runs.drain(..).collect();
         for occupant in waiting {

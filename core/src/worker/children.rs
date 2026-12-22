@@ -78,7 +78,7 @@ use crate::worker::executor::slots::{
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, ExecutionMode, FreeCapacity,
     IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch,
     PoolBoard, PoolService, PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    SharedSlotService, SlotPhase, Submitted, TaskLimit, WaitWithoutChild,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
@@ -314,7 +314,8 @@ fn board_of(layout: ChildLayout, facts: &PoolFacts) -> Arc<PoolBoard> {
         .with_telemetry(facts.telemetry.clone())
         .with_notice_route(facts.notices.clone())
         .with_attempt_route(facts.attempts.clone())
-        .with_seat_lease_bound(facts.seat_lease_bound);
+        .with_seat_lease_bound(facts.seat_lease_bound)
+        .with_wait_without_child(facts.wait_without_child);
     Arc::new(match on_demand_slot_of(layout) {
         OnDemandSlot::NoSlot => board,
         OnDemandSlot::LastSlot => board.with_on_demand_slot(),
@@ -478,6 +479,8 @@ pub struct PoolFacts {
     pub attempts: AttemptRoute,
     /// How long a lost child whose exit is not seen holds its occupants.
     pub seat_lease_bound: SeatLeaseBound,
+    /// How long begun work waits in a pool with no serving child.
+    pub wait_without_child: WaitWithoutChild,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated

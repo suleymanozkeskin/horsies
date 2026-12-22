@@ -69,6 +69,9 @@ fn facts() -> PoolFacts {
         seat_lease_bound: SeatLeaseBound::of(
             &crate::worker::liveness::WorkerLivenessTiming::default(),
         ),
+        wait_without_child: WaitWithoutChild::of(
+            &crate::worker::liveness::WorkerLivenessTiming::default(),
+        ),
     }
 }
 

@@ -77,7 +77,9 @@ use tokio::time::Instant;
 
 use super::attempt_begin::AttemptBegin;
 use super::board::{KilledChild, PoolBoard, SlotPhase};
-use super::booting::{boot_child, lost_after_kill, AfterFailedBoot, BootSlot, Booted};
+use super::booting::{
+    boot_child_releasing_waiting, lost_after_kill, AfterFailedBoot, BootSlot, Booted,
+};
 use super::child_exit::{ChildExitReport, LossTrigger, SlotOccupant};
 use super::defects::{
     count_defect, AfterDefect, CatchPanic, GenerationEnd, Served, SlotDefect, SlotDefects,
@@ -630,7 +632,7 @@ async fn boot_and_serve(
         cpus: &shared.config.child_cpus,
         kill_wait: shared.config.kill_wait,
     };
-    match boot_child(&boot).await {
+    match boot_child_releasing_waiting(&boot, || shared.release_waiting()).await {
         Booted::Child(channel) => {
             *child = GenerationChild::Booted(channel.pid());
             Served::Generation(serve_generation(shared, index, channel, defects, idle_deaths).await)

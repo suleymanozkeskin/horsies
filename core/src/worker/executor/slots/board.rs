@@ -16,6 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use std::num::NonZeroU32;
@@ -458,6 +459,32 @@ pub struct PoolBoard {
     attempts: AttemptRoute,
     /// The occupants of the lost children whose exit is not seen.
     unseen_exits: UnseenExits,
+    /// How long begun work waits in a pool with no serving child.
+    wait_without_child: WaitWithoutChild,
+}
+
+/// How long the begun work of a pool waits for a child while no child of the pool
+/// serves. After it, the work goes back to the queue, where a worker with a child
+/// takes it: one death span, the time after which the work of a dead worker goes
+/// back too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitWithoutChild(Duration);
+
+impl WaitWithoutChild {
+    /// The death span of `timing`. Pure.
+    pub fn of(timing: &WorkerLivenessTiming) -> Self {
+        Self(timing.death_span())
+    }
+
+    /// The wait `wait`, for a test that waits for it.
+    #[cfg(test)]
+    pub(super) const fn for_tests(wait: Duration) -> Self {
+        Self(wait)
+    }
+
+    pub(super) const fn get(self) -> Duration {
+        self.0
+    }
 }
 
 impl PoolBoard {
@@ -503,6 +530,7 @@ impl PoolBoard {
             notices: NoticeRoute::Dropped,
             attempts: AttemptRoute::NotServed,
             unseen_exits: UnseenExits::new(SeatLeaseBound::of(&WorkerLivenessTiming::default())),
+            wait_without_child: WaitWithoutChild::of(&WorkerLivenessTiming::default()),
         }
     }
 
@@ -534,6 +562,35 @@ impl PoolBoard {
             unseen_exits: UnseenExits::new(bound),
             ..self
         }
+    }
+
+    /// This board, whose begun work waits at most `wait` in a pool with no
+    /// serving child.
+    pub fn with_wait_without_child(self, wait: WaitWithoutChild) -> Self {
+        Self {
+            wait_without_child: wait,
+            ..self
+        }
+    }
+
+    pub(super) fn wait_without_child(&self) -> WaitWithoutChild {
+        self.wait_without_child
+    }
+
+    /// Whether no slot of `class` has a child that serves.
+    pub(super) fn no_child_serves(&self, class: ExecutionMode) -> bool {
+        self.lock()
+            .slots
+            .iter()
+            .filter(|slot| slot.class == class)
+            .all(|slot| match slot.phase {
+                SlotPhase::Serving { .. } => false,
+                SlotPhase::NoChildNeeded
+                | SlotPhase::Booting
+                | SlotPhase::Down(_)
+                | SlotPhase::Closing { .. }
+                | SlotPhase::Retiring => true,
+            })
     }
 
     /// This board, telling the boots of its slots to `telemetry`.

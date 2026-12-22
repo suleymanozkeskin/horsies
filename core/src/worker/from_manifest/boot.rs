@@ -85,7 +85,9 @@ use crate::worker::executor::protocol::{
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBound};
+use crate::worker::executor::slots::{
+    ChildrenStart, OutcomeWriter, SeatLeaseBound, WaitWithoutChild,
+};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
@@ -1289,6 +1291,7 @@ async fn start_children(
         sends_and_starts: sends_and_starts_of(&context.start.app),
         notices,
         seat_lease_bound: SeatLeaseBound::of(&plan.timing),
+        wait_without_child: WaitWithoutChild::of(&plan.timing),
     };
     let children = WorkerChildren::start(
         profile,

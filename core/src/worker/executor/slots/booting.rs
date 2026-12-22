@@ -110,8 +110,33 @@ pub(super) async fn pause(board: &PoolBoard, wait: Duration) {
     }
 }
 
+/// [`boot_child`], and `release_waiting` after each [`WaitWithoutChild`] of the
+/// board in which the boot of the slot gave no child: the begun work that waits
+/// for the pool goes back then, when no other child of the pool serves.
+///
+/// [`WaitWithoutChild`]: super::board::WaitWithoutChild
+pub(super) async fn boot_child_releasing_waiting(
+    slot: &BootSlot<'_>,
+    release_waiting: impl Fn(),
+) -> Booted {
+    let wait = slot.board.wait_without_child().get();
+    let class = slot.board.class_of(slot.index);
+    let mut boot = std::pin::pin!(boot_child(slot));
+    loop {
+        tokio::select! {
+            biased;
+            booted = &mut boot => return booted,
+            () = tokio::time::sleep(wait) => {
+                if slot.board.no_child_serves(class) {
+                    release_waiting();
+                }
+            }
+        }
+    }
+}
+
 /// Boot until a child is ready, by the restart rules.
-pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
+async fn boot_child(slot: &BootSlot<'_>) -> Booted {
     let board = slot.board;
     let index = slot.index;
     let mut counts = BootCounts::default();

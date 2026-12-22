@@ -141,7 +141,7 @@ pub use attempt_begin::{
 pub use board::ChildRss;
 #[cfg(test)]
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
-pub use board::{ChildLayout, DownState, PoolBoard, SlotPhase};
+pub use board::{ChildLayout, DownState, PoolBoard, SlotPhase, WaitWithoutChild};
 #[cfg(test)]
 pub use board::{DrainingChild, PoolFailure, SlotChildren};
 #[cfg(test)]
