@@ -19,6 +19,9 @@ from tests.e2e.generated.interpreter_support import HookLog, HookRecord
 from tests.e2e.generated.palette_plan import ModePlan, Placement
 from tests.e2e.generated.palette_spec import (
     DATABASE_TASKS,
+    EXPONENTIAL_RETRY_SECONDS_MAXIMUM,
+    EXPONENTIAL_TASK,
+    FAST_RETRY_SECONDS,
     RETRY_SPECS,
     BOTH_TRIGGERS,
     DECLARED_ONLY,
@@ -39,9 +42,9 @@ DB_STEP_FACTS: Final = ledger.AttemptFacts(operation_key='dbstep', attempt=0, fe
 """A database step has no attempt facts in its body: its ledger row carries these fixed ones."""
 FANOUT_PLACES: Final = 4
 """Places of the per-creating-run limit of `gen_task_fanout` (design 1.2, catalog `x:fanout_limit_kill_exact_count`)."""
-FAST_RETRY_DELAY: Final = timedelta(seconds=1)
+FAST_RETRY_DELAY: Final = timedelta(seconds=FAST_RETRY_SECONDS)
 """The floor of a retry delay (`Retry.fixed`): a `delay_units` of 0 in the spec."""
-EXPONENTIAL_MAX_DELAY: Final = timedelta(seconds=4)
+EXPONENTIAL_MAX_DELAY: Final = timedelta(seconds=EXPONENTIAL_RETRY_SECONDS_MAXIMUM)
 """Design 1.2: `gen_task_exponential` has base 1 s and max 4 s."""
 TIME_UNIT: Final = timedelta(hours=1)
 
@@ -117,7 +120,7 @@ def retry_of(name: PaletteTask) -> horsies.Retry:
     if planted_bug() is PlantedBug.NO_LOSS_RETRY and spec.retry_on & LOSS_ONLY:
         return horsies.Retry.none()
     delay = TIME_UNIT * spec.delay_units if spec.delay_units else FAST_RETRY_DELAY
-    if name == 'gen_task_exponential':
+    if name == EXPONENTIAL_TASK:
         return horsies.Retry.exponential(
             max_attempts=spec.max_attempts, base=FAST_RETRY_DELAY, max_delay=EXPONENTIAL_MAX_DELAY, jitter_pct=0, on=on
         )
