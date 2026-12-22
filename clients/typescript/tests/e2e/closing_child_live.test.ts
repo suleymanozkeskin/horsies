@@ -17,7 +17,7 @@ const TEST_TIMEOUT_MS = 120_000;
 /**
  * A shared async child that closes while a neighbour still runs on it leaves seats for the wake-ups of other runs.
  *
- * The worker has one shared async child of four seats. The neighbour `hold` sleeps for `NEIGHBOUR_MS`; the body
+ * The worker has one shared async child of four seats. The neighbour `hold` runs until the test releases it; the body
  * `stubborn` never looks at its stop request: its cancel reaches the child, and after the cancel grace the child sends
  * the second cancel, drops the body, and the worker closes the child with no stuck occupant. The durable run
  * `timer_flow` (its second wake-up comes by a 1 s timer) starts after the close and completes while `hold` still
@@ -27,15 +27,10 @@ const TEST_TIMEOUT_MS = 120_000;
 
 const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
 
-/** The sleep of the neighbour: long past the time the durable run needs once it finds a seat. */
-const NEIGHBOUR_MS = 20_000;
-
-/** How long a run end may take on a loaded machine; shorter than the neighbour's sleep. */
+/** How long a run end may take on a loaded machine. */
 const END_WAIT_MS = 15_000;
 const END_WAIT = Duration.milliseconds(END_WAIT_MS);
 
-/** How long the neighbour may take to end after the durable run. */
-const NEIGHBOUR_END_WAIT = Duration.seconds(60);
 const POLL_MS = 150;
 const WORKER_LIVE_WAIT_MS = 60_000;
 const WRITE_RETRY_LIMIT = 40;
@@ -48,10 +43,10 @@ const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeo
 
 const holdTask = defineTask({
   name: "closing_hold",
-  input: h.object({ ms: h.int() }),
-  output: h.object({ slept: h.int() }),
+  input: h.object({ releaseFile: h.string() }),
+  output: h.object({ released: h.bool() }),
   execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), queue: workQueue,
-  timeout: Duration.seconds(60),
+  timeout: Duration.seconds(100),
   retry: Retry.none(),
   retention: Retention.days(7),
 });
@@ -79,8 +74,10 @@ const timerFlow = defineDurableFunction({
 const defs = Definitions({
   tasks: [
     implement(holdTask, async (_attempt, input) => {
-      await sleepMs(input.ms);
-      return ok({ slept: input.ms });
+      while (!existsSync(input.releaseFile)) {
+        await sleepMs(100);
+      }
+      return ok({ released: true });
     }),
     implement(stubbornTask, async (_attempt, input) => {
       await sleepMs(input.ms);
@@ -97,6 +94,7 @@ const defs = Definitions({
 `;
 
 const WORKER_SOURCE = `
+import { existsSync } from "node:fs";
 import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
 
 ${DEFINITIONS_SOURCE}
@@ -125,10 +123,10 @@ const wfQueue = Queue("closing_wf", { priority: 20 });
 
 const holdTask = defineTask({
   name: "closing_hold",
-  input: h.object({ ms: h.int() }),
-  output: h.object({ slept: h.int() }),
+  input: h.object({ releaseFile: h.string() }),
+  output: h.object({ released: h.bool() }),
   execution: "SHARED_ASYNC", cancelGrace: Duration.seconds(1), queue: workQueue,
-  timeout: Duration.seconds(60),
+  timeout: Duration.seconds(100),
   retry: Retry.none(),
   retention: Retention.days(7),
 });
@@ -157,7 +155,7 @@ const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeo
 
 const callerDefinitions = Definitions({
   tasks: [
-    implement(holdTask, async (_attempt, input) => ok({ slept: input.ms })),
+    implement(holdTask, async () => ok({ released: true })),
     implement(stubbornTask, async (_attempt, input) => ok({ slept: input.ms })),
   ],
   workflows: [implement(timerFlow, async (_ctx, input) => ok({ label: input.label }))],
@@ -220,6 +218,7 @@ describe("a closed shared async child (live worker)", () => {
     await withTempDatabase("e2e_closing_child", async (dbUrl) => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), "horsies-e2e-closing-"));
       const workerScript = path.join(tmpDir, "closing_worker.ts");
+      const releaseFile = path.join(tmpDir, "release_the_neighbour");
       writeFileSync(workerScript, WORKER_SOURCE, "utf8");
 
       const worker = spawn(process.execPath, [workerScript], {
@@ -235,7 +234,7 @@ describe("a closed shared async child (live worker)", () => {
 
       try {
         const workerId = await untilLiveWorker(client);
-        const hold = assertOk(await untilWritten(() => client.send(holdTask, { ms: NEIGHBOUR_MS })));
+        const hold = assertOk(await untilWritten(() => client.send(holdTask, { releaseFile })));
         const holdCode = async (): Promise<string> => stateCodeText(assertOk(await client.state(hold.run)).state);
         await untilRunning(holdCode);
         const stubborn = assertOk(await untilWritten(() => client.send(stubbornTask, { ms: 300_000 })));
@@ -249,7 +248,8 @@ describe("a closed shared async child (live worker)", () => {
         const flowEnd = await client.wait(started.run, { maxWait: END_WAIT });
         assert.deepEqual(assertOk(flowEnd), { label: "T" }, `the timer flow: ${JSON.stringify(flowEnd)}; stderr=${stderr}`);
         assert.equal(await holdCode(), "RUNNING", "the neighbour still runs on the closed child");
-        assert.deepEqual(assertOk(await client.wait(hold.run, { maxWait: NEIGHBOUR_END_WAIT })), { slept: NEIGHBOUR_MS });
+        writeFileSync(releaseFile, "", "utf8");
+        assert.deepEqual(assertOk(await client.wait(hold.run, { maxWait: END_WAIT })), { released: true });
 
         ignore(await client.ops.drainWorker(workerId, { reason: "closing child test complete" }));
       } finally {
