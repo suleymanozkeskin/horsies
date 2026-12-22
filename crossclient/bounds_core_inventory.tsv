@@ -616,10 +616,11 @@ core/src/web/handler.rs	36	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
 core/src/web/handler.rs	43	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
 core/src/web/name_list.rs	39	NAMES_READ	i64	PAGE_MAXIMUM as i64 + 1	no
 core/src/web/run_parts.rs	38	SHOWN_VALUE_MAXIMUM	usize	64 * 1024	no
+core/src/web/schedule_fires.rs	38	NEXT_FIRES_MAXIMUM	usize	50	no
 core/src/web/time_text.rs	81	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	14	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
-core/src/web/view.rs	550	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
-core/src/web/view.rs	551	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
+core/src/web/view.rs	551	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
+core/src/web/view.rs	552	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/worker/connection_fit/app_database_relays.rs	30	RELAY_LISTEN_CONNECTIONS	u32	1	no
 core/src/worker/executor/child_host/deadline_hold.rs	15	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/handler_host.rs	59	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no

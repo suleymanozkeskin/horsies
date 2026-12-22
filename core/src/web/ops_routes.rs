@@ -196,7 +196,7 @@ pub(crate) struct RunSummaryView {
 /// The public state of a run, by the kind of the run.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub(super) enum StateView {
+pub(crate) enum StateView {
     Task(crate::catalog::TaskRunStateCode),
     Workflow(crate::catalog::WorkflowRunStateCode),
 }

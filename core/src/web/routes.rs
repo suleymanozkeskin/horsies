@@ -51,6 +51,7 @@ use super::app::{open_pools_of, WebState};
 use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
+use super::schedule_fires::next_fires_asked;
 use super::view::{
     graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, step_views,
     task_page, workflow_page, PageView, QuarantineEntryView, RunLimitView, ScheduleView,
@@ -85,7 +86,7 @@ const WORKFLOW_LIST_PARAMETERS: &[&str] = &[
 const QUARANTINE_LIST_PARAMETERS: &[&str] =
     &["size", "after", "reason", "workflow_name", "version"];
 const LIMIT_LIST_PARAMETERS: &[&str] = &["size", "after"];
-const SCHEDULE_LIST_PARAMETERS: &[&str] = &["size", "after", "owner", "firing_state"];
+const SCHEDULE_LIST_PARAMETERS: &[&str] = &["size", "after", "owner", "firing_state", "next_fires"];
 const NO_PARAMETERS: &[&str] = &[];
 
 pub(crate) fn read_router() -> Router<WebState> {
@@ -181,7 +182,9 @@ pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
         .map_err(|_| ApiError::invalid(format!("{name} {raw:?} is not a known value")))
 }
 
-fn cursor_text<E: std::fmt::Display>(cursor: Result<String, E>) -> Result<String, ApiError> {
+pub(super) fn cursor_text<E: std::fmt::Display>(
+    cursor: Result<String, E>,
+) -> Result<String, ApiError> {
     cursor.map_err(|error| ApiError::stored_row("page cursor", &error))
 }
 
@@ -549,6 +552,7 @@ async fn list_data_schedules(
 ) -> Result<Json<PageView<ScheduleView>>, ApiError> {
     let query = QueryValues::parse(raw.as_deref());
     query.refuse_unknown(SCHEDULE_LIST_PARAMETERS)?;
+    let next_fires = next_fires_asked(&query)?;
     let size = query.page_size()?;
     let mut request = ScheduleListPageRequest::first(size).map_err(|e| page_error(&e))?;
     if let Some(text) = query.last("after") {
@@ -583,7 +587,11 @@ async fn list_data_schedules(
         .map(|c| cursor_text(c.to_text()))
         .transpose()?;
     Ok(Json(PageView {
-        entries: page.entries.iter().map(ScheduleView::from).collect(),
+        entries: page
+            .entries
+            .iter()
+            .map(|record| ScheduleView::of(record, next_fires))
+            .collect::<Result<_, _>>()?,
         next_cursor: cursor,
         has_more: page.has_more,
     }))

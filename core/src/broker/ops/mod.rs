@@ -24,7 +24,7 @@ pub(crate) mod workflow_view;
 pub use database_time::read_database_time as database_time;
 
 #[cfg(test)]
-mod child_exits_tests;
+pub(crate) mod child_exits_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
