@@ -466,20 +466,23 @@ pub(crate) struct WorkflowCallSpec {
     pub(crate) run_limit: Option<RunLimitData>,
 }
 
-/// The stored value limit of the cluster as the bodies of an app read it.
+/// The stored value limit of the cluster as the bodies of an app and the graph builders read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoredValueLimit {
     /// The declared limit, in bytes.
     Bytes(usize),
     /// The declared limit does not fit `usize` on this target, so it is above `STORED_VALUE_MAXIMUM`: the check
-    /// refuses it, and no body of the app runs. A graph builder that runs on its check inputs before the check judges
-    /// a static input by the core's stored value ceiling only.
+    /// refuses it, and no body of the app runs.
     AboveUsize { declared_bytes: u64 },
+    /// A graph builder runs on a check input. The check of the core judges the size of each static node input
+    /// (`NODE_INPUT_TOO_LARGE`), so the builder hands on an input above the declared limit and refuses only one above
+    /// the core's stored value ceiling.
+    JudgedByTheCheck,
 }
 
 impl StoredValueLimit {
-    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit, so a
-    /// limit above `usize` here is a defect of this client.
+    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit and
+    /// never on a check input, so another limit here is a defect of this client.
     pub(crate) fn of_a_run(self) -> usize {
         match self {
             StoredValueLimit::Bytes(bytes) => bytes,
@@ -489,6 +492,11 @@ impl StoredValueLimit {
                     "a body runs with the stored value limit {declared_bytes}, which the check refuses (it does not \
                      fit usize)"
                 ),
+            ),
+            StoredValueLimit::JudgedByTheCheck => crate::link::defect(
+                "stored value limit".to_owned(),
+                "a body runs with the specs of a graph builder that runs on a check input"
+                    .to_owned(),
             ),
         }
     }
@@ -504,6 +512,14 @@ pub struct CallSpecs {
 }
 
 impl CallSpecs {
+    /// These specs for a graph builder that runs on a check input ([`StoredValueLimit::JudgedByTheCheck`]). Pure.
+    pub(crate) fn for_check_inputs(&self) -> CallSpecs {
+        CallSpecs {
+            stored_value_limit: StoredValueLimit::JudgedByTheCheck,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
         self.tasks.iter().find(|entry| entry.name == name)
     }

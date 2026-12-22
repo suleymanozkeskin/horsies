@@ -20,7 +20,9 @@ use crate::check::declared::DeclaredRunDeadline;
 use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
-use crate::check::{BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation};
+use crate::check::{
+    BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
+};
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
@@ -113,8 +115,10 @@ fn end_hook_route(refusal: &EndHookDeclarationRefusal) -> BlueprintProblemRoute 
     }
 }
 
-/// The problems of the blueprints, structure first and then the names that
-/// each blueprint uses against the definitions of its version.
+/// The problems of the graphs that the builders gave, structure first and then
+/// the names that each graph uses against the definitions of its version.
+/// `GRAPH_TOO_LARGE` for a builder whose data is above the bound: its graph is
+/// not known, so it has no other problem.
 ///
 /// # Panics
 ///
@@ -129,43 +133,81 @@ pub(crate) fn blueprint_problems(
     let hook_rules = NodeHookRules::of(defs);
     for built in blueprints {
         let owner = format!("workflow {} version {}", built.workflow_name, built.version);
-        if let Err(problems) = validate_graph_blueprint(&built.blueprint) {
-            for problem in &problems {
-                match route_of(problem) {
-                    BlueprintProblemRoute::Code(code) => {
-                        found.add(
-                            code,
-                            &owner,
-                            &format!("{problem:?}"),
-                            blueprint_problem_location(built, defs, problem),
-                        );
-                    }
-                    BlueprintProblemRoute::ClientDefect => panic!(
-                        "the graph builder of {owner} gave a blueprint that no builder of a \
-                         client can make: {problem:?}"
-                    ),
-                }
+        match &built.answer {
+            BuilderAnswer::Graph(graph) => {
+                structure_problems(defs, built, graph, &owner, found);
+                definition_problems(defs, built, graph, &hook_rules, &owner, found);
             }
-        }
-        match version_of(defs, built) {
-            Some((workflow, version)) => {
-                let facts = NodeFacts {
-                    workflow,
-                    version,
-                    defs,
-                    hook_rules: &hook_rules,
-                };
-                node_problems(built, &facts, &owner, found);
-                self_nesting_problems(defs, built, &owner, found);
-            }
-            None => found.add(
-                CheckProblemCode::DefinitionReferencedNotListed,
+            BuilderAnswer::DataTooLong { length, maximum } => found.add(
+                CheckProblemCode::GraphTooLarge,
                 &owner,
-                "a graph builder gave a blueprint for a workflow version that the definitions do not list",
-                defs.site.location(),
+                &format!("the graph blueprint data has {length} bytes; the maximum is {maximum}"),
+                version_location(defs, built),
             ),
         }
     }
+}
+
+/// The problems of the structure of `graph`.
+///
+/// # Panics
+///
+/// As [`blueprint_problems`].
+fn structure_problems(
+    defs: &DeclaredDefinitions,
+    built: &BuiltBlueprint,
+    graph: &GraphBlueprint,
+    owner: &str,
+    found: &mut Found,
+) {
+    let Err(problems) = validate_graph_blueprint(graph) else {
+        return;
+    };
+    for problem in &problems {
+        match route_of(problem) {
+            BlueprintProblemRoute::Code(code) => found.add(
+                code,
+                owner,
+                &format!("{problem:?}"),
+                blueprint_problem_location(built, graph, defs, problem),
+            ),
+            BlueprintProblemRoute::ClientDefect => panic!(
+                "the graph builder of {owner} gave a blueprint that no builder of a \
+                 client can make: {problem:?}"
+            ),
+        }
+    }
+}
+
+/// The problems of the names that `graph` uses against the definitions of its
+/// version.
+fn definition_problems(
+    defs: &DeclaredDefinitions,
+    built: &BuiltBlueprint,
+    graph: &GraphBlueprint,
+    hook_rules: &NodeHookRules<'_>,
+    owner: &str,
+    found: &mut Found,
+) {
+    let Some((workflow, version)) = version_of(defs, built) else {
+        found.add(
+            CheckProblemCode::DefinitionReferencedNotListed,
+            owner,
+            "a graph builder gave a blueprint for a workflow version that the definitions do not list",
+            defs.site.location(),
+        );
+        return;
+    };
+    let facts = NodeFacts {
+        workflow,
+        version,
+        defs,
+        hook_rules,
+    };
+    for node in &graph.nodes {
+        node_problem(built, &facts, owner, node, found);
+    }
+    self_nesting_problems(defs, built, graph, owner, found);
 }
 
 /// The site of a node of `built`, or not captured when the client gave none.
@@ -176,23 +218,27 @@ fn node_location(built: &BuiltBlueprint, step_seq: i32) -> ProblemLocation {
     )
 }
 
-/// The location of a structural blueprint problem: a graph-wide problem points
+/// The site of the version declaration that `built` belongs to, or not captured
+/// when the client gave none.
+fn version_location(defs: &DeclaredDefinitions, built: &BuiltBlueprint) -> ProblemLocation {
+    defs.workflow_version(&built.workflow_name, &built.version)
+        .map_or_else(
+            || ProblemLocation::no_source(crate::check::NoSourceCause::NotCaptured),
+            |version| version.site.location(),
+        )
+}
+
+/// The location of a structural problem of `graph`: a graph-wide problem points
 /// at the version declaration; a node problem points at the node's call.
 fn blueprint_problem_location(
     built: &BuiltBlueprint,
+    graph: &GraphBlueprint,
     defs: &DeclaredDefinitions,
     problem: &GraphValidationProblem,
 ) -> ProblemLocation {
     use GraphValidationProblem as P;
-    let version_location = || {
-        defs.workflow_version(&built.workflow_name, &built.version)
-            .map_or_else(
-                || ProblemLocation::no_source(crate::check::NoSourceCause::NotCaptured),
-                |version| version.site.location(),
-            )
-    };
     match problem {
-        P::GraphTooManyNodes { .. } | P::BuilderDataRefused { .. } => version_location(),
+        P::GraphTooManyNodes { .. } | P::BuilderDataRefused { .. } => version_location(defs, built),
         P::InvalidNodeId { step_seq, .. }
         | P::InvalidPriority { step_seq, .. }
         | P::TimerDurationNotPositive { step_seq, .. }
@@ -217,25 +263,29 @@ fn blueprint_problem_location(
         | P::OutputNodeNotRequiredByEndJoin { output_step_seq } => {
             node_location(built, *output_step_seq)
         }
-        P::OutputNodeNotFound { .. } | P::EndJoinMemberNotFound { .. } => version_location(),
+        P::OutputNodeNotFound { .. } | P::EndJoinMemberNotFound { .. } => {
+            version_location(defs, built)
+        }
         P::EndJoinMemberRepeated { member_step_seq } => node_location(built, *member_step_seq),
         P::InvalidEndHooks { step_seq, .. } => node_location(built, *step_seq),
         P::EmptyJoin { context }
         | P::QuorumNotAboveZero { context, .. }
         | P::QuorumAboveMemberCount { context, .. }
         | P::JoinTreeTooDeep { context, .. }
-        | P::JoinTreeTooLarge { context, .. } => built
-            .blueprint
+        | P::JoinTreeTooLarge { context, .. } => graph
             .nodes
             .iter()
             .find(|node| format!("join node {}", node.node_id) == *context)
-            .map_or_else(version_location, |node| node_location(built, node.step_seq)),
+            .map_or_else(
+                || version_location(defs, built),
+                |node| node_location(built, node.step_seq),
+            ),
         P::GraphEmpty
         | P::CheckInputsEmpty
         | P::InvalidStepSeq { .. }
         | P::GraphCycleDetected
         | P::BuilderRaised { .. }
-        | P::DependencyNotFound { .. } => version_location(),
+        | P::DependencyNotFound { .. } => version_location(defs, built),
     }
 }
 
@@ -251,13 +301,6 @@ fn version_of<'a>(
         .iter()
         .find(|candidate| candidate.name == built.workflow_name)?;
     Some((workflow, version))
-}
-
-/// The names that the nodes of one blueprint use, against the definitions.
-fn node_problems(built: &BuiltBlueprint, facts: &NodeFacts<'_>, owner: &str, found: &mut Found) {
-    for node in &built.blueprint.nodes {
-        node_problem(built, facts, owner, node, found);
-    }
 }
 
 /// The names that one node of a blueprint uses, against the definitions.
@@ -406,6 +449,7 @@ struct NodeFacts<'a> {
 fn self_nesting_problems(
     defs: &DeclaredDefinitions,
     built: &BuiltBlueprint,
+    graph: &GraphBlueprint,
     owner: &str,
     found: &mut Found,
 ) {
@@ -416,7 +460,7 @@ fn self_nesting_problems(
         .filter(|candidate| candidate.workflow_name == built.workflow_name)
         .filter_map(|candidate| version_number(&candidate.version))
         .max();
-    for node in &built.blueprint.nodes {
+    for node in &graph.nodes {
         let GraphNodeKind::ChildWorkflow(spec) = &node.kind else {
             continue;
         };

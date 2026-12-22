@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
+    BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
@@ -29,7 +29,6 @@ use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
     WorkflowForm,
 };
-use horsies_core::host::parse_graph_blueprint_data;
 use serde::Deserialize;
 
 use crate::call::thrown::NativeThrown;
@@ -1083,7 +1082,7 @@ fn calls_at_sites(
 
 fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
     let version = dto.version.declared();
-    let blueprint = parse_graph_blueprint_data(&dto.blueprint_json).map_err(|err| {
+    let answer = BuilderAnswer::of_data(&dto.blueprint_json).map_err(|err| {
         format!(
             "invalid GraphBlueprintData for {} v{version}: {err}",
             dto.workflow_name
@@ -1100,7 +1099,7 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
         workflow_name: dto.workflow_name,
         version,
         check_input: dto.check_input_utf8.into_bytes(),
-        blueprint,
+        answer,
         node_sites,
     })
 }

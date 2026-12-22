@@ -72,6 +72,20 @@ const noMembers = [] as unknown as JoinMembers;
 const second = Duration.seconds(1);
 
 describe("check names each blueprint mistake with its own code", () => {
+  it("a graph whose data is above the 64 MiB that the core reads is GRAPH_TOO_LARGE", () => {
+    // Nine node inputs, each one below the stored value limit of 8 MiB.
+    const id = "x".repeat(8_000_000);
+
+    const codes = codesOf("ccc_too_large", (g) => {
+      const first = g.task("n0", stepTask, { id, upstream: undefined });
+      const rest = [1, 2, 3, 4, 5, 6, 7, 8].map((at) => g.task(`n${String(at)}`, stepTask, { id, upstream: undefined }));
+
+      return g.end({ output: first, completesWhen: AllOf([first, ...rest]) });
+    });
+
+    assert.deepEqual(codes, ["GRAPH_TOO_LARGE"]);
+  });
+
   it("an end join without members is GRAPH_JOIN_WITHOUT_MEMBERS", () => {
     const codes = codesOf("ccc_empty_end_join", (g) => {
       const a = g.task("a", stepTask, { id: "a", upstream: undefined });

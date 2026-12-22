@@ -11,6 +11,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::check::BuilderAnswer;
 use horsies_core::client::ClientFamily;
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
@@ -18,7 +19,6 @@ use horsies_core::client::{
 use horsies_core::definitions::{
     fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
 };
-use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
 use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
 use horsies_core::operations::reads::{ChangeSeen, ChangeToken};
 use horsies_core::ops_cli::{
@@ -328,11 +328,17 @@ pub fn schedule_fire_times(
     Ok(times.into_iter().map(|t| t.timestamp_micros()).collect())
 }
 
+/// Refuses the graph blueprint data `text` when one of its fields does not fit
+/// the form. A text above the bound of the core passes: the check refuses it
+/// with `GRAPH_TOO_LARGE`.
+///
+/// Errors: `ValueError` with the path of the field.
 #[pyfunction]
 pub fn parse_graph_blueprint_data(text: &str) -> PyResult<()> {
-    core_parse_graph_blueprint_data(text)
-        .map(|_| ())
-        .map_err(|err| PyValueError::new_err(err.to_string()))
+    match BuilderAnswer::of_data(text) {
+        Ok(BuilderAnswer::Graph(_) | BuilderAnswer::DataTooLong { .. }) => Ok(()),
+        Err(refused) => Err(PyValueError::new_err(refused.to_string())),
+    }
 }
 
 struct PyResetOutcome(Result<InstallationReset, ResetInstallationError>);

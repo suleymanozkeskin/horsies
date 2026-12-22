@@ -521,6 +521,28 @@ def test_builder_that_raises_on_a_check_input_names_the_input_position() -> None
     ]
 
 
+def test_a_graph_whose_data_is_above_the_bound_of_the_core_is_graph_too_large(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The builder runs, and its graph blueprint data has one byte more than the 64 MiB that the core reads: the check
+    names the graph as too large, not the builder as one that raised."""
+
+    # SAFETY: the builder is passed a check input; the builder body ignores its data
+    def _build(g: GraphBuilder, data: object) -> GraphEnd[int]:
+        _ = data
+        a = g.task('a', _g_step, _StepIn(label='a', value=1))
+        return g.end(output=a, completes_when=AllOf(a))
+
+    def _data_above_the_bound(_state: GraphBuildState, _end: object) -> str:
+        return ' ' * (64 * 1024 * 1024 + 1)
+
+    _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
+    monkeypatch.setattr(GraphBuildState, 'to_blueprint_json', _data_above_the_bound)
+    res = _check_graph_with_inputs('g_too_large', (_StepIn(label='x', value=1),), _build)
+    assert isinstance(res, Err), res
+    assert [(p.code, p.subject.text) for p in res.error.problems] == [
+        (CheckProblemCode.GRAPH_TOO_LARGE, 'workflow g_too_large version 1'),
+    ]
+
+
 class _ErrorWithNoText(Exception):
     def __str__(self) -> str:
         raise ValueError('no text')

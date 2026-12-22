@@ -38,7 +38,9 @@ use crate::graph::{GraphBuilder, GraphEnd, Join, JoinNode, SignalWaitNode, Sleep
 use crate::json_values::value_of_json;
 use crate::reasons::CallName;
 use crate::refusal_map::run_id_of;
-use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
+use crate::registry::{
+    Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData, StoredValueLimit,
+};
 use crate::runs::{Origin, RunRef, WorkflowRunId};
 
 static NEXT_BUILDER_ID: AtomicU64 = AtomicU64::new(1);
@@ -823,16 +825,12 @@ pub(crate) fn plain_json_of_static_input(stored: &[u8]) -> Option<Vec<u8>> {
 
 /// The stored form of the plain JSON text `plain` of a static node input.
 ///
-/// Errors: the text of why it is refused: it is over the stored value limit. Pure.
-fn plain_stored_json(
-    plain: &[u8],
-    limit: crate::registry::StoredValueLimit,
-) -> Result<Vec<u8>, String> {
-    // A limit above `usize` is above every value of this process: the core's stored value ceiling (`None`) judges the
-    // input, and the check refuses the declared limit.
+/// Errors: the text of why it is refused: it is over the stored value limit of a run, or over the core's stored value
+/// ceiling (`None`) where the check judges the limit. Pure.
+fn plain_stored_json(plain: &[u8], limit: StoredValueLimit) -> Result<Vec<u8>, String> {
     let max_stored_bytes = match limit {
-        crate::registry::StoredValueLimit::Bytes(bytes) => Some(bytes),
-        crate::registry::StoredValueLimit::AboveUsize { .. } => None,
+        StoredValueLimit::Bytes(bytes) => Some(bytes),
+        StoredValueLimit::AboveUsize { .. } | StoredValueLimit::JudgedByTheCheck => None,
     };
     encode_stored_bytes(None, plain, &static_input_place(), max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
@@ -1082,7 +1080,7 @@ mod tests {
             tasks: Vec::new(),
             database_steps: Vec::new(),
             workflows: Vec::new(),
-            stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
+            stored_value_limit: StoredValueLimit::Bytes(1 << 20),
         }
     }
 
@@ -1812,6 +1810,15 @@ mod tests {
             GraphBuildFailure::Raised(raised) => raised.message,
             other => panic!("expected a raised failure: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_static_input_above_the_limit_stops_the_builder_of_a_run_and_goes_on_to_the_check() {
+        let plain = serde_json::to_vec(&"x".repeat(2_000)).expect("JSON");
+        let refused = plain_stored_json(&plain, StoredValueLimit::Bytes(1_024));
+        assert!(refused.is_err(), "{refused:?}");
+        let handed_on = plain_stored_json(&plain, StoredValueLimit::JudgedByTheCheck);
+        assert_eq!(handed_on.map(|stored| stored.len()), Ok(plain.len() + 1));
     }
 
     #[test]

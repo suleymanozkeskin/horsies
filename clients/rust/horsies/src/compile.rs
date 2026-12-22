@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem,
+    BodyKind, BuilderAnswer, BuiltBlueprint, CHECK_INPUT_LIST_MAXIMUM, CheckProblem,
     CheckProblemCode as CoreCheckCode, CheckSeverity as CoreSeverity, CheckSubject,
     ClientCheckCode, ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
@@ -745,7 +745,10 @@ fn register_workflow_value_types(
 /// the check inputs, the error codes, the run limits and the problems.
 struct WorkflowOutputs<'a> {
     registry: &'a Registry,
+    /// The specs that the bodies and the graph builders of a run read.
     specs: &'a Arc<CallSpecs>,
+    /// The specs that a graph builder reads when it runs on a check input.
+    check_input_specs: Arc<CallSpecs>,
     core_codec: &'a Arc<dyn horsies_core::values::ValueCodec>,
     run_limits: &'a mut Vec<DeclaredRunLimit>,
     error_codes: &'a mut Vec<DeclaredErrorCode>,
@@ -903,7 +906,8 @@ fn nesting_problem(
         version,
         input_json: plain.to_vec(),
     };
-    let at = match nesting_of_check_input(&checked, blueprint, out.registry, out.specs) {
+    let specs = &out.check_input_specs;
+    let at = match nesting_of_check_input(&checked, blueprint, out.registry, specs) {
         NestingWalk::Ends { .. } => return None,
         NestingWalk::CannotEnd { at } => at,
     };
@@ -963,7 +967,7 @@ fn build_check_inputs(
             }
         };
         let ctx = check_input_context(entry.name, version, plain);
-        match build_check(out.specs, &ctx) {
+        match build_check(&out.check_input_specs, &ctx) {
             Ok(built) => {
                 let node_sites = built.node_sites();
                 let blueprint = built.blueprint;
@@ -974,7 +978,7 @@ fn build_check_inputs(
                     workflow_name: entry.name.to_owned(),
                     version: declared_version(entry.version),
                     check_input: ctx.stored_input,
-                    blueprint,
+                    answer: BuilderAnswer::Graph(blueprint),
                     node_sites,
                 });
             }
@@ -1660,6 +1664,7 @@ pub(crate) fn compile(
     let mut outputs = WorkflowOutputs {
         registry,
         specs: &specs,
+        check_input_specs: Arc::new(specs.for_check_inputs()),
         core_codec: &core_codec,
         run_limits: &mut run_limits,
         error_codes: &mut declared.error_codes,

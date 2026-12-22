@@ -107,6 +107,7 @@ def check_graph_workflow(
                     )
                 )
                 continue
+            # Refuses a field that the form cannot hold. The check of the core refuses a text above its bound.
             _core.parse_graph_blueprint_data(bp_json)
         except GraphBuildMistake as mistake:
             problems.append(host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail, raise_site(mistake) or site))

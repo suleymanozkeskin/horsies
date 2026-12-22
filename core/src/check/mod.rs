@@ -27,7 +27,7 @@ pub mod report;
 pub(crate) mod rules;
 pub mod types;
 
-pub use blueprint::BuiltBlueprint;
+pub use blueprint::{BuilderAnswer, BuiltBlueprint};
 pub use client::{check_client, check_definitions, DefinitionInputs};
 pub use client_problem::{
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem,
