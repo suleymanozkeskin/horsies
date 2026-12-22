@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptFacts, CommandOutcome, RunEndKind, RunningSteps, SendOutcome, SignalDelivery,
-    SignalOutcome, SignalReason, StartOutcome, StepFacts, StepKind, StepStateCode, WaitAnswer,
-    WaitError, WorkflowRef, WorkflowRunEvent,
+    AttemptFacts, CommandOutcome, Reason, RunEndKind, RunningSteps, SendOutcome, SignalDelivery,
+    SignalOutcome, SignalReason, StartOutcome, StepError, StepFacts, StepKind, StepStateCode,
+    WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -212,6 +212,20 @@ async fn scenario(mode: Mode) {
         StepFacts::Ended(ended) => assert_eq!(ended.end, RunEndKind::Failed),
         other => panic!("finance facts: {other}"),
     }
+    let finance_step = app
+        .step(&run, "finance", program::expense_definition())
+        .await
+        .expect("the finance node");
+    // guarantee: G03p
+    assert!(
+        matches!(
+            finance_step.outcome,
+            Some(Err(StepError::NotCompleted(ref not_completed)))
+                if not_completed.reason.code().text() == "SIGNAL_WAIT_TIMED_OUT"
+        ),
+        "code of the timed out signal wait: finance outcome: {:?}",
+        finance_step.outcome
+    );
     match node_facts(&app, &run, "book").await {
         StepFacts::Skipped(_) => {}
         other => panic!("book facts: {other}"),

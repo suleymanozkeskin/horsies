@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 
 import { Client } from "pg";
 
-import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention } from "../../horsies/src/index.ts";
+import { Definitions, defineDurableFunction, defineTask, Duration, h, Horsies, ignore, implement, Once, ok, Retention, RunFilter } from "../../horsies/src/index.ts";
 import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, workerScriptSource } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
@@ -21,15 +21,25 @@ const options = { execution: "SHARED_ASYNC", timeout: Duration.seconds(20), rete
 const echo = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ...options });
 const notAResult = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...options });
 const wrongType = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...options });
+const wrongTypeThread = defineTask({ name: "live_wrong_type_thread", input: h.int(), output: h.int(), ...options, execution: "SHARED_THREAD" });
+const wrongTypeIsolated = defineTask({ name: "live_wrong_type_isolated", input: h.int(), output: h.int(), ...options, execution: "ISOLATED" });
 const undeclared = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...options });
 const fractional = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...options });
 const strictInput = defineTask({ name: "live_strict_input", input: h.int(), output: h.int(), ...options });
 const dated = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...options });
 const listed = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...options });
+const ticket = defineTask({ name: "live_ticket", input: h.object({ seat: h.int(), line: h.object({ quantity: h.int() }) }), output: h.int(), ...options });
+const ticketThread = defineTask({ name: "live_ticket_thread", input: h.object({ seat: h.int(), line: h.object({ quantity: h.int() }) }), output: h.int(), ...options, execution: "SHARED_THREAD" });
+const ticketIsolated = defineTask({ name: "live_ticket_isolated", input: h.object({ seat: h.int(), line: h.object({ quantity: h.int() }) }), output: h.int(), ...options, execution: "ISOLATED" });
 const implementations = [
+  implement(ticket, async (_attempt, input) => ok(input.seat)),
+  implement(ticketThread, async (_attempt, input) => ok(input.seat)),
+  implement(ticketIsolated, async (_attempt, input) => ok(input.seat)),
   implement(echo, async (_attempt, input) => ok(input + 1)),
   implement(notAResult, async () => 5),
   implement(wrongType, async () => ok("not a number")),
+  implement(wrongTypeThread, async () => ok("not a number")),
+  implement(wrongTypeIsolated, async () => ok("not a number")),
   implement(undeclared, async () => ({ kind: "ERR", error: { kind: "NOT_DECLARED" } })),
   implement(fractional, async () => ok(1.5)),
   implement(strictInput, async (_attempt, input) => ok(input)),
@@ -38,10 +48,15 @@ const implementations = [
 ];
 `;
 
+/** The seats of the worker beside its shared async seats: one group for each other execution mode. */
+const OTHER_SEATS = "isolated: { count: 1 }, sharedThread: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, ";
+
 const OPTIONS = { execution: "SHARED_ASYNC", timeout: Duration.seconds(20), retention: Retention.days(1) } as const;
 const ECHO = defineTask({ name: "live_echo", input: h.int(), output: h.int(), ...OPTIONS });
 const NOT_A_RESULT = defineTask({ name: "live_not_a_result", input: h.int(), output: h.int(), ...OPTIONS });
 const WRONG_TYPE = defineTask({ name: "live_wrong_type", input: h.int(), output: h.int(), ...OPTIONS });
+const WRONG_TYPE_THREAD = defineTask({ name: "live_wrong_type_thread", input: h.int(), output: h.int(), ...OPTIONS, execution: "SHARED_THREAD" });
+const WRONG_TYPE_ISOLATED = defineTask({ name: "live_wrong_type_isolated", input: h.int(), output: h.int(), ...OPTIONS, execution: "ISOLATED" });
 const UNDECLARED = defineTask({ name: "live_undeclared", input: h.int(), output: h.int(), ...OPTIONS });
 const FRACTIONAL = defineTask({ name: "live_fractional", input: h.int(), output: h.int(), ...OPTIONS });
 
@@ -49,6 +64,11 @@ const FRACTIONAL = defineTask({ name: "live_fractional", input: h.int(), output:
 const TEXT_INPUT = defineTask({ name: "live_strict_input", input: h.string(), output: h.int(), ...OPTIONS });
 const DATED = defineTask({ name: "live_dated", input: h.instant(), output: h.int(), ...OPTIONS });
 const LISTED = defineTask({ name: "live_listed", input: h.array(h.int()), output: h.int(), ...OPTIONS });
+
+const TICKET_INPUT = h.object({ seat: h.int(), line: h.object({ quantity: h.int() }) });
+const TICKET = defineTask({ name: "live_ticket", input: TICKET_INPUT, output: h.int(), ...OPTIONS });
+const TICKET_THREAD = defineTask({ name: "live_ticket_thread", input: TICKET_INPUT, output: h.int(), ...OPTIONS, execution: "SHARED_THREAD" });
+const TICKET_ISOLATED = defineTask({ name: "live_ticket_isolated", input: TICKET_INPUT, output: h.int(), ...OPTIONS, execution: "ISOLATED" });
 
 const OPTION_WORKFLOW = defineDurableFunction({
   name: "live_option_workflow",
@@ -61,7 +81,7 @@ const OPTION_WORKFLOW = defineDurableFunction({
 });
 
 const SENDER = Definitions({
-  tasks: [ECHO, NOT_A_RESULT, WRONG_TYPE, UNDECLARED, FRACTIONAL, TEXT_INPUT, DATED, LISTED].map((task) => implement(task, async () => ok(0))),
+  tasks: [ECHO, NOT_A_RESULT, WRONG_TYPE, WRONG_TYPE_THREAD, WRONG_TYPE_ISOLATED, UNDECLARED, FRACTIONAL, TEXT_INPUT, DATED, LISTED, TICKET, TICKET_THREAD, TICKET_ISOLATED].map((task) => implement(task, async () => ok(0))),
   workflows: [implement(OPTION_WORKFLOW, async (_ctx, input) => ok(input))],
 });
 
@@ -88,7 +108,7 @@ async function withLiveWorker(label: string, body: (client: Horsies, databaseUrl
     await withTempDatabase(label, async (databaseUrl) => {
       const scriptPath = path.join(directory, "worker_script.ts");
 
-      writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE), "utf8");
+      writeFileSync(scriptPath, workerScriptSource(TASKS_SOURCE, OTHER_SEATS), "utf8");
 
       const worker = spawnWorker([scriptPath], databaseUrl);
       const created = Horsies.create(SENDER, { database: { url: databaseUrl } });
@@ -113,12 +133,17 @@ describe("a live worker ends and refuses as the spec says", () => {
   test("the end of a body that is no result, has the wrong type or names an undeclared error; refused send options and inputs", { timeout: TIMEOUT_MS }, async () => {
     await withLiveWorker("tsfix_ends", async (client) => {
       assert.equal(codeOf(await endOf(client, NOT_A_RESULT, 1)), "RETURN_NOT_A_TASK_RESULT");
-      const wrongType = await endOf(client, WRONG_TYPE, 1);
-      assert.equal(codeOf(wrongType), "RETURN_TYPE_MISMATCH");
-      assert.equal(
-        (wrongType["reason"] as { readonly detail?: string }).detail,
-        "the return value does not fit the declared type: $: expected safe integer, got string",
-      );
+
+      for (const task of [WRONG_TYPE, WRONG_TYPE_THREAD, WRONG_TYPE_ISOLATED]) {
+        const wrongType = await endOf(client, task, 1);
+        assert.equal(codeOf(wrongType), "RETURN_TYPE_MISMATCH", task.name);
+        // guarantee: K14
+        assert.equal(
+          (wrongType["reason"] as { readonly detail?: string }).detail,
+          "the return value does not fit the declared type: $: expected safe integer, got string",
+          `detail of the wrong return type: ${task.name}`,
+        );
+      }
       assert.equal(codeOf(await endOf(client, UNDECLARED, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, FRACTIONAL, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, TEXT_INPUT, "not an integer")), "STORED_INPUT_UNREADABLE");
@@ -148,6 +173,40 @@ describe("a live worker ends and refuses as the spec says", () => {
       const noOffset = (await client.send(DATED, "2026-12-18T10:00:00" as never)) as unknown as { readonly kind: string };
 
       assert.deepEqual([hole.kind, number.kind, noOffset.kind], ["NOT_SENT", "NOT_SENT", "NOT_SENT"]);
+    });
+  });
+
+  test("a send of a record with a member its type does not name is refused with the path and writes nothing", { timeout: TIMEOUT_MS }, async () => {
+    await withLiveWorker("tsfix_unnamed_member", async (client) => {
+      const extras = [
+        { input: { seat: 3, line: { quantity: 1 }, note: "extra" }, path: "note" },
+        { input: { seat: 3, line: { quantity: 1, note: "extra" } }, path: "line.note" },
+      ];
+
+      for (const task of [TICKET, TICKET_THREAD, TICKET_ISOLATED]) {
+        for (const extra of extras) {
+          const refused = await client.send(task, extra.input as never);
+
+          // guarantee: K4
+          assert.ok(
+            refused.kind === "NOT_SENT"
+              && refused.reason.kind === "INVALID_CALL"
+              && refused.reason.code === "INPUT_REFUSED"
+              && refused.reason.detail.includes(extra.path),
+            `refusal of the member that the type does not name: ${task.name}: ${JSON.stringify(refused)}`,
+          );
+        }
+      }
+
+      const listed = await client.ops.listRuns(RunFilter.taskRuns(), { pageSize: 10 });
+
+      assert.ok(listed.kind === "FOUND" && listed.value.items.length === 0, JSON.stringify(listed));
+
+      for (const task of [TICKET, TICKET_THREAD, TICKET_ISOLATED]) {
+        const end = await endOf(client, task, { seat: 4, line: { quantity: 1 } });
+
+        assert.equal(end["kind"], "COMPLETED", `${task.name}: ${JSON.stringify(end)}`);
+      }
     });
   });
 
