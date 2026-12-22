@@ -623,7 +623,7 @@ class ConfigProblem:
 
 @final
 class InvalidConfig(_RetryAfterCallChange):
-    """`create` or `check` found problems in the configuration or the definitions (all at once, with no I/O).
+    """`create` or `check` found problems in the configuration or the definitions (all at once, with no connection).
     `problems` lists each one. A finding (for example `BODY_SOURCE_NOT_AVAILABLE`) never refuses `create`."""
 
     __slots__ = ('_problems',)
@@ -664,7 +664,8 @@ class CheckPassed:
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
-    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure.
+    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). It reads
+    the source of the bodies.
 
     A passed check carries its findings. `CheckPassed.findings` is the findings of the core, then the host findings
     that the scan cannot read. A host problem that blocks is in `InvalidConfig`.
