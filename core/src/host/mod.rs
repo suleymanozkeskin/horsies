@@ -181,8 +181,9 @@ pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
 };
 pub use crate::workflow_engine::quarantine::{
-    CodePlace, DetailProblem, DetailTarget, DetailText, NextCall, QuarantineDetail,
-    QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
+    render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
+    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
+    UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
     signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,
