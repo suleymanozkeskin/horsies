@@ -484,6 +484,13 @@ impl OtherRun {
         }
     }
 
+    fn workflow_run(&self) -> Option<&WorkflowRunId> {
+        match &self.id {
+            RunId::Workflow(id) => Some(id),
+            RunId::Task(_) => None,
+        }
+    }
+
     pub(crate) fn subject(&self, call: CallName) -> ReasonSubject {
         ReasonSubject {
             call,
@@ -1097,6 +1104,7 @@ pub(crate) async fn reply<P, R: Value>(
 fn command_refusal_any(
     call: CallName,
     subject: ReasonSubject,
+    run: Option<&WorkflowRunId>,
     refusal: CommandRefusal,
 ) -> AnyRefusal {
     match refusal {
@@ -1120,8 +1128,12 @@ fn command_refusal_any(
             detail: "the run is in no quarantine".to_owned(),
         }),
         CommandRefusal::QuarantineNotCurrent { current } => {
+            let current = match run {
+                Some(run) => QuarantineId::of_core_in(run, current),
+                None => QuarantineId::of_core(current),
+            };
             AnyRefusal::QuarantineNotCurrent(QuarantineNotCurrent {
-                current: Some(QuarantineId::of_core(current)),
+                current: Some(current),
                 subject,
                 detail: "the quarantine is not the current one of the run".to_owned(),
             })
@@ -1176,7 +1188,7 @@ async fn command_workflow_run<N: FromAnyRefusal>(
     {
         ContextAnswer::Commanded(RecordedWorkflowCommand::Answered(answer)) => Ok(answer),
         ContextAnswer::Commanded(RecordedWorkflowCommand::Refused(refusal)) => Err(from_any(
-            command_refusal_any(call, target.subject(call), refusal),
+            command_refusal_any(call, target.subject(call), target.workflow_run(), refusal),
         )),
         ContextAnswer::Commanded(RecordedWorkflowCommand::Absent(absence)) => Err(from_any(
             absence_refusal(call, target.subject(call), absence),
@@ -1389,16 +1401,20 @@ fn end_request_refusal_any(
     refusal: CoreEndRequestRefusal,
 ) -> AnyRefusal {
     match refusal {
-        CoreEndRequestRefusal::NotAllowedInState { state } => {
-            command_refusal_any(call, subject, CommandRefusal::NotAllowedInState { state })
-        }
+        CoreEndRequestRefusal::NotAllowedInState { state } => command_refusal_any(
+            call,
+            subject,
+            None,
+            CommandRefusal::NotAllowedInState { state },
+        ),
         CoreEndRequestRefusal::RunAlreadyEnded { state, ended_at } => command_refusal_any(
             call,
             subject,
+            None,
             CommandRefusal::RunAlreadyEnded { state, ended_at },
         ),
         CoreEndRequestRefusal::CommandOnOwnRun => {
-            command_refusal_any(call, subject, CommandRefusal::CommandOnOwnRun)
+            command_refusal_any(call, subject, None, CommandRefusal::CommandOnOwnRun)
         }
         CoreEndRequestRefusal::GraphRunRefusesEndRequest
         | CoreEndRequestRefusal::RequestRecordLostToRetention { .. } => crate::link::defect(
@@ -1637,6 +1653,7 @@ mod tests {
         let reason: RecordedWorkflowCommandReason = from_any(command_refusal_any(
             CallName::PauseWorkflowRun,
             subject(),
+            None,
             CommandRefusal::NotAllowedInState {
                 state: CoreWorkflowRunState::Quarantined,
             },
@@ -1648,6 +1665,7 @@ mod tests {
         let reason: RecordedWorkflowCommandReason = from_any(command_refusal_any(
             CallName::CancelRun,
             subject(),
+            None,
             CommandRefusal::RunAlreadyEnded {
                 state: CoreWorkflowRunState::Failed,
                 ended_at: instant(),
@@ -1660,6 +1678,7 @@ mod tests {
         let reason: RecordedWorkflowCommandReason = from_any(command_refusal_any(
             CallName::PauseWorkflowRun,
             subject(),
+            None,
             CommandRefusal::CommandOnOwnRun,
         ));
         assert!(matches!(
@@ -1669,6 +1688,7 @@ mod tests {
         let reason: RecordedUnblockReason = from_any(command_refusal_any(
             CallName::UnblockWorkflowRun,
             subject(),
+            None,
             CommandRefusal::NotQuarantined {
                 state: CoreWorkflowRunState::Active,
             },
@@ -1677,6 +1697,7 @@ mod tests {
         let reason: RecordedVersionMoveReason = from_any(command_refusal_any(
             CallName::MoveWorkflowToVersion,
             subject(),
+            None,
             CommandRefusal::VersionMoveChangesRunLimit { version: 2 },
         ));
         assert!(matches!(
@@ -1686,11 +1707,35 @@ mod tests {
     }
 
     #[test]
+    fn a_recorded_quarantine_not_current_names_the_run_in_its_current_quarantine_id() {
+        let id = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0011);
+        let run = workflow_id_of_core(id);
+        let event = horsies_core::operations::reads::QuarantineId::from_event_seq(7);
+        let reason: RecordedUnblockReason = from_any(command_refusal_any(
+            CallName::UnblockWorkflowRun,
+            subject(),
+            Some(&run),
+            CommandRefusal::QuarantineNotCurrent { current: event },
+        ));
+        match reason {
+            RecordedUnblockReason::QuarantineNotCurrent(found) => {
+                let want = QuarantineId::of_core_in(&run, event);
+                assert_eq!(
+                    found.current.as_ref().map(|q| q.to_string()),
+                    Some(want.to_string())
+                );
+            }
+            other => panic!("expected QuarantineNotCurrent, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_recorded_command_refusal_that_no_reason_set_lists_is_a_defect() {
         let defect = defect_of(|| {
             let _ = command_refusal_any(
                 CallName::MoveWorkflowToVersion,
                 subject(),
+                None,
                 CommandRefusal::VersionNotRegistered { version: 3 },
             );
         });

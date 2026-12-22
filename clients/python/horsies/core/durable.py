@@ -1920,12 +1920,20 @@ class DurableContextEngine:
 
     @overload
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: Literal[CallName.UNBLOCK_WORKFLOW_RUN]
+        self,
+        ans: wc.CtxCommandWorkflowRunAns,
+        call: Literal[CallName.UNBLOCK_WORKFLOW_RUN],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedUnblockOutcome: ...
 
     @overload
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: Literal[CallName.MOVE_WORKFLOW_TO_VERSION]
+        self,
+        ans: wc.CtxCommandWorkflowRunAns,
+        call: Literal[CallName.MOVE_WORKFLOW_TO_VERSION],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedMoveToVersionOutcome: ...
 
     @overload
@@ -1938,13 +1946,17 @@ class DurableContextEngine:
             CallName.FAIL_WORKFLOW_RUN,
             CallName.CANCEL_RUN,
         ],
+        *,
+        target_run: WorkflowRunId | None = None,
     ) -> RecordedWorkflowCommandOutcome: ...
 
     @overload
-    def decode_command_wf_answer(self, ans: wc.CtxCommandWorkflowRunAns, call: CallName) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome: ...
+    def decode_command_wf_answer(
+        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName, *, target_run: WorkflowRunId | None = None
+    ) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome: ...
 
     def decode_command_wf_answer(
-        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName
+        self, ans: wc.CtxCommandWorkflowRunAns, call: CallName, *, target_run: WorkflowRunId | None = None
     ) -> RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome:
         """`Applied`, `AlreadyInTargetState`, `VersionMoveRecorded` or `NotApplied` of a workflow command."""
         subj = _subject(call)
@@ -1965,7 +1977,7 @@ class DurableContextEngine:
                 # SAFETY: the core refusal profile of the workflow command names only its recorded command reasons.
                 return cast(
                     'RecordedWorkflowCommandOutcome | RecordedUnblockOutcome | RecordedMoveToVersionOutcome',
-                    NotApplied(_decode_ctx_cmd_wf_refusal(ref, subj)),
+                    NotApplied(_decode_ctx_cmd_wf_refusal(ref, subj, target_run)),
                 )
             case _:
                 assert_never(ans)
@@ -2193,7 +2205,11 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
             assert_never(ref)
 
 
-def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, subj: ReasonSubject) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
+def _decode_ctx_cmd_wf_refusal(
+    ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal,
+    subj: ReasonSubject,
+    target_run: WorkflowRunId | None = None,
+) -> CommandNotAllowedInState | RunAlreadyEnded | NotQuarantined | QuarantineNotCurrent | CommandOnOwnRun | RunDroppedByRetention | InvalidCall | VersionMoveChangesRunLimit | VersionMoveDropsBufferedSignal:
     """The reason of a workflow command that the core refused in a durable body."""
     match ref:
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState(state=st):
@@ -2203,7 +2219,11 @@ def _decode_ctx_cmd_wf_refusal(ref: wc.CtxCommandWorkflowRunAnsRefusedRefusal, s
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined():
             return NotQuarantined(subject=subj, detail='not quarantined')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent(current=cur):
-            return QuarantineNotCurrent(current=QuarantineId._from_parts(cur, None), subject=subj, detail='quarantine not current')
+            return QuarantineNotCurrent(
+                current=QuarantineId._from_parts(cur, None if target_run is None else target_run._uuid),
+                subject=subj,
+                detail='quarantine not current',
+            )
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun():
             return CommandOnOwnRun(subject=subj, detail='command on own run')
         case wc.CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention():

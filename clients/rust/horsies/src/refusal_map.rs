@@ -555,8 +555,9 @@ fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String
             AnyRefusal::NotQuarantined(NotQuarantined { subject, detail })
         }
         RefusalKind::QuarantineNotCurrent { current } => {
+            let run = workflow_run_of_subject(&subject);
             AnyRefusal::QuarantineNotCurrent(QuarantineNotCurrent {
-                current: current_quarantine_of(current),
+                current: current_quarantine_of(current, run.as_ref()),
                 subject,
                 detail,
             })
@@ -673,10 +674,28 @@ fn run_state_code_of(state: core_refusal::RunStateCode) -> RunStateCode {
     }
 }
 
-fn current_quarantine_of(current: core_refusal::CurrentQuarantine) -> Option<QuarantineId> {
+fn current_quarantine_of(
+    current: core_refusal::CurrentQuarantine,
+    run: Option<&WorkflowRunId>,
+) -> Option<QuarantineId> {
     match current {
-        core_refusal::CurrentQuarantine::Quarantine(id) => Some(QuarantineId::of_core(id)),
+        core_refusal::CurrentQuarantine::Quarantine(id) => Some(match run {
+            Some(run) => QuarantineId::of_core_in(run, id),
+            None => QuarantineId::of_core(id),
+        }),
         core_refusal::CurrentQuarantine::NoQuarantine => None,
+    }
+}
+
+fn workflow_run_of_subject(subject: &ReasonSubject) -> Option<WorkflowRunId> {
+    match &subject.target {
+        Some(ReasonTarget::Run(RunId::Workflow(run))) => Some(run.clone()),
+        Some(
+            ReasonTarget::Run(RunId::Task(_))
+            | ReasonTarget::Named(_)
+            | ReasonTarget::SchemaVersions(_),
+        )
+        | None => None,
     }
 }
 
@@ -828,6 +847,32 @@ mod tests {
             reason,
             crate::code_sets::ScheduleCreateReason::CommandIdReused(_)
         ));
+    }
+
+    #[test]
+    fn a_quarantine_not_current_names_the_run_in_its_current_quarantine_id() {
+        let id = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0011);
+        let subject = RefusalSubject {
+            call: CoreCallName::UnblockWorkflowRun,
+            target: SubjectTarget::Run(core_refusal::RunId::Workflow(
+                core_refusal::WorkflowRunId::new(id),
+            )),
+        };
+        let event = horsies_core::operations::reads::QuarantineId::from_event_seq(7);
+        let kind = RefusalKind::QuarantineNotCurrent {
+            current: core_refusal::CurrentQuarantine::Quarantine(event),
+        };
+        match any_refusal_parts(kind, &subject, "detail") {
+            AnyRefusal::QuarantineNotCurrent(reason) => {
+                let run = WorkflowRunId::of_core(core_refusal::WorkflowRunId::new(id));
+                let want = QuarantineId::of_core_in(&run, event);
+                assert_eq!(
+                    reason.current.as_ref().map(|q| q.to_string()),
+                    Some(want.to_string())
+                );
+            }
+            other => panic!("another variant: {other:?}"),
+        }
     }
 
     #[test]

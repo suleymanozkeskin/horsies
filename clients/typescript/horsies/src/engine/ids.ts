@@ -947,6 +947,8 @@ registerRefusalIdMakers({
   taskRunId: makeTaskRunIdFromWire,
   workflowRunId: makeWorkflowRunIdFromWire,
   quarantineId: makeQuarantineId,
+  quarantineIdFromParts: makeQuarantineIdFromParts,
+  workflowRunUuid: workflowRunIdToUuid,
 });
 
 registerLostCallParser(parseLostCallText);
