@@ -37,6 +37,7 @@ use super::common::{ApiCode, ApiError};
 use super::feed_stream;
 use super::fleet_route::{fleet_metrics, FleetMetrics};
 use super::handler::Actions;
+use super::name_list;
 use super::ops_routes;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
@@ -226,6 +227,7 @@ pub(crate) struct MountPath(pub(crate) String);
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
         .merge(ops_routes::ops_router())
+        .merge(name_list::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

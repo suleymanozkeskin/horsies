@@ -64,10 +64,25 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** The registered names of one kind, in name order. */
+export interface NameList {
+  names: string[];
+  /** Whether more names are registered than the list holds. */
+  truncated: boolean;
+}
+
 export interface TaskEntry {
   task_run_id: string;
   retention_class_id: number;
   task_name: string;
+  /** `null`: the run of a step inside a wake-up, which has no queue. */
+  queue_name: string | null;
+  /** The current attempt, or the one that ended the run. */
+  attempt: number | null;
+  worker_id: number | null;
+  claimed_at: Instant | null;
+  began_at: Instant | null;
+  error_code: string | null;
   origin: TaskRunOrigin;
   priority: number;
   max_attempts: number;
@@ -116,6 +131,17 @@ export interface EndedRun {
   error_data: ValueView | null;
 }
 
+/** What started a run. */
+export type StartedBy =
+  /** A call of the app, outside any run. */
+  | { kind: 'APP' }
+  | { kind: 'SCHEDULE'; name: string }
+  | { kind: 'TASK_RUN'; run_id: string }
+  /** `step_seq` is `null` for the end hook of the run itself. */
+  | { kind: 'WORKFLOW_RUN'; run_id: string; step_seq: number | null }
+  /** A rerun that no durable function made: the record names no starter. */
+  | { kind: 'NONE' };
+
 export interface TaskRun {
   task_run_id: string;
   retention_class_id: number;
@@ -127,7 +153,7 @@ export interface TaskRun {
   origin: TaskRunOrigin;
   workflow_run_id: string | null;
   step_seq: number | null;
-  sent_by_workflow_run_id: string | null;
+  started_by: StartedBy;
   rerun_of_task_run_id: string | null;
   rerun_root_task_run_id: string | null;
   trace_id: string | null;
@@ -251,6 +277,7 @@ export interface WorkflowRun {
   version: number;
   form: WorkflowForm;
   origin: WorkflowOrigin;
+  started_by: StartedBy;
   /** The run key. `null` with `idempotency_key_erased` false: the run has none. */
   idempotency_key: string | null;
   idempotency_key_erased: boolean;
@@ -369,7 +396,10 @@ export interface EndHook {
 
 export interface WorkflowDetail {
   run: WorkflowRun;
+  /** The nodes of a graph, or the steps of the current segment of a durable function. */
   steps: Step[];
+  /** Ended segments of the run have older steps, which the list does not hold. */
+  steps_truncated: boolean;
   graph: GraphNode[] | null;
   open_waits: OpenWait[];
   /** The newest signals, in the order of their arrival. */
@@ -485,6 +515,8 @@ export interface Worker {
 export interface WorkerFactsRead {
   workers: Worker[];
   database_time: Instant;
+  /** How long the web server waited for the database. */
+  database_round_trip_ms: number;
 }
 
 /** The load of a worker in one bucket of a window: the most of each number
@@ -585,7 +617,7 @@ export interface RunPage extends Page<RunSummary> {
 }
 
 export type LimitStanding =
-  | { kind: 'holds_place'; place: number }
+  | { kind: 'holds_place'; place: number; taken_at: Instant }
   | { kind: 'waits_for_place'; arrival_seq: number };
 
 export interface LimitedRun {

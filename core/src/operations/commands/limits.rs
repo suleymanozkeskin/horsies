@@ -13,7 +13,7 @@
 use serde_json::json;
 
 use crate::broker::ops::limits::{
-    list_limit_runs, LimitRunsError, LimitRunsRead, LimitRunsRequest,
+    list_limit_runs, LimitRunsError, LimitRunsPage, LimitRunsRead, LimitRunsRequest,
 };
 use crate::broker::registries::RunLimitWhenFull;
 use crate::broker::run_limits::{
@@ -306,10 +306,7 @@ impl CoreOperation for ListLimitRuns {
     type Answer = PublicLimitRunsPage;
 
     fn target(&self) -> SubjectTarget {
-        match RegisteredName::new(self.request.limit_name.clone()) {
-            Ok(name) => limit_target(&name),
-            Err(_) => SubjectTarget::NoTarget,
-        }
+        members_target(&self.request)
     }
 
     fn lost_reply(&self) -> LostReplyRepair {
@@ -322,27 +319,68 @@ impl CoreOperation for ListLimitRuns {
         _mode: CallMode,
     ) -> OperationFuture<'a, PublicLimitRunsPage> {
         Box::pin(async move {
-            let site = read_site(Self::CALL);
-            let pools = open_pools(on, &site)?;
-            let read = list_limit_runs(pools.main(), on.statement_log(), &self.request)
-                .await
-                .map_err(|error| error.failure(&site))?;
-            match read {
-                LimitRunsRead::Page(page) => Ok(PublicLimitRunsPage::from(&page)),
-                LimitRunsRead::NoSuchLimit { .. } => {
-                    Err(not_registered("no run limit has this name"))
-                }
-                LimitRunsRead::LimitHasNoKeyField { .. } => Err(invalid_call(
-                    InvalidCallCode::RunLimitHasNoKeyField,
-                    CallField::Key,
-                    "the run limit is not keyed by an input field",
-                )),
-                LimitRunsRead::LimitNotKeyedByCreatingRun { .. } => Err(invalid_call(
-                    InvalidCallCode::RunLimitNotKeyedByCreatingRun,
-                    CallField::Key,
-                    "the run limit is not keyed by the creating run",
-                )),
-            }
+            let page = limit_members(on, &self.request, &read_site(Self::CALL)).await?;
+            Ok(PublicLimitRunsPage::from(&page))
         })
+    }
+}
+
+/// [`ListLimitRuns`] with the time of each held place, for the web: the
+/// answer of the client API has no time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ListLimitMembers {
+    pub request: LimitRunsRequest,
+}
+
+impl sealed::Sealed for ListLimitMembers {}
+
+impl CoreOperation for ListLimitMembers {
+    const CALL: CallName = ListLimitRuns::CALL;
+    const REFUSALS: &'static [RefusalCode] = ListLimitRuns::REFUSALS;
+    type Answer = LimitRunsPage;
+
+    fn target(&self) -> SubjectTarget {
+        members_target(&self.request)
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, LimitRunsPage> {
+        Box::pin(async move { limit_members(on, &self.request, &read_site(Self::CALL)).await })
+    }
+}
+
+fn members_target(request: &LimitRunsRequest) -> SubjectTarget {
+    match RegisteredName::new(request.limit_name.clone()) {
+        Ok(name) => limit_target(&name),
+        Err(_) => SubjectTarget::NoTarget,
+    }
+}
+
+/// Reads the page of `request`, with the refusals of the two list operations.
+async fn limit_members(
+    on: &Connected,
+    request: &LimitRunsRequest,
+    site: &CallSite,
+) -> Result<LimitRunsPage, Failure> {
+    let pools = open_pools(on, site)?;
+    let read = list_limit_runs(pools.main(), on.statement_log(), request)
+        .await
+        .map_err(|error| error.failure(site))?;
+    match read {
+        LimitRunsRead::Page(page) => Ok(page),
+        LimitRunsRead::NoSuchLimit { .. } => Err(not_registered("no run limit has this name")),
+        LimitRunsRead::LimitHasNoKeyField { .. } => Err(invalid_call(
+            InvalidCallCode::RunLimitHasNoKeyField,
+            CallField::Key,
+            "the run limit is not keyed by an input field",
+        )),
+        LimitRunsRead::LimitNotKeyedByCreatingRun { .. } => Err(invalid_call(
+            InvalidCallCode::RunLimitNotKeyedByCreatingRun,
+            CallField::Key,
+            "the run limit is not keyed by the creating run",
+        )),
     }
 }
