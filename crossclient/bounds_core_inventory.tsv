@@ -10,7 +10,7 @@ core/src/broker/enqueue_task/caller_tx.rs	55	ORIGIN_SEND	i16	1	no
 core/src/broker/enqueue_task/caller_tx.rs	57	ORIGIN_SENT_BY_RUN	i16	7	no
 core/src/broker/history_reads/step_values.rs	42	OUTCOME_KIND_SUCCEEDED	i16	1	no
 core/src/broker/history_reads/step_values.rs	45	OUTCOME_KIND_FAILED	i16	2	no
-core/src/broker/history_reads.rs	346	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
+core/src/broker/history_reads.rs	344	MAX_DRAIN_RELEASES_PER_RUN	usize	32_767	no
 core/src/broker/migrations.rs	92	BASELINE_MIGRATION_VERSION	i64	1	no
 core/src/broker/migrations.rs	96	BASELINE_MIN_COMPATIBLE_VERSION	i64	1	no
 core/src/broker/migrations.rs	100	MINIMUM_SERVER_VERSION_NUM	i32	160_000	no
@@ -566,8 +566,8 @@ core/src/telemetry/endpoint.rs	61	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match 
 core/src/telemetry/endpoint.rs	68	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/telemetry/endpoint.rs	71	LEAST_REQUEST_BYTES	usize	8 * 1024	no
 core/src/telemetry/exposition.rs	20	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
-core/src/telemetry/fleet.rs	71	FLEET_COUNT_LIMIT	i64	100_000	no
-core/src/telemetry/fleet.rs	75	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
+core/src/telemetry/fleet.rs	73	FLEET_COUNT_LIMIT	i64	100_000	no
+core/src/telemetry/fleet.rs	77	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
@@ -717,8 +717,8 @@ core/src/worker/executor/protocol/timing.rs	47	END_WORK_PER_BYTE	u64	16	no
 core/src/worker/executor/protocol/values.rs	119	MAX_PROCESS_ID	u32	i32::MAX as u32	no
 core/src/worker/executor/slots/defects.rs	33	SLOT_DEFECT_LIMIT	u32	3	no
 core/src/worker/executor/slots/in_process.rs	64	STOP_POLL_INTERVAL	Duration	Duration::from_millis(50)	no
-core/src/worker/executor/slots/outcome.rs	76	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
-core/src/worker/executor/slots/outcome.rs	79	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
+core/src/worker/executor/slots/outcome.rs	75	DEFAULT_OUTCOME_FLUSHERS	usize	4	no
+core/src/worker/executor/slots/outcome.rs	78	DEFAULT_OUTCOME_QUEUE_CAP	usize	1_024	no
 core/src/worker/executor/slots/scripted.rs	50	SCRIPTED_MAX_DRAIN_TIME_MICROS	u64	120_000_000	no
 core/src/worker/executor/slots/scripted.rs	53	WORKER_ID	i32	1	no
 core/src/worker/executor/slots/scripted.rs	55	ANSWER_WAIT	Duration	Duration::from_secs(60)	no
@@ -851,14 +851,17 @@ core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	70	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1341	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/workflow_engine/durable/database_step.rs	1636	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
+core/src/workflow_engine/durable/database_step.rs	1375	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/database_step.rs	1670	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	58	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/workflow_engine/durable/input_change.rs	39	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
+core/src/workflow_engine/durable/input_change.rs	44	NAMED_PLACES_MAXIMUM	usize	8	no
+core/src/workflow_engine/durable/input_change.rs	48	PLACE_NAME_MAXIMUM	usize	120	no
 core/src/workflow_engine/durable/journal_state.rs	69	FRAME_HEADER_BYTES	usize	4 + 4 + 1	no
 core/src/workflow_engine/durable/observed_definitions.rs	43	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	95	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
-core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
-core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
+core/src/workflow_engine/durable/replay.rs	47	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
+core/src/workflow_engine/durable/replay.rs	48	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/durable/waits/answers.rs	124	ROOM_OF_EACH_MEMBER	usize	128	no
 core/src/workflow_engine/graph_blueprint_data.rs	69	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
