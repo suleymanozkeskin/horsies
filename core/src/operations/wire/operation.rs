@@ -13,13 +13,18 @@ use std::future::Future;
 use std::pin::Pin;
 
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::check::CheckedClient;
-use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock};
+use crate::client::{AttemptHandle, ConnectWait, Connected, IdClock, SendsAndStarts};
 use crate::operations::wire::read::ReadWire;
 use crate::operations::wire::write::WriteWire;
-use crate::operations::{CallerOperation, CoreOperation};
-use crate::refusal::{Failure, Refusal, SubjectTarget};
+use crate::operations::{CallOrigin, CallerOperation, CoreOperation};
+use crate::refusal::{
+    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
+    SubjectTarget,
+};
+use crate::worker::executor::protocol::StoredValueLimitBytes;
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// Who may run an operation.
@@ -43,16 +48,99 @@ pub enum WireCallKind {
     Write,
 }
 
-/// What a build of an operation reads: the connected client, its checked
-/// inputs and its id clock.
+/// The facts of an app that the builds of its calls read: a closed list.
+///
+/// The client of the app gives them from its checked inputs. A child that
+/// runs a wake-up holds no client: its init frame gives it the facts of the
+/// client that serves the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildFacts {
+    /// The largest value that a call may store.
+    pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the creating calls run.
+    pub sends_and_starts: SendsAndStarts,
+    /// Where the run ids of the calls come from.
+    pub ids: IdClock,
+}
+
+impl BuildFacts {
+    /// The stored value limit as a length in memory, for the encoders.
+    pub(crate) fn stored_value_limit_length(self) -> usize {
+        match usize::try_from(self.stored_value_limit.get()) {
+            Ok(bytes) => bytes,
+            Err(_) => HorsiesDefect {
+                subject: DefectSubject::Component(CoreComponent::Dispatch),
+                cause: DefectCause::ContractBroken {
+                    what: ContractDefect::ConstantOutsideItsBound,
+                },
+            }
+            .raise(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl BuildFacts {
+    /// The facts of a test app: the default stored value limit, the creating
+    /// calls run, and the run ids come from the wall clock.
+    pub(crate) fn of_test() -> Self {
+        let limit = crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
+        Self {
+            stored_value_limit: StoredValueLimitBytes::new(limit)
+                .expect("the default stored value limit is inside its bound"),
+            sends_and_starts: SendsAndStarts::Allowed,
+            ids: IdClock::Wall,
+        }
+    }
+}
+
+/// Who makes the call that a build prepares.
+#[derive(Clone, Copy)]
+pub enum BuildCaller<'a> {
+    /// The app, through the client of these checked inputs. No run makes the
+    /// call.
+    App(&'a CheckedClient),
+    /// The body of an attempt: `origin` is the claim that it runs under.
+    Attempt { origin: CallOrigin },
+}
+
+/// What a build of an operation reads: the connection, the facts of the app
+/// and who makes the call.
 pub struct BuildContext<'a> {
     pub connected: &'a Connected,
-    pub checked: &'a CheckedClient,
-    pub ids: IdClock,
+    pub facts: BuildFacts,
+    pub caller: BuildCaller<'a>,
+}
+
+impl<'a> BuildContext<'a> {
     /// The run that makes the call: the task run of an attempt or an inline
     /// step; none for a call of the app. A run limit keyed by the creating run
     /// counts it.
-    pub creating_run: Option<uuid::Uuid>,
+    pub(crate) fn creating_run(&self) -> Option<Uuid> {
+        match self.caller {
+            BuildCaller::App(_) => None,
+            BuildCaller::Attempt { origin } => origin.creating_run(),
+        }
+    }
+
+    /// The checked inputs of the client that makes the call.
+    ///
+    /// Only the builds that no attempt reaches read them: the operations of
+    /// [`ReachedFrom::AppOnly`] and the [`WireCallerOperation`]s. The host of a
+    /// call checks who may run it before the build, so a read of them in the
+    /// call of an attempt is a defect.
+    pub(crate) fn checked(&self) -> &'a CheckedClient {
+        match self.caller {
+            BuildCaller::App(checked) => checked,
+            BuildCaller::Attempt { .. } => HorsiesDefect {
+                subject: DefectSubject::Component(CoreComponent::Dispatch),
+                cause: DefectCause::ContractBroken {
+                    what: ContractDefect::ClientInputsReadInAttempt,
+                },
+            }
+            .raise(),
+        }
+    }
 }
 
 /// Why a build did not give an operation.
@@ -120,7 +208,7 @@ pub trait WireOperation: CoreOperation<Answer: WriteWire> {
     /// (a command on a run: `COMMAND_ON_OWN_RUN`) runs as its attempt form.
     ///
     /// Errors: the refusal of the call. A defect panics with a
-    /// [`HorsiesDefect`](crate::refusal::HorsiesDefect) payload.
+    /// [`HorsiesDefect`] payload.
     fn run_in_attempt<'a>(self, handle: &'a AttemptHandle) -> AttemptRunFuture<'a, Self::Answer>
     where
         Self: 'a,

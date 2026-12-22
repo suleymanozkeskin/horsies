@@ -34,6 +34,8 @@ pub const TARGET: Target = Target {
         b"\"tcp_user_timeout\":{\"kind\":\"system_default\"}",
         b"\"server_sessions\":{\"kind\":\"kept\"}",
         b"\"start_hook\":{\"kind\":\"no_start_hook\"}",
+        b"\"sends_and_starts\":\"allowed\"",
+        b"\"sends_and_starts\":\"turned_off\"",
         b"\"notice_forwarding\":\"not_forwarded\"",
         b"\"ended_spans\":{\"kind\":\"no_spans\"}",
         b"null",

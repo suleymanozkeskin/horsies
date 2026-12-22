@@ -14,7 +14,17 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 21 ([`PROTOCOL_VERSION`]) keeps the framing of version 20.
+//! Version 22 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 21, and adds:
+//!
+//! - The init frame carries `sends_and_starts`: `allowed` or `turned_off`, the
+//!   setting of the client that serves the worker. A child that runs a wake-up
+//!   refuses the creating calls of its inline steps by it. An init frame
+//!   without the member is malformed.
+//!
+//! A peer of version 21 is refused at boot.
+//!
+//! Version 21 ([`PROTOCOL_VERSION`] before version 22) keeps the framing of version 20.
 //! `IsolatedWork::Run` carries `cancel_grace_micros`, so an isolated child
 //! waits the task's declared cancel grace (or `DEFAULT_CANCEL_GRACE_MICROS`
 //! when none is declared) for left work before cancelling it, matching shared
@@ -311,4 +321,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;

@@ -383,8 +383,8 @@ pub struct WorkerAttemptCalls {
 impl WorkerAttemptCalls {
     /// The runner on `connected` (the pools of the worker parent, whose main
     /// pool has `pool_connections` connections). The text of each refusal
-    /// follows the client family `family`. `app` is the client that builds
-    /// the `attempt.app` operations of the calls.
+    /// follows the client family `family`. The `attempt.app` operations of the
+    /// calls build from the facts of `app`.
     pub fn new(
         connected: Arc<Connected>,
         pool_connections: u32,

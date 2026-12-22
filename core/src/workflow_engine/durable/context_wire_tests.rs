@@ -168,11 +168,7 @@ async fn run_with(
         StatementLog::Off,
         &begun,
         &options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
@@ -973,11 +969,7 @@ async fn run_with_options(
         StatementLog::Off,
         &begun,
         options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
