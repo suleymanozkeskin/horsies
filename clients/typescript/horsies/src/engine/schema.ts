@@ -24,6 +24,7 @@ import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, key
 import type { JsonParse, WireValue } from "./json_text.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
+import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import {
   base64Text,
@@ -261,6 +262,14 @@ function doesNotFit<T = never>(path: string, expected: string): SchemaResult<T> 
   return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path, expected, message: `${path}: expected ${expected}` });
 }
 
+/** What each text and each key of a value must be. A stored value is UTF-8 text, and UTF-8 has no bytes for a surrogate with
+ * no pair. JSON can write one as an escape, but no reader takes that escape. */
+const WIRE_TEXT = "text that UTF-8 can encode (no lone surrogate)";
+
+function textToWire(value: string, path: string): SchemaResult<string> {
+  return hasLoneSurrogate(value) ? doesNotFit(path, WIRE_TEXT) : schemaOk(value);
+}
+
 function memberMissing<T = never>(path: string, member: string): SchemaResult<T> {
   return schemaFailed({
     kind: "MEMBER_MISSING",
@@ -278,8 +287,8 @@ function hookMalformed<T = never>(message: string): SchemaResult<T> {
 const INT64_MINIMUM = -(2n ** 63n);
 const INT64_MAXIMUM = 2n ** 63n - 1n;
 
-/** What `h.json()` writes: finite numbers, strings, booleans, `null`, arrays and plain objects, with no cycle. The walk
- * is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
+/** What `h.json()` writes: finite numbers, texts that UTF-8 can encode, booleans, `null`, arrays and plain objects, with no
+ * cycle. The walk is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
 function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> {
   type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean };
 
@@ -295,7 +304,15 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
       continue;
     }
 
-    if (value === null || typeof value === "boolean" || typeof value === "string" || typeof value === "bigint") {
+    if (value === null || typeof value === "boolean" || typeof value === "bigint") {
+      continue;
+    }
+
+    if (typeof value === "string") {
+      if (hasLoneSurrogate(value)) {
+        return doesNotFit(path, WIRE_TEXT);
+      }
+
       continue;
     }
 
@@ -336,6 +353,10 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
     const members = value as Record<string, unknown>;
 
     for (const key of [...keysInTextOrder(members)].reverse()) {
+      if (hasLoneSurrogate(key)) {
+        return doesNotFit(path, `object whose keys are ${WIRE_TEXT}`);
+      }
+
       stack.push({ value: members[key], path: `${path}.${key}`, leaving: false });
     }
   }
@@ -406,6 +427,10 @@ function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: s
   for (const [key, member] of value as Map<unknown, unknown>) {
     if (typeof key !== "string") {
       return doesNotFit(path, "Map with string keys");
+    }
+
+    if (hasLoneSurrogate(key)) {
+      return doesNotFit(path, `Map whose keys are ${WIRE_TEXT}`);
     }
 
     const normalized = toWireJsonValue(valueSchema, member, `${path}[${JSON.stringify(key)}]`);
@@ -485,7 +510,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
 
   switch (kind.tag) {
     case "string":
-      return typeof value === "string" ? schemaOk(value) : doesNotFit(path, "string");
+      return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
     case "int":
       return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
     case "float":

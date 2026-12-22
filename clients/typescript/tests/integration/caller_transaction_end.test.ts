@@ -124,8 +124,8 @@ describe("a call that the body of a caller transaction left running", () => {
       const ended = await rt.app.inTransaction(slowCalls(pg, []), async (tx) => {
         await tx.connection.query("INSERT INTO app_orders (id) VALUES ('o-1')");
 
-        // The core refuses this input: a text with a lone surrogate is no JSON text.
-        return { sent: tx.send(work, { label: "\ud800" }) };
+        // The core refuses this priority.
+        return { sent: tx.send(work, { label: "refused" }, { priority: 0 }) };
       });
 
       assert.equal(ended.kind, "ROLLED_BACK");

@@ -409,12 +409,13 @@ describe("the values of an input", () => {
     });
   });
 
-  test("a text with a lone surrogate is refused as INPUT_NOT_JSON", async () => {
+  test("a text with a lone surrogate is refused as INPUT_REFUSED, with its place", async () => {
     await withRuntime("oldvalue2", async (runtime) => {
       const refused = await sendValue(runtime, TextInput, "a\ud800");
 
       assert.equal(refused.kind, "NOT_SENT");
-      assert.equal(refused.reason?.code, "INPUT_NOT_JSON");
+      assert.equal(refused.reason?.code, "INPUT_REFUSED");
+      assert.match(refused.reason?.detail ?? "", /^\$\S*: expected text that UTF-8 can encode/u);
     });
   });
 
