@@ -22,6 +22,7 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
@@ -366,12 +367,21 @@ pub async fn wait_for_reply(
     sent: SentSignalRef,
     max_wait: Duration,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
-    wait_for_reply_listening(pool, None, log, codec, sent, max_wait).await
+    wait_for_reply_listening(
+        pool,
+        None,
+        log,
+        codec,
+        (sent, max_wait),
+        &GoodReads::default(),
+    )
+    .await
 }
 
 /// Waits up to `max_wait` for the reply to `sent`. With a listener, the wait
 /// reads again at the `run_done` notice of the receiver; a listener that
-/// cannot subscribe, or that stops, leaves the wait on the backoff.
+/// cannot subscribe, or that stops, leaves the wait on the backoff. Each read
+/// that answered is noted in `good_reads`.
 ///
 /// Errors: a failed read; a receiver or a
 /// signal that is not there; a reply that does not decode.
@@ -380,14 +390,15 @@ pub async fn wait_for_reply_listening(
     listener: Option<&ProcessListener>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    sent: SentSignalRef,
-    max_wait: Duration,
+    (sent, max_wait): (SentSignalRef, Duration),
+    good_reads: &GoodReads,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
     let started = Instant::now();
     let mut pause = REPLY_POLL_FIRST_PAUSE;
     let mut wake = subscribe_receiver_end(listener, sent, max_wait).await;
     loop {
         let fact = read_reply_fact(pool, log, sent).await?;
+        good_reads.note();
         let receiver_state = match fact {
             ReplyFact::Replied {
                 stored_value,

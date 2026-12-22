@@ -210,7 +210,7 @@ attempts: 1
 
 ## Waiting for the End
 
-`app.wait(run, max_wait=)` waits for the end of the run for at most `max_wait`. `max_wait` is 0 or more with no maximum. Zero reads the current answer once. A pause of a workflow never ends a wait.
+`app.wait(run, max_wait=)` waits for the end of the run for at most `max_wait`. `max_wait` is 0 or more with no maximum. Zero reads the current answer once. A pause of a workflow never ends a wait. When the database fails during a wait, the wait reads again inside `max_wait`. It answers `TransientError` when no read worked for `give_up_after`, counted from the first failed read.
 
 The answer of a task run is one of these:
 

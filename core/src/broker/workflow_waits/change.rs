@@ -39,6 +39,7 @@ use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{ProcessListener, RUN_CHANGE_CHANNEL};
 use crate::broker::published_values::{
     read_workflow_published_snapshot, PublishedValueData, PublishedValueError, RunPublishedValue,
@@ -223,6 +224,27 @@ pub struct ChangeWaitRequest<'a> {
     /// The slice between two reads when no notice arrives (at least
     /// `MIN_WORKFLOW_WAIT_REPOLL_SLICE`).
     pub repoll_slice: Duration,
+    /// Where the wait notes each read that answered.
+    pub good_reads: NotedReads<'a>,
+}
+
+/// Whether a caller asks for the good reads of its wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotedReads<'a> {
+    /// The caller does not ask for them.
+    NotNoted,
+    /// The wait notes them here.
+    In(&'a GoodReads),
+}
+
+impl NotedReads<'_> {
+    /// Notes that a read of the wait answered now, when the caller asks for it.
+    fn note(self) {
+        match self {
+            Self::NotNoted => {}
+            Self::In(reads) => reads.note(),
+        }
+    }
 }
 
 impl ChangeWaitRequest<'_> {
@@ -428,7 +450,9 @@ pub async fn wait_workflow_run_change(
     };
     let mut rereads = Rereads::of_run(listener, id, &[RUN_CHANGE_CHANNEL], pace);
     loop {
-        let state = match read_once(&watch).await? {
+        let read = read_once(&watch).await?;
+        request.good_reads.note();
+        let state = match read {
             Read::Answer(outcome) => return Ok(outcome),
             Read::Pending(state) => state,
         };

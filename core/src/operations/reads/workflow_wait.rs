@@ -17,10 +17,11 @@
 
 use std::time::Duration;
 
+use crate::broker::good_reads::GoodReads;
 use crate::broker::workflow_reads::WorkflowReadOutcome;
 use crate::broker::workflow_waits::{
     wait_workflow_run_change, wait_workflow_run_end, ChangeAfter, ChangeToken, ChangeWaitOutcome,
-    ChangeWaitRequest, ChangeWaitedFact, WorkflowWaitOptions, WorkflowWaitOutcome,
+    ChangeWaitRequest, ChangeWaitedFact, NotedReads, WorkflowWaitOptions, WorkflowWaitOutcome,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -29,8 +30,8 @@ use crate::operations::reads::answers::{
     Seen, StateChangeAnswer, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
 use crate::operations::reads::context::{
-    codec_of, invalid_call, listener_of, read_contract_broken, read_failure, until_closed,
-    ReadContext,
+    apply_as_outside_wait, codec_of, invalid_call, listener_of, read_contract_broken, read_failure,
+    until_closed, ReadContext,
 };
 use crate::operations::reads::convert::{plain_of_published, workflow_absent_failure};
 use crate::operations::reads::public_state::{PublicWorkflowRunEnd, PublicWorkflowRunState};
@@ -218,6 +219,7 @@ fn end_value_present(end: &PublicWorkflowRunEnd) -> Result<(), Failure> {
 async fn wait_workflow_run(
     on: &Connected,
     op: WaitWorkflowRun,
+    good_reads: GoodReads,
 ) -> Result<WorkflowWaitAnswer, Failure> {
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
@@ -236,6 +238,7 @@ async fn wait_workflow_run(
             ExpectedDefinition::Any => None,
             ExpectedDefinition::Named(name) => Some(name.as_str().to_owned()),
         },
+        good_reads,
         ..WorkflowWaitOptions::default()
     };
     let waited = wait_workflow_run_end(
@@ -276,6 +279,7 @@ struct ChangeAsked<'a> {
     fact: ChangeWaitedFact<'a>,
     after: ChangeAfter,
     max_wait: Duration,
+    good_reads: &'a GoodReads,
 }
 
 /// Runs the broker change wait and refuses what is not an answer: an absent
@@ -299,6 +303,7 @@ async fn change_wait(
         after: asked.after,
         max_wait: Some(asked.max_wait),
         repoll_slice: ChangeWaitRequest::DEFAULT_REPOLL_SLICE,
+        good_reads: NotedReads::In(asked.good_reads),
     };
     let waited = wait_workflow_run_change(
         ctx.pool(),
@@ -370,7 +375,11 @@ pub(super) async fn state_answer(
     }
 }
 
-async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer, Failure> {
+async fn wait_change(
+    on: &Connected,
+    op: WaitChange,
+    good_reads: GoodReads,
+) -> Result<StateChangeAnswer, Failure> {
     let call = CallName::WaitChange;
     let ctx = ReadContext::open(on, call)?;
     let after = ChangeAfter::NotSeenYet;
@@ -384,6 +393,7 @@ async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer
         fact: ChangeWaitedFact::State,
         after,
         max_wait: op.max_wait.get(),
+        good_reads: &good_reads,
     };
     let waited = change_wait(on, &ctx, &asked).await?;
     state_answer(on, &ctx, call, (op.run, after), waited).await
@@ -392,6 +402,7 @@ async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer
 async fn wait_change_after(
     on: &Connected,
     op: WaitChangeAfter,
+    good_reads: GoodReads,
 ) -> Result<StateChangeAnswer, Failure> {
     let call = CallName::WaitChange;
     let ctx = ReadContext::open(on, call)?;
@@ -406,6 +417,7 @@ async fn wait_change_after(
         fact: ChangeWaitedFact::State,
         after,
         max_wait: op.max_wait.get(),
+        good_reads: &good_reads,
     };
     let waited = change_wait(on, &ctx, &asked).await?;
     state_answer(on, &ctx, call, (op.run, after), waited).await
@@ -414,6 +426,7 @@ async fn wait_change_after(
 async fn wait_workflow_published(
     on: &Connected,
     op: PublishedWorkflowWait,
+    good_reads: GoodReads,
 ) -> Result<WorkflowPublishedWaitAnswer, Failure> {
     let call = CallName::WaitPublished;
     let ctx = ReadContext::open(on, call)?;
@@ -429,6 +442,7 @@ async fn wait_workflow_published(
         },
         after: op.after,
         max_wait: op.max_wait,
+        good_reads: &good_reads,
     };
     match change_wait(on, &ctx, &asked).await? {
         ChangeWaitOutcome::PublishedValue {
@@ -466,13 +480,7 @@ impl CoreOperation for WaitWorkflowRun {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowWaitAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_workflow_run(on, self)))
-    }
+    apply_as_outside_wait!(wait_workflow_run);
 }
 
 impl sealed::Sealed for WaitChange {}
@@ -490,13 +498,7 @@ impl CoreOperation for WaitChange {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, StateChangeAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_change(on, self)))
-    }
+    apply_as_outside_wait!(wait_change);
 }
 
 impl sealed::Sealed for WaitChangeAfter {}
@@ -514,13 +516,7 @@ impl CoreOperation for WaitChangeAfter {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, StateChangeAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_change_after(on, self)))
-    }
+    apply_as_outside_wait!(wait_change_after);
 }
 
 impl sealed::Sealed for WaitWorkflowPublished {}
@@ -538,17 +534,7 @@ impl CoreOperation for WaitWorkflowPublished {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowPublishedWaitAnswer> {
-        Box::pin(until_closed(
-            on,
-            Self::CALL,
-            wait_workflow_published(on, self.into()),
-        ))
-    }
+    apply_as_outside_wait!(wait_workflow_published);
 }
 
 impl sealed::Sealed for WaitWorkflowPublishedAfter {}
@@ -566,15 +552,5 @@ impl CoreOperation for WaitWorkflowPublishedAfter {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowPublishedWaitAnswer> {
-        Box::pin(until_closed(
-            on,
-            Self::CALL,
-            wait_workflow_published(on, self.into()),
-        ))
-    }
+    apply_as_outside_wait!(wait_workflow_published);
 }
