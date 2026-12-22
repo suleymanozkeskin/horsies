@@ -62,7 +62,6 @@ pub struct ServedQueue {
 }
 
 impl ServedQueue {
-    #[cfg(test)]
     pub fn name(&self) -> &str {
         &self.name
     }
