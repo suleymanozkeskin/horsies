@@ -23,7 +23,6 @@ const created = Horsies.create(DEFINITIONS, {
     name: "e2e-caller-tx",
     sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(10) },
     workflows: { wakeUpCrashLimit: 3 },
-    beatInterval: Duration.seconds(1),
   },
 });
 

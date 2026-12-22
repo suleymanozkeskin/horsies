@@ -597,51 +597,18 @@ impl StartedBeats {
     }
 }
 
-/// The turn that the recovery loop runs at one wake.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RecoveryTurn {
-    /// Every step of a reaper pass.
-    Full,
-    /// The death declaration and the reap of the dead workers' entries only.
-    DeathWatch,
-}
-
-/// When the recovery loop wakes and which turn it runs at each wake.
-///
-/// The loop wakes every `tick`: the beat interval or the check interval,
-/// whichever is shorter. A beat count changes at most once per beat
-/// interval, so a wake at that rate sees each change; a dead worker is then
-/// declared and reaped within its death span plus about two ticks, not
-/// within a multiple of the check interval. A full turn runs at every
-/// `ticks_per_full_turn`-th wake, so the full turns keep the check interval
-/// (rounded up to whole ticks); the other wakes run the death watch only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RecoveryCadence {
-    pub(super) tick: Duration,
-    ticks_per_full_turn: std::num::NonZeroU64,
-}
-
-impl RecoveryCadence {
-    /// The cadence of a worker with `check_interval` and `beat_interval`,
-    /// both above zero (the config bounds are one second and up). Pure.
-    pub(super) fn of(check_interval: Duration, beat_interval: Duration) -> Self {
-        let tick = check_interval.min(beat_interval);
-        let ticks = check_interval.as_nanos().div_ceil(tick.as_nanos().max(1));
-        let ticks = u64::try_from(ticks).unwrap_or(u64::MAX).max(1);
-        Self {
-            tick,
-            ticks_per_full_turn: std::num::NonZeroU64::new(ticks)
-                .unwrap_or(std::num::NonZeroU64::MIN),
-        }
-    }
-
-    /// The turn at wake `wake_number`, counted from 1. Pure.
-    pub(super) fn turn_at(self, wake_number: u64) -> RecoveryTurn {
-        match wake_number % self.ticks_per_full_turn.get() {
-            0 => RecoveryTurn::Full,
-            _ => RecoveryTurn::DeathWatch,
-        }
-    }
+/// The wait of the recovery loop between two turns: the shortest of the check
+/// interval, the claim lease and the beat interval, all above zero (the config
+/// bounds are one second and up). A claim lease that passes is then seen
+/// within one more lease. A beat count changes at most once per beat interval,
+/// so a turn at that rate sees each change, and a dead worker is declared and
+/// reaped within its death span plus about two beat intervals. Pure.
+pub(super) fn recovery_turn_interval(
+    check_interval: Duration,
+    claim_lease: Duration,
+    beat_interval: Duration,
+) -> Duration {
+    check_interval.min(claim_lease).min(beat_interval)
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
@@ -756,7 +723,8 @@ pub(crate) struct ServingParts {
     /// handlers.
     pub(super) handler: HandlerParts,
     pub(super) drain_timeout: Duration,
-    pub(super) recovery: RecoveryCadence,
+    /// The wait between two recovery turns.
+    pub(super) recovery_turn_every: Duration,
     /// The interval of the worker state snapshots.
     pub(super) snapshot_every: Duration,
     /// The facts of the worker that its snapshots repeat.
@@ -1193,8 +1161,9 @@ fn serving_parts_of(
         notices: running.notices,
         handler: running.handler,
         drain_timeout: profile.drain_timeout.get(),
-        recovery: RecoveryCadence::of(
+        recovery_turn_every: recovery_turn_interval(
             Duration::from_micros(context.plan.recovery.check_interval_micros),
+            context.plan.claim_lease,
             Duration::from_micros(context.plan.recovery.beat_interval_micros),
         ),
         snapshot_every: Duration::from_micros(
@@ -1292,48 +1261,27 @@ async fn start_children(
 }
 
 #[cfg(test)]
-mod recovery_cadence_tests {
+mod recovery_turn_interval_tests {
     use std::time::Duration;
 
-    use super::{RecoveryCadence, RecoveryTurn};
+    use super::recovery_turn_interval;
 
-    fn turns(cadence: RecoveryCadence, wakes: u64) -> Vec<RecoveryTurn> {
-        (1..=wakes).map(|wake| cadence.turn_at(wake)).collect()
+    const CHECK: Duration = Duration::from_secs(30);
+    const LONG: Duration = Duration::from_secs(60);
+    const SHORT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn a_claim_lease_and_a_beat_interval_above_the_check_interval_keep_the_check_interval() {
+        assert_eq!(recovery_turn_interval(CHECK, LONG, CHECK), CHECK);
     }
 
     #[test]
-    fn a_beat_interval_at_or_above_the_check_interval_wakes_at_the_check_interval_for_full_turns() {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(30));
-        assert_eq!(cadence.tick, Duration::from_secs(30));
-        assert_eq!(turns(cadence, 3), [RecoveryTurn::Full; 3]);
-        let slower = RecoveryCadence::of(Duration::from_secs(5), Duration::from_secs(30));
-        assert_eq!(slower.tick, Duration::from_secs(5));
-        assert_eq!(turns(slower, 2), [RecoveryTurn::Full; 2]);
+    fn a_shorter_claim_lease_sets_the_interval() {
+        assert_eq!(recovery_turn_interval(CHECK, SHORT, CHECK), SHORT);
     }
 
     #[test]
-    fn a_shorter_beat_interval_wakes_at_the_beat_interval_and_runs_a_full_turn_each_check_interval()
-    {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(1));
-        assert_eq!(cadence.tick, Duration::from_secs(1));
-        let first_thirty = turns(cadence, 30);
-        assert_eq!(
-            first_thirty
-                .iter()
-                .filter(|turn| **turn == RecoveryTurn::Full)
-                .count(),
-            1
-        );
-        assert_eq!(first_thirty[29], RecoveryTurn::Full);
-        assert_eq!(first_thirty[0], RecoveryTurn::DeathWatch);
-        assert_eq!(cadence.turn_at(60), RecoveryTurn::Full);
-    }
-
-    #[test]
-    fn a_check_interval_that_is_not_a_multiple_of_the_tick_rounds_up_to_whole_ticks() {
-        let cadence = RecoveryCadence::of(Duration::from_secs(30), Duration::from_secs(4));
-        assert_eq!(cadence.tick, Duration::from_secs(4));
-        assert_eq!(cadence.turn_at(7), RecoveryTurn::DeathWatch);
-        assert_eq!(cadence.turn_at(8), RecoveryTurn::Full);
+    fn a_shorter_beat_interval_sets_the_interval() {
+        assert_eq!(recovery_turn_interval(CHECK, LONG, SHORT), SHORT);
     }
 }
