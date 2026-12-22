@@ -52,7 +52,6 @@ pub enum LabelName {
     RefusalCause,
     Source,
     ResendCause,
-    Bound,
     Kind,
     Workflow,
     Family,
@@ -89,7 +88,6 @@ impl LabelName {
             Self::RefusalCause => "cause",
             Self::Source => "source",
             Self::ResendCause => "cause",
-            Self::Bound => "bound",
             Self::Kind => "kind",
             Self::Workflow => "workflow",
             Self::Family => "family",
@@ -128,7 +126,6 @@ impl LabelName {
             Self::RefusalCause => "horsies.schedule.refusal.cause",
             Self::Source => "horsies.relay.source",
             Self::ResendCause => "horsies.end_path.resend_cause",
-            Self::Bound => "horsies.end_path.bound",
             Self::Kind => "horsies.feed.kind",
             Self::Workflow => "horsies.workflow.name",
             Self::Family => "horsies.run.family",
@@ -496,15 +493,6 @@ closed_label! {
     ResendCause, 2 {
         SendFailed => "send_failed",
         QueueFull => "queue_full",
-    }
-}
-
-closed_label! {
-    /// The bound that the held end store refused an end at (the `bound`
-    /// label of `horsies.finalize.held_ends.refused`).
-    HeldEndBound, 2 {
-        Count => "count",
-        Bytes => "bytes",
     }
 }
 
@@ -1165,7 +1153,6 @@ mod tests {
         assert_positions(&RelaySource::ALL);
         assert_positions(&RelayResult::ALL);
         assert_positions(&ResendCause::ALL);
-        assert_positions(&HeldEndBound::ALL);
         assert_positions(&SeatEndCode::ALL);
         assert_positions(&FeedEventKind::ALL);
         assert_positions(&ScheduleRefusalCause::ALL);

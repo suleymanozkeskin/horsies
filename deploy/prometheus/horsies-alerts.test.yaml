@@ -270,9 +270,9 @@ tests:
   - name: HorsiesHeldEndsRefused fires on a refused end and stays quiet with none
     interval: 1m
     input_series:
-      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-1:9464", bound="bytes"}'
+      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-1:9464"}'
         values: '0 0 1 1 1 1 1 1 1 1 1 1 1 1'
-      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-2:9464", bound="count"}'
+      - series: 'horsies_end_path_held_ends_refused_total{job="horsies-worker", instance="worker-2:9464"}'
         values: '0x13'
     alert_rule_test:
       - eval_time: 4m
@@ -280,9 +280,8 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: critical
-              bound: bytes
             exp_annotations:
-              summary: "A worker refused to hold an end at its bytes bound, and stops."
+              summary: "A worker refused to hold an end at its byte bound, and stops."
               description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
       - eval_time: 13m
         alertname: HorsiesHeldEndsRefused

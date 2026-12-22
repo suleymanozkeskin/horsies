@@ -177,9 +177,7 @@ use std::time::Duration;
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::ByteSize;
-use crate::telemetry::labels::{
-    ClaimPassResult, ClaimReleaseReason, HeldEndBound, RelaySource, ResendCause,
-};
+use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, RelaySource, ResendCause};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
@@ -617,7 +615,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     watched.telemetry.end_retried(ResendCause::SendFailed);
     watched.telemetry.end_retried(ResendCause::QueueFull);
     watched.telemetry.end_retried(ResendCause::QueueFull);
-    watched.telemetry.held_end_refused(HeldEndBound::Bytes);
+    watched.telemetry.held_end_refused();
     watched.telemetry.end_write_span_ended();
     watched
         .telemetry
@@ -625,7 +623,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     watched
         .telemetry
         .held_ends_changed(2, ByteSize::from_bytes(1_024));
-    WorkerTelemetry::Off.held_end_refused(HeldEndBound::Count);
+    WorkerTelemetry::Off.held_end_refused();
 
     assert_eq!(
         counter_of(&watched, MetricId::EndPathRetries),

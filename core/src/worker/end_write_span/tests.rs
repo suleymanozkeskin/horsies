@@ -24,7 +24,7 @@ use crate::db::{
 use crate::failure_cause::FailureCause;
 use crate::test_support::raised_server_error;
 use crate::worker::finalize_batch::EndBatch;
-use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on, HeldEndsBounds};
+use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
 
@@ -713,18 +713,17 @@ async fn a_closed_batcher_ends_the_sends() {
     assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
 }
 
-/// A store with a place for one end of `most` bytes, on the liveness gate of
+/// A store of one seat with a place for ends of `most` bytes, on the liveness gate of
 /// `state`.
 fn store_of_one_end(state: &LivenessState, most: ByteSize) -> HeldEnds {
-    let one = NonZeroUsize::MIN;
-    test_held_ends_bounded(one, HeldEndsBounds::of(one, most), state.gate())
+    test_held_ends_bounded(NonZeroUsize::MIN, most, state.gate())
 }
 
-/// Results that pass both bounds of the store together while their first
+/// Results that pass the byte bound of the store together while their first
 /// sends run are all written by a database that answers, and the worker is
 /// not asked to stop.
 #[tokio::test(start_paused = true)]
-async fn ends_past_the_bounds_of_the_store_are_written_by_their_first_sends() {
+async fn ends_past_the_bound_of_the_store_are_written_by_their_first_sends() {
     let write = ScriptedWrite::new(vec![], Planned::Apply);
     let batcher = batcher_on(&write);
     let state = liveness();
@@ -765,7 +764,7 @@ async fn an_end_that_the_store_cannot_keep_after_a_failed_send_asks_the_stop() {
     assert!(
         matches!(
             stop,
-            EndPathStop::StoreBytesAtBound { subject: EndSubject::TaskRun(id), .. }
+            EndPathStop::StoreAtByteBound { subject: EndSubject::TaskRun(id), .. }
                 if id == task_run_id
         ),
         "{stop:?}"

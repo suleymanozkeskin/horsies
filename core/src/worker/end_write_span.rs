@@ -88,6 +88,7 @@ use crate::worker::finalize_batch::{
 };
 use crate::worker::held_ends::{
     held_bytes_of, EndSubject, HeldEnd, HeldEnds, HeldEndsAtBound, HoldTimeLeft, KeptEnd, LongHold,
+    HELD_END_FIXED_BYTES,
 };
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
@@ -559,9 +560,9 @@ fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std:
 }
 
 /// The bytes that a held statement charges in the held end store: its write
-/// holds ids, counts and exit facts, and no stored value, so one fixed
-/// charge covers it.
-pub const STATEMENT_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
+/// holds ids, counts and exit facts, and no stored value, so the fixed
+/// charge of an end covers it.
+pub const STATEMENT_HELD_BYTES: ByteSize = HELD_END_FIXED_BYTES;
 
 /// What the sends of one held statement came to.
 #[derive(Debug)]

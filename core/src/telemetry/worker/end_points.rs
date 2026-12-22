@@ -31,7 +31,7 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::catalog::{BuiltInCode, SeatEndCode, PROCESS_LOSS_CODES};
 use crate::core::config::ByteSize;
 use crate::telemetry::declared::{ErrorCodeValue, NoCauseCode};
-use crate::telemetry::labels::{ClaimReleaseReason, HeldEndBound, ResendCause};
+use crate::telemetry::labels::{ClaimReleaseReason, ResendCause};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimedTask, NotRunCause, Placed, Settlement, TerminalState, WrittenEnd,
@@ -158,12 +158,13 @@ impl WorkerTelemetry {
         }
     }
 
-    /// The held end store did not keep an end for a resend, at `bound`.
-    pub(crate) fn held_end_refused(&self, bound: HeldEndBound) {
+    /// The held end store did not keep an end for a resend: its byte bound was
+    /// reached.
+    pub(crate) fn held_end_refused(&self) {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.end_path_held_ends_refused.add((bound,), 1);
+                let _recorded = on.metrics.end_path_held_ends_refused.add((), 1);
             }
         }
     }

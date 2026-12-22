@@ -1,11 +1,13 @@
 //! The held end store: one test per answer of a keep for a resend (kept, at
-//! the count bound, at the byte bound), the ends in their first send, one test
-//! per variant of the claim gate, the hand-over of an attempt, and the
+//! the byte bound), the ends in their first send, one test per variant of the
+//! claim gate, the hand-over of an attempt, and the
 //! self-stop bound of a held end.
 
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::broker::terminalization::EndTaskRunItem;
+use crate::core::lifecycle::AttemptFence;
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 
 const MIB: u64 = 1_048_576;
@@ -22,40 +24,52 @@ fn liveness() -> LivenessState {
     LivenessState::new(CancellationToken::new())
 }
 
-/// A store of `seat_count` seats, at most `count` ends and `byte_bound`
-/// bytes, on `liveness`.
-fn store(liveness: &LivenessState, seat_count: usize, count: usize, byte_bound: u64) -> HeldEnds {
-    test_held_ends_bounded(
-        seats(seat_count),
-        HeldEndsBounds::of(seats(count), bytes(byte_bound)),
-        liveness.gate(),
-    )
+/// A store of `seat_count` seats and at most `byte_bound` bytes, on
+/// `liveness`.
+fn store(liveness: &LivenessState, seat_count: usize, byte_bound: u64) -> HeldEnds {
+    test_held_ends_bounded(seats(seat_count), bytes(byte_bound), liveness.gate())
 }
 
 fn held(ends: &HeldEnds, needed: u64) -> HeldEnd {
     ends.hold(EndSubject::TaskRun(Uuid::new_v4()), bytes(needed))
 }
 
-/// The count bound of a worker is its seats plus its claim budget, the most
-/// ends it can hold; the byte bound is the named constant.
+/// The bytes of an end cover its values and its fixed memory, so the byte bound
+/// also bounds the number of the ends: 512 MiB hold less than 524,288 of them.
 #[test]
-fn the_count_bound_of_a_worker_is_its_seats_plus_its_claim_budget() {
-    let seats = HeldEndsCapacity::of_count(NonZeroUsize::new(8).unwrap());
-    let bounds = HeldEndsBounds::of_worker(seats, NonZeroUsize::new(12).unwrap());
-    assert_eq!(
-        bounds,
-        HeldEndsBounds::of(NonZeroUsize::new(20).unwrap(), HELD_ENDS_BYTE_BOUND)
-    );
-    assert_eq!(bounds.count().get(), 20);
-    assert_eq!(bounds.bytes(), HELD_ENDS_BYTE_BOUND);
-    assert_eq!(HELD_ENDS_BYTE_BOUND.size_bytes(), 512 * MIB);
+fn an_end_charges_its_fixed_memory_beside_its_values() {
+    use crate::worker::finalize_batch::estimated_item_bytes;
+    let fence = AttemptFence::new(Uuid::new_v4(), 1, 1, 1).expect("a valid fence");
+    let item = EndTaskRunItem::worker_completed(fence, 1, Some(b"7".to_vec()));
+    let estimated = u64::try_from(estimated_item_bytes(&item)).expect("a small size");
+    assert_eq!(held_bytes_of(&item), bytes(estimated + 1_024));
+    assert_eq!(HELD_ENDS_BYTE_BOUND, bytes(512 * MIB));
+}
+
+/// A worker that loses the database holds the end of each attempt that it
+/// claimed: ends above its seats and its claim budget are kept too, and the
+/// worker does not stop.
+#[test]
+fn many_small_ends_are_kept_for_a_resend_while_their_bytes_fit() {
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
+    let small: Vec<HeldEnd> = (0..1_000)
+        .map(|_| held(&ends, HELD_END_FIXED_BYTES.size_bytes()))
+        .collect();
+    let kept: Vec<KeptEnd<'_>> = small
+        .iter()
+        .map(|end| end.keep_for_resend().expect("the end fits the store"))
+        .collect();
+    assert_eq!(ends.kept(), (1_000, bytes(1_000 * 1_024)));
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    drop(kept);
 }
 
 /// A held end charges one count and its bytes until it drops.
 #[test]
 fn a_held_end_charges_its_count_and_bytes_until_it_drops() {
     let state = liveness();
-    let ends = store(&state, 4, 4, 1_000);
+    let ends = store(&state, 4, 1_000);
     let first = held(&ends, 300);
     let second = held(&ends, 200);
     assert_eq!(ends.held(), (2, bytes(500)));
@@ -69,13 +83,13 @@ fn a_held_end_charges_its_count_and_bytes_until_it_drops() {
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
-/// Ends whose first send runs pass both bounds of the store, and the worker
+/// Ends whose first send runs pass the bound of the store, and the worker
 /// is not asked to stop. The claim gate counts them: it closes while they are
 /// many, and opens when they are written.
 #[test]
-fn ends_in_their_first_send_pass_the_bounds_and_only_close_the_claim_gate() {
+fn ends_in_their_first_send_pass_the_byte_bound_and_only_close_the_claim_gate() {
     let state = liveness();
-    let ends = store(&state, 8, 2, 1_000);
+    let ends = store(&state, 8, 1_000);
     let in_first_send: Vec<HeldEnd> = (0..3).map(|_| held(&ends, 900)).collect();
 
     assert_eq!(ends.held(), (3, bytes(2_700)));
@@ -92,12 +106,11 @@ fn ends_in_their_first_send_pass_the_bounds_and_only_close_the_claim_gate() {
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// An end that is kept for a resend charges one count and its bytes against
-/// the bounds until its place drops; the end stays held.
+/// An end that is kept for a resend charges its bytes against the bound until its place drops; the end stays held.
 #[test]
-fn an_end_kept_for_a_resend_charges_the_bounds_until_its_place_drops() {
+fn an_end_kept_for_a_resend_charges_the_bound_until_its_place_drops() {
     let state = liveness();
-    let ends = store(&state, 4, 4, 1_000);
+    let ends = store(&state, 4, 1_000);
     let end = held(&ends, 300);
 
     let kept = end.keep_for_resend().expect("the end fits the store");
@@ -115,7 +128,7 @@ fn an_end_kept_for_a_resend_charges_the_bounds_until_its_place_drops() {
 #[test]
 fn an_end_past_the_byte_bound_is_not_kept_and_asks_the_worker_to_stop() {
     let state = liveness();
-    let ends = store(&state, 4, 4, 1_000);
+    let ends = store(&state, 4, 1_000);
     let full = held(&ends, 1_000);
     let _kept = full.keep_for_resend().expect("the end fits the store");
     let task_run_id = Uuid::new_v4();
@@ -126,7 +139,7 @@ fn an_end_past_the_byte_bound_is_not_kept_and_asks_the_worker_to_stop() {
         .keep_for_resend()
         .expect_err("one byte more does not fit");
 
-    let expected = HeldEndsAtBound::Bytes {
+    let expected = HeldEndsAtBound {
         kept_bytes: bytes(1_000),
         needed: bytes(1),
         bound: bytes(1_000),
@@ -141,43 +154,29 @@ fn an_end_past_the_byte_bound_is_not_kept_and_asks_the_worker_to_stop() {
     assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }
 
-/// The count bound is checked first: the count at its bound refuses even an
-/// end of 0 bytes, and the first stop cause is the one the watchdog reads.
+/// The first stop cause stays the one that the watchdog reads when the store
+/// refuses a second end.
 #[test]
-fn an_end_past_the_count_bound_is_not_kept_and_the_first_stop_stays() {
+fn the_first_stop_stays_when_the_store_refuses_a_second_end() {
     let state = liveness();
-    let ends = store(&state, 8, 2, 1_000);
-    let (first, second) = (held(&ends, 1), held(&ends, 1));
-    let _first_kept = first.keep_for_resend().expect("the first end fits");
-    let _second_kept = second.keep_for_resend().expect("the second end fits");
+    let ends = store(&state, 8, 1_000);
+    let first = held(&ends, 1_000);
+    let _kept = first.keep_for_resend().expect("the first end fits");
     let task_run_id = Uuid::new_v4();
-    let third = ends.hold(EndSubject::TaskRun(task_run_id), bytes(0));
-
-    let refused = third
-        .keep_for_resend()
-        .expect_err("the count is at its bound");
-    assert_eq!(
-        refused,
-        HeldEndsAtBound::Count {
-            kept: 2,
-            bound: seats(2),
-        }
-    );
+    let second = ends.hold(EndSubject::TaskRun(task_run_id), bytes(1));
+    let refused = second.keep_for_resend().expect_err("the store is full");
     let first_stop = refused.stop_of(EndSubject::TaskRun(task_run_id));
-    assert_eq!(
-        state.end_path_stop(),
-        EndPathStopSeen::Requested(first_stop)
-    );
 
-    let fourth = held(&ends, 5_000);
-    let _again = fourth
+    let third = held(&ends, 5_000);
+    let _again = third
         .keep_for_resend()
         .expect_err("the store is still full");
+
     assert_eq!(
         state.end_path_stop(),
         EndPathStopSeen::Requested(first_stop)
     );
-    assert_eq!(ends.kept(), (2, bytes(2)));
+    assert_eq!(ends.kept(), (1, bytes(1_000)));
 }
 
 /// The gate is open while the count is below the seats and the free bytes
@@ -186,7 +185,7 @@ fn an_end_past_the_count_bound_is_not_kept_and_the_first_stop_stays() {
 fn the_gate_is_open_with_room_for_one_share() {
     // Share: 1,000 / 4 = 250 bytes.
     let state = liveness();
-    let ends = store(&state, 4, 100, 1_000);
+    let ends = store(&state, 4, 1_000);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
     let _held = held(&ends, 750);
     // Free: 250 bytes, exactly one share.
@@ -198,7 +197,7 @@ fn the_gate_is_open_with_room_for_one_share() {
 #[test]
 fn the_gate_closes_when_the_held_ends_reach_the_seat_count() {
     let state = liveness();
-    let ends = store(&state, 2, 100, 1_000);
+    let ends = store(&state, 2, 1_000);
     let _first = held(&ends, 1);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
     let second = held(&ends, 1);
@@ -216,7 +215,7 @@ fn the_gate_closes_when_the_held_ends_reach_the_seat_count() {
 #[test]
 fn the_gate_closes_when_the_free_bytes_are_below_one_share() {
     let state = liveness();
-    let ends = store(&state, 16, 100, 32 * MIB);
+    let ends = store(&state, 16, 32 * MIB);
     let mut kept = Vec::new();
     for _ in 0..7 {
         kept.push(held(&ends, 4 * MIB));
@@ -245,7 +244,7 @@ fn the_gate_closes_when_the_free_bytes_are_below_one_share() {
 #[test]
 fn a_closed_liveness_gate_closes_the_claim_gate() {
     let state = liveness();
-    let ends = store(&state, 1, 100, 1_000);
+    let ends = store(&state, 1, 1_000);
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
     let held_one = held(&ends, 1);
     assert_eq!(
@@ -258,15 +257,14 @@ fn a_closed_liveness_gate_closes_the_claim_gate() {
 }
 
 /// Threads that keep and drop ends at once never take the store past its
-/// bounds, and the ledger is empty after the last end drops.
+/// byte bound, and the ledger is empty after the last end drops.
 #[test]
-fn keeps_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
+fn keeps_and_drops_on_many_threads_stay_in_the_bound_and_end_at_zero() {
     const THREADS: usize = 8;
     const ROUNDS: usize = 2_000;
-    const COUNT: usize = 3;
     const BYTE_BOUND: u64 = 1_000;
     let state = liveness();
-    let ends = store(&state, COUNT, COUNT, BYTE_BOUND);
+    let ends = store(&state, THREADS, BYTE_BOUND);
     let workers: Vec<std::thread::JoinHandle<()>> = (0..THREADS)
         .map(|thread| {
             let ends = ends.clone();
@@ -277,8 +275,7 @@ fn keeps_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
                         u64::try_from((thread * 97 + round * 31) % 600 + 1).expect("a small size");
                     let end = held(&ends, needed);
                     let place = end.keep_for_resend();
-                    let (count, kept_bytes) = ends.kept();
-                    assert!(count <= COUNT, "{count} ends kept");
+                    let (_count, kept_bytes) = ends.kept();
                     assert!(kept_bytes.size_bytes() <= BYTE_BOUND, "{kept_bytes:?} kept");
                     drop(place);
                 }
@@ -300,7 +297,7 @@ fn keeps_and_drops_on_many_threads_stay_in_the_bounds_and_end_at_zero() {
 #[test]
 fn a_hand_over_counts_in_flight_only_while_the_slot_holds_the_run() {
     let state = liveness();
-    let ends = store(&state, 1, 100, 1_000);
+    let ends = store(&state, 1, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
     assert_eq!(ends.ends_in_flight(), 1);
     assert_eq!(ends.handed_over(), 1);
@@ -321,7 +318,7 @@ fn a_hand_over_counts_in_flight_only_while_the_slot_holds_the_run() {
 #[test]
 fn an_end_in_transit_counts_in_the_claim_gate_until_it_is_held() {
     let state = liveness();
-    let ends = store(&state, 1, 100, 1_000);
+    let ends = store(&state, 1, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
     drop(slot_guard);
     assert_eq!(ends.in_transit(), 1);
@@ -350,7 +347,7 @@ fn an_end_in_transit_counts_in_the_claim_gate_until_it_is_held() {
 #[test]
 fn a_hand_over_that_ended_before_its_slot_let_go_puts_nothing_in_transit() {
     let state = liveness();
-    let ends = store(&state, 1, 100, 1_000);
+    let ends = store(&state, 1, 1_000);
     let (hand_over, slot_guard) = ends.hand_over();
     drop(hand_over);
     drop(slot_guard);
@@ -430,20 +427,16 @@ async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
 }
 
 /// The gauges follow each hold and each release of an end, also of ends in
-/// their first send, and a refusal at a bound counts under that bound
+/// their first send, and a refusal at the byte bound counts
 /// (`horsies.end_path.held_ends`, `horsies.end_path.held_bytes`,
 /// `horsies.end_path.held_ends.refused`).
 #[test]
-fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts_its_bound() {
+fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts() {
     use crate::telemetry::catalog::MetricId;
     use crate::telemetry::registry::SampleValue;
     use crate::test_support::telemetry::WatchedTelemetry;
     let watched = WatchedTelemetry::new();
-    let ends = test_held_ends_watched(
-        seats(2),
-        HeldEndsBounds::of(seats(2), bytes(1_000)),
-        watched.telemetry.clone(),
-    );
+    let ends = test_held_ends_watched(seats(2), bytes(500), watched.telemetry.clone());
     let gauges = || {
         (
             watched.series(MetricId::EndPathHeldEnds),
@@ -466,11 +459,11 @@ fn the_held_end_gauges_follow_each_hold_and_release_and_a_refusal_counts_its_bou
         let _first_kept = first.keep_for_resend().expect("the first end fits");
         let _second_kept = second.keep_for_resend().expect("the second end fits");
         let refused = third.keep_for_resend();
-        assert!(matches!(refused, Err(HeldEndsAtBound::Count { .. })));
+        assert!(refused.is_err(), "{refused:?}");
     }
     assert_eq!(
         watched.counted_series(MetricId::EndPathHeldEndsRefused),
-        vec![(vec!["count".to_owned()], SampleValue::Counter(1))]
+        vec![(Vec::new(), SampleValue::Counter(1))]
     );
 
     drop(first);

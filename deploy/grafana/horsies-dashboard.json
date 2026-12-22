@@ -1869,8 +1869,8 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (bound) (increase(horsies_end_path_held_ends_refused_total[$__rate_interval]))",
-          "legendFormat": "held end refused {{bound}}",
+          "expr": "sum(increase(horsies_end_path_held_ends_refused_total[$__rate_interval]))",
+          "legendFormat": "held end refused",
           "refId": "D",
           "range": true
         }

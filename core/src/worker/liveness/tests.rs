@@ -685,10 +685,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     .expect("start beat runtime");
     let ends = crate::worker::held_ends::test_held_ends_bounded(
         std::num::NonZeroUsize::MIN,
-        crate::worker::held_ends::HeldEndsBounds::of(
-            std::num::NonZeroUsize::MIN,
-            crate::core::config::ByteSize::from_bytes(1_024),
-        ),
+        crate::core::config::ByteSize::from_bytes(8),
         runtime.gate(),
     );
     let first = ends.hold(
@@ -700,7 +697,7 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
     let refused = second
         .keep_for_resend()
-        .expect_err("the second end passes the count bound");
+        .expect_err("the second end passes the byte bound");
 
     let trigger = tokio::task::spawn_blocking(move || {
         stop_rx

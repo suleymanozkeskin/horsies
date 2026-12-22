@@ -56,7 +56,7 @@ rule_files:
 | `HorsiesFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |
 | `HorsiesWorkflowRunQuarantined` | A workflow run was quarantined in the last 10 minutes | none | warning |
 | `HorsiesScheduleFireRefused` | The scheduler refused a fire time in the last 10 minutes | none | warning |
-| `HorsiesHeldEndsRefused` | The held end store of a worker refused an end at a bound; the worker stops | none | critical |
+| `HorsiesHeldEndsRefused` | The held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `HorsiesReaperPassFailing` | A reaper pass stopped at a failure in the last 10 minutes | none | warning |
 | `HorsiesSeriesDropped` | A metric of a worker holds its greatest number of series | none | warning |
 | `HorsiesFeedSequencerStalled` | The oldest pending feed group waits more than 60 s | 1m | critical |

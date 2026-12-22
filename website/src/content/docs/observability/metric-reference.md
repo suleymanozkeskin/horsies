@@ -56,7 +56,7 @@ The core worker of each worker process records them. Its metrics endpoint (the m
 | [`horsies.end_path.retries`](#horsiesend_pathretries) | `horsies_end_path_retries_total` | counter | `cause` |
 | [`horsies.end_path.held_bytes`](#horsiesend_pathheld_bytes) | `horsies_end_path_held_bytes` | gauge | none |
 | [`horsies.end_path.held_ends`](#horsiesend_pathheld_ends) | `horsies_end_path_held_ends` | gauge | none |
-| [`horsies.end_path.held_ends.refused`](#horsiesend_pathheld_endsrefused) | `horsies_end_path_held_ends_refused_total` | counter | `bound` |
+| [`horsies.end_path.held_ends.refused`](#horsiesend_pathheld_endsrefused) | `horsies_end_path_held_ends_refused_total` | counter | none |
 | [`horsies.end_path.span_ended`](#horsiesend_pathspan_ended) | `horsies_end_path_span_ended_total` | counter | none |
 | [`horsies.recovery.rows`](#horsiesrecoveryrows) | `horsies_recovery_rows_total` | counter | `action` |
 | [`horsies.recovery.pass.failures`](#horsiesrecoverypassfailures) | `horsies_recovery_pass_failures_total` | counter | `step` |
@@ -251,7 +251,7 @@ No labels: one series.
 
 ### horsies.end_path.held_ends
 
-Attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend are at most the count bound of its held end store.
+Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
 
 | Item | Value |
 | ---- | ----- |
@@ -264,18 +264,16 @@ No labels: one series.
 
 ### horsies.end_path.held_ends.refused
 
-Ends whose send failed and that the held end store did not keep for a resend because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
+Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
 
 | Item | Value |
 | ---- | ----- |
 | Prometheus name | `horsies_end_path_held_ends_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 2 |
+| Series | At most 1 |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `bound` / `horsies.end_path.bound` | `count`, `bytes` |
+No labels: one series.
 
 ### horsies.end_path.span_ended
 

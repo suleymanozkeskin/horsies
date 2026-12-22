@@ -34,7 +34,7 @@ scrape_configs:
 | `HorsiesFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
 | `HorsiesWorkflowRunQuarantined` | a workflow run was quarantined in the last 10 minutes (the feed counter by reason) | none | warning |
 | `HorsiesScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
-| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at a bound; the worker stops | none | critical |
+| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `HorsiesReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
 | `HorsiesSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
 | `HorsiesFeedSequencerStalled` | the oldest pending feed group waits more than 60 s | 1m | critical |

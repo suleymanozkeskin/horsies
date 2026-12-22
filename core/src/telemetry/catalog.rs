@@ -17,10 +17,10 @@ use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
-    FleetWorkerState, HeldEndBound, LabelName, LabelValue, LabelValues, ListenerEvent,
-    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, PassFailure, ProcessFact, ReaperAction,
-    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, WakeUpUnwrittenCause,
-    CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
+    LiveWorkflowStatus, MemoryProcess, PassFailure, ProcessFact, ReaperAction, RelayResult,
+    RelaySource, ReplaceReason, ResendCause, RunFamily, WakeUpUnwrittenCause, CAUSE_CODE_VALUES,
+    ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
@@ -584,7 +584,7 @@ static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend are at most the count bound of its held end store.",
+    help: "Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.",
     labels: &[],
 };
 
@@ -593,13 +593,8 @@ static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Ends whose send failed and that the held end store did not keep for a resend because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
-    labels: &[
-        LabelSpec {
-            name: LabelName::Bound,
-            values: <HeldEndBound as LabelValue>::VALUES,
-        },
-    ],
+    help: "Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.",
+    labels: &[],
 };
 
 static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {

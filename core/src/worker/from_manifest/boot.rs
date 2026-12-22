@@ -88,7 +88,7 @@ use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBoun
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
-use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::reconnect_flush::LockRegains;
@@ -638,21 +638,15 @@ impl RecoveryCadence {
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
-/// at its seats; at most its seats plus its claim budget are held; each end
-/// is held at most `T_self`.
+/// at its seats; each end is held at most `T_self` with no answer of the
+/// database about it.
 fn held_ends_of(
     plan: &BootPlan,
     beats: &StartedBeats,
     telemetry: crate::telemetry::worker::WorkerTelemetry,
 ) -> HeldEnds {
-    let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
-    let budget = std::num::NonZeroUsize::new(
-        claim_budget(&plan.selected.profile, plan.prefetch_buffer).get(),
-    )
-    .expect("ClaimLimit is >= 1");
     HeldEnds::new(
-        capacity,
-        HeldEndsBounds::of_worker(capacity, budget),
+        HeldEndsCapacity::of_profile(&plan.selected.profile),
         plan.timing.self_stop_after,
         beats.liveness.gate(),
         beats.regains.clone(),

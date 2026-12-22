@@ -33,7 +33,6 @@ mod fault_tests;
 #[cfg(test)]
 mod tests;
 
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -213,18 +212,10 @@ pub enum EndPathStop {
         held_for: Duration,
         self_stop_after: Duration,
     },
-    /// A send did not write the end of `subject`, and the end would pass the
-    /// count bound of the held end store: `kept` ends wait for a resend, and
-    /// `bound` is the most.
-    StoreCountAtBound {
-        subject: EndSubject,
-        kept: usize,
-        bound: NonZeroUsize,
-    },
     /// A send did not write the end of `subject`, of `needed` bytes, and the
     /// end would pass the byte bound of the held end store: ends of
     /// `kept_bytes` wait for a resend, and `bound` is the most.
-    StoreBytesAtBound {
+    StoreAtByteBound {
         subject: EndSubject,
         kept_bytes: ByteSize,
         needed: ByteSize,
@@ -246,16 +237,7 @@ impl std::fmt::Display for EndPathStop {
                 held_for.as_secs_f64(),
                 self_stop_after.as_secs_f64(),
             ),
-            Self::StoreCountAtBound {
-                subject,
-                kept,
-                bound,
-            } => write!(
-                formatter,
-                "a send did not write the end of {subject}, and the end does not fit the held \
-                 end store: {kept} ends wait for a resend, the most is {bound}",
-            ),
-            Self::StoreBytesAtBound {
+            Self::StoreAtByteBound {
                 subject,
                 kept_bytes,
                 needed,

@@ -394,7 +394,7 @@ fn a_fresh_worker_registry_holds_every_closed_label_counter_series_at_zero() {
         "horsies_worker_listener_events_total{event=\"stopped\"} 0\n",
         "horsies_workflow_quarantines_total{reason=\"JOURNAL_MISMATCH\"} 0\n",
         "horsies_recovery_pass_failures_total{step=\"lease_expiry\"} 0\n",
-        "horsies_end_path_held_ends_refused_total{bound=\"bytes\"} 0\n",
+        "horsies_end_path_held_ends_refused_total 0\n",
         "horsies_worker_children_replaced_total{execution=\"SHARED_THREAD\",reason=\"wake_up_stuck\"} 0\n",
     ] {
         assert!(text.contains(line), "{line}{text}");

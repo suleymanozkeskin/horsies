@@ -34,9 +34,9 @@ use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
 use crate::telemetry::declared::{self, CauseCodeValue, DeclaredValue, ErrorCodeValue};
 use crate::telemetry::labels::{
-    ClaimPassResult, ClaimReleaseReason, EventDropCause, HeldEndBound, ListenerEvent,
-    MemoryProcess, PassFailure, ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause,
-    RunFamily, WakeUpUnwrittenCause,
+    ClaimPassResult, ClaimReleaseReason, EventDropCause, ListenerEvent, MemoryProcess, PassFailure,
+    ReaperAction, RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily,
+    WakeUpUnwrittenCause,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, ProcessFacts, Registry,
@@ -188,7 +188,7 @@ struct PointMetrics {
     end_path_retries: Counter<(ResendCause,)>,
     end_path_held_bytes: Gauge<()>,
     end_path_held_ends: Gauge<()>,
-    end_path_held_ends_refused: Counter<(HeldEndBound,)>,
+    end_path_held_ends_refused: Counter<()>,
     end_path_span_ended: Counter<()>,
     claim_passes: Counter<(ClaimPassResult,)>,
     beats_failed: Counter<()>,

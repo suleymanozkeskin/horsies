@@ -1,6 +1,6 @@
 //! The ends of attempts and of wake-ups that the worker holds while their
-//! writes run: the claim gate that counts them, and a store, bounded by a
-//! count and by bytes, of those that wait for a resend.
+//! writes run: the claim gate that counts them, and a store, bounded by
+//! bytes, of those that wait for a resend.
 //!
 //! - Every attempt end and every wake-up end that the worker writes is held
 //!   from the start of its write to the end of its write ([`HeldEnds::hold`]
@@ -10,14 +10,14 @@
 //!   applies, a send is refused for good, or the end was held for the
 //!   self-stop bound `T_self`.
 //! - An end that a send did not write is kept for a resend
-//!   ([`HeldEnd::keep_for_resend`] gives its [`KeptEnd`]). Two bounds hold the
-//!   kept ends ([`HeldEndsBounds::of_worker`]): at most the seats plus the
-//!   claim budget of the worker's profile in ends (the most ends the worker
-//!   can hold), and [`HELD_ENDS_BYTE_BOUND`] bytes, the library's own;
-//!   checked and charged in one critical section. An end that would pass a
-//!   bound is not kept, and the store asks the worker to stop by the
-//!   liveness rule ([`LivenessGate::request_end_path_stop`]): the worker
-//!   fails closed, and the reaper recovers the row after the stop.
+//!   ([`HeldEnd::keep_for_resend`] gives its [`KeptEnd`]). The kept ends have
+//!   at most [`HELD_ENDS_BYTE_BOUND`] bytes, the library's own bound; it is
+//!   checked and charged in one critical section. Each end charges its fixed
+//!   memory too ([`HELD_END_FIXED_BYTES`]), so the byte bound also bounds
+//!   the number of kept ends. An end that would pass the bound is not kept,
+//!   and the store asks the worker to stop by the liveness rule
+//!   ([`LivenessGate::request_end_path_stop`]): the worker fails closed, and
+//!   the reaper recovers the row after the stop.
 //! - The first send of an end takes no place in the store: a database that
 //!   writes each end at its first send stops no worker, however many bytes of
 //!   results are in flight at once. The seats that run bound these ends, and
@@ -60,7 +60,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::core::config::{ByteSize, WorkerProfile};
-use crate::telemetry::labels::HeldEndBound;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::liveness::{EndPathStop, EndPathStopRequest, LivenessGate};
 use crate::worker::reconnect_flush::LockRegains;
@@ -73,6 +72,11 @@ mod tests;
 /// (`STORED_VALUE_MAXIMUM`, 256 MiB) fit, so one end of that size is kept
 /// beside any ends below it.
 pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
+
+/// The memory of a held end beside its stored values: its item, its queued row
+/// and its waiting send, rounded up to 1 KiB. Engine tuning: a larger value
+/// lets the store keep fewer small ends. The byte bound holds with any value.
+pub const HELD_END_FIXED_BYTES: ByteSize = ByteSize::from_kibibytes(1);
 
 /// Whose end the store holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,46 +96,6 @@ impl fmt::Display for EndSubject {
                 write!(formatter, "the wake-up of workflow run {workflow_run_id}")
             }
         }
-    }
-}
-
-/// The two bounds of the ends that a held end store keeps for a resend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HeldEndsBounds {
-    count: NonZeroUsize,
-    bytes: ByteSize,
-}
-
-impl HeldEndsBounds {
-    /// The bounds of a worker whose claim gate closes at `capacity` and
-    /// whose claim pass claims at most `claim_budget` attempts: at most
-    /// `capacity + claim_budget` ends, the most the worker can hold (each
-    /// seat holds one end while the claimed attempts are in flight), and
-    /// [`HELD_ENDS_BYTE_BOUND`] bytes. Each held end costs a fixed memory
-    /// of about 1 KiB (its item, its queued row and its waiting send) beside
-    /// its bytes. Pure.
-    pub fn of_worker(capacity: HeldEndsCapacity, claim_budget: NonZeroUsize) -> HeldEndsBounds {
-        HeldEndsBounds {
-            count: capacity.get().saturating_add(claim_budget.get()),
-            bytes: HELD_ENDS_BYTE_BOUND,
-        }
-    }
-
-    /// The most ends.
-    pub const fn count(self) -> NonZeroUsize {
-        self.count
-    }
-
-    /// The most bytes.
-    pub const fn bytes(self) -> ByteSize {
-        self.bytes
-    }
-
-    /// Bounds of `count` ends and `bytes` bytes, for the tests that reach a
-    /// bound.
-    #[cfg(test)]
-    pub(crate) const fn of(count: NonZeroUsize, bytes: ByteSize) -> HeldEndsBounds {
-        HeldEndsBounds { count, bytes }
     }
 }
 
@@ -180,48 +144,24 @@ pub enum ClaimGate {
     HeldBytesFull { held_bytes: ByteSize },
 }
 
-/// Why an end was not kept for a resend: it would pass a bound of the store.
+/// Why an end was not kept for a resend: ends of `kept_bytes` are kept, the end
+/// needs `needed` more, and that passes the byte bound `bound` of the store.
 /// The store asked the worker to stop by the liveness rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldEndsAtBound {
-    /// `kept` ends are kept: the count bound is reached.
-    Count { kept: usize, bound: NonZeroUsize },
-    /// `kept_bytes` are kept and the end needs `needed` more: the byte
-    /// bound would be passed.
-    Bytes {
-        kept_bytes: ByteSize,
-        needed: ByteSize,
-        bound: ByteSize,
-    },
+pub struct HeldEndsAtBound {
+    pub kept_bytes: ByteSize,
+    pub needed: ByteSize,
+    pub bound: ByteSize,
 }
 
 impl HeldEndsAtBound {
-    /// The bound that this refusal reached. Pure.
-    pub const fn bound(self) -> HeldEndBound {
-        match self {
-            Self::Count { .. } => HeldEndBound::Count,
-            Self::Bytes { .. } => HeldEndBound::Bytes,
-        }
-    }
-
     /// The liveness stop of this refusal for the end of `subject`. Pure.
     pub const fn stop_of(self, subject: EndSubject) -> EndPathStop {
-        match self {
-            Self::Count { kept, bound } => EndPathStop::StoreCountAtBound {
-                subject,
-                kept,
-                bound,
-            },
-            Self::Bytes {
-                kept_bytes,
-                needed,
-                bound,
-            } => EndPathStop::StoreBytesAtBound {
-                subject,
-                kept_bytes,
-                needed,
-                bound,
-            },
+        EndPathStop::StoreAtByteBound {
+            subject,
+            kept_bytes: self.kept_bytes,
+            needed: self.needed,
+            bound: self.bound,
         }
     }
 }
@@ -252,10 +192,9 @@ pub enum LongHold {
 struct Ledger {
     /// The ends whose write runs ([`HeldEnd`]).
     held_count: usize,
-    /// Read by the claim gate; no bound of the store holds it.
+    /// Read by the claim gate; the bound of the store does not hold it.
     held_bytes: ByteSize,
-    /// Of `held_count`: the ends that a send did not write ([`KeptEnd`]). At
-    /// most the count bound: [`HeldEnd::keep_for_resend`] checks it.
+    /// Of `held_count`: the ends that a send did not write ([`KeptEnd`]).
     kept_count: usize,
     /// At most the byte bound: [`HeldEnd::keep_for_resend`] checks it.
     kept_bytes: ByteSize,
@@ -282,7 +221,8 @@ enum HandOverStage {
 
 struct Shared {
     capacity: HeldEndsCapacity,
-    bounds: HeldEndsBounds,
+    /// The most bytes of the ends that are kept for a resend.
+    byte_bound: ByteSize,
     /// `T_self`: how long the database may give no answer about an end.
     self_stop_after: Duration,
     liveness: LivenessGate,
@@ -303,7 +243,7 @@ impl fmt::Debug for HeldEnds {
         formatter
             .debug_struct("HeldEnds")
             .field("capacity", &self.0.capacity)
-            .field("bounds", &self.0.bounds)
+            .field("byte_bound", &self.0.byte_bound)
             .field("self_stop_after", &self.0.self_stop_after)
             .field("ledger", &*self.lock())
             .finish()
@@ -335,7 +275,7 @@ impl fmt::Debug for HeldEnd {
 }
 
 /// The place of a held end among the ends that the store keeps for a resend,
-/// under its two bounds. Dropping it gives the place back. Built only by
+/// under its byte bound. Dropping it gives the place back. Built only by
 /// [`HeldEnd::keep_for_resend`].
 #[derive(Debug)]
 #[must_use = "dropping the kept end gives its place in the store back at once"]
@@ -379,29 +319,29 @@ impl fmt::Debug for HandOverSlotGuard {
 }
 
 /// The bytes that an end charges in the store: the estimated bytes of its
-/// item (its payload and a fixed overhead). Pure.
+/// item and [`HELD_END_FIXED_BYTES`]. Pure.
 pub fn held_bytes_of(item: &crate::broker::terminalization::EndTaskRunItem) -> ByteSize {
     let estimated = crate::worker::finalize_batch::estimated_item_bytes(item);
-    ByteSize::from_bytes(u64::try_from(estimated).unwrap_or(u64::MAX))
+    let estimated = u64::try_from(estimated).unwrap_or(u64::MAX);
+    ByteSize::from_bytes(estimated.saturating_add(HELD_END_FIXED_BYTES.size_bytes()))
 }
 
 impl HeldEnds {
-    /// An empty store with the claim gate capacity `capacity`, the bounds
-    /// `bounds` ([`HeldEndsBounds::of_worker`]), and the self-stop bound
-    /// `self_stop_after` (`T_self`) of each held end. `liveness` is the gate
-    /// of the worker, which the claim gate reads and which a bound asks to
-    /// stop; `regains` is shared with the end batcher of the worker.
+    /// An empty store with the claim gate capacity `capacity`, the byte bound
+    /// [`HELD_ENDS_BYTE_BOUND`], and the self-stop bound `self_stop_after`
+    /// (`T_self`) of each held end. `liveness` is the gate of the worker,
+    /// which the claim gate reads and which the byte bound asks to stop;
+    /// `regains` is shared with the end batcher of the worker.
     pub fn new(
         capacity: HeldEndsCapacity,
-        bounds: HeldEndsBounds,
         self_stop_after: Duration,
         liveness: LivenessGate,
         regains: LockRegains,
         telemetry: WorkerTelemetry,
     ) -> Self {
-        Self::with_bounds(
+        Self::with_byte_bound(
             capacity,
-            bounds,
+            HELD_ENDS_BYTE_BOUND,
             self_stop_after,
             liveness,
             regains,
@@ -409,9 +349,9 @@ impl HeldEnds {
         )
     }
 
-    fn with_bounds(
+    fn with_byte_bound(
         capacity: HeldEndsCapacity,
-        bounds: HeldEndsBounds,
+        byte_bound: ByteSize,
         self_stop_after: Duration,
         liveness: LivenessGate,
         regains: LockRegains,
@@ -419,7 +359,7 @@ impl HeldEnds {
     ) -> Self {
         Self(Arc::new(Shared {
             capacity,
-            bounds,
+            byte_bound,
             self_stop_after,
             liveness,
             regains,
@@ -470,7 +410,7 @@ impl HeldEnds {
     pub fn claim_gate(&self) -> ClaimGate {
         match self.0.liveness.is_claim_allowed() {
             false => ClaimGate::LivenessClosed,
-            true => gate_of(self.0.capacity, self.0.bounds, *self.lock()),
+            true => gate_of(self.0.capacity, self.0.byte_bound, *self.lock()),
         }
     }
 
@@ -538,7 +478,7 @@ impl HeldEnds {
     }
 
     /// The count and the bytes of the ends kept for a resend, for the tests of
-    /// the bounds.
+    /// the bound.
     #[cfg(test)]
     pub(crate) fn kept(&self) -> (usize, ByteSize) {
         let ledger = *self.lock();
@@ -623,17 +563,17 @@ impl HeldEnd {
     }
 
     /// Keep the end, which a send did not write, for a resend, until the
-    /// returned place drops: the count and the bytes of the kept ends are
-    /// checked and charged in one critical section, the count first. An end
-    /// takes one place, whatever the number of its sends.
+    /// returned place drops: the bytes of the kept ends are checked and
+    /// charged in one critical section. An end takes one place, whatever the
+    /// number of its sends.
     ///
-    /// Errors: [`HeldEndsAtBound`] when the end would pass a bound; nothing
+    /// Errors: [`HeldEndsAtBound`] when the end would pass the bound; nothing
     /// is charged, and the store has asked the worker to stop by the
     /// liveness rule (the claim gate is closed at once). Never waits.
     pub fn keep_for_resend(&self) -> Result<KeptEnd<'_>, HeldEndsAtBound> {
         let refused = {
             let mut ledger = self.ends.lock();
-            match bound_reached(self.ends.0.bounds, *ledger, self.bytes) {
+            match past_the_bound(self.ends.0.byte_bound, *ledger, self.bytes) {
                 Some(refused) => refused,
                 None => {
                     ledger.kept_count += 1;
@@ -644,7 +584,7 @@ impl HeldEnd {
                 }
             }
         };
-        self.telemetry().held_end_refused(refused.bound());
+        self.telemetry().held_end_refused();
         self.ends.request_stop(refused.stop_of(self.subject));
         Err(refused)
     }
@@ -772,28 +712,20 @@ impl Drop for EndHandOver {
     }
 }
 
-/// The bound that one more end of `needed` bytes would pass among the kept
-/// ends of `ledger`, or none. The count is checked first. Pure.
-fn bound_reached(
-    bounds: HeldEndsBounds,
+/// The refusal of one more end of `needed` bytes, when it would pass
+/// `byte_bound` among the kept ends of `ledger`, or none. Pure.
+fn past_the_bound(
+    byte_bound: ByteSize,
     ledger: Ledger,
     needed: ByteSize,
 ) -> Option<HeldEndsAtBound> {
-    let kept_bytes = ledger.kept_bytes.size_bytes();
-    let count_full = ledger.kept_count >= bounds.count.get();
-    let bytes_full = needed.size_bytes() > bounds.bytes.size_bytes().saturating_sub(kept_bytes);
-    match (count_full, bytes_full) {
-        (true, _) => Some(HeldEndsAtBound::Count {
-            kept: ledger.kept_count,
-            bound: bounds.count,
-        }),
-        (false, true) => Some(HeldEndsAtBound::Bytes {
-            kept_bytes: ledger.kept_bytes,
-            needed,
-            bound: bounds.bytes,
-        }),
-        (false, false) => None,
-    }
+    let kept = ledger.kept_bytes.size_bytes();
+    let free = byte_bound.size_bytes().saturating_sub(kept);
+    (needed.size_bytes() > free).then_some(HeldEndsAtBound {
+        kept_bytes: ledger.kept_bytes,
+        needed,
+        bound: byte_bound,
+    })
 }
 
 /// The gate of a ledger. Pure.
@@ -802,17 +734,16 @@ fn bound_reached(
 ///   transit to their writer is at `capacity`: an end in transit is held in
 ///   a moment, and its slot is free already;
 /// - else [`ClaimGate::HeldBytesFull`] when the held bytes leave less than one
-///   share of the byte bound free, `bounds.bytes / capacity`;
+///   share of the byte bound free, `byte_bound / capacity`;
 /// - else [`ClaimGate::Open`].
-fn gate_of(capacity: HeldEndsCapacity, bounds: HeldEndsBounds, ledger: Ledger) -> ClaimGate {
+fn gate_of(capacity: HeldEndsCapacity, byte_bound: ByteSize, ledger: Ledger) -> ClaimGate {
     let count_full = match NonZeroUsize::new(ledger.held_count + ledger.in_transit) {
         Some(held) if held >= capacity.get() => Some(held),
         Some(_) | None => None,
     };
     let seats = u64::try_from(capacity.get().get()).unwrap_or(u64::MAX);
-    let share = bounds.bytes.size_bytes() / seats;
-    let free = bounds
-        .bytes
+    let share = byte_bound.size_bytes() / seats;
+    let free = byte_bound
         .size_bytes()
         .saturating_sub(ledger.held_bytes.size_bytes());
     match (count_full, free < share) {
@@ -824,7 +755,7 @@ fn gate_of(capacity: HeldEndsCapacity, bounds: HeldEndsBounds, ledger: Ledger) -
     }
 }
 
-/// A store of 64 seats with the library's bounds, a self-stop bound of
+/// A store of 64 seats with the library's byte bound, a self-stop bound of
 /// 120 s and a liveness gate of its own, for the tests that need a store.
 #[cfg(test)]
 pub(crate) fn test_held_ends() -> HeldEnds {
@@ -856,7 +787,6 @@ pub(crate) fn test_held_ends_on(
     };
     HeldEnds::new(
         HeldEndsCapacity::of_count(TEST_SEATS),
-        HeldEndsBounds::of_worker(HeldEndsCapacity::of_count(TEST_SEATS), TEST_SEATS),
         self_stop_after,
         liveness,
         regains,
@@ -868,12 +798,12 @@ pub(crate) fn test_held_ends_on(
 #[cfg(test)]
 pub(crate) fn test_held_ends_watched(
     seats: NonZeroUsize,
-    bounds: HeldEndsBounds,
+    byte_bound: ByteSize,
     telemetry: WorkerTelemetry,
 ) -> HeldEnds {
-    HeldEnds::with_bounds(
+    HeldEnds::with_byte_bound(
         HeldEndsCapacity::of_count(seats),
-        bounds,
+        byte_bound,
         Duration::from_secs(120),
         crate::worker::liveness::LivenessState::new(tokio_util::sync::CancellationToken::new())
             .gate(),
@@ -882,17 +812,17 @@ pub(crate) fn test_held_ends_watched(
     )
 }
 
-/// A store of `seats` seats and `bounds`, on `liveness`, for the tests that
-/// reach a bound.
+/// A store of `seats` seats and at most `byte_bound` bytes, on `liveness`, for
+/// the tests that reach the bound.
 #[cfg(test)]
 pub(crate) fn test_held_ends_bounded(
     seats: NonZeroUsize,
-    bounds: HeldEndsBounds,
+    byte_bound: ByteSize,
     liveness: LivenessGate,
 ) -> HeldEnds {
-    HeldEnds::with_bounds(
+    HeldEnds::with_byte_bound(
         HeldEndsCapacity::of_count(seats),
-        bounds,
+        byte_bound,
         Duration::from_secs(120),
         liveness,
         LockRegains::new(),

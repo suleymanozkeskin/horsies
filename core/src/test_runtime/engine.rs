@@ -47,7 +47,7 @@ use crate::worker::executor::slots::in_process::InProcessSlots;
 use crate::worker::executor::slots::OutcomeWriter;
 use crate::worker::from_manifest::claimed::QueueNames;
 use crate::worker::from_manifest::AppDefinitions;
-use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::LivenessState;
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
@@ -321,10 +321,8 @@ fn wake_up_routes_of(
 
 /// The held end store of the in-process worker.
 fn held_ends_of(regains: LockRegains) -> HeldEnds {
-    let capacity = HeldEndsCapacity::of_count(HELD_END_SEATS);
     HeldEnds::new(
-        capacity,
-        HeldEndsBounds::of_worker(capacity, HELD_END_SEATS),
+        HeldEndsCapacity::of_count(HELD_END_SEATS),
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
