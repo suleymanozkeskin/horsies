@@ -12,7 +12,17 @@ afterEach(() => {
 const GROUP = {
   position: 'fp_2',
   sequenced_at: '2026-12-12T10:00:00.000000Z',
-  events: [],
+  events: [
+    {
+      kind: 'TASK_RUN_ENDED',
+      subject: 'tr_1',
+      other: null,
+      code: 1,
+      detail: 0,
+      number: 0,
+      at: '2026-12-12T10:00:00.000000Z',
+    },
+  ],
 };
 
 function wrapperOf(client: QueryClient) {
@@ -22,7 +32,7 @@ function wrapperOf(client: QueryClient) {
 }
 
 describe('the feed stream', () => {
-  it('starts at the current position, then asks after it and refreshes the lists on a group', async () => {
+  it('starts at the current position, then asks after it and reads again what a group concerns', async () => {
     const urls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -47,6 +57,7 @@ describe('the feed stream', () => {
     expect(urls[1]).toContain('after=fp_1');
     const predicate = refreshed.mock.calls[0]?.[0]?.predicate;
     expect(predicate?.({ queryKey: ['tasks'] } as never)).toBe(true);
+    expect(predicate?.({ queryKey: ['workflows'] } as never)).toBe(false);
     expect(predicate?.({ queryKey: ['meta'] } as never)).toBe(false);
   });
 

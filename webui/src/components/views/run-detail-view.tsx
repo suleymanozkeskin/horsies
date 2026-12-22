@@ -100,7 +100,7 @@ function RelatedRuns({
   run: RunToOpen;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
-  const pages = usePages<RunSummary>('run-related', relationFilters(relation, run), listRuns);
+  const pages = usePages<RunSummary>(['run-related', run.runId], relationFilters(relation, run), listRuns);
   return (
     <section className="flex flex-col gap-2" aria-label={relation.label}>
       <h2 className="text-sm font-semibold">

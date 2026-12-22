@@ -1,5 +1,6 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 
+import type { TopicKey } from '@/lib/feed-concerns';
 import type { QueryParams } from '@/lib/http';
 import type { Page } from '@/types/api';
 
@@ -12,12 +13,12 @@ export const LIST_REFRESH_MS = 10_000;
  * `after` is the only value the hook sets.
  */
 export function usePages<T>(
-  key: string,
+  key: TopicKey,
   filters: QueryParams,
   read: (params: QueryParams) => Promise<Page<T>>
 ) {
   const query = useInfiniteQuery({
-    queryKey: [key, filters],
+    queryKey: [...key, filters],
     queryFn: ({ pageParam }) => read({ ...filters, after: pageParam }),
     initialPageParam: null as string | null,
     getNextPageParam: last => (last.has_more ? last.next_cursor : undefined),

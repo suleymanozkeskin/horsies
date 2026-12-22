@@ -18,7 +18,7 @@ function WorkflowRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNo
   const [form, setForm] = useState<WorkflowForm | ''>('');
   const [openOnly, setOpenOnly] = useState(false);
   const pages = usePages<WorkflowEntry>(
-    'workflows',
+    ['workflows'],
     { form: form === '' ? null : form, open_only: openOnly, size: 50 },
     listWorkflows
   );

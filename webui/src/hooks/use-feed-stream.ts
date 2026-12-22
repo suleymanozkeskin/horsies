@@ -1,11 +1,13 @@
 // The live feed of the page: asks `GET /api/events` window after window and
-// refreshes the lists at once when groups arrive. The lists also refresh by
-// their own interval, so a stopped stream makes the page slower, not wrong.
+// reads again the answers that the events of a window concern. The lists also
+// refresh by their own interval, so a stopped stream makes the page slower,
+// not wrong.
 
 import { useEffect, useState } from 'react';
 
 import { useQueryClient } from '@tanstack/react-query';
 
+import { concerns } from '@/lib/feed-concerns';
 import { parseWindow } from '@/lib/feed-window';
 import { ApiError, apiGetText } from '@/lib/http';
 
@@ -14,9 +16,6 @@ export const FAILURE_RETRY_MS = 5_000;
 
 /** Whether the page follows the feed. */
 export type StreamState = 'starting' | 'following' | 'retrying';
-
-/** The cache keys that a group never changes. */
-const KEPT_KEYS: ReadonlySet<unknown> = new Set(['meta']);
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
@@ -47,9 +46,10 @@ export function useFeedStream(enabled: boolean): StreamState {
           after = window.lastPosition ?? after;
           waitMs = window.retryMs;
           setState('following');
-          if (window.groups.length > 0) {
+          const events = window.groups.flatMap(group => group.events);
+          if (events.length > 0) {
             await client.invalidateQueries({
-              predicate: query => !KEPT_KEYS.has(query.queryKey[0]),
+              predicate: query => events.some(event => concerns(query.queryKey, event)),
             });
           }
         } catch (error) {

@@ -58,7 +58,7 @@ function ReasonBars({ entries }: { entries: Quarantine[] }): ReactNode {
 function QuarantinedRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
-  const pages = usePages<Quarantine>('quarantines', { size: 100 }, listQuarantines);
+  const pages = usePages<Quarantine>(['quarantines'], { size: 100 }, listQuarantines);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Quarantines">{pages.entries.length} loaded</PageHeader>

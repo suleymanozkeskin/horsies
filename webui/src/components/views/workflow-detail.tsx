@@ -317,7 +317,7 @@ function Part({ title, children }: { title: string; children: ReactNode }): Reac
   );
 }
 
-const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'];
+const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'] as const;
 
 function Commands({ run }: { run: WorkflowRun }): ReactNode {
   const { meta } = useMeta();
