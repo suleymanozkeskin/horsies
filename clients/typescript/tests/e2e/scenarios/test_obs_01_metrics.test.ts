@@ -1,0 +1,371 @@
+// Scenario OBS-01: the worker metrics endpoint compared with the history of one composed CMP-01 run.
+
+import assert from "node:assert/strict";
+import { get as httpGet, type IncomingMessage } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import { test } from "bun:test";
+import { Client } from "pg";
+
+import * as H from "../../../horsies/src/index.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import { Approved, PACK_GATE, type Batch, type BatchReport } from "./programs/fulfilment.ts";
+import { METRICS_PORT_VARIABLE, program as observedMetricsProgram } from "./programs/observed_metrics.ts";
+
+const LOCATOR = "observed_metrics:shared_async";
+const APPROVER = "obs01metricsapprover";
+const ORDER_ID = "o1";
+
+const BATCH: Batch = {
+  batchId: "obs01m-batch",
+  orders: [{ orderId: ORDER_ID, items: ["a"], damagedItem: undefined }],
+};
+
+const REPORT: BatchReport = { batchId: BATCH.batchId, shipped: [ORDER_ID], failed: [] };
+const LABEL_RE = /([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"/gu;
+
+interface Sample {
+  readonly labels: Record<string, string>;
+  readonly value: number;
+}
+
+type Metrics = Map<string, Sample[]>;
+
+function parseMetrics(text: string): Metrics {
+  const series: Metrics = new Map();
+
+  for (const line of text.split(/\r?\n/u)) {
+    if (line.length === 0 || line.startsWith("#")) {
+      continue;
+    }
+
+    const split = line.lastIndexOf(" ");
+
+    if (split < 0) {
+      continue;
+    }
+
+    const namePart = line.slice(0, split);
+    const value = Number(line.slice(split + 1));
+
+    if (Number.isNaN(value)) {
+      continue;
+    }
+
+    let name = namePart;
+    let labels: Record<string, string> = {};
+    const brace = namePart.indexOf("{");
+
+    if (brace >= 0) {
+      name = namePart.slice(0, brace);
+      const rest = namePart.slice(brace + 1).replace(/\}$/u, "");
+      labels = {};
+
+      for (const match of rest.matchAll(LABEL_RE)) {
+        const key = match[1];
+        const labelValue = match[2];
+
+        if (key !== undefined && labelValue !== undefined) {
+          labels[key] = labelValue;
+        }
+      }
+    }
+
+    const list = series.get(name) ?? [];
+
+    list.push({ labels, value });
+    series.set(name, list);
+  }
+
+  return series;
+}
+
+function metricTotal(series: Metrics, name: string, wanted: Record<string, string> = {}): number {
+  let total = 0;
+
+  for (const sample of series.get(name) ?? []) {
+    if (Object.entries(wanted).every(([key, expected]) => sample.labels[key] === expected)) {
+      total += sample.value;
+    }
+  }
+
+  return total;
+}
+
+interface HttpAnswer {
+  readonly status: number;
+  readonly body: string;
+}
+
+function httpGetPort(port: number, pathName: string): Promise<HttpAnswer | undefined> {
+  return new Promise((resolve) => {
+    const request = httpGet(`http://localhost:${String(port)}${pathName}`, (response: IncomingMessage) => {
+      const chunks: Buffer[] = [];
+
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => {
+        resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") });
+      });
+    });
+
+    request.setTimeout(5_000, () => {
+      request.destroy(new Error("the request timed out"));
+    });
+    request.on("error", () => resolve(undefined));
+  });
+}
+
+async function freePort(): Promise<number> {
+  const server = createNetServer();
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+
+  if (address === null || typeof address === "string") {
+    throw new Error("the free port probe has no address");
+  }
+
+  return address.port;
+}
+
+async function scrape(port: number): Promise<Metrics> {
+  const parsed = await harness.waitUntil(
+    async () => {
+      const answer = await httpGetPort(port, "/metrics");
+
+      if (answer === undefined || answer.status !== 200) {
+        return undefined;
+      }
+
+      const metrics = parseMetrics(answer.body);
+
+      return metrics.has("horsies_worker_info") ? metrics : undefined;
+    },
+    { bound: harness.STEP_BOUND, what: "the worker metrics endpoint serving" },
+  );
+
+  assert.ok(parsed !== undefined, "no metrics");
+
+  return parsed;
+}
+
+async function withClient<T>(url: string, body: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    return await body(client);
+  } finally {
+    await client.end();
+  }
+}
+
+test("obs_01_the_worker_metrics_match_the_history_of_a_composed_run", async () => {
+  await harness.withScenario("obs01_metrics", async ({ url, workers }) => {
+    const prog = observedMetricsProgram();
+    const port = await freePort();
+    const worker = workers.start(LOCATOR, { name: "w1", env: { [METRICS_PORT_VARIABLE]: String(port) } });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      await ledger.openGate(url, PACK_GATE);
+      const started = await harness.whenRangeOpen(() => app.start(prog.fulfilBatch, BATCH));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        return;
+      }
+
+      const root = started.run;
+
+      const order = await harness.waitUntil(
+        async () => {
+          const made = await invariants.stepRunId(app, root, `order_${ORDER_ID}`, prog.fulfilOrder);
+
+          return made === undefined ? undefined : prog.fulfilOrder.ref(made as H.WorkflowRunId);
+        },
+        { bound: harness.STEP_BOUND, what: "the order durable run" },
+      );
+
+      await harness.waitUntil(
+        async () => {
+          const steps = await invariants.steps(app, order);
+
+          const open = steps.some(
+            (step) =>
+              step.kind === "WAIT_FOR_FIRST"
+              && (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED"),
+          );
+
+          return open ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the approval wait open" },
+      );
+      const sent = await app.signal(order, Approved, { approver: APPROVER }, { matchKey: ORDER_ID });
+
+      assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+
+      const end = await helpers.waitForEnd(app, root, {
+        bound: H.Duration.milliseconds(harness.durationMs(harness.STEP_BOUND) + 10_000),
+      });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: REPORT }, JSON.stringify(end));
+
+      await harness.waitUntil(
+        async () => {
+          const parsed = await scrape(port);
+
+          const ready = metricTotal(parsed, "horsies_runs_ended_total") >= 9
+            && metricTotal(parsed, "horsies_feed_pending_groups") === 0;
+
+          return ready ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the metrics counters of the run" },
+      );
+      const metrics = await scrape(port);
+
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_task_attempts_total", {
+          task: "cmp01_price_batch",
+          outcome: "FAILED",
+          error_code: "PRICING_BUSY",
+        }),
+        1,
+        JSON.stringify(metrics.get("horsies_task_attempts_total")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_task_attempts_total", { task: "cmp01_price_batch", outcome: "COMPLETED" }),
+        1,
+        JSON.stringify(metrics.get("horsies_task_attempts_total")),
+      );
+
+      for (const taskName of [
+        "cmp01_reserve_stock",
+        "cmp01_pack_item",
+        "cmp01_seal_box",
+        "cmp01_ship_order",
+        "cmp01_summarize",
+      ]) {
+        // guarantee: E10p
+        assert.equal(
+          metricTotal(metrics, "horsies_task_attempts_total", { task: taskName, outcome: "COMPLETED" }),
+          1,
+          `${taskName}: ${JSON.stringify(metrics.get("horsies_task_attempts_total"))}`,
+        );
+      }
+
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_task_retries_total", {
+          task: "cmp01_price_batch",
+          error_code: "PRICING_BUSY",
+        }),
+        1,
+        JSON.stringify(metrics.get("horsies_task_retries_total")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_runs_ended_total", { family: "workflow", end: "COMPLETED" }),
+        3,
+        JSON.stringify(metrics.get("horsies_runs_ended_total")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_runs_ended_total", { family: "task", end: "COMPLETED" }),
+        6,
+        JSON.stringify(metrics.get("horsies_runs_ended_total")),
+      );
+
+      const db = await withClient(url, async (client) => {
+        const wakeUps = await client.query(
+          "SELECT count(*)::int AS n, coalesce(sum(steps_recorded), 0)::bigint AS steps FROM horsies.horsies_workflow_run_wake_ups",
+        );
+
+        const feedEvents = await client.query("SELECT count(*)::int AS n FROM horsies.horsies_feed_events");
+        const wakeRow = wakeUps.rows[0] as { readonly n: unknown; readonly steps: unknown };
+        const feedRow = feedEvents.rows[0] as { readonly n: unknown };
+
+        return { wakeCount: Number(wakeRow.n), wakeSteps: Number(wakeRow.steps), feedCount: Number(feedRow.n) };
+      });
+
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_workflow_wake_ups_total"),
+        db.wakeCount,
+        `${String(metricTotal(metrics, "horsies_workflow_wake_ups_total"))} != ${String(db.wakeCount)}`,
+      );
+      const stepsRecorded = metricTotal(metrics, "horsies_workflow_steps_recorded_total");
+
+      // guarantee: E10p
+      assert.ok(
+        stepsRecorded > 0 && stepsRecorded <= db.wakeSteps,
+        `${String(stepsRecorded)} not in (0, ${String(db.wakeSteps)}]`,
+      );
+      // guarantee: E10p
+      assert.ok(
+        metricTotal(metrics, "horsies_workflow_wake_up_duration_seconds_count") >= 1,
+        JSON.stringify(metrics.get("horsies_workflow_wake_up_duration_seconds_count")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_feed_events_total"),
+        db.feedCount,
+        `${String(metricTotal(metrics, "horsies_feed_events_total"))} != ${String(db.feedCount)}`,
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_workflow_quarantines_total"),
+        0,
+        JSON.stringify(metrics.get("horsies_workflow_quarantines_total")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_workflow_hooks_not_started_total"),
+        0,
+        JSON.stringify(metrics.get("horsies_workflow_hooks_not_started_total")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_feed_pending_groups"),
+        0,
+        JSON.stringify(metrics.get("horsies_feed_pending_groups")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_retention_pinned_ranges"),
+        0,
+        JSON.stringify(metrics.get("horsies_retention_pinned_ranges")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_worker_info"),
+        1,
+        JSON.stringify(metrics.get("horsies_worker_info")),
+      );
+      // guarantee: E10p
+      assert.equal(
+        metricTotal(metrics, "horsies_task_run_duration_seconds_count", { task: "cmp01_summarize" }),
+        1,
+        JSON.stringify(metrics.get("horsies_task_run_duration_seconds_count")),
+      );
+
+      const exitCode = await worker.terminate();
+
+      assert.equal(exitCode, 0, `${String(exitCode)}: ${worker.logTail()}`);
+      assert.deepEqual(await worker.leakedChildren(), [], `w1 left child processes: ${JSON.stringify(await worker.leakedChildren())}`);
+    });
+  });
+}, 240_000);

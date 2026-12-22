@@ -17,6 +17,7 @@ import {
   CHECKPOINT_TRIES,
   DEFAULT_SEGMENT_STEPS,
   GREEDY_SEGMENT_STEPS,
+  GREEDY_STEPS,
   PROBE_SLEEP,
   ROLL_GATE,
   TOTAL_USAGES,
@@ -449,4 +450,97 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
       });
     });
   }, 120_000);
+
+  test("dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and_completes_on_a_build_with_a_larger_limit", async () => {
+    await harness.withScenario("dur05_segment_full", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const w1 = workers.start("meter:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, w1.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.greedy, { name: "greedy" }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const run = started.run;
+
+        const quarantined = async (exceptId?: H.QuarantineId): Promise<H.WorkflowRunQuarantined> =>
+          await harness.waitUntil(
+            async () => {
+              const read = await app.state(run);
+
+              assert.equal(read.kind, "FOUND", JSON.stringify(read));
+
+              if (read.kind !== "FOUND") {
+                return undefined;
+              }
+
+              const held = read.value.state;
+
+              if (
+                held.kind !== "QUARANTINED"
+                || held.code !== "QUARANTINED"
+                || held.quarantine.reason !== "SEGMENT_FULL"
+              ) {
+                return undefined;
+              }
+
+              if (exceptId !== undefined && invariants.isSameId(held.quarantine.id, exceptId)) {
+                return undefined;
+              }
+
+              return held;
+            },
+            { bound: harness.STEP_BOUND, what: "the greedy run quarantined SEGMENT_FULL" },
+          );
+
+        const first = await quarantined();
+        let recorded = (await invariants.steps(app, run)).filter((step) => step.kind === "RECORDED_VALUE");
+
+        assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+
+        const sameBuild = await app.unblock(run, {
+          quarantine: first.quarantine.id,
+          reason: "x04p: unblock on the same build",
+        });
+
+        assert.equal(sameBuild.kind, "APPLIED", JSON.stringify(sameBuild));
+        const again = await quarantined(first.quarantine.id);
+
+        recorded = (await invariants.steps(app, run)).filter((step) => step.kind === "RECORDED_VALUE");
+        assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+
+        await w1.killTree();
+        const w2 = workers.start("meter_large:shared_async", { name: "w2" });
+
+        await harness.liveWorkerId(app, w2.pid);
+
+        const raised = await app.unblock(run, {
+          quarantine: again.quarantine.id,
+          reason: "x04p: unblock on the build with the raised limit",
+        });
+
+        assert.equal(raised.kind, "APPLIED", JSON.stringify(raised));
+        const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+        // guarantee: X04p
+        assert.deepEqual(
+          end,
+          { kind: "COMPLETED", value: { steps: GREEDY_STEPS } },
+          `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+        );
+        await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+        recorded = (await invariants.steps(app, run)).filter((step) => step.kind === "RECORDED_VALUE");
+        assert.ok(
+          recorded.length === GREEDY_STEPS && new Set(recorded.map((step) => step.number)).size === GREEDY_STEPS,
+          JSON.stringify(recorded),
+        );
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 300_000);
 });

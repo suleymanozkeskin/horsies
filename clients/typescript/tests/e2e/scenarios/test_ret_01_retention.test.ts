@@ -1,0 +1,441 @@
+// Scenario RET-01: retention under a running live worker with the test clock moved past the class periods.
+//
+// A short task and workflow class drop their fact leaves and replay their key inside the keep window; a forever class
+// keeps its rows and has no range row; an open child keeps its workflow family range pinned and health reports it; a
+// reader transaction leaves the detach pending at its bound while the worker still completes a task.
+
+import assert from "node:assert/strict";
+import { test } from "bun:test";
+import { Client } from "pg";
+
+import * as H from "../../../horsies/src/index.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
+
+import * as helpers from "./helpers.ts";
+import * as helpersH from "./helpers_h.ts";
+import * as harness from "./harness.ts";
+import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import { Go, KEY_KEEP, program } from "./programs/retention.ts";
+
+const LOCATOR = "retention:shared_async";
+const RETENTION_CHECK_BOUND = H.Duration.seconds(90);
+
+async function withClient<T>(url: string, body: (client: Client) => Promise<T>): Promise<T> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    return await body(client);
+  } finally {
+    await client.end();
+  }
+}
+
+async function classOf(url: string, table: string, runUuid: string): Promise<number> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(`SELECT retention_class_id FROM horsies.${table} WHERE id = $1`, [runUuid]);
+
+    assert.ok(row.rows.length > 0, `${table} ${runUuid}`);
+
+    return Number((row.rows[0] as { readonly retention_class_id: unknown }).retention_class_id);
+  });
+}
+
+async function rangeOf(url: string, table: string, runUuid: string): Promise<readonly [number, number]> {
+  const classId = await classOf(url, table, runUuid);
+
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT range_id FROM horsies.horsies_partition_ranges "
+        + "WHERE retention_class_id = $1 AND lower_id <= $2::uuid AND $2::uuid < upper_id",
+      [classId, runUuid],
+    );
+
+    assert.ok(row.rows.length > 0, `${table} ${runUuid} class ${String(classId)}`);
+
+    return [classId, Number((row.rows[0] as { readonly range_id: unknown }).range_id)];
+  });
+}
+
+async function rangeState(url: string, rangeId: number): Promise<readonly [number, boolean]> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT state, purged_at IS NOT NULL AS purged FROM horsies.horsies_partition_ranges WHERE range_id = $1",
+      [rangeId],
+    );
+
+    assert.ok(row.rows.length > 0, String(rangeId));
+    const found = row.rows[0] as { readonly state: unknown; readonly purged: unknown };
+
+    return [Number(found.state), Boolean(found.purged)];
+  });
+}
+
+async function rowsOf(url: string, table: string, runUuid: string): Promise<number> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(`SELECT count(*)::int AS n FROM horsies.${table} WHERE id = $1`, [runUuid]);
+
+    assert.ok(row.rows.length > 0, table);
+
+    return Number((row.rows[0] as { readonly n: unknown }).n);
+  });
+}
+
+async function leafNames(url: string, pattern: string): Promise<Set<string>> {
+  return await withClient(url, async (client) => {
+    const rows = await client.query(
+      "SELECT c.relname FROM pg_inherits i "
+        + "JOIN pg_class c ON c.oid = i.inhrelid "
+        + "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        + "WHERE n.nspname = 'horsies' AND c.relname LIKE $1",
+      [pattern],
+    );
+
+    return new Set(rows.rows.map((row) => String((row as { readonly relname: unknown }).relname)));
+  });
+}
+
+async function leafOfRow(url: string, table: string, runUuid: string): Promise<string> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(`SELECT tableoid::regclass::text AS name FROM horsies.${table} WHERE id = $1`, [runUuid]);
+
+    assert.ok(row.rows.length > 0, table);
+    const name = String((row.rows[0] as { readonly name: unknown }).name);
+
+    return name.slice(name.indexOf(".") + 1);
+  });
+}
+
+async function detachPending(url: string, leafName: string): Promise<boolean> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT coalesce(bool_or(i.inhdetachpending), false) AS pending FROM pg_inherits i "
+        + "JOIN pg_class c ON c.oid = i.inhrelid "
+        + "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        + "WHERE n.nspname = 'horsies' AND c.relname = $1",
+      [leafName],
+    );
+
+    assert.ok(row.rows.length > 0, leafName);
+
+    return Boolean((row.rows[0] as { readonly pending: unknown }).pending);
+  });
+}
+
+async function retentionRows(url: string, classId: number): Promise<readonly [number, number | null]> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT kind, period_days FROM horsies.horsies_retention_classes WHERE retention_class_id = $1",
+      [classId],
+    );
+
+    assert.ok(row.rows.length > 0, String(classId));
+    const found = row.rows[0] as { readonly kind: unknown; readonly period_days: unknown };
+
+    return [Number(found.kind), found.period_days === null || found.period_days === undefined ? null : Number(found.period_days)];
+  });
+}
+
+async function foreverRangeCount(url: string, classId: number): Promise<number> {
+  return await withClient(url, async (client) => {
+    const row = await client.query(
+      "SELECT count(*)::int AS n FROM horsies.horsies_partition_ranges WHERE retention_class_id = $1",
+      [classId],
+    );
+
+    return Number((row.rows[0] as { readonly n: unknown }).n);
+  });
+}
+
+class ReaderHold {
+  private readonly connection: Client;
+
+  private constructor(connection: Client) {
+    this.connection = connection;
+  }
+
+  static async open(url: string, table: string): Promise<ReaderHold> {
+    const connection = new Client({ connectionString: url });
+
+    await connection.connect();
+    await connection.query("SET idle_in_transaction_session_timeout = '0'");
+    await connection.query("BEGIN");
+    await connection.query(`SELECT count(*) FROM horsies.${table}`);
+
+    return new ReaderHold(connection);
+  }
+
+  async release(): Promise<void> {
+    await this.connection.query("COMMIT");
+    await this.connection.end();
+  }
+}
+
+async function stateIs(url: string, rangeId: number, wanted: number): Promise<true | undefined> {
+  return (await rangeState(url, rangeId))[0] === wanted ? true : undefined;
+}
+
+async function familyClosed(url: string, rangeId: number): Promise<true | undefined> {
+  const state = (await rangeState(url, rangeId))[0];
+
+  return state === 2 || state === 4 ? true : undefined;
+}
+
+test("ret_01_short_classes_drop_keyed_replay_pinned_projects_and_a_forever_class_survive_under_a_live_worker", async () => {
+  await harness.withScenario("ret01_retention", async ({ url, workers }) => {
+    const prog = program();
+    const created = await H.TestRuntime.create(prog.definitions, { url });
+
+    assert.equal(created.kind, "OK", JSON.stringify(created));
+
+    if (created.kind !== "OK") {
+      return;
+    }
+
+    const rt = created.value;
+    let worker: harness.WorkerProcess | undefined;
+
+    try {
+      const app = rt.app;
+      const when = H.Once("ret01-key", { keep: KEY_KEEP });
+
+      const keyed = await harness.whenRangeOpen(() =>
+        app.startKeyed(prog.keyedFlow, { label: "keyed" }, { key: when })
+      );
+
+      assert.equal(keyed.kind, "STARTED", JSON.stringify(keyed));
+
+      if (keyed.kind !== "STARTED") {
+        return;
+      }
+
+      const keyedRun = keyed.run;
+      const shortSent = await harness.whenRangeOpen(() => app.send(prog.shortTask, { label: "short" }));
+
+      assert.equal(shortSent.kind, "SENT", JSON.stringify(shortSent));
+
+      if (shortSent.kind !== "SENT") {
+        return;
+      }
+
+      const shortRun = shortSent.run;
+      const foreverSent = await harness.whenRangeOpen(() => app.send(prog.foreverTask, { label: "forever" }));
+
+      assert.equal(foreverSent.kind, "SENT", JSON.stringify(foreverSent));
+
+      if (foreverSent.kind !== "SENT") {
+        return;
+      }
+
+      const foreverRun = foreverSent.run;
+      const parentStarted = await harness.whenRangeOpen(() => app.start(prog.parent, { label: "family" }));
+
+      assert.equal(parentStarted.kind, "STARTED", JSON.stringify(parentStarted));
+
+      if (parentStarted.kind !== "STARTED") {
+        return;
+      }
+
+      const parentRun = parentStarted.run;
+      const idle = await rt.runUntilIdle({ maxSteps: 1_000 });
+
+      assert.equal(idle.kind, "OK", JSON.stringify(idle));
+      assert.deepEqual(
+        await helpers.waitForEnd(app, keyedRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "keyed" } },
+      );
+      assert.deepEqual(
+        await helpers.waitForEnd(app, shortRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "short" } },
+      );
+      assert.deepEqual(
+        await helpers.waitForEnd(app, foreverRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "forever" } },
+      );
+      assert.deepEqual(
+        await helpers.waitForEnd(app, parentRun, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "family" } },
+      );
+
+      const liveWorker = workers.start(LOCATOR, { name: "w1" });
+
+      worker = liveWorker;
+      await helpersH.liveWorkerId(app, liveWorker.pid);
+      const probeSent = await harness.whenRangeOpen(() => app.send(prog.probeTask, { label: "during-detach" }));
+
+      assert.equal(probeSent.kind, "SENT", JSON.stringify(probeSent));
+
+      if (probeSent.kind !== "SENT") {
+        return;
+      }
+
+      await harness.waitUntil(
+        async () => {
+          const starts = await ledger.bodyStarts(url, "ret01_probe");
+
+          return starts.some((start) => start.key === "during-detach") ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the probe task body standing at its gate" },
+      );
+
+      const heldChild = await harness.waitUntil(
+        async () => {
+          const listed = await app.ops.listRuns(H.RunFilter.workflowRuns({ workflow: prog.hold }), { pageSize: 10 });
+
+          if (listed.kind !== "FOUND" || listed.value.items.length === 0) {
+            return undefined;
+          }
+
+          const first = listed.value.items[0];
+
+          assert.ok(first !== undefined, "no run in the list");
+          assert.equal(first.kind, "WORKFLOW", JSON.stringify(first));
+
+          if (first.kind !== "WORKFLOW") {
+            return undefined;
+          }
+
+          return prog.hold.ref(first.run as H.WorkflowRunId);
+        },
+        { bound: harness.STEP_BOUND, what: "the held child run" },
+      );
+
+      await harness.waitUntil(
+        async () => {
+          const state = await app.state(heldChild);
+
+          return state.kind === "FOUND" && state.value.state.kind === "OPEN" ? true : undefined;
+        },
+        { bound: harness.STEP_BOUND, what: "the held child open" },
+      );
+
+      const shortUuid = taskRunIdToUuid(shortRun.id);
+      const foreverUuid = taskRunIdToUuid(foreverRun.id);
+      const keyedUuid = workflowRunIdToUuid(keyedRun.id);
+      const parentUuid = workflowRunIdToUuid(parentRun.id);
+      const childUuid = workflowRunIdToUuid(heldChild.id);
+
+      const taskLeaf = await leafOfRow(url, "horsies_task_runs", shortUuid);
+      const [taskClass, taskRange] = await rangeOf(url, "horsies_task_runs", shortUuid);
+      const [keyedClass, keyedRange] = await rangeOf(url, "horsies_workflow_runs", keyedUuid);
+      const [familyClass, familyRange] = await rangeOf(url, "horsies_workflow_runs", parentUuid);
+      const [childClass, childRange] = await rangeOf(url, "horsies_workflow_runs", childUuid);
+      const foreverClass = await classOf(url, "horsies_task_runs", foreverUuid);
+
+      // guarantee: H9
+      assert.ok(childClass === familyClass && childRange === familyRange, `${String(familyRange)} ${String(childRange)}`);
+      assert.deepEqual(await retentionRows(url, familyClass), [1, 1]);
+      assert.deepEqual(await retentionRows(url, keyedClass), [1, 2]);
+      assert.deepEqual(await retentionRows(url, foreverClass), [2, null]);
+      assert.ok((await leafNames(url, `horsies_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
+
+      const advanced = await rt.clock.advance(H.Duration.days(2));
+
+      assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
+      await harness.waitUntil(() => stateIs(url, taskRange, 2), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the short task range closed",
+      });
+      await harness.waitUntil(() => stateIs(url, keyedRange, 2), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the keyed two-day class range closed",
+      });
+      const familyState = (await rangeState(url, familyRange))[0];
+
+      assert.ok(familyState === 1 || familyState === 5, String(familyState));
+      const health = await app.ops.health();
+
+      assert.equal(health.kind, "FOUND", JSON.stringify(health));
+
+      if (health.kind !== "FOUND") {
+        return;
+      }
+
+      const pinned = health.value.checks.find((check) => check.name === "PINNED_RANGES");
+
+      assert.ok(pinned !== undefined, JSON.stringify(health.value.checks));
+      // guarantee: H3
+      assert.ok(
+        pinned.status === "PASSING" && pinned.detail.includes("ranges are pinned (limit 64)"),
+        JSON.stringify(pinned),
+      );
+      // guarantee: H3
+      assert.ok(pinned.detail.includes("the oldest open run that pins one is"), JSON.stringify(pinned));
+
+      const reader = await ReaderHold.open(url, "horsies_task_runs");
+
+      try {
+        const advancedMore = await rt.clock.advance(H.Duration.days(15));
+
+        assert.equal(advancedMore.kind, "OK", JSON.stringify(advancedMore));
+        await harness.waitUntil(() => stateIs(url, taskRange, 3), {
+          bound: RETENTION_CHECK_BOUND,
+          what: "the task range marked detaching",
+        });
+        // guarantee: H2
+        assert.equal(await detachPending(url, taskLeaf), true, "the timed-out detach is pending");
+        await ledger.openGate(url, "ret01_probe");
+        const probeEnd = await helpers.waitForEnd(app, probeSent.run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(probeEnd, { kind: "COMPLETED", value: { label: "during-detach" } }, JSON.stringify(probeEnd));
+      } finally {
+        await reader.release();
+      }
+
+      const sentGo = await app.signal(heldChild, Go, { label: "family" }, { matchKey: "family" });
+
+      assert.equal(sentGo.kind, "SIGNALED", JSON.stringify(sentGo));
+      assert.deepEqual(
+        await helpers.waitForEnd(app, heldChild, { bound: harness.STEP_BOUND }),
+        { kind: "COMPLETED", value: { label: "family" } },
+      );
+      await harness.waitUntil(() => stateIs(url, taskRange, 4), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the short task range dropped",
+      });
+      await harness.waitUntil(() => stateIs(url, keyedRange, 4), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the keyed workflow range dropped",
+      });
+      await harness.waitUntil(() => familyClosed(url, familyRange), {
+        bound: RETENTION_CHECK_BOUND,
+        what: "the workflow family range closed after the child ended",
+      });
+      assert.equal((await rangeState(url, familyRange))[0], 2, JSON.stringify(await rangeState(url, familyRange)));
+
+      assert.equal(await rowsOf(url, "horsies_task_runs", shortUuid), 0);
+      // guarantee: H1
+      assert.ok(!(await leafNames(url, `horsies_task_runs_c${String(taskClass)}_%`)).has(taskLeaf), taskLeaf);
+      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1);
+      assert.equal(await foreverRangeCount(url, foreverClass), 0);
+      // guarantee: H14
+      assert.equal(await rowsOf(url, "horsies_task_runs", foreverUuid), 1);
+      assert.equal(await rowsOf(url, "horsies_workflow_runs", keyedUuid), 0);
+
+      const replay = await harness.whenRangeOpen(() =>
+        app.startKeyed(prog.keyedFlow, { label: "keyed" }, { key: when })
+      );
+
+      // guarantee: S9
+      assert.ok(
+        replay.kind === "STARTED"
+        && replay.alreadyStarted
+        && invariants.isSameId(replay.run.id, keyedRun.id),
+        JSON.stringify(replay),
+      );
+
+      const exitCode = await liveWorker.terminate();
+
+      assert.equal(exitCode, 0, `${String(exitCode)}: ${liveWorker.logTail()}`);
+      assert.deepEqual(await liveWorker.leakedChildren(), []);
+    } finally {
+      if (worker !== undefined && worker.alive()) {
+        await worker.terminate();
+      }
+
+      await rt.close();
+    }
+  });
+}, 360_000);

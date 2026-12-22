@@ -42,7 +42,16 @@ import { appDatabasesOfEnv as storefrontAppDatabases, program as storefrontProgr
 import { SCHEDULER_CHECK_INTERVAL, mixedWorker, type Mode, type WorkerProfileOptions } from "./programs/common.ts";
 import { program as digestProgram, workerName as digestWorkerName, workerProfile as digestWorkerProfile } from "./programs/digest.ts";
 import { program as dockProgram, workerName as dockWorkerName, workerProfile as dockWorkerProfile } from "./programs/dock.ts";
-import { program as meterProgram, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
+import { program as meterProgram, RAISED_GREEDY_SEGMENT_STEPS, workerName as meterWorkerName, workerProfile as meterWorkerProfile } from "./programs/meter.ts";
+import { program as bodyGuardsProgram, workerName as bodyGuardsWorkerName, workerProfile as bodyGuardsWorkerProfile } from "./programs/body_guards.ts";
+import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./programs/ending_poison.ts";
+import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
+import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
+import { program as webUiProgram, worker as webUiWorker } from "./programs/web_ui.ts";
+import { METRICS_PORT_VARIABLE, program as observedMetricsProgram, profile as observedMetricsProfile, workerName as observedMetricsWorkerName } from "./programs/observed_metrics.ts";
+import { enableInfoLogs, program as observedLogsProgram, profile as observedLogsProfile, workerName as observedLogsWorkerName } from "./programs/observed_logs.ts";
+import { APP_DATABASE_URL_VARIABLE, appDatabase as identityAppDatabase, program as appDatabaseIdentityProgram, profile as identityProfile, workerName as identityWorkerName } from "./programs/app_database_identity.ts";
+import { program as queueWakesProgram, worker as queueWakesWorker } from "./programs/queue_wakes.ts";
 import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
 import { program as limitsProgram, workerName as limitsWorkerName, workerProfile as limitsWorkerProfile } from "./programs/limits.ts";
 import { program as meteringProgram, workerName as meteringWorkerName, workerProfile as meteringWorkerProfile } from "./programs/metering.ts";
@@ -92,6 +101,16 @@ function integerEnvironment(name: string): number {
   }
 
   return Number.parseInt(raw, 10);
+}
+
+function optionalIntegerEnvironment(name: string): number | undefined {
+  const raw = process.env[name];
+
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+
+  return integerEnvironment(name);
 }
 
 function versionsEnvironment(name: string): number[] {
@@ -385,6 +404,97 @@ function build(locator: string): Built {
       profile = meterWorkerProfile(mode);
       workerName = meterWorkerName(mode);
       break;
+    }
+
+    case "meter_large": {
+      const prog = meterProgram(mode, RAISED_GREEDY_SEGMENT_STEPS);
+
+      definitions = prog.definitions;
+      profile = meterWorkerProfile(mode);
+      workerName = `dur05-large-${mode}`;
+      break;
+    }
+
+    case "body_guards": {
+      const prog = bodyGuardsProgram(mode);
+
+      definitions = prog.definitions;
+      profile = bodyGuardsWorkerProfile(mode);
+      workerName = bodyGuardsWorkerName(mode);
+      break;
+    }
+
+    case "ending_poison": {
+      const prog = endingPoisonProgram(mode);
+
+      return { definitions: prog.definitions, worker: endingPoisonWorker(mode) };
+    }
+
+    case "deploy_refusals_subset": {
+      const prog = deployRefusalsProgram();
+
+      return { definitions: prog.subsetDefinitions, worker: deployRefusalsWorker("ref01-subset") };
+    }
+
+    case "deploy_refusals_conflict": {
+      const prog = deployRefusalsProgram();
+
+      return { definitions: prog.conflictDefinitions, worker: deployRefusalsWorker("ref01-conflict") };
+    }
+
+    case "retention": {
+      const prog = retentionProgram();
+
+      return { definitions: prog.definitions, worker: retentionWorker() };
+    }
+
+    case "web_ui": {
+      const prog = webUiProgram();
+
+      return { definitions: prog.definitions, worker: webUiWorker() };
+    }
+
+    case "observed_metrics": {
+      const prog = observedMetricsProgram();
+      const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
+
+      definitions = prog.definitions;
+      profile = observedMetricsProfile();
+      workerName = observedMetricsWorkerName();
+      telemetry = port === undefined ? {} : { metricsPort: port };
+      break;
+    }
+
+    case "observed_logs": {
+      const prog = observedLogsProgram();
+
+      enableInfoLogs();
+      definitions = prog.definitions;
+      profile = observedLogsProfile();
+      workerName = observedLogsWorkerName();
+      telemetry = { logs: "JSON" };
+      break;
+    }
+
+    case "app_database_identity": {
+      const prog = appDatabaseIdentityProgram();
+      const appUrl = process.env[APP_DATABASE_URL_VARIABLE];
+
+      if (appUrl === undefined || appUrl === "") {
+        throw new Error(`${APP_DATABASE_URL_VARIABLE} is not set in this process`);
+      }
+
+      definitions = prog.definitions;
+      profile = identityProfile();
+      workerName = identityWorkerName();
+      appDatabases = [identityAppDatabase(appUrl)];
+      break;
+    }
+
+    case "queue_wakes": {
+      const prog = queueWakesProgram();
+
+      return { definitions: prog.definitions, worker: queueWakesWorker() };
     }
 
     case "metering": {
