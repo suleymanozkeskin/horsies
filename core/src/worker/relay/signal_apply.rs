@@ -42,6 +42,7 @@ use super::{
     take_back_apply, InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY,
     ROLLBACK_SAVEPOINT_RELAY_APPLY, SAVEPOINT_RELAY_APPLY,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::{
@@ -659,11 +660,16 @@ fn signal_or_start_failure(
             StartApplyFailure::Database(error) => database_failure(error),
         },
         SignalOrStartError::Signal(signal) => signal_failure(command_id, signal),
+        SignalOrStartError::KeyRunHasNoRow { workflow_run_id } => {
+            let run = format!(
+                "workflow run {workflow_run_id}, which the key of command {command_id} names,"
+            );
+            database_failure(ContractBreach::row_missing(run, "horsies_workflow_runs").into())
+        }
         defect @ (SignalOrStartError::Refused(_)
         | SignalOrStartError::KeyRequired
         | SignalOrStartError::Validation(_)
-        | SignalOrStartError::KeyMovedDuringCall { .. }
-        | SignalOrStartError::KeyRunHasNoRow { .. }) => panic!(
+        | SignalOrStartError::KeyMovedDuringCall { .. }) => panic!(
             "held signal-or-start {command_id}: one try returned an error that a prepared \
              call under its locks never meets: {defect}"
         ),

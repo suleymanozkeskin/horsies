@@ -28,6 +28,7 @@ use crate::operations::wire::families::sends::test_support::{
     key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
+use crate::test_support::broken_rows::change_one_row;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
@@ -744,6 +745,70 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
         ),
         "{sos_state:?}"
     );
+    app.close().await;
+    h.teardown().await;
+}
+
+/// The key of a signal-or-start names a run whose row is gone. The call stays
+/// queued with an error that names the run, and the relay applies the call behind
+/// it.
+#[tokio::test]
+async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_the_next_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let app = AppOutboxFixture::new().await;
+    let definitions = durable_definitions();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), definitions);
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("one-key");
+    let signal_or_start = json!({
+        "workflow": durable_target(),
+        "item": item,
+        "signal": { "name": "approval", "payload": slot(2, 4) },
+    });
+    let operation = "signal_or_start_workflow_in_caller";
+    let values = b"{}\"go\"";
+    let (first, _answer) = app
+        .call_wire(&client, operation, signal_or_start.clone(), values)
+        .await;
+    assert_eq!(relay_pass(&h.pool, &app).await.applied, 1);
+    let lost = first.command_id;
+    change_one_row(
+        h.db.client(),
+        "DELETE FROM horsies.horsies_workflow_runs WHERE id = $1",
+        &[&lost],
+    )
+    .await;
+    let (broken, _answer) = app
+        .call_wire(&client, operation, signal_or_start, values)
+        .await;
+    let start = json!({ "workflow": durable_target(), "item": workflow_item(whole(b"{}")) });
+    let _behind = app
+        .call_wire(&client, "start_workflow_in_caller", start, b"{}")
+        .await;
+
+    let report = relay_pass(&h.pool, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one key names a lost run: {:?}", report.failed);
+    };
+    assert_eq!(
+        failure.cause.to_string(),
+        format!(
+            "workflow run {lost}, which the key of command {} names, has no row in \
+             horsies_workflow_runs",
+            broken.command_id
+        )
+    );
+    assert_eq!(app.row_count().await, 1, "the broken call stays queued");
     app.close().await;
     h.teardown().await;
 }
