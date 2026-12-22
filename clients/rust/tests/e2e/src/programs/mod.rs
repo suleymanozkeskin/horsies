@@ -139,6 +139,7 @@ pub mod storefront;
 pub mod sweep;
 pub mod tickets;
 pub mod topologies;
+pub mod web_ui;
 pub mod whole_key;
 pub mod worker_batch;
 pub mod worker_lifecycle;
@@ -502,6 +503,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             whole_key::definitions(selection.mode),
             whole_key::worker(selection.mode),
         ),
+        Program::WebUi => (web_ui::definitions(), web_ui::worker()),
     };
     Client::create(
         definitions,

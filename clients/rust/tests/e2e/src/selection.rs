@@ -184,6 +184,8 @@ pub enum Program {
     OneKey,
     /// LIM-05: whole-value graph node with a keyed run limit.
     WholeKey,
+    /// OBS-04: the web UI read routes of a live graph, durable function, task and quarantine.
+    WebUi,
 }
 
 impl Program {
@@ -274,6 +276,7 @@ impl Program {
             Program::RerunDesk => "rerun_desk",
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
+            Program::WebUi => "web_ui",
         }
     }
 
@@ -364,6 +367,7 @@ impl Program {
             "rerun_desk" => Ok(Program::RerunDesk),
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
+            "web_ui" => Ok(Program::WebUi),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),

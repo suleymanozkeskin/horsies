@@ -8,6 +8,7 @@ import {
   AllOf,
   Duration,
   Retry,
+  RunLimit,
   defineDurableFunction,
   defineGraph,
   defineSignal,
@@ -34,6 +35,8 @@ import {
 export const APPROVAL_WINDOW = Duration.seconds(30);
 export const NAP = Duration.seconds(1);
 export const SIGNAL_NAME = "obs04_go";
+export const LIMIT_NAME = "obs04_limit";
+export const BAD_LIMIT = RunLimit(LIMIT_NAME, { initialMaxOpen: 1, whenFull: "WAIT" });
 
 export const Go = defineSignal({
   name: SIGNAL_NAME,
@@ -98,6 +101,7 @@ export function program(): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
+    runLimit: BAD_LIMIT,
   });
 
   const segment = defineDurableFunction({
