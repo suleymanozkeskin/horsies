@@ -62,8 +62,9 @@ async fn a_worker_that_stops_with_nothing_held_reads_stopped_in_the_operations_r
     database.drop().await;
 }
 
-/// Waits until a worker serves: it wrote its first state snapshot, which its
-/// serve loops write at their start.
+/// Waits until a worker serves: boot writes one state snapshot before the
+/// children boot, and the snapshot loop writes its first snapshot after the
+/// serve loops start. The second row proves the worker serves.
 pub(super) async fn until_serving(database: &TestDatabase) {
     until("a worker serves", BOOT_WAIT, || async {
         database
@@ -72,7 +73,7 @@ pub(super) async fn until_serving(database: &TestDatabase) {
             .await
             .expect("read the snapshots")
             .get::<_, i64>(0)
-            > 0
+            >= 2
     })
     .await;
 }
