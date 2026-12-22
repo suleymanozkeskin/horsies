@@ -110,7 +110,7 @@ deployment.
   `#[must_use]`.
 - **One registry and `create`.** The app is built from `Definitions` with
   `AsyncHorsies.create`, `Horsies.create` (Python), `Horsies.create`
-  (TypeScript) or `Client::create` (Rust). `create` opens no connection. It checks
+  (TypeScript) or `Client::create` (Rust). `create` does no I/O. It checks
   the settings and the definitions and gives `Ok(app)` or
   `Err(InvalidConfig)` with every problem at once. A refusal that a 0.8
   deployment met at the first call or at worker start now comes at
@@ -200,8 +200,8 @@ deployment.
   are removed. Migration: set a grace in microseconds.
 - **Graph workflow step numbers start at 1.** Migration: a reader that
   expects the first step number to be 0 must start at 1.
-- **Worker-child protocol version 22.** The worker-child protocol is version
-  22. A worker and a child of different versions refuse each other.
+- **Worker-child protocol version 21.** The worker-child protocol is version
+  21. A worker and a child of different versions refuse each other.
   Migration: run the same version in the worker and its children.
 - **Event contract version 24.** The event contract is version 24. Each feed
   event has its own position. Incidents carry suspect groups. Step change
@@ -233,13 +233,6 @@ deployment.
 - **TypeScript `h.object` extra members.** A TypeScript `h.object` value
   with a member the schema does not name does not fit its type. Migration:
   remove the member or add it to the schema.
-- **Unions with one JSON form (Python).** `check` and `create` refuse a union
-  of two types whose values have one JSON form, such as `bytes | str`,
-  `datetime | str`, `timedelta | int`, or a dataclass beside a `dict` that its
-  fields fit (`UNION_MEMBERS_SHARE_JSON_FORM`): a value of one type would read
-  back as the other. In every other union, a value reads back as the type that
-  wrote it. Migration: keep one of the two types, or wrap each type in a
-  dataclass of its own with a required `Literal` field.
 - **Non-UTF-8 text.** A key or name text that UTF-8 cannot encode is refused
   with `InvalidCall(TEXT_NOT_UTF8)` before the call is built. Migration: use
   text that UTF-8 can encode for keys and names.
@@ -665,7 +658,7 @@ deployment.
   and text that is not a JSON number are refused at the encode. Before, the
   encode wrote the text of each number as it was, so the stored bytes of an
   app with the flag on change. The result of a Rust task that is refused
-  this way ends `RETURN_TYPE_MISMATCH`, with a message that names the
+  this way ends `WORKER_SERIALIZATION_ERROR`, with a message that names the
   reason (`a number is refused: ...`) and no digit of the number. Without the
   flag, no stored byte changes. The encode finds out at run time how
   `serde_json` writes a number, so the same code gives the right bytes in
@@ -719,15 +712,6 @@ deployment.
   against the wake-up deadline could move the end write into the
   database-call phase, and repeated inline overruns did not count toward
   `wake_up_crash_limit`.
-- **Python: a field of a generic base class reads as its declared type.** With
-  `class Orders(Page[Order])` for two dataclasses, the items of `Page` came
-  back as `dict` values, and no error said so. They come back as `Order`, and
-  `check` sees the type.
-- **Python: a nested union of records reads in a time that follows its size.**
-  Each level of nesting doubled the time when the member that tells the records
-  apart stands after the nested value. The reader looks at the member names and
-  the `Literal` fields of an object first, and reads only the record that they
-  fit.
 
 ## [0.8.2] - 2026-11-30
 
