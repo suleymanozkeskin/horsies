@@ -390,7 +390,7 @@ pub fn route_access(actions: Actions, method: &Method, path: &str) -> RouteAcces
             | "workers" | "health" | "runs" | "events" | "names"],
         ) => AccessNeed::View,
         ("GET", ["api", "workers", "incidents"]) => AccessNeed::View,
-        ("GET", ["api", "workflows", id, "timing"]) if named(id) => AccessNeed::View,
+        ("GET", ["api", "workflows", id, "timing" | "history"]) if named(id) => AccessNeed::View,
         ("GET", ["api", "run-limits", name, "runs"] | ["api", "schedules", name, "fires"])
             if named(name) =>
         {

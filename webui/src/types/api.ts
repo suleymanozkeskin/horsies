@@ -5,6 +5,7 @@
 // are UTC instants as text. A stored value is a size or an erasure; the one
 // value that a view shows is a published value.
 
+import type { WorkflowRunNotice } from './history-events';
 import type {
   ActionsDisabledReason,
   ActionSwitch,
@@ -369,6 +370,12 @@ export interface Step {
   remaining_dependencies: number | null;
   /** The code of the error of a failed step. */
   error_code: string | null;
+}
+
+/** One event of a workflow run. */
+export interface HistoryEvent {
+  at: Instant;
+  event: WorkflowRunNotice;
 }
 
 /** How an attempt of a step stands. */

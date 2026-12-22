@@ -42,6 +42,7 @@ use super::name_list;
 use super::ops_routes;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
+use super::run_history;
 use super::schedule_fires;
 use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
@@ -234,6 +235,7 @@ pub(crate) fn build_router(state: WebState) -> Router {
         .merge(child_exits::router())
         .merge(schedule_fires::router())
         .merge(step_timing::router())
+        .merge(run_history::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

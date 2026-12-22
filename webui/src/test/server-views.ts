@@ -11,6 +11,7 @@ import type {
   ErrorBody,
   FeedGroup,
   Health,
+  HistoryEvent,
   LimitRunsPage,
   Meta,
   NameList,
@@ -20,6 +21,7 @@ import type {
   RunLimit,
   RunPage,
   ScheduleFire,
+  StepTiming,
   TaskDetail,
   TaskEntry,
   WorkerFactsRead,
@@ -621,6 +623,7 @@ export const quarantinedDurableRun = {
     "pause_reason": null,
     "quarantine_reason": "JOURNAL_MISMATCH",
     "quarantine_detail": "step 2: the record has the task step \"assess_claim\", and the code now has the task step \"review_claim\"",
+    "quarantine_step_seq": 2,
     "quarantine_id": 11,
     "quarantined_at": "2026-12-23T04:28:40Z",
     "wait_summary": null,
@@ -657,6 +660,14 @@ export const quarantinedDurableRun = {
       "node_id": null,
       "kind": "QUEUED_TASK",
       "state": "SUCCEEDED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "child_workflow_run_id": null,
       "due_at": null,
@@ -671,6 +682,14 @@ export const quarantinedDurableRun = {
       "node_id": null,
       "kind": "QUEUED_TASK",
       "state": "FAILED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "child_workflow_run_id": null,
       "due_at": null,
@@ -685,6 +704,14 @@ export const quarantinedDurableRun = {
       "node_id": null,
       "kind": "SLEEP",
       "state": "SUCCEEDED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": "2026-12-23T04:26:44Z",
@@ -699,6 +726,18 @@ export const quarantinedDurableRun = {
       "node_id": null,
       "kind": "CHILD_WORKFLOW",
       "state": "CANCELLED",
+      "name": "ship_order",
+      "segment": 1,
+      "turn": {
+        "kind": "OLDER_THAN_LISTED"
+      },
+      "wait_members": [],
+      "child": {
+        "state": "CANCELLED",
+        "open_steps": 0,
+        "ended_steps": 6,
+        "failed_steps": 1
+      },
       "task_run_id": null,
       "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
       "due_at": null,
@@ -713,6 +752,16 @@ export const quarantinedDurableRun = {
       "node_id": null,
       "kind": "WAIT_FOR_FIRST",
       "state": "STARTED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "RUNNING"
+      },
+      "wait_members": [
+        2,
+        4
+      ],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": "2026-12-23T05:16:40Z",
@@ -869,6 +918,7 @@ export const waitingGraphRun = {
     "pause_reason": null,
     "quarantine_reason": null,
     "quarantine_detail": null,
+    "quarantine_step_seq": null,
     "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
@@ -908,6 +958,14 @@ export const waitingGraphRun = {
       "node_id": "approval",
       "kind": "SIGNAL_WAIT",
       "state": "STARTED",
+      "name": null,
+      "segment": null,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": "2026-12-23T04:36:40Z",
@@ -922,6 +980,14 @@ export const waitingGraphRun = {
       "node_id": "nap",
       "kind": "SLEEP",
       "state": "SUCCEEDED",
+      "name": null,
+      "segment": null,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": "2026-12-23T04:28:10Z",
@@ -936,6 +1002,14 @@ export const waitingGraphRun = {
       "node_id": "charge",
       "kind": "QUEUED_TASK",
       "state": "PENDING",
+      "name": null,
+      "segment": null,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": null,
@@ -950,6 +1024,14 @@ export const waitingGraphRun = {
       "node_id": "ship",
       "kind": "CHILD_WORKFLOW",
       "state": "STARTED",
+      "name": null,
+      "segment": null,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": "wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
       "due_at": null,
@@ -964,6 +1046,14 @@ export const waitingGraphRun = {
       "node_id": "both",
       "kind": "JOIN",
       "state": "PENDING",
+      "name": null,
+      "segment": null,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": null,
@@ -1084,6 +1174,7 @@ export const failedRun = {
     "pause_reason": "OPERATOR",
     "quarantine_reason": null,
     "quarantine_detail": null,
+    "quarantine_step_seq": null,
     "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": null,
@@ -1126,6 +1217,14 @@ export const failedRun = {
       "node_id": null,
       "kind": "WAIT_FOR_FIRST",
       "state": "SUCCEEDED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": null,
@@ -1140,6 +1239,14 @@ export const failedRun = {
       "node_id": null,
       "kind": "QUEUED_TASK",
       "state": "FAILED",
+      "name": null,
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "child_workflow_run_id": null,
       "due_at": null,
@@ -1233,6 +1340,83 @@ export const quarantinePage = {
   "next_cursor": null,
   "has_more": false
 } satisfies Page<Quarantine>;
+
+export const stepTiming = {
+  "steps": [
+    {
+      "step_seq": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "due_at": "2026-12-23T04:26:40Z",
+          "claimed_at": "2026-12-23T04:26:41Z",
+          "began_at": "2026-12-23T04:26:42Z",
+          "worker_id": 7,
+          "end": {
+            "kind": "RETRIED",
+            "ended_at": "2026-12-23T04:26:45Z",
+            "error_code": "TIMEOUT"
+          }
+        },
+        {
+          "attempt": 2,
+          "due_at": "2026-12-23T04:26:50Z",
+          "claimed_at": "2026-12-23T04:26:51Z",
+          "began_at": "2026-12-23T04:26:52Z",
+          "worker_id": 7,
+          "end": {
+            "kind": "OPEN"
+          }
+        }
+      ]
+    },
+    {
+      "step_seq": 2,
+      "attempts": [
+        {
+          "attempt": 1,
+          "due_at": "2026-12-23T04:26:44Z",
+          "claimed_at": "2026-12-23T04:26:45Z",
+          "began_at": "2026-12-23T04:26:46Z",
+          "worker_id": 7,
+          "end": {
+            "kind": "FINAL",
+            "ended_at": "2026-12-23T04:26:49Z",
+            "outcome": "FAILED",
+            "error_code": "CLAIM_REJECTED"
+          }
+        }
+      ]
+    }
+  ],
+  "attempts_truncated": false
+} satisfies StepTiming;
+
+export const runHistory = {
+  "entries": [
+    {
+      "at": "2026-12-23T04:26:49Z",
+      "event": {
+        "type": "WakeUpEnded",
+        "run": "0190a3c0-0000-7000-8000-000000000001",
+        "generation": 4,
+        "began_at": "2026-12-23T04:26:48Z",
+        "ended_at": "2026-12-23T04:26:49Z",
+        "worker_id": 7,
+        "steps_recorded": 2,
+        "ended_how": "SUSPENDED",
+        "exit_kind": {
+          "type": "Absent"
+        },
+        "exit_value": {
+          "type": "Absent"
+        }
+      }
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+} satisfies Page<HistoryEvent>;
 
 export const actingMeta = {
   "horsies_version": "0.9.0",

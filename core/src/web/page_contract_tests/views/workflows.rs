@@ -11,6 +11,11 @@ use crate::catalog::{
     QuarantineReason, RunEndKind, WakeUpEndCode, WakeUpQueueState, WorkflowCommand, WorkflowOrigin,
     WorkflowRunState, WorkflowRunStateCode,
 };
+use crate::events::{
+    FeedEventNotice, FeedNotice, OptionalCount, OptionalExitKind, WorkflowRunNotice,
+};
+use crate::operations::reads::answers::HistoryEventRead;
+use crate::web::run_history::HistoryEventView;
 use crate::web::started_by::StartedByView;
 use crate::web::step_timing::{AttemptEndView, AttemptTimesView, StepTimesView, StepTimingView};
 use crate::web::view::{
@@ -503,6 +508,33 @@ fn quarantines() -> PageView<QuarantineEntryView> {
     }
 }
 
+/// The end of a turn: an event with times and with values that can be absent.
+fn history() -> PageView<HistoryEventView> {
+    let ended = HistoryEventRead {
+        at: at_second(9),
+        notice: FeedNotice {
+            event: FeedEventNotice::WorkflowRun {
+                event: WorkflowRunNotice::WakeUpEnded {
+                    run: run_id(1),
+                    generation: 4,
+                    began_at: at_second(8),
+                    ended_at: at_second(9),
+                    worker_id: 7,
+                    steps_recorded: 2,
+                    ended_how: WakeUpEndCode::Suspended,
+                    exit_kind: OptionalExitKind::Absent,
+                    exit_value: OptionalCount::Absent,
+                },
+            },
+        },
+    };
+    PageView {
+        entries: vec![HistoryEventView::of(&ended).expect("the view of the event")],
+        next_cursor: None,
+        has_more: false,
+    }
+}
+
 /// The times of a step whose first attempt failed and whose second one runs.
 fn step_timing() -> StepTimingView {
     let attempt = |attempt, second, end| AttemptTimesView {
@@ -549,5 +581,6 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("failedRun", "WorkflowDetail", &failed_detail()),
         Example::of("quarantinePage", "Page<Quarantine>", &quarantines()),
         Example::of("stepTiming", "StepTiming", &step_timing()),
+        Example::of("runHistory", "Page<HistoryEvent>", &history()),
     ]
 }

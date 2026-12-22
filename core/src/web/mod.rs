@@ -9,6 +9,7 @@ mod child_exits;
 mod codec;
 mod commands;
 mod common;
+mod event_json;
 mod feed_stream;
 mod fleet_route;
 mod handler;
@@ -17,6 +18,7 @@ mod ops_routes;
 mod refusal_answer;
 mod routes;
 mod run_filters;
+mod run_history;
 mod run_parts;
 mod schedule_fires;
 mod schema;
@@ -57,6 +59,9 @@ mod db_tests;
 
 #[cfg(test)]
 mod read_count_tests;
+
+#[cfg(test)]
+mod run_history_tests;
 
 #[cfg(test)]
 mod schedule_fires_tests;
