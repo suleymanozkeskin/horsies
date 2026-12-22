@@ -1141,7 +1141,7 @@ fn worker_choice() -> CheckedWorker {
 }
 
 /// The names of `handlers`, in the order of their registration.
-fn names_of(handlers: EventHandlers) -> Vec<String> {
+fn names_of(handlers: &EventHandlers) -> Vec<String> {
     match handlers {
         EventHandlers::NoHandlers => Vec::new(),
         EventHandlers::Handlers { handlers } => handlers
@@ -1177,7 +1177,7 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
         set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
     });
     assert_eq!(registered, Ok(()));
-    assert_eq!(names_of(client.handlers_of_served_worker()), ["first"]);
+    assert_eq!(names_of(&client.handlers_of_served_worker()), ["first"]);
 
     let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
         .await
@@ -1205,8 +1205,8 @@ async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
     let first = client.handlers_of_served_worker();
     let second = client.handlers_of_served_worker();
 
-    assert_eq!(names_of(first), ["audit"]);
-    assert_eq!(names_of(second), ["audit"]);
+    assert_eq!(names_of(&first), ["audit"]);
+    assert_eq!(names_of(&second), ["audit"]);
 }
 
 #[tokio::test]
@@ -1231,7 +1231,7 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
         .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerLimitReached);
-    let served = names_of(client.handlers_of_served_worker());
+    let served = names_of(&client.handlers_of_served_worker());
     assert_eq!(served.len(), MAX_EVENT_HANDLERS);
     database.drop().await;
 }
@@ -1255,7 +1255,7 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
         matches!(refused, Err(EventHandlerRefused::RepeatedName { .. })),
         "{refused:?}"
     );
-    assert_eq!(names_of(client.handlers_of_served_worker()), ["same"]);
+    assert_eq!(names_of(&client.handlers_of_served_worker()), ["same"]);
     database.drop().await;
 }
 
