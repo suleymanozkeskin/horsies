@@ -34,13 +34,23 @@ from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransact
 WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/src/sql_tests/workflow_measures/wal_work.sql'
 QUIET_SECONDS: Final = 1.5
 """How long a window stays open after the end of its work: the last notices and the feed order come after the end."""
-IDLE_SECONDS: Final = 20.0
 END_BOUND: Final = timedelta(minutes=10)
-UNITS: Final = (1, 11, 101)
-LONG_UNITS: Final = (1, 11, 101, 401)
 READS: Final = 10
 STARTS_AT_ONCE: Final = 20
 BATCH_BOUND_SECONDS: Final = 60.0
+
+
+@dataclass(frozen=True)
+class Sizes:
+    """The numbers of units of the windows, and the length of the idle window."""
+
+    units: tuple[int, ...]
+    long_units: tuple[int, ...]
+    idle_seconds: float
+
+
+FULL: Final = Sizes(units=(1, 11, 101), long_units=(1, 11, 101, 401), idle_seconds=20.0)
+"""The sizes of a measurement: large enough to show a cost that grows with the history of a run."""
 
 ROWS_SQL: Final = """
     SELECT regexp_replace(relname::text, '_c[0-9]+_[0-9]+', ''), sum(n_tup_ins), sum(n_tup_upd), sum(n_tup_hot_upd),
@@ -299,7 +309,9 @@ class Measure:
         assert isinstance(ended, horsies.Completed), ended
 
 
-async def measure(measured: Measure, wanted: set[str], horsies_url: str, app_url: str | None) -> None:
+async def measure(
+    measured: Measure, wanted: set[str], horsies_url: str, app_url: str | None, sizes: Sizes
+) -> None:
     app = measured.app
     first = await when_range_open(lambda: app.send(programs.echo, 0))
     assert isinstance(first, horsies.Sent), first
@@ -307,29 +319,29 @@ async def measure(measured: Measure, wanted: set[str], horsies_url: str, app_url
     await when_range_open(lambda: app.start(programs.nothing, programs.Units(count=0)))
     durable: dict[str, tuple[Any, tuple[int, ...]]] = {  # SAFETY: as in `run`
         'nothing': (programs.nothing, (1,)),
-        'queued_steps': (programs.queued_steps, LONG_UNITS),
-        'inline_steps': (programs.inline_steps, LONG_UNITS),
-        'database_steps': (programs.database_steps, LONG_UNITS),
-        'records': (programs.records, LONG_UNITS),
-        'sends': (programs.sends, UNITS),
-        'fan_out': (programs.fan_out, UNITS),
-        'children': (programs.children, UNITS),
+        'queued_steps': (programs.queued_steps, sizes.long_units),
+        'inline_steps': (programs.inline_steps, sizes.long_units),
+        'database_steps': (programs.database_steps, sizes.long_units),
+        'records': (programs.records, sizes.long_units),
+        'sends': (programs.sends, sizes.units),
+        'fan_out': (programs.fan_out, sizes.units),
+        'children': (programs.children, sizes.units),
         'sleeps': (programs.sleeps, (1, 4)),
-        'chain': (programs.chain, UNITS),
-        'wide': (programs.wide, UNITS),
+        'chain': (programs.chain, sizes.units),
+        'wide': (programs.wide, sizes.units),
     }
     # Each program runs once before its windows, so that every connection has prepared its statements.
     if not wanted or 'idle' in wanted:
-        await measured.window('idle', 1, lambda: asyncio.sleep(IDLE_SECONDS))
+        await measured.window('idle', 1, lambda: asyncio.sleep(sizes.idle_seconds))
     if not wanted or 'tasks' in wanted:
         await measured.tasks(20)
-        for units in UNITS:
+        for units in sizes.units:
             await measured.window('tasks', units, lambda units=units: measured.tasks(units))
-    for name, (workflow, sizes) in durable.items():
+    for name, (workflow, counts) in durable.items():
         if wanted and name not in wanted:
             continue
         await measured.run(workflow, 5)
-        for units in sizes:
+        for units in counts:
             await measured.window(name, units, lambda workflow=workflow, units=units: measured.run(workflow, units))
     if not wanted or 'task_batch' in wanted:
         await measured.task_batch(20)
@@ -337,7 +349,7 @@ async def measure(measured: Measure, wanted: set[str], horsies_url: str, app_url
             await measured.window('task_batch', units, lambda units=units: measured.task_batch(units))
     if not wanted or 'keyed_tasks' in wanted:
         await measured.keyed_tasks(5)
-        for units in UNITS:
+        for units in sizes.units:
             await measured.window('keyed_tasks', units, lambda units=units: measured.keyed_tasks(units))
     if not wanted or 'commands' in wanted:
         for units in (1, 11):
@@ -372,7 +384,7 @@ async def measure(measured: Measure, wanted: set[str], horsies_url: str, app_url
             )
     if not wanted or 'signals' in wanted:
         await measured.signals(5)
-        for units in UNITS:
+        for units in sizes.units:
             await measured.window('signals', units, lambda units=units: measured.signals(units))
 
 
@@ -394,7 +406,7 @@ async def _install_outbox(workers: Workers, app: horsies.AsyncHorsies) -> None:
     assert isinstance(installed, horsies.OutboxInstalled), installed
 
 
-async def main(out: pathlib.Path, others: int, wanted: set[str]) -> None:
+async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = FULL) -> None:
     out.mkdir(parents=True)
     admin_url, name, url = create_temp_database()
     app_database = create_temp_database() if 'outbox' in wanted else None
@@ -427,7 +439,7 @@ async def main(out: pathlib.Path, others: int, wanted: set[str]) -> None:
                 await serving_worker_id(app, one.pid)
             port = proxies['caller'].port
             counted_app_url = None if app_url is None else through(app_url, port)
-            await measure(Measure(app, Counters(url), proxies, out), wanted, through(url, port), counted_app_url)
+            await measure(Measure(app, Counters(url), proxies, out), wanted, through(url, port), counted_app_url, sizes)
     except BaseException:
         print(workers.tails(), flush=True)
         raise
