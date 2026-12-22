@@ -283,9 +283,9 @@ async fn a_call_that_an_earlier_attempt_left_behind_does_not_run_as_the_attempt_
         admissions,
         line,
     } = setup(Arc::clone(&runner));
-    let ended = admissions.admit(isolated_occupant(7, 11), attempt(7));
+    let ended = admissions.admit(isolated_occupant(7, 11), admitted_run(7));
     drop(ended);
-    let _next = admissions.admit(isolated_occupant(7, 12), attempt(7));
+    let _next = admissions.admit(isolated_occupant(7, 12), admitted_run(7));
 
     assert_eq!(
         relay.accept(call_frame(1, isolated_occupant(7, 11))),

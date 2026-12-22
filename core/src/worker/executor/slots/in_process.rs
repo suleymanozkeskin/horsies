@@ -39,6 +39,7 @@ use super::shared::shared_run_frame_of;
 use super::{isolated, shared_slot};
 use crate::host::AppCode;
 use crate::process_runtime::ProcessRuntimeRefusal;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::cancel_router::{
     reconcile_held_dispatches, AttemptFenceKey, AttemptStopPoller, CancelBell, HeldDispatch,
     LiveDispatches, StopCause, StopTake,
@@ -121,7 +122,7 @@ impl InProcessSlots {
         let child = self.start_child(kind, code, calls, &admissions)?;
         let mut slot = InProcessSlot {
             child,
-            stops: RunStops::hold(run.fence(), &admissions, stops),
+            stops: RunStops::hold(run.fence(task.log().step), &admissions, stops),
         };
         let over = match run {
             RoutedRun::Isolated {
@@ -238,8 +239,9 @@ impl RoutedRun {
         }
     }
 
-    /// The facts of the run that fence its calls. Pure.
-    fn fence(&self) -> RunFenceFacts {
+    /// The facts of the run that fence its calls; `step` names its step in the log
+    /// lines. Pure.
+    fn fence(&self, step: LoggedStep) -> RunFenceFacts {
         match self {
             Self::Isolated { frame, .. } => RunFenceFacts {
                 occupant: AttemptOccupant::Isolated {
@@ -250,6 +252,7 @@ impl RoutedRun {
                 worker_id: frame.worker_id,
                 attempt: frame.attempt,
                 tree_root: frame.codec_root(),
+                step,
             },
             Self::Shared { frame, .. } => RunFenceFacts {
                 occupant: AttemptOccupant::Shared {
@@ -260,6 +263,7 @@ impl RoutedRun {
                 worker_id: frame.worker_id,
                 attempt: frame.attempt,
                 tree_root: frame.codec_root(),
+                step,
             },
         }
     }

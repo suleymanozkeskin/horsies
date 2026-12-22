@@ -501,13 +501,13 @@ mod tests {
     /// and goes on with its other runs.
     #[test]
     fn a_release_that_meets_a_run_row_of_another_claim_is_logged_and_counted() {
-        let run = Uuid::from_u128(7);
+        let key = WakeUpFenceKey::new(Uuid::from_u128(7), 3);
         let capture = LogCapture::new();
         let mut unhosted = UnhostedWakeUps::default();
         {
             let _guard = capture.set_default();
             let released = Ok(WakeUpReleaseOutcome::Defect);
-            unhosted.count(run, NotRunCause::PoolStopping, released);
+            unhosted.count(key, NotRunCause::PoolStopping, released);
         }
 
         let counted = UnhostedWakeUps {
@@ -520,7 +520,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|line| line.message.contains(&run.to_string())),
+                .any(|line| line.message.contains(&key.workflow_run_id.to_string())),
             "{lines:?}"
         );
     }

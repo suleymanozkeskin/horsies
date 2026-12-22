@@ -574,7 +574,7 @@ mod tests {
 
             wake_ups.after_stand_still(went_on);
 
-            assert_eq!(wake_ups.note_bounds(went_on), Vec::<Uuid>::new());
+            assert!(wake_ups.note_bounds(went_on).is_empty());
             assert_eq!(
                 wake_ups.next_bound(),
                 Some(went_on + grace + WAKE_UP_REPORT_MARGIN)

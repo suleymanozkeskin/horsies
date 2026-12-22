@@ -2264,7 +2264,8 @@ mod dead_worker_releaser_tests {
             .expect_no_failed_step();
         assert!(pass1.declared_dead.expect_done().is_empty());
 
-        let pass2 = run_reaper_pass(ctx, &mut memory, t0 + Duration::from_secs(31), &options)
+        let after_the_death_span = t0 + Duration::from_secs(186);
+        let pass2 = run_reaper_pass(ctx, &mut memory, after_the_death_span, &options)
             .await
             .expect_no_failed_step();
         assert_eq!(pass2.declared_dead.expect_done().len(), 1);

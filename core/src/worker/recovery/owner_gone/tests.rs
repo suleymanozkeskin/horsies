@@ -1027,8 +1027,8 @@ async fn a_declaration_that_fails_does_not_stop_the_next_one() {
         .expect("register the second peer");
     assert!(refused.worker_id < next.worker_id);
     let row = format!("OLD.worker_id = {}", refused.worker_id);
-    refuse_updates(&client, "horsies_workers", &row).await;
     crate::test_support::set_death_spans(db.url(), Duration::from_millis(200)).await;
+    refuse_updates(&client, "horsies_workers", &row).await;
     let mut tracker = OwnerDeathTracker::new();
     let first_read = Instant::now();
     let none_yet =

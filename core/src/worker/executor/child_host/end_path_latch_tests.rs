@@ -672,6 +672,7 @@ async fn the_ticker_of_a_thread_run_goes_on_in_a_draining_worker() {
         tokio::runtime::Handle::current(),
         writer.clone(),
         run(1),
+        log_of(1),
         signal.clone(),
     ));
     let _step = signal.end_path_step(2);

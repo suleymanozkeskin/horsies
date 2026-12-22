@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::workflow_run::{publishing_step_joins, stored_role};
 use super::{decode_col, resolve_leaf_on, PUBLISHED_CHECKOUT_TAG};
 use crate::broker::claims::is_undefined_table;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::value_tree_root::{codec_root_of_task_run_on, CodecRootRead};
@@ -257,5 +258,5 @@ fn named_value(
 }
 
 fn contract(reason: String) -> BrokerError {
-    BrokerError::HistoryReadContract(reason)
+    ContractBreach::impossible("a stored published value", reason).into()
 }
