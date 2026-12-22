@@ -97,6 +97,8 @@ mod held_signal_calls;
 mod held_workflow_calls;
 mod held_workflow_reruns;
 #[cfg(test)]
+mod install_tests;
+#[cfg(test)]
 mod names_test_rows;
 #[cfg(test)]
 mod own_transaction_calls;
@@ -1698,8 +1700,41 @@ pub(crate) struct AppDatabaseInstallationCheck {
     pub(crate) outcome: AppDatabaseInstallationOutcome,
 }
 
+/// Takes the lock of the installs of the outbox table `$1` until the end of the
+/// transaction. PostgreSQL lets two transactions run `CREATE TABLE IF NOT
+/// EXISTS` for one name at one time, and refuses the second one with a unique
+/// violation of its catalog when the first one commits.
+static LOCK_OUTBOX_INSTALL: TypedStatement = TypedStatement::new(
+    "lock_app_outbox_install",
+    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+    &[ParameterType::Text],
+);
+
+/// Whether the schema `$1` holds an outbox table. It reads the catalog rows, so
+/// it finds the table of an install that committed before this statement.
+static OUTBOX_TABLE_IS_PRESENT: TypedStatement = TypedStatement::new(
+    "app_outbox_table_is_present",
+    "SELECT EXISTS ( \
+         SELECT 1 FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1::text AND c.relname = 'horsies_app_outbox' \
+     ) AS present",
+    &[ParameterType::Text],
+);
+
+/// What an install found, under its lock, at the place of the outbox table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutboxTableBefore {
+    /// No table: the install created it.
+    Missing,
+    /// The table of an earlier install.
+    Present,
+}
+
 /// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index in
-/// the schema of `outbox` on a separate app database, in one transaction.
+/// the schema of `outbox` on a separate app database, in one transaction, and
+/// answers what it found before. Two installs at one time run one after the
+/// other ([`LOCK_OUTBOX_INSTALL`]).
 /// The schema must exist: the install does not create it (a role without
 /// `CREATE` on the database cannot run `CREATE SCHEMA IF NOT EXISTS` even
 /// for a schema that exists).
@@ -1714,22 +1749,56 @@ pub(crate) async fn ensure_app_outbox_schema(
     app_pool: &CorePool,
     outbox: &AppOutbox,
     log: StatementLog,
-) -> Result<(), OutboxError> {
-    let statements = outbox.statements();
+) -> Result<OutboxTableBefore, OutboxError> {
     let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, &statements.create_table, deadline).await?;
+    let mut conn = checkout_batch(app_pool, &LOCK_OUTBOX_INSTALL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    for statement in [&statements.create_table, &statements.create_queued_index] {
-        if let Err(failure) = execute_in(&mut tx, log, &statement.bind().finish(), deadline).await {
+    match create_app_outbox_in(&mut tx, outbox, log, deadline).await {
+        Ok(before) => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(before)
+        }
+        Err(error) => {
             let _rolled_back = roll_back(tx, deadline).await;
-            return Err(BrokerError::from(failure).into());
+            Err(error.into())
         }
     }
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(())
+}
+
+/// The statements of [`ensure_app_outbox_schema`] in its transaction `tx`: the
+/// lock of the installs, the look for a table, then the two creations.
+async fn create_app_outbox_in(
+    tx: &mut Transaction<'_>,
+    outbox: &AppOutbox,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<OutboxTableBefore, BrokerError> {
+    let table = outbox_table_name(outbox);
+    let lock = LOCK_OUTBOX_INSTALL.bind().value(&table).finish();
+    let _locked = query_in(tx, log, &lock, deadline).await?;
+    let schema = outbox.schema().as_str();
+    let look = OUTBOX_TABLE_IS_PRESENT.bind().value(&schema).finish();
+    let row = one_row(
+        query_in(tx, log, &look, deadline).await?,
+        &OUTBOX_TABLE_IS_PRESENT,
+    )?;
+    let before = match column::<bool>(&row, &OUTBOX_TABLE_IS_PRESENT, "present")? {
+        true => OutboxTableBefore::Present,
+        false => OutboxTableBefore::Missing,
+    };
+    let statements = outbox.statements();
+    for statement in [&statements.create_table, &statements.create_queued_index] {
+        let _rows = execute_in(tx, log, &statement.bind().finish(), deadline).await?;
+    }
+    Ok(before)
+}
+
+/// The name of the outbox table of `outbox`, with its quoted schema. Pure.
+fn outbox_table_name(outbox: &AppOutbox) -> String {
+    format!("{}.{APP_OUTBOX_TABLE}", outbox.schema().quoted())
 }
 
 /// The columns of the outbox table of this build, in order.
@@ -1792,7 +1861,7 @@ pub(crate) async fn read_outbox_schema(
     log: StatementLog,
 ) -> Result<OutboxSchemaFacts, BrokerError> {
     let statement = outbox_schema_statement();
-    let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+    let table = outbox_table_name(outbox);
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &statement, deadline).await?;
     let rows = query_on(
@@ -1858,8 +1927,11 @@ pub(crate) async fn install_app_outbox(
         return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
     if !app_outbox_table_exists(app_pool, outbox, log).await? {
-        ensure_app_outbox_schema(app_pool, outbox, log).await?;
-        return Ok(OutboxInstallState::Installed);
+        match ensure_app_outbox_schema(app_pool, outbox, log).await? {
+            OutboxTableBefore::Missing => return Ok(OutboxInstallState::Installed),
+            // Another install created the table after the look above.
+            OutboxTableBefore::Present => {}
+        }
     }
     let (columns, kind_check, payload_check) = read_outbox_schema(app_pool, outbox, log).await?;
     match outbox_schema_difference(
@@ -1869,7 +1941,7 @@ pub(crate) async fn install_app_outbox(
     ) {
         None => Ok(OutboxInstallState::AlreadyCurrent),
         Some(difference) => {
-            let table = format!("{}.horsies_app_outbox", outbox.schema().quoted());
+            let table = outbox_table_name(outbox);
             Err(OutboxError::AppOutboxSchemaOld {
                 detail: format!(
                     "{table} is not the outbox table of this build ({difference}); pre-1.0 has no \
