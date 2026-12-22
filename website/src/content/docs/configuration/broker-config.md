@@ -27,12 +27,12 @@ database = Database(
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `url` | required | The PostgreSQL URL of the horsies database. It starts with `postgresql://` or `postgres://`. horsies never logs it. |
-| `pool_size` | 5 | The size of the connection pool of the process. |
+| `pool_size` | 5 | The size of the connection pool for the calls of your own code. The pool opens at most `pool_size` + 10 connections. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
-| `log_statements` | `False` | Each SQL statement as one INFO record on the logger `horsies.sql`. |
+| `log_statements` | `False` | Each SQL statement as one INFO record on the logger `horsies.sql`, with its name and its SQL text, never its bound values. |
 
 ## The URL
 
@@ -79,7 +79,13 @@ A database needs no preparation, and its other tables stay untouched: the schema
 
 Supported PostgreSQL: 16 to 18. A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
 
-A worker whose build is older than the schema refuses to start with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. The command `horsies worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`). A running worker that the stored schema stops because it serves only newer builds exits with the code 3 (`DEPLOYMENT_PROBLEM`).
+A schema that serves only newer builds refuses a worker of an older build with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, at its start and while it runs. The command `horsies worker` then exits with the code 3 (`DEPLOYMENT_PROBLEM`).
+
+### Rights of the Database Role
+
+- The first worker creates the schema `horsies`. Its role needs the right `CREATE` on the database. Or an administrator creates an empty schema `horsies` in which this role can create objects. The worker then installs into that schema.
+- A worker creates, attaches, detaches and drops partitions while it runs. PostgreSQL gives these rights to the owner of a table. So connect all workers with the role that installed the schema.
+- A statement that the server refuses for a missing right gives a `DeployError` with the code `DATABASE_PERMISSION_DENIED`.
 
 ## Next Steps
 

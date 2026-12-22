@@ -1,9 +1,9 @@
 ---
 title: Deploying Code Changes
 section: shared
-summary: What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers - and the order of a safe rolling deploy with a drain.
+summary: What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain.
 related: [upgrading-the-release-line, deployment-topology, ../workers/heartbeats-recovery, ../configuration/app-config]
-tags: [operations, deploy, rolling deploy, check, versions, drain]
+tags: [operations, deploy, rolling deploy, check, versions, stored types, rename, drain]
 ---
 
 # Deploying Code Changes
@@ -38,7 +38,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `REFERENCED_TASK_REMOVED` | PROBLEM | A workflow version with open runs waits on or hooks a task that this build does not declare. |
 | `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS` | PROBLEM | `<k> runs wait to be built; this build has no builder`. |
 | `BUILDER_WITH_PENDING_CHILD_CHANGED` | PROBLEM | A run has a pending child and another graph shape. |
-| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome of an open run does not fit the type that this build declares. |
+| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome does not decode into the output type that this build declares. The check reads the newest 100 outcomes of each task, of each workflow version and of each step of a durable function version. The subject names it: `task <name>`, `workflow <name> version <n>` or `workflow <name> version <n> step <task>`. |
 | `VERSION_DEFINITION_CONFLICT` | PROBLEM | A version that the database holds has other settings than this build declares (a field is named). |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
@@ -46,39 +46,87 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
 | `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, is the horsies database, or cannot be read. |
-| `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`. |
+| `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`, with the parts of the sum. The sum is for one worker of this build. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
-| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Work waits on a queue and an execution mode that no live worker serves. |
+| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Work waits on a queue and an execution mode that no live worker serves, or whose live workers have every seat down. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
 | `SYNCHRONOUS_REPLICATION_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND` | FINDING | Settings of the server. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/). |
 | `IDLE_TRANSACTION_TIMEOUT_OFF`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT` | PROBLEM | `idle_in_transaction_session_timeout` is 0, or not below the wake-up time limit. |
 
+The command prints three lines for each problem and finding: the code with its subject and detail, the place to change (`-->`) and the suggested fix (`= fix:`). The place is the definition in the code of this build. A setting of the server, a fact of the live workers or runs, and a definition that this build no longer declares have no place in the code, and the line names that cause.
+
 The command exits with 2 when it prints a problem and with 1 when it prints findings only:
 
 ```text
 [FINDING] RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL (per_customer): live max_open 2, seed of this build 1
+  --> limits.py:6:16
+  = fix: An operator changed `max_open` at run time: set the definition to the live value, or set the live value back.
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
+  --> no source: a setting of the database server
+  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
+  --> no source: a setting of the database server
+  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
+  --> no source: a setting of the database server
+  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
+
+## Change a Stored Type
+
+horsies stores the input and the output of a run as JSON. Each read decodes the JSON into the type of the build that reads it. Runs that wait, records of workflow runs and results hold values of the build that wrote them.
+
+| Change of the type | Python and TypeScript | Rust |
+|--------------------|-----------------------|------|
+| A new field with a default (a default value in Python, `h.optional(...)`, `#[serde(default)]` or an `Option`) | The new build reads the old values. A build without the field **refuses** a value that has it. | The new build reads the old values. A build without the field ignores it. |
+| A new required field | The new build refuses the old values. | The new build refuses the old values. |
+| A removed field | The new build refuses an old value that has the field. | The new build ignores the field. A type with `#[serde(deny_unknown_fields)]` refuses the value. |
+| A renamed field | A removed field and a new field. | A removed field and a new field. With a default, the old value is lost with no error. |
+| Another type of a field | The new build refuses a value that does not fit. | The new build refuses a value that does not fit. |
+
+| The value that a build refuses | Result |
+|--------------------------------|--------|
+| The input of a task run | The run ends `FAILED` with `STORED_INPUT_UNREADABLE`. No retry policy can name this code. |
+| The input or a recorded value of a workflow run | The run is quarantined. Unblock it on a build that reads the value. |
+| A result that a process reads | `NotRead` with `RUN_VALUE_UNREADABLE`. The result stays stored. |
+| The input of a data schedule | The fire is refused with `STORED_INPUT_UNREADABLE`. |
+
+`horsies check --live` reads the newest outcomes and the inputs of the data schedules. It does not read the inputs of the runs that wait.
+
+Follow these rules:
+
+- **Add a field with a default, and deploy its readers first.** The workers read an input, so deploy every worker, then the producers. The processes that wait for a result read an output, so deploy them before the workers.
+- **Remove, rename or retype a field with a new definition.** Declare a task with a new name, or a new `version` of the workflow. Keep the old definition in `Definitions` until its runs have ended and nobody reads their results.
+
+## Rename or Remove a Task
+
+A run holds the name of its task. A worker that does not know the name gives the claim back, and the run waits for a worker that knows it.
+
+1. Deploy workers whose `Definitions` list the old and the new task.
+2. Deploy the producers that send the new task, and change the schedules.
+3. Remove the old task when no open run has it. `app.ops.list_runs(RunFilter.task_runs(task="old_name"), page_size=50)` lists the open runs of a name first, and then the runs that ended not completed.
+
+A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
 
 ## Workflow Versions
 
-A durable function or a graph names its `version` (1 to 32,767). A run keeps the version that it started on. To change the code of a workflow that has open runs:
+A durable function or a graph names its `version` (1 to 32,767). A start runs the version that it names, a rerun runs the version of its source, and a schedule fire runs the version that the schedule names. A run keeps the version that it started on. To change the code of a workflow that has open runs:
 
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
-3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in runs that started after the patch.
+3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that reaches the call for the first time on the new build, and false in a run whose record already goes past it. Call it at one place and keep the answer in a variable.
 4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay.
 
 ## A Rolling Deploy
 
+Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, its code schedules and its `Cluster` settings. The newest start wins for the whole database, and the next send uses its values.
+
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build. Both builds run at once for a while.
+3. Start the workers of the new build. Both builds run at once for a while. A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

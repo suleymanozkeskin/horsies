@@ -174,9 +174,11 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 | `priority` | The priority of the task run. A task target only. The default is the priority of the queue. |
 | `deadline_after` | The time from the fire time to the deadline of the run. A task target only. The default is no deadline. |
 
-A schedule has no timeout, retry or execution of its own. The run takes them from its target.
+A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 
 `Definitions(schedules=...)` takes up to 10,000 schedules.
+
+Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
 
 ## `Scheduler`
 
@@ -379,7 +381,7 @@ Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost giv
 | `horsies check`, `AsyncHorsies.create` | `DEFINITION_REFERENCED_NOT_LISTED` | The target is not in `Definitions`. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_NAME_REPEATED` | Two code schedules have one name. |
 | `horsies check`, `AsyncHorsies.create` | `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_INPUT_TOO_LARGE` | The input does not fit the input type of the target, or it is larger than the stored value limit. |
-| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The schedule input lacks the target's `InputField` run-limit key field, holds a non-canonical key value, is not valid UTF-8, or is not strict JSON. |
+| `horsies check`, `AsyncHorsies.create` | `SCHEDULE_LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the schedule input lacks the key field, holds a key text that is not in its canonical form, is not valid UTF-8, or is not strict JSON. |
 | `horsies check`, `AsyncHorsies.create` | `TIME_ZONE_UNKNOWN` | The time zone is not an IANA name in its exact form. |
 | `horsies check`, `AsyncHorsies.create` | `CRON_EXPRESSION_MALFORMED` | A cron expression has a wrong number of fields, an empty term, or a term that is not a number, a range or a step. |
 | `horsies check`, `AsyncHorsies.create` | `DURATION_NOT_WHOLE_SECONDS` | The interval is not a whole number of seconds. |
@@ -390,5 +392,5 @@ Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost giv
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |
 | `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
-| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The run limit of the target has a key (`per_key`), and the stored schedule input lacks the key field or holds a key text that is not in its canonical form. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |

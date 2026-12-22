@@ -192,6 +192,8 @@ function handlerFor(request: Request): typeof viewOnly | undefined {
 
 const server = Bun.serve({
   port: 0,
+  // A request of the event stream waits up to 20 seconds. Bun closes a connection after 10 idle seconds by default.
+  idleTimeout: 30,
   async fetch(request) {
     const handler = handlerFor(request);
     if (handler === undefined) return new Response("Not authorized.", { status: 401 });
@@ -231,7 +233,7 @@ try {
   if (sent.kind !== "SENT") throw new Error(`send: ${sent.kind}`);
   const viewer = { authorization: `Bearer ${process.env["MONITOR_VIEW_TOKEN"] ?? ""}` };
   const operator = { authorization: `Bearer ${process.env["MONITOR_OPERATOR_TOKEN"] ?? ""}` };
-  // The web API names a run by its UUID. Read it from the list of the newest run of the task.
+  // The list has the newest run of the task first. Its id has the text form of the client (`tr_...`).
   const listed = await fetch(`${base}/api/tasks?task_name=build_report&size=1`, { headers: viewer });
   const page = (await listed.json()) as { entries: { task_run_id: string }[] };
   const cancel = `${base}/api/tasks/${page.entries[0]?.task_run_id ?? ""}/cancel`;
@@ -276,7 +278,7 @@ operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outc
 run: NOT_COMPLETED
 ```
 
-- The web API names a run by its UUID, not by the text id of the client. Read the UUID from `GET /api/tasks`, as the probe does.
+- The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run.
 - A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
 - `GET /api/meta` reports `actions` and `can_act` for the handler.
 

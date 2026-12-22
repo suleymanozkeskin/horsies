@@ -48,7 +48,7 @@ It depends on the execution mode of the task.
 - `Execution.ISOLATED`: the run has a child process of its own. A crash, a memory kill or a timeout kill ends that child only.
 - `Execution.SHARED`: the run has a seat in a child process that other runs share. A crash of the child ends every run on its seats.
 
-After an unexplained death of a shared child process, each run that was on it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+When a shared child process dies with two or more runs in it, the culprit is not known, and the attempt of each run gets the code `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`. A run whose retry policy lists that code runs again, alone in an isolated child. Otherwise the run ends failed. See [Execution Modes](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
 ## What are the two workflow forms?
 

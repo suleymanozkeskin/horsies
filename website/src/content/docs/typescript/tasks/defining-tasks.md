@@ -9,7 +9,7 @@ tags: [typescript, task, defineTask, implement, definitions, execution, queue, a
 
 A task has two parts:
 
-- The **definition**, from `defineTask`: the name, the schemas of the input and the output, the declared errors, the execution kind, the time limit, and the optional queue, retry policy and retention. It is a pure value with no body. A process that only sends imports the definitions and not the worker code.
+- The **definition**, from `defineTask`: the name, the schemas of the input and the output, the declared errors, the execution kind, the time limit, and the optional queue, retry policy and retention. It is a pure value with no body.
 - The **implementation**, from `implement(task, body)`: the body that a worker runs for the definition.
 
 `Definitions({ tasks: [...] })` is the registry of the program. `Horsies.create(definitions, { database, worker })` builds the app from it.
@@ -172,6 +172,15 @@ bun producer.ts
 
 ```text
 check passed: 3 definitions, 0 builders
+[DEFAULT] queue (task greet): default (priority 50)
+[DEFAULT] retry (task greet): none (at most one attempt)
+[DEFAULT] retention (task greet): 7 days
+[DEFAULT] cancel_grace (task greet): 5 s
+[DEFAULT] retry (task checksum): none (at most one attempt)
+[DEFAULT] cancel_grace (task checksum): 5 s
+[DEFAULT] queue (task describe_attempt): default (priority 50)
+[DEFAULT] retry (task describe_attempt): none (at most one attempt)
+[DEFAULT] retention (task describe_attempt): 7 days
 greet: hello, world
 checksum: 765
 attempt number: 1 | origin: SENT_BY_CALLER
@@ -188,12 +197,12 @@ operation key is text: true | fencing token is a number: true
 | `input` | yes | | The schema of the input, from `h.*`. See [Wire Types](/horsies/typescript/tasks/wire-types/). |
 | `output` | yes | | The schema of the value of `ok(...)`. |
 | `execution` | yes | | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`. See below. |
-| `timeout` | yes | | The time limit of one attempt, a `Duration` from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`. |
+| `timeout` | yes | | The time limit of one attempt, a `Duration` from 1 second to 49.7 days. An attempt over the limit ends with the code `TASK_TIMEOUT`, or `TASK_STUCK` when the body does not stop and horsies kills its child process. |
 | `errors` | no | none | The declared errors that the body may return. See [Errors Reference](/horsies/typescript/tasks/errors/). |
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/typescript/tasks/retry-policy/). |
 | `retention` | no | `defaultRetention` of `Definitions`, 7 days | How long the record of an ended run is kept: `Retention.days(n)` (1 to 18,250) or `Retention.forever()`. |
-| `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time between a stop request and the end of the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
+| `cancelGrace` | no | 5 seconds | `SHARED_ASYNC` and `ISOLATED` tasks only: a `SHARED_THREAD` task takes none. The time that the body has after a stop request, before horsies ends the attempt. A grace on an isolated task with `onStopRequest: "LEAVE_TO_BODY"` is not stored. See [Cancellation](/horsies/typescript/tasks/cancellation/). |
 | `onStopRequest` | no | `"KILL_AFTER_GRACE"` | Isolated tasks only: what happens after `cancelGrace`. `"LEAVE_TO_BODY"` leaves the stop to the body. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/typescript/tasks/retrieving-results/). |
 | `runLimit` | no | none | A `RunLimit` that bounds the open runs of this kind. See [Sending Tasks](/horsies/typescript/tasks/sending-tasks/). |
@@ -207,18 +216,26 @@ The input and the output types come from the schemas. The type of the body, the 
 | Kind | Seat | Supported by the TypeScript client |
 |------|------|------------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | yes |
-| `"ISOLATED"` | a child process for this run only | yes |
+| `"ISOLATED"` | a child process that serves one run at a time | yes |
 | `"SHARED_THREAD"` | a thread seat in a shared child process | yes |
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the TypeScript client runs: `ISOLATED`, `SHARED_ASYNC` and `SHARED_THREAD`. A `"SHARED_THREAD"` task runs its body on a worker thread of a shared child process and takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled. A workflow with `execution: "SHARED_THREAD"` is refused by `Horsies.create` and `horsies check` with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.
 
-The worker needs a child process group for the kind of each task. A shared async group serves `"SHARED_ASYNC"`. An isolated group serves every kind. A worker with no seat for a task refuses the definitions with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`. See [Worker Setup](/horsies/typescript/workers/worker-setup/).
+The worker needs a child process group for the kind of each task. A shared async group serves `"SHARED_ASYNC"`, and a shared thread group serves `"SHARED_THREAD"`. An isolated group serves every kind. A worker with no seat for a task refuses the definitions with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`. See [Worker Setup](/horsies/typescript/workers/worker-setup/).
 
-An isolated child ends the attempt at a stop request: after `cancelGrace` the child is killed, unless `onStopRequest` is `"LEAVE_TO_BODY"`. A shared async body stops when `cancelGrace` passes and its child process drains.
+A body reads a stop request with `attempt.stopRequest()`. What stops the body depends on the kind:
+
+| Kind | After a cancel | At the `timeout` | At a worker drain |
+|------|----------------|------------------|-------------------|
+| `"SHARED_ASYNC"` | When `cancelGrace` passes, horsies ends the attempt and abandons the body. JavaScript cannot cancel a running promise, so the body runs on, and horsies refuses its later writes. The child process takes no new run, and it stops when its other runs have ended. | As after a cancel. | The worker waits for the body, up to `shutdownWaitLimit`. |
+| `"SHARED_THREAD"` | The body runs on. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. | The worker waits for the body, up to `shutdownWaitLimit`. |
+| `"ISOLATED"` | The child process is killed when `cancelGrace` passes. With `onStopRequest: "LEAVE_TO_BODY"` the body stops itself. | The child process is killed at once. The body gets **no** stop request. | The worker waits for the body, up to `shutdownWaitLimit`. |
+
+See [Cancellation](/horsies/typescript/tasks/cancellation/#how-a-running-body-stops).
 
 ## The Body
 
-`implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`.
+`implement(task, async (attempt, input) => ...)` gives the body. It returns a `TaskResult`. Write the return type of the body, `Promise<TaskResult<O, E>>`: the type checker then refuses a declared error that the task does not list, on the line that returns it.
 
 - `ok(value)` ends the run as completed with the value.
 - `err(error)` ends the run with a declared error. The error value comes from the error definition that the task lists in `errors`, such as `err(DivisionByZero({ numerator: 7 }))`.
@@ -235,7 +252,10 @@ The attempt gives the facts of this try:
 | `attempt.fencingToken` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
 | `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. |
-| `attempt.origin` | What made this run, as an `Origin` value. `attempt.rootOrigin` is the origin of the root run of the attempt's own run tree; a rerun starts a new tree, so its `rootOrigin` is `RerunOf` of its direct source. |
+| `attempt.origin` | What made this run, as an `Origin` value. |
+| `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RERUN_OF` with the direct source of the rerun. |
+| `attempt.worker` | The id of the worker. On the test runtime, an object of the kind `RAN_ON_TEST_RUNTIME`. |
+| `attempt.publish(declaration, value)`, `attempt.readPublished(declaration)` | Write a published value, and read the latest one that this run wrote. |
 | `attempt.output` | The writer of the live output. |
 | `attempt.stopRequest()` | The stop request that reached the attempt, or none. |
 
@@ -245,7 +265,7 @@ The attempt gives the facts of this try:
 
 ## Queues
 
-`Queue(name, { priority, cap })` names a queue. `priority` 1 is the highest and 100 the lowest. `cap` is `Cap.UNLIMITED` or `Cap.atMost(limit)`: the number of runs of the queue that are claimed or running at once. A definition with no `queue` uses `Queue.DEFAULT`: the name `default`, priority 50, no cap.
+`Queue(name, { priority, cap })` names a queue. `priority` 1 is the highest and 100 the lowest. `cap` is `Cap.UNLIMITED` or `Cap.atMost(limit)`: the most attempts and workflow wake-ups of the queue that are claimed or running at once. A definition with no `queue` uses `Queue.DEFAULT`: the name `default`, priority 50, no cap.
 
 ## Next Steps
 
