@@ -5779,7 +5779,12 @@ export type CrashPoint =
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
   | "AFTER_FRONTIER_COMMIT"
+  /** Right after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its
+   * record. */
+  | "AFTER_RECORDED_CALL_COMMIT"
   | "BEFORE_DATABASE_STEP_COMMIT"
+  /** Right after a durable run moved to its next segment. */
+  | "AFTER_SEGMENT_COMMIT"
   | "AFTER_QUARANTINE_COMMIT"
   /** Right after a run commits its end, before the local notices. */
   | "AFTER_RUN_END_BEFORE_NOTICE";

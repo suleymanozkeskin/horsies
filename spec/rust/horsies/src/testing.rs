@@ -33,7 +33,12 @@ pub enum CrashPoint {
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.
     AfterFrontierCommit,
+    /// After a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its
+    /// record.
+    AfterRecordedCallCommit,
     BeforeDatabaseStepCommit,
+    /// After a durable run moved to its next segment (`ctx.new_segment`).
+    AfterSegmentCommit,
     AfterQuarantineCommit,
     /// After a run's end commits and before the local notice.
     AfterRunEndBeforeNotice,

@@ -39,7 +39,12 @@ pub enum CrashPoint {
     AfterWakeUpSliceCommit,
     /// After the workflow run's step frontier commits.
     AfterFrontierCommit,
+    /// After a call of a durable body on another run (a send, a start, a
+    /// signal, a command, a read) commits with its record.
+    AfterRecordedCallCommit,
     BeforeDatabaseStepCommit,
+    /// After a durable run moved to its next segment.
+    AfterSegmentCommit,
     AfterQuarantineCommit,
     /// After the run's end commits and before local notice delivery.
     AfterRunEndBeforeNotice,
@@ -47,7 +52,7 @@ pub enum CrashPoint {
 
 impl CrashPoint {
     /// Every crash point, in the order of the declaration.
-    pub const ALL: [CrashPoint; 14] = [
+    pub const ALL: [CrashPoint; 16] = [
         CrashPoint::AfterSendCommit,
         CrashPoint::AfterClaimCommit,
         CrashPoint::AfterBeginCommit,
@@ -59,7 +64,9 @@ impl CrashPoint {
         CrashPoint::BeforeWakeUpSliceCommit,
         CrashPoint::AfterWakeUpSliceCommit,
         CrashPoint::AfterFrontierCommit,
+        CrashPoint::AfterRecordedCallCommit,
         CrashPoint::BeforeDatabaseStepCommit,
+        CrashPoint::AfterSegmentCommit,
         CrashPoint::AfterQuarantineCommit,
         CrashPoint::AfterRunEndBeforeNotice,
     ];
@@ -80,7 +87,9 @@ impl CrashPoint {
             CrashPoint::BeforeWakeUpSliceCommit => "BEFORE_WAKE_UP_SLICE_COMMIT",
             CrashPoint::AfterWakeUpSliceCommit => "AFTER_WAKE_UP_SLICE_COMMIT",
             CrashPoint::AfterFrontierCommit => "AFTER_FRONTIER_COMMIT",
+            CrashPoint::AfterRecordedCallCommit => "AFTER_RECORDED_CALL_COMMIT",
             CrashPoint::BeforeDatabaseStepCommit => "BEFORE_DATABASE_STEP_COMMIT",
+            CrashPoint::AfterSegmentCommit => "AFTER_SEGMENT_COMMIT",
             CrashPoint::AfterQuarantineCommit => "AFTER_QUARANTINE_COMMIT",
             CrashPoint::AfterRunEndBeforeNotice => "AFTER_RUN_END_BEFORE_NOTICE",
         }
