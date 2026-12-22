@@ -2024,13 +2024,17 @@ export interface Sent<R = AnyTaskRunRef> extends Outcome<"SENT"> {
 export interface NotSent<Why extends Reason = NotSentReason> extends Outcome<"NOT_SENT"> {
   readonly reason: Why;
 }
+/** The `toText` of a `MAYBE_…`: the text of the lost call, to store for a later repair. A `MAYBE_…` whose reason is
+ * `OutcomeUnknowable` has none, because no call takes such a text. */
+type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => string : undefined;
+
 /** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
  * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
 export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** (keyed calls only) The key names a run made from another request. `run` is that run. */
@@ -2058,7 +2062,7 @@ export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = M
   extends Outcome<"MAYBE_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** Every item of the batch committed in one transaction: one `Started` per item, in input order. */
@@ -2097,7 +2101,7 @@ export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Out
 export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatedSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [phantom]?: (sent: S) => S;
   readonly [repeatOutcome]: Rep;
 }
@@ -2127,7 +2131,6 @@ export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, W
   extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
   readonly [phantom]?: (sent: S) => S;
 }
 
@@ -2147,7 +2150,7 @@ export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason
   extends Outcome<"MAYBE_RERUN"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2693,7 +2696,7 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
   extends Outcome<"MAYBE_BATCH_SENT"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2810,7 +2813,7 @@ export interface MaybeBatchStarted<
 > extends Outcome<"MAYBE_BATCH_STARTED"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 

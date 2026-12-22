@@ -291,10 +291,8 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
 
-      const read = parseLostCall(lost.toText());
-
-      assert.equal(read.kind, "ERR");
-      assert.equal(read.error.code, "TEXT_OF_ANOTHER_KIND");
+      // No call reads the text of it, so it has none.
+      assert.equal("toText" in lost, false);
     });
   });
 

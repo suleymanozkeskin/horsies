@@ -430,13 +430,6 @@ lost_text!(
     MaybeRerun<R>
 );
 
-impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
-    /// The text of the lost call, for a log line. The key makes the same call again the repair.
-    pub fn to_text(&self) -> String {
-        self.reason.to_string()
-    }
-}
-
 /// A task run ref whose values stay encoded.
 pub type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /// A durable-function run ref whose values stay encoded.

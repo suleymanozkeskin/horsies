@@ -7,7 +7,7 @@ import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
 import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
 import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
 import { makeLostReply } from "../../horsies/src/engine/results.ts";
-import type { TaskRunId } from "../../horsies/src/index.ts";
+import type { HeldSendAnswer, MaybeSent, SendOutcome, TaskRunId } from "../../horsies/src/index.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
 import { appOver } from "../support/wire_answer_calls.ts";
 
@@ -35,6 +35,13 @@ const RUN_LIMIT_FULL: WireRefusal = {
   maxOpen: 1,
 };
 
+type TextOf<Outcome> = Extract<Outcome, { readonly kind: "MAYBE_SENT" }> extends { readonly toText: infer Text } ? Text : never;
+
+// The types: the outcome of a send has the text, the answer of a held send has none, and `MaybeSent` takes both.
+const TEXT_OF_A_SEND: TextOf<SendOutcome> = () => "t";
+const TEXT_OF_A_HELD_SEND: TextOf<HeldSendAnswer> = undefined;
+const anyMaybe = (maybe: Extract<SendOutcome | HeldSendAnswer, { readonly kind: "MAYBE_SENT" }>): MaybeSent => maybe;
+
 describe("failed writes", () => {
   it("a refusal is the NOT_ outcome with its reason", () => {
     const outcome = failedWrite(RUN_LIMIT_FULL, specOf(undefined, false)) as { kind: string; reason: { kind: string } };
@@ -52,6 +59,19 @@ describe("failed writes", () => {
     assert.equal(plain.kind, "MAYBE_SENT");
     assert.equal(plain.reason.retry, "ONLY_AS_REPEAT");
     assert.equal(keyed.reason.retry, "SAME_CALL_AGAIN");
+  });
+
+  it("only a lost write that a later call can read back has a text", () => {
+    const lost = makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [RUN] });
+    const signalOrStart: FailedWriteSpec = { ...specOf(undefined, false), kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" } };
+    const unknowable: WireRefusal = { kind: "OUTCOME_UNKNOWABLE", code: "OUTCOME_UNKNOWABLE", retry: "RECONCILE_BY_IDS", subject: SUBJECT, detail: "gone", runIds: [RUN] };
+    const sent = failedWrite(lost, specOf(undefined, false)) as { readonly toText: () => string };
+
+    assert.equal(sent.toText(), TEXT_OF_A_SEND());
+    assert.equal(TEXT_OF_A_HELD_SEND, undefined);
+    assert.equal(typeof anyMaybe, "function");
+    assert.equal("toText" in failedWrite(lost, signalOrStart), false);
+    assert.equal("toText" in failedWrite(unknowable, specOf(undefined, false)), false);
   });
 
   it("a key conflict is KEY_CONFLICT with the run; a call with no key refuses it as a defect", () => {
