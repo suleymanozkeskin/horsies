@@ -11,6 +11,10 @@ if (rawArgs.length === 2 && /^\d+$/.test(rawArgs[0] ?? "") && /^\d+$/.test(rawAr
     socketFd: Number.parseInt(rawArgs[0] ?? "", 10),
     workerPid: Number.parseInt(rawArgs[1] ?? "", 10),
     definitions: DEFINITIONS,
+    valueCodec: undefined,
+    noticeHandlers: undefined,
+    childProcessStart: undefined,
+    logs: undefined,
   });
 
   process.exit(code);

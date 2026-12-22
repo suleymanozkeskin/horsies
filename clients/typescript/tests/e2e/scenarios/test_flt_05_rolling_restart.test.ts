@@ -48,6 +48,36 @@ const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
 
 const EXPECTED_DONE: BatchDone = { batchId: BATCH, keys: [...STEP_ORDER] };
 
+/** How many different beats of a worker prove that it has read a drain request that is already committed. The first beat
+ * may be older than the request. The worker reads the request from the answer of the second beat, and it sends the third
+ * beat only when it has handled that answer. So the third beat proves that its claim gate is closed. */
+const BEATS_THAT_PROVE_A_READ_DRAIN = 3;
+
+/** Wait until the worker `pid` has read a drain request that is already committed. `DRAIN_REQUESTED` in `ops.health()`
+ * proves only the commit: until its next beat the worker may still claim. */
+async function waitDrainRead(app: H.Horsies, pid: number): Promise<void> {
+  const beats = new Set<number>();
+
+  await harness.waitUntil(
+    async () => {
+      const health = await app.ops.health();
+
+      if (health.kind !== "FOUND") {
+        return undefined;
+      }
+
+      for (const facts of harness.liveWorkerFacts(health.value)) {
+        if (facts.pid === pid) {
+          beats.add(facts.lastBeatAt.getTime());
+        }
+      }
+
+      return beats.size >= BEATS_THAT_PROVE_A_READ_DRAIN ? true : undefined;
+    },
+    { bound: harness.STEP_BOUND, what: `the beats of worker ${String(pid)} that read its drain request` },
+  );
+}
+
 function isHeldKey(key: string): boolean {
   return key === DRAIN_KEY || key === LONG_KEY;
 }
@@ -142,6 +172,7 @@ describe("FLT-05 rolling restart", () => {
           const idB = await helpersH.liveWorkerId(app, workerB.pid);
 
           await helpersI.waitWorkerState(app, workerA.pid, "DRAIN_REQUESTED", { what: "A in DRAIN_REQUESTED" });
+          await waitDrainRead(app, workerA.pid);
           assert.ok(
             !(await ledger.effects(url)).some((effect) => effect.effect === "held"),
             "the step of A ended before its gate opened",

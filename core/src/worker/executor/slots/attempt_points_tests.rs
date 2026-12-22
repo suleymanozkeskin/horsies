@@ -56,7 +56,7 @@ fn failed_with_retry() -> ReadEnd {
         seat_end: SeatEndCode::BodyEnded,
         exit_facts: None,
         error_code: "UNHANDLED_EXCEPTION".to_owned(),
-        error_message: "boom".to_owned(),
+        error_message: Some("boom".to_owned()),
         error_data: None,
         retry_delay: Some(Duration::from_secs(1)),
         retry_placement: RetryPlacement::SameClass,

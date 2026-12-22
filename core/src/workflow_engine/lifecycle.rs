@@ -5,7 +5,8 @@
 //! 1. the run row lock, then lock X(R) (no waker is in flight);
 //! 2. a cancel of a run that waits for a limit place: its limit key lock;
 //! 3. the command id probe with the operator command sweep mark: a repeat
-//!    answers with its own row; a lost row answers that the record is gone;
+//!    answers with its own row; an id that another command holds is refused; a
+//!    lost row answers that the record is gone;
 //! 4. the decision from the state that the locked row holds (a version move
 //!    then checks the static facts of its version: `durable::version_move`);
 //! 5. the compare-and-swap, the current quarantine row deleted when the command
@@ -50,20 +51,22 @@ use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, Transaction, WorkDeadline,
 };
+use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::version_move;
 use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
 
 pub use crate::workflow_engine::quarantine::QuarantineId;
 pub(crate) use decide::{decide, CommandDecision, RunStanding, TransitionEvent};
 pub(crate) use record::insert_command_row_in;
-pub use record::StoredAnswer;
 pub(crate) use record::{decode_command_event_data, sweep_mark_applies, CommandEventData};
 pub(crate) use record::{
     insert_command_record_in, probe_command_id_in, CommandProbe, CommandRecord, CommandRecordKey,
     OperatorCommandKind,
 };
+pub use record::{OtherCommand, StoredAnswer};
 pub(crate) use transitions::{
-    insert_command_event_in, insert_inbox_follow_up_in, CommandTarget, InboxCommand, Swapped,
+    insert_command_event_in, insert_inbox_follow_up_in, notice_state_change_in, CommandTarget,
+    InboxCommand, Swapped,
 };
 
 /// Who issues a command on a run.
@@ -180,8 +183,9 @@ pub enum CommandRefusal {
     CommandOnOwnRun,
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
-    /// A version move of a graph run: a started graph never changes version.
-    VersionMoveOfGraphRun,
+    /// The run is a run of the graph `found`. A version move names a run of a
+    /// durable function: a started graph never changes version.
+    RunOfAnotherDefinition { found: RegisteredName },
     /// A version move to a version that is not registered for the run's
     /// workflow (a deployment problem: retry after a worker registers it).
     VersionNotRegistered { version: i16 },
@@ -213,6 +217,12 @@ pub enum CommandError {
     Absent(WorkflowAbsenceReason),
     #[error(transparent)]
     Invalid(#[from] CommandValidationError),
+    /// The command id names another command; nothing was written.
+    #[error("command id {command_id} names another command: {stored:?}")]
+    CommandIdReused {
+        command_id: Uuid,
+        stored: OtherCommand,
+    },
     #[error("commit reply for `{statement}` was lost; repeat with the same command id: {source}")]
     OutcomeUnknown {
         statement: &'static str,
@@ -234,23 +244,31 @@ impl From<crate::broker::core_rows::RowDecodeError> for CommandError {
     }
 }
 
-/// Validates a command at the client boundary. Pure.
-pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
-    let bytes = command.operator_reason.len();
+/// Checks the action and the reason of a command, whoever gives it. Pure.
+pub(crate) fn check_command_arguments(
+    action: WorkflowRunCommandAction,
+    reason: &str,
+) -> Result<(), CommandValidationError> {
+    let bytes = reason.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
         return Err(CommandValidationError::ReasonLength { bytes });
     }
-    match command.action {
+    match action {
         WorkflowRunCommandAction::MoveToVersion { version } if version < 1 => {
-            return Err(CommandValidationError::VersionNotPositive { version });
+            Err(CommandValidationError::VersionNotPositive { version })
         }
         WorkflowRunCommandAction::MoveToVersion { .. }
         | WorkflowRunCommandAction::Pause
         | WorkflowRunCommandAction::Resume
         | WorkflowRunCommandAction::Unblock { .. }
         | WorkflowRunCommandAction::Fail { .. }
-        | WorkflowRunCommandAction::Cancel { .. } => {}
+        | WorkflowRunCommandAction::Cancel { .. } => Ok(()),
     }
+}
+
+/// Validates a command at the client boundary. Pure.
+pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
+    check_command_arguments(command.action, &command.operator_reason)?;
     let needs_client_id = match command.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,
@@ -265,9 +283,10 @@ pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValid
 
 /// Runs one command on a workflow run, in one synchronous transaction.
 ///
-/// Errors: a refusal or an absent run (nothing written); an invalid command;
-/// a lost commit reply ([`CommandError::OutcomeUnknown`]: repeat with the same
-/// command id); a failed statement (nothing committed).
+/// Errors: a refusal or an absent run (nothing written); an invalid command; a
+/// command id of another command (nothing written); a lost commit reply
+/// ([`CommandError::OutcomeUnknown`]: repeat with the same command id); a
+/// failed statement (nothing committed).
 pub async fn run_workflow_run_command(
     pool: &CorePool,
     log: StatementLog,
@@ -295,6 +314,10 @@ pub async fn run_workflow_run_command(
                 NoWriteAnswer::Answer(answer) => Ok(answer),
                 NoWriteAnswer::Refused(refusal) => Err(CommandError::Refused(refusal)),
                 NoWriteAnswer::Absent(reason) => Err(CommandError::Absent(reason)),
+                NoWriteAnswer::IdOfAnotherCommand(stored) => Err(CommandError::CommandIdReused {
+                    command_id: command.command_id,
+                    stored,
+                }),
             }
         }
     }
@@ -328,6 +351,8 @@ pub(crate) enum NoWriteAnswer {
     Answer(CommandAnswer),
     Refused(CommandRefusal),
     Absent(WorkflowAbsenceReason),
+    /// The command id names the command `OtherCommand`.
+    IdOfAnotherCommand(OtherCommand),
 }
 
 /// The command body: the locks, the probe, the decision and the writes. The
@@ -351,6 +376,9 @@ pub(crate) async fn run_command_locked_in_tx(
             return nothing(NoWriteAnswer::Answer(CommandAnswer::AlreadyApplied {
                 applied_at,
             }));
+        }
+        record::CommandProbe::IdOfAnotherCommand(stored) => {
+            return nothing(NoWriteAnswer::IdOfAnotherCommand(stored));
         }
         record::CommandProbe::LostToRetention { deleted_below } => {
             return nothing(NoWriteAnswer::Refused(
@@ -380,6 +408,14 @@ pub(crate) async fn run_command_locked_in_tx(
             }))
         }
         CommandDecision::Refuse(refusal) => nothing(NoWriteAnswer::Refused(refusal)),
+        CommandDecision::RefuseGraphRun => {
+            let found = target
+                .wake
+                .definition_name(command.target.workflow_run_id)?;
+            nothing(NoWriteAnswer::Refused(
+                CommandRefusal::RunOfAnotherDefinition { found },
+            ))
+        }
     }
 }
 
@@ -398,4 +434,4 @@ fn issued_by_target(command: &WorkflowRunCommand) -> bool {
 #[cfg(test)]
 mod pure_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

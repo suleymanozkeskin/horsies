@@ -271,9 +271,8 @@ impl PinnedLeaf {
     /// Ends the pinning run: its task finishes and the run completes.
     pub(crate) async fn end_the_pinning_run(&self) {
         for running in &self.running {
-            self.h
-                .finish_running_attempt(running, TaskHandlerOutcome::ok_json(&json!(1)), None)
-                .await;
+            let one = TaskHandlerOutcome::ok_json(&json!(1));
+            self.h.finish_running_attempt(running, one, None).await;
         }
         let _ = self.h.drive_until_quiescent(None, 40).await;
         assert_eq!(
@@ -563,33 +562,39 @@ impl BlockedPurge {
 /// `blocker_pid` while `step` executes. Unlike a wall-clock ceiling, this
 /// checks the real lock graph and does not fail on a slow unblocked query
 /// under heavy CPU load.
-async fn finishes_not_blocked_by<T>(
-    observer: &Client,
+///
+/// `step` is boxed before the returned future takes it. A step drives the
+/// engine, and a debug build that keeps it inline in an `async fn` overruns
+/// the 2 MiB stack of a test thread.
+fn finishes_not_blocked_by<'a, T: 'a>(
+    observer: &'a Client,
     blocker_pid: i32,
-    what: &str,
-    step: impl std::future::Future<Output = T>,
-) -> T {
-    let mut step = std::pin::pin!(step);
-    let mut tick = tokio::time::interval(POLL);
-    loop {
-        tokio::select! {
-            value = &mut step => return value,
-            _ = tick.tick() => {
-                let waiting: Vec<i32> = observer
-                    .query(
-                        "SELECT pid FROM pg_stat_activity \
-                         WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-                        &[&blocker_pid],
-                    )
-                    .await
-                    .expect("read pg_blocking_pids")
-                    .into_iter()
-                    .map(|row| row.get(0))
-                    .collect();
-                assert!(
-                    waiting.is_empty(),
-                    "{what} waited on lock held by backend {blocker_pid}: blocked pids {waiting:?}"
-                );
+    what: &'a str,
+    step: impl std::future::Future<Output = T> + 'a,
+) -> impl std::future::Future<Output = T> + 'a {
+    let mut step = Box::pin(step);
+    async move {
+        let mut tick = tokio::time::interval(POLL);
+        loop {
+            tokio::select! {
+                value = &mut step => return value,
+                _ = tick.tick() => {
+                    let waiting: Vec<i32> = observer
+                        .query(
+                            "SELECT pid FROM pg_stat_activity \
+                             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+                            &[&blocker_pid],
+                        )
+                        .await
+                        .expect("read pg_blocking_pids")
+                        .into_iter()
+                        .map(|row| row.get(0))
+                        .collect();
+                    assert!(
+                        waiting.is_empty(),
+                        "{what} waited on lock held by backend {blocker_pid}: blocked pids {waiting:?}"
+                    );
+                }
             }
         }
     }
@@ -641,14 +646,14 @@ pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf, blocked: &Blocke
         observer,
         batch_backend,
         "a start in the current range",
-        async { leaf.start_in_the_current_range().await },
+        Box::pin(leaf.start_in_the_current_range()),
     )
     .await;
     finishes_not_blocked_by(
         observer,
         batch_backend,
         "the end of the pinning run",
-        leaf.end_the_pinning_run(),
+        Box::pin(leaf.end_the_pinning_run()),
     )
     .await;
 }

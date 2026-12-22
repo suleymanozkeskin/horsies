@@ -3,8 +3,8 @@
 //! [`BlockingDatabaseStepTask`](crate::BlockingDatabaseStepTask)).
 //!
 //! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. A
-//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime. Written by
-//! `scripts/gen_blocking.py` from the async surfaces; do not edit.
+//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime; a blocking transaction
+//! makes its async twin for each call. Written by `scripts/gen_blocking.py` from the async surfaces; do not edit.
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -89,7 +89,7 @@ pub trait CallerConnection: Send {
 }
 
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
-/// on the calling thread.
+/// on the calling thread, outside the runtime that drives the call, so that a driver may block on a runtime of its own.
 #[derive(Debug)]
 pub struct ConnectionAdapter<'c, C: CallerConnection> {
     connection: &'c mut C,
@@ -101,14 +101,14 @@ impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
         statement: &str,
         params: &[&str],
     ) -> Result<u64, CallerStatementError> {
-        self.connection.execute(statement, params)
+        tokio::task::block_in_place(|| self.connection.execute(statement, params))
     }
     async fn query(
         &mut self,
         statement: &str,
         params: &[&str],
     ) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.connection.query(statement, params)
+        tokio::task::block_in_place(|| self.connection.query(statement, params))
     }
 }
 
@@ -142,8 +142,22 @@ impl CallerConnection for StepConnection {
 /// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
 /// [`crate::CallerTransaction`]; no `Drop`.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
-    inner: crate::CallerTransaction<'c, ConnectionAdapter<'c, C>>,
+    connection: ConnectionAdapter<'c, C>,
+    route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
+}
+
+impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(
+        &mut self,
+    ) -> (
+        &BlockingRuntime,
+        crate::CallerTransaction<'_, ConnectionAdapter<'c, C>>,
+    ) {
+        let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
+        (&self.runtime, inner)
+    }
 }
 
 impl StepConnection {
@@ -165,11 +179,8 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     ) -> CallerTransaction<'c, StepConnection> {
         let requests = connection.inner.requests().clone();
         CallerTransaction {
-            inner: crate::CallerTransaction::of_step_over(
-                specs,
-                requests,
-                crate::client::ConnectionRef::Owned(ConnectionAdapter { connection }),
-            ),
+            connection: ConnectionAdapter { connection },
+            route: crate::client::TransactionRoute::Step { specs, requests },
             runtime: BlockingRuntime::shared(),
         }
     }
@@ -177,8 +188,27 @@ impl<'c> CallerTransaction<'c, StepConnection> {
 
 /// The caller's own transaction on a separate app database (blocking). Every call is held.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
-    inner: crate::OutboxTransaction<'c, ConnectionAdapter<'c, C>>,
+    connection: ConnectionAdapter<'c, C>,
+    shared: Arc<crate::client::ClientShared>,
+    app_database: String,
     runtime: BlockingRuntime,
+}
+
+impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(
+        &mut self,
+    ) -> (
+        &BlockingRuntime,
+        crate::OutboxTransaction<'_, ConnectionAdapter<'c, C>>,
+    ) {
+        let inner = crate::OutboxTransaction::over(
+            &mut self.connection,
+            Arc::clone(&self.shared),
+            self.app_database.clone(),
+        );
+        (&self.runtime, inner)
+    }
 }
 
 /// Schedules at run time (blocking).
@@ -329,14 +359,14 @@ impl WorkflowContext {
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.inner.connection().connection
+        self.connection.connection
     }
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
-        self.runtime
-            .run("CallerTransaction::send", self.inner.send(call))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::send", inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -346,20 +376,16 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedSendReason,
     > {
-        self.runtime.run(
-            "CallerTransaction::send_keyed",
-            self.inner.send_keyed(call, key),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::send_keyed", inner.send_keyed(call, key))
     }
     /// 1 to 1,000 unkeyed sends, written in the transaction.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        self.runtime.run(
-            "CallerTransaction::send_batch",
-            self.inner.send_batch(calls),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::send_batch", inner.send_batch(calls))
     }
     /// 1 to 1,000 keyed sends, held.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
@@ -369,45 +395,46 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
         TransactionKeyedBatchSendReason,
     > {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "CallerTransaction::send_batch_keyed",
-            self.inner.send_batch_keyed(items),
+            inner.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(
         &mut self,
         call: S,
     ) -> Result<StartHeld<S::Run>, TransactionStartReason> {
-        self.runtime
-            .run("CallerTransaction::start", self.inner.start(call))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::start", inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, TransactionKeyedStartReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "CallerTransaction::start_keyed",
-            self.inner.start_keyed(call, key),
+            inner.start_keyed(call, key),
         )
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, TransactionBatchStartReason> {
-        self.runtime.run(
-            "CallerTransaction::start_batch",
-            self.inner.start_batch(calls),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::start_batch", inner.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, TransactionBatchStartReason>
     {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "CallerTransaction::start_batch_keyed",
-            self.inner.start_batch_keyed(items),
+            inner.start_batch_keyed(items),
         )
     }
     /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
@@ -417,8 +444,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
-        self.runtime
-            .run("CallerTransaction::signal", self.inner.signal(run, signal))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::signal", inner.signal(run, signal))
     }
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -426,9 +453,10 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "CallerTransaction::signal_or_start",
-            self.inner.signal_or_start(call, key, signal),
+            inner.signal_or_start(call, key, signal),
         )
     }
     /// An unkeyed rerun, written in the transaction.
@@ -437,8 +465,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        self.runtime
-            .run("CallerTransaction::rerun", self.inner.rerun(source, reason))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("CallerTransaction::rerun", inner.rerun(source, reason))
     }
     /// A keyed rerun, held.
     pub fn rerun_keyed<R: RunRef>(
@@ -447,9 +475,10 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, TransactionKeyedRerunReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "CallerTransaction::rerun_keyed",
-            self.inner.rerun_keyed(source, key, reason),
+            inner.rerun_keyed(source, key, reason),
         )
     }
 }
@@ -457,14 +486,14 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.inner.connection().connection
+        self.connection.connection
     }
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SendHeld<TaskRunRef<In, T, E>>, OutboxCallReason> {
-        self.runtime
-            .run("OutboxTransaction::send", self.inner.send(call))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::send", inner.send(call))
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -474,19 +503,15 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         SendHeld<TaskRunRef<In, T, E>, DeferredSendKeyed<TaskRunRef<In, T, E>>>,
         OutboxCallReason,
     > {
-        self.runtime.run(
-            "OutboxTransaction::send_keyed",
-            self.inner.send_keyed(call, key),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::send_keyed", inner.send_keyed(call, key))
     }
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         calls: Vec<TaskCall<In, T, E>>,
     ) -> Result<SendBatchHeld<TaskRunRef<In, T, E>>, OutboxBatchReason> {
-        self.runtime.run(
-            "OutboxTransaction::send_batch",
-            self.inner.send_batch(calls),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::send_batch", inner.send_batch(calls))
     }
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -495,41 +520,42 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         SendBatchHeld<TaskRunRef<In, T, E>, DeferredSendBatchKeyed<TaskRunRef<In, T, E>>>,
         OutboxBatchReason,
     > {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "OutboxTransaction::send_batch_keyed",
-            self.inner.send_batch_keyed(items),
+            inner.send_batch_keyed(items),
         )
     }
     pub fn start<S: StartCall>(&mut self, call: S) -> Result<StartHeld<S::Run>, OutboxCallReason> {
-        self.runtime
-            .run("OutboxTransaction::start", self.inner.start(call))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::start", inner.start(call))
     }
     pub fn start_keyed<S: StartCall>(
         &mut self,
         call: S,
         key: Once,
     ) -> Result<StartHeld<S::Run, DeferredStartKeyed<S::Run>>, OutboxCallReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "OutboxTransaction::start_keyed",
-            self.inner.start_keyed(call, key),
+            inner.start_keyed(call, key),
         )
     }
     pub fn start_batch<S: StartCall>(
         &mut self,
         calls: Vec<S>,
     ) -> Result<StartBatchHeld<S::Run>, OutboxBatchReason> {
-        self.runtime.run(
-            "OutboxTransaction::start_batch",
-            self.inner.start_batch(calls),
-        )
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::start_batch", inner.start_batch(calls))
     }
     pub fn start_batch_keyed<S: StartCall>(
         &mut self,
         items: Vec<(S, Once)>,
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "OutboxTransaction::start_batch_keyed",
-            self.inner.start_batch_keyed(items),
+            inner.start_batch_keyed(items),
         )
     }
     pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
@@ -537,8 +563,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
-        self.runtime
-            .run("OutboxTransaction::signal", self.inner.signal(run, signal))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::signal", inner.signal(run, signal))
     }
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -546,9 +572,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalOrStartHeld<S::Run, R>, OutboxCallReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "OutboxTransaction::signal_or_start",
-            self.inner.signal_or_start(call, key, signal),
+            inner.signal_or_start(call, key, signal),
         )
     }
     pub fn rerun<R: RunRef>(
@@ -556,8 +583,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         source: &R,
         reason: &str,
     ) -> Result<RerunHeld<R>, OutboxCallReason> {
-        self.runtime
-            .run("OutboxTransaction::rerun", self.inner.rerun(source, reason))
+        let (runtime, mut inner) = self.next_call();
+        runtime.run("OutboxTransaction::rerun", inner.rerun(source, reason))
     }
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
@@ -565,9 +592,10 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         key: Once,
         reason: &str,
     ) -> Result<RerunHeld<R, DeferredRerunKeyed<R>>, OutboxCallReason> {
-        self.runtime.run(
+        let (runtime, mut inner) = self.next_call();
+        runtime.run(
             "OutboxTransaction::rerun_keyed",
-            self.inner.rerun_keyed(source, key, reason),
+            inner.rerun_keyed(source, key, reason),
         )
     }
 }
@@ -751,6 +779,11 @@ impl Ops {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         crate::Client::create(definitions, config).map(Client::of)
     }
@@ -908,9 +941,8 @@ impl Client {
         connection: &'c mut C,
     ) -> CallerTransaction<'c, C> {
         CallerTransaction {
-            inner: self
-                .inner
-                .transaction_owned(ConnectionAdapter { connection }),
+            connection: ConnectionAdapter { connection },
+            route: crate::client::TransactionRoute::Client(Arc::clone(&self.inner.shared)),
             runtime: self.runtime.clone(),
         }
     }
@@ -922,9 +954,9 @@ impl Client {
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
         OutboxTransaction {
-            inner: self
-                .inner
-                .transaction_in_owned(ConnectionAdapter { connection }, app_database),
+            connection: ConnectionAdapter { connection },
+            shared: Arc::clone(&self.inner.shared),
+            app_database: app_database.to_owned(),
             runtime: self.runtime.clone(),
         }
     }
@@ -1168,7 +1200,7 @@ impl Client {
 
 impl OutputWriter {
     /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
-    /// another cause gives no outcome and the attempt goes on: the core records the failure and answers success.
+    /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub fn write(&self, chunk: &[u8]) {
         self.runtime
             .run("OutputWriter::write", self.inner.write(chunk));
@@ -1384,13 +1416,14 @@ impl Attempt {
     pub fn root_origin(&self) -> &Origin {
         self.inner.root_origin()
     }
-    /// The stop request that reached the attempt, or none.
+    /// The stop request that reached the attempt, or none. The work that the body starts (a spawned task, a thread)
+    /// reads the same answer as the body.
     pub fn stop_request(&self) -> StopRequestAnswer {
         self.inner.stop_request()
     }
-    /// Publishes the latest value of a declared name. No outcome: the core records a publish that fails, and the
-    /// attempt goes on. A value that does not encode, a value over the stored value limit, or a name the core refuses
-    /// is a defect of the body (the core refuses it as an invalid call).
+    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
+    /// goes on. A value that does not encode, a value over the stored value limit, or a name that horsies refuses is a
+    /// defect of the body.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime
             .run("Attempt::publish", self.inner.publish(value, current));
@@ -1608,8 +1641,8 @@ impl WorkflowContext {
             self.inner.published(run, value),
         )
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
-    /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
+    /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
+    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime.run(
             "WorkflowContext::publish",
@@ -1672,6 +1705,7 @@ impl WorkflowContext {
         )
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
+    #[must_use = "each member of the list ended with its own outcome"]
     pub fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         self.runtime.run(
             "WorkflowContext::wait_all_list",
@@ -1740,8 +1774,8 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::new_id", self.inner.new_id())
     }
-    /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
-    /// one).
+    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
+    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
     pub fn patch_applies(&self, patch: Patch) -> bool {
         self.runtime.run(
             "WorkflowContext::patch_applies",

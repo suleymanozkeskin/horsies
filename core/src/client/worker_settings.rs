@@ -219,7 +219,9 @@ pub struct ChildLaunchSettings {
 /// Each length of time is whole microseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
-    /// The name of the worker profile (v9 `Worker(name)`).
+    /// The name of the worker profile (v9 `Worker(name)`), of any text. The
+    /// check refuses a text that is not a profile name: 1 to 64 ASCII letters,
+    /// digits, `_`, `.` or `-`, the first not `.` or `-`.
     pub name: String,
     pub isolated: IsolatedProcessesSettings,
     pub shared_async: SharedProcessesSettings,

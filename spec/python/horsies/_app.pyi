@@ -181,6 +181,16 @@ class Scheduler:
     def __init__(self, *, check_interval: timedelta = ...) -> None: ...
 
 class LogFormat(Enum):
+    """Where the worker process and its child processes write the log records of the core (`Telemetry.logs`).
+
+    - `TEXT` (the default): each record goes to Python `logging`, on the logger of its component (`horsies.worker`,
+      `horsies.sql` and the others). Your `logging` configuration decides the levels, the handlers and the format.
+    - `JSON`: each record is one JSON line on stderr, with the keys and the value forms of the Rust and TypeScript
+      clients: `ts`, `level`, `logger`, `message`, `process`, the correlation fields (a run id as `to_text()` of the id
+      gives it) and `exc`. The records do not reach the handlers, formatters or filters of Python `logging`. Your
+      `logging` configuration still decides which records are written: the effective level of each `horsies.*` logger.
+      The records that your own code logs stay with your `logging` configuration.
+    """
     TEXT = "TEXT"
     JSON = "JSON"
 
@@ -388,6 +398,7 @@ class CheckProblemCode(StrEnum):
     TEXT_NOT_UTF8 = "TEXT_NOT_UTF8"
     APP_DATABASE_NAME_REPEATED = "APP_DATABASE_NAME_REPEATED"
     RECORD_UNION_MEMBERS_OVERLAP = "RECORD_UNION_MEMBERS_OVERLAP"
+    UNION_MEMBERS_SHARE_JSON_FORM = "UNION_MEMBERS_SHARE_JSON_FORM"
     SCHEDULE_LIMIT_KEY_INVALID = "SCHEDULE_LIMIT_KEY_INVALID"
     WAIT_TARGETS_NOT_DECLARED = "WAIT_TARGETS_NOT_DECLARED"
 
@@ -436,7 +447,7 @@ class ConfigProblem:
 
 @final
 class InvalidConfig(Reason):
-    """`create` or `check` found problems in the configuration or the definitions (all at once, with no I/O).
+    """`create` or `check` found problems in the configuration or the definitions (all at once, with no connection).
     `problems` lists each one. A finding (for example `BODY_SOURCE_NOT_AVAILABLE`) never refuses `create`."""
     @property
     def code(self) -> Literal[ReasonCode.INVALID_CONFIG]: ...
@@ -470,9 +481,11 @@ class DefinitionDefaults:
 @final
 @dataclass(frozen=True)
 class CheckPassed:
-    """`check` found no problem. `findings` lists what it could not check (for example a body with no source).
-    `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
-    the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`."""
+    """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
+    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
+    prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
+    """
     definitions: int
     builders_run: int
     findings: tuple[ConfigProblem, ...]
@@ -480,7 +493,8 @@ class CheckPassed:
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
-    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure."""
+    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). It reads
+    the source of the bodies."""
 
 # --- Caller transactions
 
@@ -783,7 +797,7 @@ class RunFilter:
     ) -> RunFilter: ...
     @staticmethod
     def live_task_runs(*, task: AnyTask | str | None = None) -> RunFilter:
-        """`CLAIMED` and `RUNNING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty)."""
+        """`CLAIMED`, `RUNNING` and `CANCELLING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty)."""
     @staticmethod
     def children_of(run: AnyWorkflowRunRef) -> RunFilter: ...
     @staticmethod
@@ -1163,7 +1177,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
+        the bodies (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""

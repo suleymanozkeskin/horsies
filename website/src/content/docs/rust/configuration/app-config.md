@@ -39,6 +39,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
 - `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
+- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
@@ -121,7 +122,7 @@ pub fn full_worker() -> Worker {
 }
 ```
 
-- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode. It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit.
@@ -199,7 +200,7 @@ pub fn schedule_definitions() -> Definitions {
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318/v1/traces"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
@@ -236,8 +237,10 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 ```
 
 `horsies::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
-check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Static
-problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
+check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Each
+problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: `ProblemLocation::AtSource(SourceLocation)`
+with `file`, `line` and `column`, or `ProblemLocation::NoSource(cause)`. The `check` command also prints a suggested
+fix (see [CLI Reference](/horsies/rust/cli/#commands)). Static problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
 `RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`,
 `DEFINITION_NOT_LISTED`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
 `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.

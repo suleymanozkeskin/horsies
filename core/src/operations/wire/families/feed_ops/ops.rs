@@ -112,7 +112,7 @@ pub async fn mint_command_id(
     call: CallName,
     context: &BuildContext<'_>,
 ) -> Result<CommandId, BuildFailure> {
-    let minted = match context.ids {
+    let minted = match context.facts.ids {
         IdClock::Wall => CommandId::mint().map_err(|error| clock_failure(&error))?,
         IdClock::DatabaseClock => {
             let site = read_site(call);

@@ -20,7 +20,9 @@
 //!   killed, and the wake-up is an occupant of an exit at the worker's stop.
 //! - A child lost with the wake-up, or one that sent a frame out of turn,
 //!   is an exit with the wake-up as its occupant, settled once by the
-//!   worker. A killed child whose exit is not seen leaves the end unknown.
+//!   worker. A killed child whose exit is not seen within the kill wait may
+//!   still run the wake-up: the wake-up waits for the exit, or for the seat
+//!   lease bound of the child ([`super::unseen_exit`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -31,13 +33,15 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::board::PoolBoard;
 use super::booting::lost_after_kill;
-use super::child_exit::{exit_facts_of, trigger_of_loss, ChildExitReport, WakeUpSlotOccupant};
+use super::child_exit::{ChildExitReport, LossTrigger, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
 use super::dispatch::{ExecutionMode, NotRunCause};
 use super::isolated::AfterRun;
@@ -84,7 +88,11 @@ pub(super) async fn serve_wake_up(
         child: _,
         answer,
     } = queued;
-    let mut answer = WakeUpSeatAnswer::new(answer, work.workflow_run_id(), occupants_done);
+    let occupant = IsolatedWakeUp {
+        workflow_run_id: work.workflow_run_id(),
+        occupants_done,
+    };
+    let mut answer = WakeUpSeatAnswer::new(answer, occupant, Arc::clone(&shared.board));
     let frame = match work {
         WakeUpWork::Begun(frame) => frame,
         WakeUpWork::BeginOnReady(begin) => match begin.begin().await {
@@ -100,14 +108,50 @@ pub(super) async fn serve_wake_up(
         Err(payload) => {
             let defect = SlotDefect::panicked(payload.as_ref());
             let lost = defect_kill(channel).await;
-            answer.lost_at(
-                channel,
-                &lost,
-                trigger_of_loss(&lost),
-                OccupantAtExit::Running,
-            );
+            answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
             AfterRun::Defect(defect)
         }
+    }
+}
+
+/// The wake-up of an isolated child as the one occupant of its exit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IsolatedWakeUp {
+    workflow_run_id: Uuid,
+    /// The occupants that the child finished before this wake-up.
+    occupants_done: u64,
+}
+
+impl IsolatedWakeUp {
+    /// The end of the wake-up at an exit of its child by `trigger` (lost by
+    /// `lost`): its share of the report of the exit, of which it is the one
+    /// occupant. Pure.
+    fn lost_with_child(
+        self,
+        trigger: ChildExitTrigger,
+        lost: &ChildLost,
+        at_exit: OccupantAtExit,
+    ) -> WakeUpEnd {
+        let is_stuck = match at_exit {
+            OccupantAtExit::Running => false,
+            OccupantAtExit::Stuck => true,
+        };
+        let exit = ChildExitReport::new(
+            ExecutionMode::Isolated,
+            self.occupants_done,
+            trigger,
+            Vec::new(),
+            vec![WakeUpSlotOccupant {
+                workflow_run_id: self.workflow_run_id,
+                is_stuck,
+                own_time_limit_passed: is_stuck,
+            }],
+            lost,
+        );
+        WakeUpEnd::LostWithChild(ChildExitReport::wake_up_share_of(
+            &exit,
+            self.workflow_run_id,
+        ))
     }
 }
 
@@ -115,17 +159,17 @@ pub(super) async fn serve_wake_up(
 /// it, so that a defect in that code still answers it.
 pub(super) struct WakeUpSeatAnswer {
     answer: Option<WakeUpAnswer>,
-    workflow_run_id: Uuid,
-    /// The occupants that the child finished before this wake-up.
-    occupants_done: u64,
+    occupant: IsolatedWakeUp,
+    /// Where the wake-up waits for the exit of its lost child.
+    board: Arc<PoolBoard>,
 }
 
 impl WakeUpSeatAnswer {
-    fn new(answer: WakeUpAnswer, workflow_run_id: Uuid, occupants_done: u64) -> Self {
+    fn new(answer: WakeUpAnswer, occupant: IsolatedWakeUp, board: Arc<PoolBoard>) -> Self {
         Self {
             answer: Some(answer),
-            workflow_run_id,
-            occupants_done,
+            occupant,
+            board,
         }
     }
 
@@ -145,36 +189,33 @@ impl WakeUpSeatAnswer {
             Some(answer) => answer.send(end),
             None => panic!(
                 "the wake-up of workflow run {} on an isolated slot was answered twice",
-                self.workflow_run_id
+                self.occupant.workflow_run_id
             ),
         }
     }
 
     /// Answers the wake-up, when still open, as the occupant of the exit of
-    /// its child, lost by `lost` and ended by `trigger`: its share of the
-    /// report of the exit once the exit is seen, else an unknown end. A
-    /// wake-up answered before (a defect after its end) is left as it is.
-    fn lost_at(
+    /// the child of `channel`, lost by `lost`: its share of the report of the
+    /// exit, by the trigger of the rule `trigger`, once none of the code of
+    /// the child can still write ([`PoolBoard::settle_loss`]). The slot
+    /// killed the child, waited one kill wait for its exit and ended the
+    /// lease of the wake-up. A wake-up answered before (a defect after its
+    /// end) is left as it is.
+    fn end_at_loss(
         &mut self,
         channel: &ChildChannel,
-        lost: &ChildLost,
-        trigger: ChildExitTrigger,
+        lost: ChildLost,
+        trigger: LossTrigger,
         at_exit: OccupantAtExit,
     ) {
         let Some(answer) = self.answer.take() else {
             return;
         };
-        let end = match lost.exit {
-            ChildExit::Reaped(_) | ChildExit::ReapedElsewhere => wake_up_exit_report(
-                self.workflow_run_id,
-                self.occupants_done,
-                trigger,
-                at_exit,
-                lost,
-            ),
-            ChildExit::ExitUnknown => WakeUpEnd::EndUnknown { pid: channel.pid() },
-        };
-        answer.send(end);
+        let occupant = self.occupant;
+        self.board
+            .settle_loss(lost, channel.exit_watch(), move |lost| {
+                answer.send(occupant.lost_with_child(trigger.of(lost), lost, at_exit));
+            });
     }
 }
 
@@ -206,6 +247,7 @@ async fn run_wake_up(
         Err(RegistryClosed) => {
             tracing::error!(
                 workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 pid = channel.pid().get(),
                 "the runner heartbeats failed closed; the wake-up is not sent",
             );
@@ -227,16 +269,17 @@ async fn run_wake_up(
         })
         .await;
     if let Err(failure) = sent {
-        return after_unsent(channel, failure, answer).await;
+        // No lease frame goes to a child that the slot kills.
+        drop::<HeldWakeUp>(held);
+        return after_unsent(channel, key, failure, answer).await;
     }
     let signals = HeldSignals {
         held: &held,
         bell: &bell,
     };
     let wait = wait_for_end(shared, channel, &signals, until).await;
-    let after = end_of(channel, key, wait, answer).await;
     drop::<HeldWakeUp>(held);
-    after
+    end_of(channel, key, wait, answer).await
 }
 
 /// The worker's bound of the report of a wake-up of `frame`, from the send
@@ -248,33 +291,42 @@ fn report_bound(frame: &WakeUpFrame) -> Duration {
         .saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 
-/// After a run frame that did not reach the child: an encode failure is a
-/// defect of the slot; a write that failed or timed out kills the child,
-/// an exit that no frame of the wake-up caused: an unexplained death.
+/// After the run frame of the wake-up `key` did not reach the child: an
+/// encode failure is a defect of the slot; a write that failed or timed out
+/// kills the child, an exit that no frame of the wake-up caused: an
+/// unexplained death.
 async fn after_unsent(
     channel: &mut ChildChannel,
+    key: WakeUpFenceKey,
     failure: SendFailure,
     answer: &mut WakeUpSeatAnswer,
 ) -> AfterRun {
     match failure {
         SendFailure::Encode(error) => {
-            tracing::error!(%error, "the wake-up frame could not be encoded: {error}");
-            let lost = defect_kill(channel).await;
-            answer.lost_at(
-                channel,
-                &lost,
-                trigger_of_loss(&lost),
-                OccupantAtExit::Running,
+            tracing::error!(
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
+                %error,
+                "the wake-up frame could not be encoded: {error}",
             );
+            let lost = defect_kill(channel).await;
+            answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
             AfterRun::Defect(SlotDefect::frame_not_encoded(&error))
         }
         failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
-            tracing::warn!(%failure, "the wake-up frame could not be sent");
+            tracing::warn!(
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
+                %failure,
+                "the wake-up frame could not be sent",
+            );
             let lost = lost_after_kill(channel).await;
-            let trigger = ChildExitTrigger::UnexpectedDeath {
-                exit_facts: exit_facts_of(&lost),
-            };
-            answer.lost_at(channel, &lost, trigger, OccupantAtExit::Running);
+            answer.end_at_loss(
+                channel,
+                lost,
+                LossTrigger::SocketNotRead,
+                OccupantAtExit::Running,
+            );
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -350,6 +402,7 @@ async fn send_cancel(channel: &mut ChildChannel, key: WakeUpFenceKey) {
     if let Err(failure) = channel.send(&cancel).await {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
             %failure,
             "the cancel of the wake-up at the worker's stop could not be sent ({failure}); the \
              drain deadline ends its child"
@@ -369,6 +422,7 @@ pub(super) async fn send_linger_signal(channel: &mut ChildChannel, held: &HeldWa
     if let Err(failure) = channel.send(&frame).await {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
             %failure,
             "the linger signal {signal:?} of the wake-up could not be sent ({failure})"
         );
@@ -401,12 +455,7 @@ async fn end_of(
     match wait {
         WakeUpWait::Frame(frame) => end_of_frame(channel, key, frame, answer).await,
         WakeUpWait::Lost(lost) => {
-            answer.lost_at(
-                channel,
-                &lost,
-                trigger_of_loss(&lost),
-                OccupantAtExit::Running,
-            );
+            answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -415,6 +464,7 @@ async fn end_of(
         WakeUpWait::BoundPassed => {
             tracing::error!(
                 workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 "the child sent no end of the wake-up within its time limit, its cancel grace and \
                  the report margin; the child is killed and the wake-up is stuck"
             );
@@ -422,12 +472,7 @@ async fn end_of(
         }
         WakeUpWait::DrainDeadline => {
             let lost = lost_after_kill(channel).await;
-            answer.lost_at(
-                channel,
-                &lost,
-                trigger_of_loss(&lost),
-                OccupantAtExit::Running,
-            );
+            answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
             AfterRun::ChildGone {
                 finished: TasksFinished::NoTask,
                 reason: reason_of_loss(&lost),
@@ -491,6 +536,7 @@ async fn end_of_frame(
         | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
+        | ChildFrame::FeedWritten
         | ChildFrame::AttemptCall(_)
         | ChildFrame::HandlerStats(_)) => other,
     };
@@ -516,6 +562,7 @@ async fn stuck_by_child(
 ) -> AfterRun {
     tracing::error!(
         workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
         phase = stuck.phase.as_str(),
         "the wake-up did not stop within its cancel grace; its child is killed"
     );
@@ -533,16 +580,12 @@ async fn frame_out_of_turn(
 ) -> AfterRun {
     tracing::error!(
         workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
         frame = ?frame,
         "an isolated child sent a frame out of turn while it ran a wake-up"
     );
     let lost = channel.discard_violating_child().await;
-    answer.lost_at(
-        channel,
-        &lost,
-        trigger_of_loss(&lost),
-        OccupantAtExit::Running,
-    );
+    answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
     AfterRun::ChildGone {
         finished: TasksFinished::NoTask,
         reason: reason_of_loss(&lost),
@@ -560,10 +603,12 @@ fn is_of(key: WakeUpFenceKey, workflow_run_id: Uuid, claim_generation: i64) -> b
 /// stuck wake-up ([`ReplaceReason::WakeUpStuck`]).
 async fn kill_stuck(channel: &mut ChildChannel, answer: &mut WakeUpSeatAnswer) -> AfterRun {
     let lost = lost_after_kill(channel).await;
-    let trigger = ChildExitTrigger::DrainingKill {
-        exit_facts: exit_facts_of(&lost),
-    };
-    answer.lost_at(channel, &lost, trigger, OccupantAtExit::Stuck);
+    answer.end_at_loss(
+        channel,
+        lost,
+        LossTrigger::StuckOccupant,
+        OccupantAtExit::Stuck,
+    );
     AfterRun::ChildGone {
         finished: TasksFinished::NoTask,
         reason: ReplaceReason::WakeUpStuck,
@@ -576,32 +621,4 @@ async fn defect_kill(channel: &mut ChildChannel) -> ChildLost {
     let _killed = channel.kill_for_caller().await;
     let _exit: ChildExit = channel.wait_exit(channel.kill_wait()).await;
     channel.lost_for(LossCause::SlotDefect)
-}
-
-/// The report of the exit of an isolated child that held the wake-up of
-/// `workflow_run_id` as its one occupant. Pure.
-pub(super) fn wake_up_exit_report(
-    workflow_run_id: Uuid,
-    occupants_done: u64,
-    trigger: ChildExitTrigger,
-    at_exit: OccupantAtExit,
-    lost: &ChildLost,
-) -> WakeUpEnd {
-    let stuck = match at_exit {
-        OccupantAtExit::Running => false,
-        OccupantAtExit::Stuck => true,
-    };
-    let exit = ChildExitReport::new(
-        ExecutionMode::Isolated,
-        occupants_done,
-        trigger,
-        Vec::new(),
-        vec![WakeUpSlotOccupant {
-            workflow_run_id,
-            is_stuck: stuck,
-            own_time_limit_passed: stuck,
-        }],
-        lost,
-    );
-    WakeUpEnd::LostWithChild(ChildExitReport::wake_up_share_of(&exit, workflow_run_id))
 }

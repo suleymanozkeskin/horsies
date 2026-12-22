@@ -1,14 +1,36 @@
 ---
 title: Workflow Semantics
 section: shared
-summary: The states of a workflow run and of its steps, the commands that move a run between states, deadlines, quarantine, and the rules that hold for a graph and for a durable function alike.
+summary: The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike.
 related: [graphs, durable-functions, signals, subworkflows, ../../tasks/errors]
-tags: [workflow, states, commands, pause, cancel, quarantine, deadline]
+tags: [workflow, start, states, commands, pause, cancel, quarantine, deadline, end hooks]
 ---
 
 # Workflow Semantics
 
 A graph and a durable function are two forms of one workflow. Both forms have the same run states, the same deadlines, the same child runs and the same end kinds. They take the same commands and signals, with the exceptions that the section Commands names. This page states the rules that hold for both.
+
+## Starts
+
+The calls that start a run are the same for both forms:
+
+| Call (Python) | Call (TypeScript) | Call (Rust) | Writes |
+|---------------|-------------------|-------------|--------|
+| `app.start(workflow, input, ...)` | `app.start(workflow, input, { ... })` | `app.start(call)` | One run. |
+| `app.start_keyed(workflow, input, key=, ...)` | `app.startKeyed(workflow, input, { key, ... })` | `app.start_keyed(call, key)` | One run, or it names the run of the key. See [Start a Workflow Once](/horsies/guides/start-workflow-once/). |
+| `app.start_batch(workflow, items)` | `app.startBatch(workflow, items)` | `app.start_batch(calls)` | 1 to 1,000 runs of one workflow in one transaction, or none. An item is `StartItem(input, ...)`, in TypeScript `{ input, ... }`. |
+| `app.start_batch_keyed(workflow, items)` | `app.startBatchKeyed(workflow, items)` | `app.start_batch_keyed(items)` | The same, with a key for each item: `KeyedStartItem(input, key=, ...)`, in TypeScript `{ input, key, ... }`. |
+
+Each start and each item take these options:
+
+| Option | Meaning |
+|--------|---------|
+| `deadline` | A length of time above 0, counted from the due time of the run. It replaces the deadline of the definition. |
+| `delay` | A length of time from now, or a point in time. The run is not due before. |
+| `priority` | 1 to 100. 1 is the highest. It orders the wake-ups of the run. The default is the priority of the queue. |
+| `retention` | How long the records of the run, its steps and its child runs stay after the end. The default is the retention of the definition. |
+
+A start takes no queue: the definition names it. The answer is `Started(run)`, `NotStarted(reason)` or `MaybeStarted(reason)`, and `KeyConflict(run)` for a key. A batch answers `BatchStarted`, `NotStarted` or `MaybeBatchStarted`. When the reply is lost, make the same call again for a start with a key. For a start with no key, call `app.repeat(maybe)`. See [Result Handling](/horsies/concepts/result-handling/).
 
 ## Run States
 
@@ -18,7 +40,7 @@ A workflow run is in one of seven states.
 |-------|---------|
 | `ACTIVE` | The run is open. Nodes or steps start and run. |
 | `PAUSED` | The run is open. Nothing new starts. Running steps finish. `pause_reason` is `OPERATOR`, `RUN` (another run paused it) or `PARENT`. |
-| `QUARANTINED` | The engine cannot go on while the run is active. No wake-up runs until a command. |
+| `QUARANTINED` | The engine cannot go on with the run. No wake-up runs until a command. |
 | `QUARANTINED_WHILE_PAUSED` | The run was paused when it was quarantined. |
 | `ENDING` | The run is ending. Running steps or children finish or cancel before the end record commits. |
 | `QUARANTINED_WHILE_ENDING` | The run was ending when it was quarantined. |
@@ -42,16 +64,22 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 | Command (Python) | Command (TypeScript) | Command (Rust) | Allowed in | Does |
 |---------|---------|---------|-----------|------|
 | `app.pause(run, reason=)` | `app.pause(run, { reason })` | `app.pause(&run, reason)` | `ACTIVE` | Nothing new starts. Running steps finish. A signal that arrives is buffered. |
-| `app.resume(run, reason=)` | `app.resume(run, { reason })` | `app.resume(&run, reason)` | `PAUSED` and `QUARANTINED_WHILE_PAUSED` | The run goes on. |
-| `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `app.cancel(&run, how, reason)` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
-| `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
-| `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | a quarantined state | Returns the run to the state it had. `quarantine` must be the current id. |
-| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
-| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | a durable function run | The next wake-up replays on another version. |
+| `app.resume(run, reason=)` | `app.resume(run, { reason })` | `app.resume(&run, reason)` | `PAUSED` and `QUARANTINED_WHILE_PAUSED` | The run goes on. A run that was quarantined while paused goes to `QUARANTINED`. |
+| `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `app.cancel(&run, how, reason)` | every open state | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
+| `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
+| `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | the three quarantined states | Returns the run to the state it had. `quarantine` must be the current id. |
+| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | `ACTIVE`, a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
+| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED`, a durable function run | The next wake-up replays on another version. |
 
-`state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. An `ACTIVE` durable-function run allows `PAUSE`, `CANCEL`, `FAIL`, `REQUEST_END` and `MOVE_TO_VERSION`. An `ACTIVE` graph run allows `PAUSE`, `CANCEL` and `FAIL`. A `PAUSED` run allows `RESUME`, `CANCEL` and `FAIL`, and a durable-function run also allows `MOVE_TO_VERSION`. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply. A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the state already gives `AlreadyInTargetState`. A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`). A lost reply gives `MaybeApplied` with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A command sets a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+`state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 
-A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
+- A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the target state already gives `AlreadyInTargetState`. A command on an ended run gives `NotApplied(RunAlreadyEnded)`.
+- An `ENDING` run takes only a cancel. The cancel keeps the end of the run, and it can only widen the policy: `STOP_RUNNING_STEPS` stops the steps that `LET_RUNNING_STEPS_FINISH` let run. A pause, a resume and a fail of an `ENDING` run give `NotApplied(CommandNotAllowedInState)`.
+- A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
+- A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`).
+- A lost reply gives `MaybeApplied` with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A command sets a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+
+During a pause, a signal that arrives is stored, and a timer that passes is recorded. A step that a worker claimed and did not begin before the pause waits as `WAITS_FOR_WORKFLOW_RUN` until the resume.
 
 The Rust client takes a reference to the run and the options as plain arguments. The TypeScript client spells every name in camel case and takes the options of a call as one object. `RunningSteps.STOP_RUNNING_STEPS` and `LET_RUNNING_STEPS_FINISH` are the strings `"STOP_RUNNING_STEPS"` and `"LET_RUNNING_STEPS_FINISH"`. `pause_reason` is `pauseReason`, `buffer_limit` is `bufferLimit`, `end_hooks` is `endHooks`, and `ChildAtParentEnd` is the option `whenParentEnds` (`"KEEP_RUNNING"`). The names of reasons (`CommandNotAllowedInState`, `RunAlreadyEnded`, `QuarantineNotCurrent`) and their codes are the same in all three clients.
 
@@ -283,16 +311,26 @@ failed with FAILED_BY_OPERATOR
 
 ## Quarantine
 
-The engine quarantines a run when it cannot go on while the run is active. The cause is one of the `QuarantineReason` values, such as `WORKFLOW_CODE_RAISED` (the body or the builder raised), `JOURNAL_MISMATCH` (a replay met another call than the record), `STEP_NOT_IN_DEFINITIONS` (a worker lacks a task), `SEGMENT_FULL`, and `WAKE_UP_CRASH_LIMIT_REACHED`. [Errors Reference](/horsies/tasks/errors/#quarantine-reasons-quarantinereason) lists them all.
+The engine quarantines a run when a wake-up of the run cannot go on. The cause is one of the `QuarantineReason` values, such as `WORKFLOW_CODE_RAISED` (the body or the builder raised), `JOURNAL_MISMATCH` (a replay met another call than the record), `STEP_NOT_IN_DEFINITIONS` (a step names a target that is not registered or not listed), `RECORD_UNREADABLE` (a recorded value does not decode into its declared type), `SEGMENT_FULL`, and `WAKE_UP_CRASH_LIMIT_REACHED`. [Errors Reference](/horsies/tasks/errors/#quarantine-reasons-quarantinereason) lists them all.
 
 - A quarantined run runs no wake-up. Signals that arrive are stored. The run never fails on its own: its deadline still counts, and so does the end window of an end request.
-- Each quarantine has an id (`state.state.quarantine.id`). An id never becomes current again.
+- A wake-up that raises after a command moved its run to paused or ending writes no quarantine. The run keeps its state, and an ending goes on by its policy.
+- Each quarantine has an id (`state.state.quarantine.id`). Its text (`to_text()`) names the run and the quarantine. An id never becomes current again.
 - `app.unblock(run, quarantine=id, reason=)` returns the run to the state that it had before, after the cause is fixed: a deployment of the missing task, or a fixed body. If the cause is still there, the next wake-up quarantines the run again with a new id.
 - `app.fail` and `app.cancel` end a quarantined run.
 
+The `detail` of a quarantine says what to look for. For a replay that differs from the record, it names the step and the difference:
+
+| Reason | Example of the detail |
+|--------|-----------------------|
+| `JOURNAL_MISMATCH` | `step 2: the record has the task step "assess_claim", and the code now has the task step "review_claim"` |
+| `STEP_INPUT_CHANGED` | `step 2: the task step "assess_claim" has another input than in the record. Changed: rules.` |
+
+The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/horsies/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
+
 ## Deadlines
 
-A workflow definition has a `deadline`: a `timedelta` from the start of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
+A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
 
 A task step has its own `timeout` for each attempt and an optional `deadline` for the start of an attempt. A `WhenFull.WAIT` run limit needs a finite workflow deadline.
 
@@ -309,25 +347,99 @@ Each task, child, wait or sleep that a run makes is a **step**. A durable functi
 | `SKIPPED` | The node never ran: its join could no longer hold. |
 | `RELEASED` | A child run that its parent released when it ended (`ChildAtParentEnd.KEEP_RUNNING`). |
 
-A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` until the workflow run lets it become claimable. A task run that is a step cannot be cancelled on its own: `app.cancel(task_run)` gives `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run.
+A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workflow run is paused. A task run that is a step cannot be cancelled on its own: `app.cancel(task_run)` gives `TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`. Cancel the workflow run.
 
 ## Task Run States
 
 | State | Meaning |
 |-------|---------|
 | `WAITING` | The run waits to be claimable: for its due time, a run limit place or a free queue. |
-| `WAITS_FOR_WORKFLOW_RUN` | The run is a step that waits for a wake-up of its workflow run. |
-| `CLAIMED` | A worker claimed the run. |
+| `WAITS_FOR_WORKFLOW_RUN` | The run is a step, and its workflow run is paused. |
+| `CLAIMED` | A worker claimed the run. Its body has not begun. |
 | `RUNNING` | An attempt runs. |
-| `CANCELLING` | A stop request reached the running attempt. |
+| `CANCELLING` | A cancel was recorded while an attempt runs. The run ends cancelled when the body has ended, or when its child process is gone. |
 | `ENDED` | The run ended with one of the four end kinds. |
 
 ## Rules for Both Forms
 
 - A signal is stored in the buffer of a run until a wait takes it. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A signal to an ending run gives `NotSignaled(SignalRefusedWorkflowRunEnding)`.
-- A child run has its own deadline, its own end and its own retention. A parent that ends releases or cancels its children by `ChildAtParentEnd`.
-- `end_hooks` start a task or a workflow when a run or a step ends. The hook gets a `RunEndHookInput` or a `StepEndHookInput` with the end.
+- A child run has its own deadline and its own end. A parent that ends releases or cancels its children by `ChildAtParentEnd`.
+- A workflow run, its steps, its child runs and the runs of its end hooks have the retention of the root workflow run. See [Retention Config](/horsies/configuration/retention-config/#where-it-is-set).
+- A start runs the version that it names. A rerun runs the version of its source. A schedule fire runs the version that the schedule declares.
+- A durable function that returns stops its open steps. See [Open Steps When the Body Returns](/horsies/concepts/workflows/durable-functions/#open-steps-when-the-body-returns).
+- `end_hooks` start a task or a workflow when a run or a step ends. See [End Hooks](#end-hooks).
 - Retention removes the record of an ended run after its retention class. A read of a removed run gives `NotRead(RunDroppedByRetention)`.
+
+## End Hooks
+
+An end hook starts a task or a workflow when a run or a step ends. It starts for every end: completed, failed, cancelled and deadline passed. Use it for the work that follows each end, such as a report or a cleanup.
+
+<!-- check: alone -->
+```python
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import (
+    AsyncAttempt,
+    AsyncWorkflowContext,
+    Completed,
+    EndHook,
+    Err,
+    Execution,
+    NotCompleted,
+    Ok,
+    RunEndHookInput,
+    TaskResult,
+    WorkflowResult,
+)
+
+
+@dataclass(frozen=True)
+class ImportInput:
+    file: str
+
+
+class EmptyFile(horsies.Error, code="EMPTY_FILE"):
+    file: str
+
+
+@horsies.task("report_import", execution=Execution.SHARED, timeout=timedelta(seconds=30))
+async def report_import(
+    attempt: AsyncAttempt,
+    ended: RunEndHookInput[ImportInput, int, EmptyFile],
+) -> TaskResult[str]:
+    match ended.end:
+        case Completed(rows):
+            return Ok(f"{ended.input.file}: {rows} rows")
+        case EmptyFile(file=file):
+            return Ok(f"{file}: no rows")
+        case NotCompleted():
+            return Ok(f"{ended.input.file}: {ended.end_kind.value}")
+
+
+@horsies.durable_function(
+    "import_file",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+    end_hooks=(EndHook.task(report_import, deadline=timedelta(minutes=10)),),
+)
+async def import_file(ctx: AsyncWorkflowContext, input: ImportInput) -> WorkflowResult[int, EmptyFile]:
+    if input.file == "":
+        return Err(EmptyFile(file=input.file))
+    return Ok(3)
+```
+
+- `EndHook.task(task, deadline=)` starts a task run. `deadline` is a length above 0. With no `deadline` the run has none. `EndHook.workflow(workflow)` starts a run of a durable function or a graph.
+- A definition takes 0 to 8 `end_hooks`. One step, child call or node takes up to 8: `ctx.run_step(task, input, end_hooks=[...])`, `g.task(id, task, input, end_hooks=[...])`.
+- The input of the target is `RunEndHookInput[In, T, E]`, with `run`, `input`, `end` and `end_kind`. `In`, `T` and `E` are the input, the output and the declared errors of the definition. `end` is a `Completed`, a declared error or a `NotCompleted`.
+- The input of the target of a step hook is `StepEndHookInput[In, T, E]`. Its `run` is the id of the workflow run, and `step` is the number of the step. `horsies check` refuses a target with another input with `END_HOOK_INPUT_TYPE_MISMATCH`.
+- horsies starts the hook in the transaction that writes the end, one time for each end. The hook has the retry policy of its own task, and its result does not change the run that ended.
+- A hook that cannot start does not change the end of the run. The feed gets an `EndHookNotStartedEvent` with the code `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`.
+- `app.end_hooks(run)` lists the runs that the hooks of a run started. `app.end_hooks(run, step=...)` does the same for one step (its number) or one node (its id).
+
+The TypeScript form and the Rust form are on the page Workflow API of each client: [TypeScript](/horsies/typescript/concepts/workflows/workflow-api/#end-hooks), [Rust](/horsies/rust/concepts/workflows/workflow-api/#end-hooks).
 
 ## Next Steps
 

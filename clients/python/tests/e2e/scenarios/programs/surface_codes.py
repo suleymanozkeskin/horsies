@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
-import signal
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -99,15 +97,24 @@ class Go(horsies.Signal):
     note: str
 
 
-async def _send_unlisted(ctx_like: Any, task: Any, value: Any) -> Any:
+async def _send_unlisted(
+    ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[Label, Done, Never], value: Label
+) -> horsies.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
     return await ctx_like.send(task, value)
 
 
-async def _run_step_with_unlisted_hook(ctx_like: Any, task: Any, value: Any, hook_task: Any) -> Any:
+async def _run_step_with_unlisted_hook(
+    ctx_like: horsies.AsyncWorkflowContext,
+    task: horsies.Task[Label, Done, Never],
+    value: Label,
+    hook_task: horsies.Task[Label, Done, Never],
+) -> horsies.StepOutcome[Done, Never]:
     return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(hook_task),))
 
 
-async def _new_unlisted_segment(ctx_like: Any, workflow: Any, value: Any) -> Any:
+async def _new_unlisted_segment(
+    ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
     return ctx_like.new_segment(workflow, value)
 
 
@@ -154,14 +161,6 @@ class AlternateLimitProgram:
     definitions: horsies.Definitions
     limited_task: horsies.Task[Label, Done, Never]
     limited_flow: horsies.DurableFunction[Label, Done, Any]
-
-
-def _stable_async_body():
-    async def body(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
-        _ = attempt
-        return horsies.Ok(Done(label=value.label))
-
-    return body
 
 
 @functools.cache
@@ -450,7 +449,7 @@ def program() -> Program:
         return horsies.Ok(Done(label=value.label))
 
     @horsies.durable_function(
-        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_missing_send', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
     )
     async def missing_send_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -488,7 +487,7 @@ def program() -> Program:
         raise AssertionError('unreachable')
 
     @horsies.durable_function(
-        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE
+        'surface_codes_segment_flow', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(echo,)
     )
     async def missing_segment_flow(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
@@ -710,10 +709,10 @@ def cluster_worker(name: str = 'surface-codes-cluster') -> horsies.Worker:
 
 def app_database() -> horsies.AppDatabase:
     return horsies.AppDatabase(
-        os.environ.get(APP_DATABASE_NAME_VARIABLE, APP_DATABASE_NAME),
+        environment.variable_or(APP_DATABASE_NAME_VARIABLE, APP_DATABASE_NAME),
         url=environment.required_variable(APP_DATABASE_URL_VARIABLE),
         relay_wake=horsies.RelayWake.poll(OUTBOX_POLL_EVERY),
-        schema=os.environ.get(APP_DATABASE_SCHEMA_VARIABLE, 'public'),
+        schema=environment.variable_or(APP_DATABASE_SCHEMA_VARIABLE, 'public'),
     )
 
 

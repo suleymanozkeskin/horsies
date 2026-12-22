@@ -29,6 +29,7 @@ use crate::client::{
     LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::rerun::CallerTransaction;
 use crate::core::value_codec::ValueCodec;
@@ -213,7 +214,7 @@ fn client_parts(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases,
+        app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -232,7 +233,7 @@ fn client_parts(
     ClientCore::create_with(
         CheckedClient::for_test(
             ClientFamily::Rust,
-            ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
+            ClientConfig::of_checked(data, connect, app_databases, CheckedWorker::NoWorker),
             definitions,
             app_code(),
         ),
@@ -359,6 +360,71 @@ pub(crate) fn class_code_field(record: &Value) -> (String, String, String) {
     (text("class"), text("code"), text("field"))
 }
 
+/// Asserts that `record` refuses a batch for its item `item`, whose argument
+/// `field` fails the check `code`.
+pub(crate) fn assert_batch_item_refused(record: &Value, item: u16, code: &str, field: &str) {
+    let refused = json!({
+        "class": record["class"],
+        "code": record["code"],
+        "item": record["item"],
+        "cause": record["cause"],
+    });
+    assert_eq!(
+        refused,
+        json!({
+            "class": "BatchItemRefused",
+            "code": "BATCH_ITEM_REFUSED",
+            "item": item,
+            "cause": { "class": "InvalidCall", "code": code, "field": field },
+        }),
+        "{record}"
+    );
+}
+
+/// A due time in the year 2100, in microseconds.
+pub(crate) const DUE_MICROS: i64 = 4_102_444_800_000_000;
+
+/// The members that make an item of a batch refused, each with the code and
+/// the field of the check: a value outside its bound, and `deadline`, which is
+/// at the due time [`DUE_MICROS`] and so not after it.
+pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &'static str); 5] {
+    [
+        (json!({ "priority": 0 }), "COUNT_OUT_OF_RANGE", "priority"),
+        (
+            json!({ "retention": { "kind": "days", "days": 0 } }),
+            "COUNT_OUT_OF_RANGE",
+            "retention",
+        ),
+        (
+            json!({ "key": { "key": "", "keep": { "kind": "forever" } } }),
+            "TEXT_SIZE_OUT_OF_RANGE",
+            "key",
+        ),
+        (
+            json!({ "key": { "key": "k", "keep": { "kind": "window", "keep": -1 } } }),
+            "DURATION_OUT_OF_RANGE",
+            "key.keep",
+        ),
+        (
+            json!({
+                "due": { "kind": "at", "at": DUE_MICROS },
+                "deadline": deadline,
+            }),
+            "DEADLINE_NOT_AFTER_DUE_TIME",
+            "deadline",
+        ),
+    ]
+}
+
+/// `item` with the members of `changed` in place of its own.
+pub(crate) fn with_members(mut item: Value, changed: &Value) -> Value {
+    let members = changed.as_object().expect("the changed members");
+    for (name, value) in members {
+        item[name] = value.clone();
+    }
+    item
+}
+
 /// The id of the run in the member `run` of `value`.
 pub(crate) fn run_of(value: &Value) -> Uuid {
     Uuid::parse_str(value["run"].as_str().expect("a run id")).expect("a uuid")
@@ -367,6 +433,17 @@ pub(crate) fn run_of(value: &Value) -> Uuid {
 /// Sends a run of `plain_task`, begins its attempt and ends it failed: a
 /// source that a rerun accepts.
 pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
+    let item = TaskSendItem::new(
+        "plain_task",
+        fixture.period_14d_class,
+        b"{\"s\":1}".to_vec(),
+    );
+    failed_run_of(fixture, &item).await
+}
+
+/// Sends the run `item`, begins its attempt and ends it failed. The input may
+/// have any size that the registered limit accepts.
+pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem) -> Uuid {
     sql::query(
         "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
          VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
@@ -374,12 +451,8 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
     .execute(&fixture.pool)
     .await
     .expect("seed an error code");
-    let item = TaskSendItem::new(
-        "plain_task",
-        fixture.period_14d_class,
-        b"{\"s\":1}".to_vec(),
-    );
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepares");
+    let config = PrepareSendConfig::default().with_stored_value_limit(STORED_VALUE_MAXIMUM);
+    let prepared = prepare_task_send(item, &config).expect("prepares");
     let sent = send_task(
         &fixture.core,
         StatementLog::Off,
@@ -415,7 +488,7 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
              p_error_message => 'boom')",
     )
     .bind(id)
-    .bind(fixture.period_14d_class)
+    .bind(item.retention_class_id)
     .bind(fixture.ids.worker_id)
     .bind(generation)
     .fetch_one(&fixture.pool)

@@ -218,8 +218,9 @@ wire_request!(StartWorkflowBatchRequest {
 });
 
 /// The request of `rerun_task_run` (v9 `rerun` and `rerun_keyed` of a task
-/// run): the source, the reason and the key. The new run keeps the retention
-/// class and the run limit of the source, which the build reads from it.
+/// run): the source, the reason and the key. The new run keeps the run limit
+/// and the retention class of the source, or takes the class of the task when
+/// the source is a step run or a hook run. The build reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunTaskRunRequest {
     pub source: TaskRunId,
@@ -227,8 +228,10 @@ pub struct RerunTaskRunRequest {
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<TaskRunId>,
-    /// The source task name from the client's ref: the app's list check and
-    /// the deferred call definition of an outbox rerun.
+    /// The task that the client's ref names; `None` for a ref made from an id.
+    /// A source of another task is refused (`RunOfAnotherDefinition`). For an
+    /// outbox rerun it is also the app's list check and the deferred call
+    /// definition.
     pub task: Option<RegisteredName>,
 }
 
@@ -251,8 +254,10 @@ pub struct RerunWorkflowRunRequest {
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<WorkflowRunId>,
-    /// The source workflow definition from the client's ref: the app's list
-    /// check and the deferred call definition of an outbox rerun.
+    /// The workflow that the client's ref names; `None` for a ref made from an
+    /// id. A source of another workflow is refused (`RunOfAnotherDefinition`).
+    /// For an outbox rerun it is also the app's list check and the deferred
+    /// call definition.
     pub workflow: Option<WorkflowTarget>,
     /// The workflow form from the caller's ref type when `workflow` is absent
     /// (an id-only run ref). Carries `Graph` or `DurableFunction` so an app

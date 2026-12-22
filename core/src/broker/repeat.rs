@@ -35,10 +35,10 @@ use crate::broker::workflow_start::{
 use crate::broker::workflow_waits::{ChangeToken, ChangeTokenRefused};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS, TEXT_FORM_MAX_CHANGE_TOKEN,
-    TEXT_FORM_MAX_DEFERRED_CALL, TEXT_FORM_MAX_FEED_POSITION, TEXT_FORM_MAX_OUTCOME_UNKNOWN,
-    TEXT_FORM_MAX_PAGE_CURSOR, TEXT_FORM_MAX_QUARANTINE_ID, TEXT_FORM_MAX_TASK_RUN_ID,
-    TEXT_FORM_MAX_WORKER_ID, TEXT_FORM_MAX_WORKFLOW_RUN_ID,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_ROOT_START_ID, MAX_CLIENT_CLOCK_SKEW_SECS,
+    TEXT_FORM_MAX_CHANGE_TOKEN, TEXT_FORM_MAX_DEFERRED_CALL, TEXT_FORM_MAX_FEED_POSITION,
+    TEXT_FORM_MAX_OUTCOME_UNKNOWN, TEXT_FORM_MAX_PAGE_CURSOR, TEXT_FORM_MAX_QUARANTINE_ID,
+    TEXT_FORM_MAX_TASK_RUN_ID, TEXT_FORM_MAX_WORKER_ID, TEXT_FORM_MAX_WORKFLOW_RUN_ID,
 };
 use crate::core::history::ddl::classes::class_partition_name;
 use crate::core::history::ddl::runtime_names::period_leaf_name;
@@ -1568,7 +1568,7 @@ static PROBE_PARTITION_RANGES_FOR_REPEAT: TypedStatement = TypedStatement::new(
 
 static LOOKUP_REPLAYED_KEYS: TypedStatement = TypedStatement::new(
     "repeat_lookup_replayed_keys",
-    "SELECT key_digest, subject_id, state, end_kind, \
+    "SELECT key_digest, subject_id, request_digest, state, end_kind, \
             CASE WHEN expires_at IS NOT NULL AND isfinite(expires_at) \
                  THEN expires_at \
                  ELSE NULL \
@@ -1582,6 +1582,20 @@ static REPEAT_COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new
     "repeat_commit_waits_for_replication",
     "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
+);
+
+/// Waits until no transaction holds the root start id lock of one of the
+/// ids: a start holds that lock until its transaction ends. The locks end
+/// with the statement.
+static WAIT_FOR_OPEN_STARTS: TypedStatement = TypedStatement::new(
+    "repeat_wait_for_open_starts",
+    "WITH sorted AS MATERIALIZED ( \
+         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(u.id) AS k \
+         FROM unnest($2::uuid[]) AS u(id) \
+         ORDER BY k \
+     ) \
+     SELECT pg_advisory_xact_lock_shared($1, k) FROM sorted",
+    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 static PROBE_OPERATOR_COMMAND_REPEAT: TypedStatement = TypedStatement::new(
@@ -1623,12 +1637,23 @@ pub enum RepeatOutcome<T> {
         retention_class_id: i16,
         range_id: i32,
     },
-    /// Retention started detaching, dropped, or purged the partition range
-    /// covering the original ID, so commitment can no longer be proven.
-    OutcomeUnknowable {
+    /// Retention removed a record that the repeat needs: it can no longer
+    /// know whether the first call committed, or what it answered.
+    OutcomeUnknowable { removed: RemovedRecord },
+}
+
+/// The record that retention removed, or started to remove.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovedRecord {
+    /// The rows of the id range that covers a run of the call: the range is
+    /// detaching, dropped, pinned or purged.
+    IdRange {
         retention_class_id: i16,
         range_id: i32,
     },
+    /// The key row of an item that the first call answered with the run of
+    /// its key: the row is deleted, or names the run of a later request.
+    KeyOfItem { key_digest: Uuid },
 }
 
 /// Probe result for repeating an operator command by its `command_id`.
@@ -1657,9 +1682,21 @@ pub enum OperatorCommandRepeatProbe {
 
 struct ReplayedKeyRow {
     subject_id: Uuid,
+    request_digest: Uuid,
     state: i16,
     end_kind: ReplayedRunEnd,
     expires_at: Option<DateTime<Utc>>,
+}
+
+impl ReplayedKeyRow {
+    /// How the run of the key ended, and until when the key names it: both
+    /// only for a key whose run ended.
+    fn end_and_window(&self) -> (ReplayedRunEnd, Option<DateTime<Utc>>) {
+        match self.state == 2 {
+            true => (self.end_kind, self.expires_at),
+            false => (ReplayedRunEnd::NotEnded, None),
+        }
+    }
 }
 
 struct ProbedTaskRun {
@@ -1719,13 +1756,9 @@ pub async fn repeat_task_send_with_lineage(
             retention_class_id,
             range_id,
         }),
-        RepeatOutcome::OutcomeUnknowable {
-            retention_class_id,
-            range_id,
-        } => Ok(RepeatOutcome::OutcomeUnknowable {
-            retention_class_id,
-            range_id,
-        }),
+        RepeatOutcome::OutcomeUnknowable { removed } => {
+            Ok(RepeatOutcome::OutcomeUnknowable { removed })
+        }
     }
 }
 
@@ -1734,15 +1767,25 @@ pub async fn repeat_task_send_with_lineage(
 /// Protocol:
 /// 1. Leaf-named probe against `horsies_task_runs` leaves in autocommit
 ///    (handling SQLSTATE `42P01` cleanly without aborting any transaction).
-/// 2. If found: verifies `request_digest`, waits for synchronous replication,
-///    and returns `Repaired { first_call_committed: true, answer }`.
+/// 2. If found: verifies `request_digest`, answers an item with no run of its
+///    own from its key row, waits for synchronous replication, and returns
+///    `Repaired { first_call_committed: true, answer }`; `OutcomeUnknowable`
+///    when retention removed the record of an item.
 /// 3. If absent: probes `horsies_partition_ranges` for every period item.
 ///    Checks `Detaching (3)` / `Dropped (4)` / `Pinned (5)` / purged ranges
-///    (`OutcomeUnknowable`) BEFORE `Closed (2)` (`RefusedFirstCallNotCommitted`).
+///    (`OutcomeUnknowable`) BEFORE `Closed (2)`, which looks for the runs
+///    once more, then answers `RefusedFirstCallNotCommitted`.
 /// 4. If all period ranges are `Open (1)` (or Forever): executes
 ///    [`send_task_batch`] with [`SendMode::Repeat`] (skipping
-///    `MAX_CLIENT_CLOCK_SKEW`). If a concurrent late commit causes a duplicate
-///    PK race, re-probes once and returns `first_call_committed = true`.
+///    `MAX_CLIENT_CLOCK_SKEW`). The send waits for a first copy that still
+///    commits: at the lock of a limit key, at a key row, or at a run id. A
+///    send that is refused looks for the runs once more, so the refusal of a
+///    limit that the first copy filled, or of a run id that it took, answers
+///    `first_call_committed = true`.
+///
+/// Limit: a deadline that passed refuses the send before it waits, so a first
+/// copy with no run limit can commit after that refusal. Its run ends at the
+/// deadline, with no attempt.
 pub async fn repeat_task_send_batch(
     pool: &CorePool,
     log: StatementLog,
@@ -1776,100 +1819,169 @@ pub async fn repeat_task_send_batch_with_lineage(
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
     let class_meta = load_repeat_classes(&mut conn, log, &batch.items, deadline).await?;
-
-    // 1. Leaf-named lookup (handles 42P01 cleanly in autocommit).
-    let found =
-        probe_task_runs_by_leaf(&mut conn, log, &batch.items, &class_meta, deadline).await?;
-    if !found.is_empty() {
-        let answer =
-            reconstruct_committed_batch(&mut conn, log, &batch.items, &found, deadline).await?;
-        let _ = query_on(
-            &mut conn,
-            log,
-            &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        return Ok(RepeatOutcome::Repaired {
-            first_call_committed: true,
-            answer,
-        });
+    let found = first_copy_of_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    if let Some(outcome) = found {
+        return Ok(outcome);
     }
-
-    // 2. Absent from leaves: inspect horsies_partition_ranges for period classes.
-    if let Some(terminal_outcome) =
-        classify_absent_batch_ranges(&mut conn, log, &batch.items, &class_meta, deadline).await?
-    {
-        return Ok(terminal_outcome);
+    let absent =
+        answer_of_absent_sends(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    if let Some(outcome) = absent {
+        return Ok(outcome);
     }
 
     // Release our probe connection before invoking send_task_batch so we do
     // not hold two connections from a tight pool.
     drop(conn);
 
-    // 3. Open range(s): execute send_task_batch_with_lineage with SendMode::Repeat.
     match send_task_batch_with_lineage(pool, log, drain, batch, lineage, SendMode::Repeat).await {
         Ok(answer) => Ok(RepeatOutcome::Repaired {
             first_call_committed: false,
             answer,
         }),
-        Err(SendTaskError::TaskRunIdConflict { .. }) => {
-            // A late commit of the original call won the race: re-probe once.
-            let mut retry_conn =
-                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
-            let retry_found =
-                probe_task_runs_by_leaf(&mut retry_conn, log, &batch.items, &class_meta, deadline)
-                    .await?;
-            if retry_found.is_empty() {
-                return Err(SendTaskError::TaskRunIdConflict {
-                    task_run_id: batch.items[0].task_run_id,
-                });
-            }
-            let answer = reconstruct_committed_batch(
-                &mut retry_conn,
-                log,
-                &batch.items,
-                &retry_found,
-                deadline,
-            )
-            .await?;
-            let _ = query_on(
-                &mut retry_conn,
-                log,
-                &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
-                deadline,
-            )
-            .await
-            .map_err(BrokerError::from)?;
-            Ok(RepeatOutcome::Repaired {
-                first_call_committed: true,
-                answer,
-            })
-        }
-        Err(SendTaskError::IdRangeNotOpen { .. }) => {
-            // Range closed between step 2 and step 3: re-classify precisely.
-            let mut retry_conn =
-                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
-            if let Some(outcome) = classify_absent_batch_ranges(
-                &mut retry_conn,
-                log,
-                &batch.items,
-                &class_meta,
-                deadline,
-            )
-            .await?
-            {
-                return Ok(outcome);
-            }
-            Err(SendTaskError::IdRangeNotOpen {
-                item_index: 0,
-                retention_class_id: batch.items[0].retention_class_id,
-                range_id: None,
-            })
-        }
-        Err(other) => Err(other),
+        Err(ended) => after_ended_sends(pool, log, &batch.items, &class_meta, ended).await,
     }
+}
+
+/// What the end of a repeat's own write says about the first copy of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndOfRepeat {
+    /// The write was refused. A first copy that committed while the write
+    /// waited for it can be the cause: it fills the limit, holds the place or
+    /// has the run id.
+    Refused,
+    /// The id range of a run is not open.
+    RangeNotOpen,
+    /// A fault of the database, or the lost reply of the write itself: it says
+    /// nothing about the first copy.
+    SaysNothing,
+}
+
+/// What the end `ended` of the repeat's own send says. Pure.
+pub(crate) fn end_of_send(ended: &SendTaskError) -> EndOfRepeat {
+    match ended {
+        SendTaskError::Broker(error) if is_unique_violation(error) => EndOfRepeat::Refused,
+        SendTaskError::Broker(_) | SendTaskError::OutcomeUnknown { .. } => EndOfRepeat::SaysNothing,
+        SendTaskError::IdRangeNotOpen { .. } => EndOfRepeat::RangeNotOpen,
+        SendTaskError::Validation(_)
+        | SendTaskError::ClusterSettingsNotRegistered
+        | SendTaskError::ValueOverRegisteredLimit { .. }
+        | SendTaskError::BatchTooLarge { .. }
+        | SendTaskError::ClientClockSkewTooLarge { .. }
+        | SendTaskError::DueTimeOverMaximum { .. }
+        | SendTaskError::DeadlineNotAfterDueTime { .. }
+        | SendTaskError::RetentionClassNotRegistered { .. }
+        | SendTaskError::TaskNotRegistered { .. }
+        | SendTaskError::TaskNotQueued { .. }
+        | SendTaskError::QueueNotRegistered { .. }
+        | SendTaskError::QueueNotServedForTaskMode { .. }
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }
+        | SendTaskError::KeyConflict { .. }
+        | SendTaskError::RunLimitFull { .. }
+        | SendTaskError::TaskRunIdConflict { .. } => EndOfRepeat::Refused,
+    }
+}
+
+/// Whether a row met a unique index (SQLSTATE 23505): the run of the first copy
+/// holds a place of the run limit, or waits for one. Pure.
+fn is_unique_violation(error: &BrokerError) -> bool {
+    matches!(
+        error,
+        BrokerError::Statement(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(server),
+            ..
+        }) if server.code().code() == "23505"
+    )
+}
+
+/// The answer of a repeat whose own send ended with `ended`: a refusal looks
+/// for the runs of the first copy once more, and they answer the call.
+///
+/// Errors: `ended`, when no leaf holds a run of the call and each id range is
+/// open; the failure of the second look.
+async fn after_ended_sends(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    class_meta: &HashMap<i16, ClassMeta>,
+    ended: SendTaskError,
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+    let end = end_of_send(&ended);
+    if end == EndOfRepeat::SaysNothing {
+        return Err(ended);
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
+    let found = first_copy_of_sends(&mut conn, log, items, class_meta, deadline).await?;
+    match (found, end) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, EndOfRepeat::RangeNotOpen) => {
+            classify_absent_batch_ranges(&mut conn, log, items, class_meta, deadline)
+                .await?
+                .ok_or(ended)
+        }
+        (None, EndOfRepeat::Refused | EndOfRepeat::SaysNothing) => Err(ended),
+    }
+}
+
+/// The outcome of the first copy, from the runs of the call that their leaves
+/// hold. `None`: no leaf holds a run of the call.
+async fn first_copy_of_sends(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<Option<RepeatOutcome<SendTaskBatchAnswer>>, SendTaskError> {
+    // Leaf-named lookup (handles 42P01 cleanly in autocommit).
+    let mut found = probe_task_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    // Each leaf is a read of its own: a first copy that committed between two
+    // of them shows only its later runs. A second pass shows all of them.
+    if found.len() < items.len() {
+        found = probe_task_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
+    }
+    let outcome = reconstruct_committed_batch(conn, log, items, &found, deadline).await?;
+    confirm_replication(conn, log, deadline).await?;
+    Ok(Some(outcome))
+}
+
+/// What the id ranges say about a call that no leaf holds a run of. `None`:
+/// every range is open, so the call may be written now.
+///
+/// A range closes only when no copy of the call is open, so the runs of a
+/// first copy that committed after the first look are there by then: a closed
+/// range looks for them once more.
+async fn answer_of_absent_sends(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedTaskSend],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<Option<RepeatOutcome<SendTaskBatchAnswer>>, SendTaskError> {
+    let absent = classify_absent_batch_ranges(conn, log, items, class_meta, deadline).await?;
+    match absent {
+        Some(RepeatOutcome::RefusedFirstCallNotCommitted { .. }) => {
+            let found = first_copy_of_sends(conn, log, items, class_meta, deadline).await?;
+            Ok(found.or(absent))
+        }
+        Some(RepeatOutcome::OutcomeUnknowable { .. } | RepeatOutcome::Repaired { .. }) | None => {
+            Ok(absent)
+        }
+    }
+}
+
+/// Waits until the commit that an answer reports reached the synchronous
+/// standbys.
+async fn confirm_replication(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let statement = REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish();
+    let _waited = query_on(conn, log, &statement, deadline).await?;
+    Ok(())
 }
 
 /// Probes `horsies_operator_commands` and `horsies_sweep_marks (record_kind = 2)`
@@ -2185,104 +2297,219 @@ async fn probe_task_runs_by_leaf(
     Ok(found)
 }
 
+/// The answer of a committed batch: the stored first answer of each run that
+/// its leaf holds, and the run of its key for an item that the first call
+/// replayed. `OutcomeUnknowable` when retention removed the record of an item.
+///
+/// Errors: the id of a run with another request, a run that is missing while
+/// its range is there (stored data out of contract), and failed statements.
 async fn reconstruct_committed_batch(
     conn: &mut PooledConnection,
     log: StatementLog,
     items: &[PreparedTaskSend],
     found: &HashMap<Uuid, ProbedTaskRun>,
     deadline: WorkDeadline,
-) -> Result<SendTaskBatchAnswer, SendTaskError> {
-    // Verify request_digest on every found task run row first.
-    let mut missing_key_digests: Vec<Uuid> = Vec::new();
+) -> Result<RepeatOutcome<SendTaskBatchAnswer>, SendTaskError> {
+    let mut without_run: Vec<ItemWithoutRun<'_>> = Vec::new();
     for item in items {
-        if let Some(row) = found.get(&item.task_run_id) {
-            if row.request_digest != Some(item.request_digest) {
+        match found.get(&item.task_run_id) {
+            Some(row) if row.request_digest != Some(item.request_digest) => {
                 return Err(SendTaskError::TaskRunIdConflict {
                     task_run_id: item.task_run_id,
                 });
             }
-        } else if let Some(once) = &item.once {
-            missing_key_digests.push(once.key_digest);
-        } else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "committed batch is missing unkeyed task run {}",
-                item.task_run_id
-            ))
-            .into());
+            Some(_) => {}
+            None => without_run.push(ItemWithoutRun {
+                run_id: item.task_run_id,
+                retention_class_id: item.retention_class_id,
+                request_digest: item.request_digest,
+                once: item.once.as_ref(),
+            }),
         }
     }
-
-    let mut replayed_keys: HashMap<Uuid, ReplayedKeyRow> = HashMap::new();
-    if !missing_key_digests.is_empty() {
-        let key_rows = query_on(
-            conn,
-            log,
-            &LOOKUP_REPLAYED_KEYS
-                .bind()
-                .value(&missing_key_digests)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        for row in &key_rows {
-            let kd: Uuid =
-                column(row, &LOOKUP_REPLAYED_KEYS, "key_digest").map_err(BrokerError::from)?;
-            let sid: Uuid =
-                column(row, &LOOKUP_REPLAYED_KEYS, "subject_id").map_err(BrokerError::from)?;
-            let st: i16 = column(row, &LOOKUP_REPLAYED_KEYS, "state").map_err(BrokerError::from)?;
-            let ek: Option<i16> =
-                column(row, &LOOKUP_REPLAYED_KEYS, "end_kind").map_err(BrokerError::from)?;
-            let exp: Option<DateTime<Utc>> =
-                column(row, &LOOKUP_REPLAYED_KEYS, "expires_at").map_err(BrokerError::from)?;
-            replayed_keys.insert(
-                kd,
-                ReplayedKeyRow {
-                    subject_id: sid,
-                    state: st,
-                    end_kind: ReplayedRunEnd::decode_row(LOOKUP_REPLAYED_KEYS.name(), ek)?,
-                    expires_at: exp,
-                },
-            );
-        }
-    }
+    let replays = match replays_of_first_call(conn, log, &without_run, deadline).await? {
+        FirstReplays::Known(replays) => replays,
+        FirstReplays::Removed(removed) => return Ok(RepeatOutcome::OutcomeUnknowable { removed }),
+    };
 
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
-        if let Some(row) = found.get(&item.task_run_id) {
-            outcomes.push(crate::broker::enqueue_task::send_outcome_of_answer_facts(
+        outcomes.push(match found.get(&item.task_run_id) {
+            Some(row) => crate::broker::enqueue_task::send_outcome_of_answer_facts(
                 item.task_run_id,
-                TaskAnswerFacts {
-                    answer_due_at: row.answer.answer_due_at,
-                    deadline: row.answer.deadline,
-                    route_id: row.answer.route_id,
-                    run_limit_id: row.answer.run_limit_id,
-                    answer_limit_kind: row.answer.answer_limit_kind,
-                    answer_limit_wait_seq: row.answer.answer_limit_wait_seq,
-                    answer_limit_arrives_at: row.answer.answer_limit_arrives_at,
-                },
-            )?);
-        } else if let Some(once) = &item.once {
-            let Some(rk) = replayed_keys.get(&once.key_digest) else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "replayed keyed item {} has no key row",
-                    once.key_digest
-                ))
-                .into());
-            };
-            outcomes.push(SendItemOutcome::Replayed {
-                task_run_id: rk.subject_id,
-                end_kind: if rk.state == 2 {
-                    rk.end_kind
-                } else {
-                    ReplayedRunEnd::NotEnded
-                },
-                kept_until: if rk.state == 2 { rk.expires_at } else { None },
-            });
+                row.answer,
+            )?,
+            None => {
+                let key = replay_of(&replays, item.task_run_id)?;
+                let (end_kind, kept_until) = key.end_and_window();
+                SendItemOutcome::Replayed {
+                    task_run_id: key.subject_id,
+                    end_kind,
+                    kept_until,
+                }
+            }
+        });
+    }
+    Ok(RepeatOutcome::Repaired {
+        first_call_committed: true,
+        answer: SendTaskBatchAnswer { items: outcomes },
+    })
+}
+
+/// An item of a committed batch whose run no leaf holds.
+struct ItemWithoutRun<'a> {
+    run_id: Uuid,
+    retention_class_id: i16,
+    request_digest: Uuid,
+    /// `None` for an item with no key.
+    once: Option<&'a PreparedOnceKey>,
+}
+
+/// What the first call answered for the items whose run no leaf holds.
+enum FirstReplays {
+    /// Each item was answered with the run of its key: the key row by the run
+    /// id of the item.
+    Known(HashMap<Uuid, ReplayedKeyRow>),
+    /// The record of an item is removed.
+    Removed(RemovedRecord),
+}
+
+/// The runs that the first call of a committed batch answered for `items`,
+/// whose own runs no leaf holds. An item with a key row of its request, which
+/// names another run, was replayed. Every other item lost its record: its key
+/// row, or its run with the id range.
+///
+/// Errors: an item whose run is missing while its id range keeps its rows (a
+/// batch commits whole, so the stored data is out of contract), and failed
+/// statements.
+async fn replays_of_first_call(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[ItemWithoutRun<'_>],
+    deadline: WorkDeadline,
+) -> Result<FirstReplays, BrokerError> {
+    let mut keys = replayed_key_rows(conn, log, items, deadline).await?;
+    let mut replays = HashMap::with_capacity(items.len());
+    let mut missing_runs = Vec::new();
+    for item in items {
+        let Some(once) = item.once else {
+            missing_runs.push(item);
+            continue;
+        };
+        match keys.remove(&once.key_digest) {
+            Some(key) if key.request_digest == item.request_digest => {
+                match key.subject_id == item.run_id {
+                    true => missing_runs.push(item),
+                    false => {
+                        let _earlier: Option<ReplayedKeyRow> = replays.insert(item.run_id, key);
+                    }
+                }
+            }
+            Some(_) | None => {
+                return Ok(FirstReplays::Removed(RemovedRecord::KeyOfItem {
+                    key_digest: once.key_digest,
+                }));
+            }
         }
     }
+    match removed_range_of(conn, log, &missing_runs, deadline).await? {
+        Some(removed) => Ok(FirstReplays::Removed(removed)),
+        None => Ok(FirstReplays::Known(replays)),
+    }
+}
 
-    Ok(SendTaskBatchAnswer { items: outcomes })
+/// The key row that answers the item with the run id `run_id`.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] when `replays` holds none.
+fn replay_of(
+    replays: &HashMap<Uuid, ReplayedKeyRow>,
+    run_id: Uuid,
+) -> Result<&ReplayedKeyRow, BrokerError> {
+    replays.get(&run_id).ok_or_else(|| {
+        BrokerError::HistoryReadContract(format!(
+            "the item of run {run_id} of a committed batch has no run and no key row"
+        ))
+    })
+}
+
+/// The key rows of the keyed items, by key digest.
+async fn replayed_key_rows(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[ItemWithoutRun<'_>],
+    deadline: WorkDeadline,
+) -> Result<HashMap<Uuid, ReplayedKeyRow>, BrokerError> {
+    let digests: Vec<Uuid> = items
+        .iter()
+        .filter_map(|item| item.once.map(|once| once.key_digest))
+        .collect();
+    if digests.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let statement = &LOOKUP_REPLAYED_KEYS;
+    let bound = statement.bind().value(&digests).finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    let mut keys = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        let end_kind: Option<i16> = column(row, statement, "end_kind")?;
+        let key = ReplayedKeyRow {
+            subject_id: column(row, statement, "subject_id")?,
+            request_digest: column(row, statement, "request_digest")?,
+            state: column(row, statement, "state")?,
+            end_kind: ReplayedRunEnd::decode_row(statement.name(), end_kind)?,
+            expires_at: column(row, statement, "expires_at")?,
+        };
+        let _earlier: Option<ReplayedKeyRow> =
+            keys.insert(column(row, statement, "key_digest")?, key);
+    }
+    Ok(keys)
+}
+
+/// The id range that explains why a run of a committed batch is missing: the
+/// range is detaching, dropped, pinned or purged. `None` for no items.
+///
+/// Errors: [`BrokerError::HistoryReadContract`] when no range explains a
+/// missing run, and failed statements.
+async fn removed_range_of(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[&ItemWithoutRun<'_>],
+    deadline: WorkDeadline,
+) -> Result<Option<RemovedRecord>, BrokerError> {
+    let Some(first) = items.first() else {
+        return Ok(None);
+    };
+    let indexes: Vec<i32> = (0..items.len()).map(item_index_i32).collect();
+    let classes: Vec<i16> = items.iter().map(|item| item.retention_class_id).collect();
+    let run_ids: Vec<Uuid> = items.iter().map(|item| item.run_id).collect();
+    let statement = &PROBE_PARTITION_RANGES_FOR_REPEAT;
+    let bound = statement
+        .bind()
+        .value(&indexes)
+        .value(&classes)
+        .value(&run_ids)
+        .finish();
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    for row in &rows {
+        let stored_index: i32 = column(row, statement, "item_index")?;
+        let index: usize = count_column(statement.name(), "item_index", stored_index)?;
+        let range_id: Option<i32> = column(row, statement, "range_id")?;
+        let state: Option<i16> = column(row, statement, "state")?;
+        let purged_at: Option<DateTime<Utc>> = column(row, statement, "purged_at")?;
+        match (range_id, state, purged_at) {
+            (Some(range_id), Some(3..=5), _) | (Some(range_id), Some(2), Some(_)) => {
+                return Ok(Some(RemovedRecord::IdRange {
+                    retention_class_id: items[index].retention_class_id,
+                    range_id,
+                }));
+            }
+            _ => {}
+        }
+    }
+    Err(BrokerError::HistoryReadContract(format!(
+        "a committed batch holds no run {} and its id range keeps its rows",
+        first.run_id
+    )))
 }
 
 async fn classify_absent_batch_ranges(
@@ -2351,14 +2578,18 @@ async fn classify_absent_batch_ranges(
         match (range_id, state) {
             (Some(rid), Some(3..=5)) => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    retention_class_id,
-                    range_id: rid,
+                    removed: RemovedRecord::IdRange {
+                        retention_class_id,
+                        range_id: rid,
+                    },
                 }));
             }
             (Some(rid), Some(2)) if purged_at.is_some() => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    retention_class_id,
-                    range_id: rid,
+                    removed: RemovedRecord::IdRange {
+                        retention_class_id,
+                        range_id: rid,
+                    },
                 }));
             }
             (Some(rid), Some(2)) => {
@@ -2468,13 +2699,9 @@ pub async fn repeat_workflow_start_with_lineage(
             retention_class_id,
             range_id,
         }),
-        RepeatOutcome::OutcomeUnknowable {
-            retention_class_id,
-            range_id,
-        } => Ok(RepeatOutcome::OutcomeUnknowable {
-            retention_class_id,
-            range_id,
-        }),
+        RepeatOutcome::OutcomeUnknowable { removed } => {
+            Ok(RepeatOutcome::OutcomeUnknowable { removed })
+        }
     }
 }
 
@@ -2483,14 +2710,20 @@ pub async fn repeat_workflow_start_with_lineage(
 /// Protocol mirrors [`repeat_task_send_batch`]:
 /// 1. Leaf-named probe against `horsies_workflow_runs` leaves in autocommit
 ///    (handling SQLSTATE `42P01` cleanly without aborting any transaction).
-/// 2. If found: verifies `request_digest`, waits for synchronous replication,
-///    and returns `Repaired { first_call_committed: true, answer }`.
+/// 2. If found: verifies `request_digest`, answers an item with no run of its
+///    own from its key row, waits for synchronous replication, and returns
+///    `Repaired { first_call_committed: true, answer }`; `OutcomeUnknowable`
+///    when retention removed the record of an item.
 /// 3. If absent: inspects `horsies_partition_ranges` for period classes
 ///    (`Detaching/Dropped/Pinned/purged` -> `OutcomeUnknowable` before
-///    `Closed` -> `RefusedFirstCallNotCommitted`).
+///    `Closed`, which looks for the runs once more, then answers
+///    `RefusedFirstCallNotCommitted`).
 /// 4. If all period ranges are `Open` (or Forever): runs
-///    [`start_workflow_batch`] with [`StartMode::Repeat`]. On a concurrent late
-///    commit PK conflict, re-probes once and returns `first_call_committed = true`.
+///    [`start_workflow_batch`] with [`StartMode::Repeat`]. A start that is
+///    refused waits until no copy of the call is open (each copy holds the
+///    root start id locks of its runs), then looks for the runs once more: a
+///    first copy that committed meanwhile answers
+///    `first_call_committed = true`.
 pub async fn repeat_workflow_start_batch(
     pool: &CorePool,
     log: StatementLog,
@@ -2524,32 +2757,14 @@ pub async fn repeat_workflow_start_batch_with_lineage(
     let mut conn = checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
 
     let class_meta = load_repeat_workflow_classes(&mut conn, log, &batch.items, deadline).await?;
-
-    let found =
-        probe_workflow_runs_by_leaf(&mut conn, log, &batch.items, &class_meta, deadline).await?;
-    if !found.is_empty() {
-        let answer =
-            reconstruct_committed_workflow_batch(&mut conn, log, &batch.items, &found, deadline)
-                .await?;
-        let _ = query_on(
-            &mut conn,
-            log,
-            &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        return Ok(RepeatOutcome::Repaired {
-            first_call_committed: true,
-            answer,
-        });
+    let found = first_copy_of_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    if let Some(outcome) = found {
+        return Ok(outcome);
     }
-
-    if let Some(terminal_outcome) =
-        classify_absent_workflow_batch_ranges(&mut conn, log, &batch.items, &class_meta, deadline)
-            .await?
-    {
-        return Ok(terminal_outcome);
+    let absent =
+        answer_of_absent_starts(&mut conn, log, &batch.items, &class_meta, deadline).await?;
+    if let Some(outcome) = absent {
+        return Ok(outcome);
     }
 
     drop(conn);
@@ -2561,64 +2776,115 @@ pub async fn repeat_workflow_start_batch_with_lineage(
             first_call_committed: false,
             answer,
         }),
-        Err(StartWorkflowError::WorkflowRunIdConflict { .. }) => {
-            let mut retry_conn =
-                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
-            let retry_found = probe_workflow_runs_by_leaf(
-                &mut retry_conn,
-                log,
-                &batch.items,
-                &class_meta,
-                deadline,
-            )
-            .await?;
-            if retry_found.is_empty() {
-                return Err(StartWorkflowError::WorkflowRunIdConflict {
-                    workflow_run_id: batch.items[0].workflow_run_id,
-                });
-            }
-            let answer = reconstruct_committed_workflow_batch(
-                &mut retry_conn,
-                log,
-                &batch.items,
-                &retry_found,
-                deadline,
-            )
-            .await?;
-            let _ = query_on(
-                &mut retry_conn,
-                log,
-                &REPEAT_COMMIT_WAITS_FOR_REPLICATION.bind().finish(),
-                deadline,
-            )
-            .await
-            .map_err(BrokerError::from)?;
-            Ok(RepeatOutcome::Repaired {
-                first_call_committed: true,
-                answer,
-            })
+        Err(ended) => after_ended_starts(pool, log, &batch.items, &class_meta, ended).await,
+    }
+}
+
+/// What the end `ended` of the repeat's own start says. Pure.
+pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
+    match ended {
+        StartWorkflowError::Broker(error) if is_unique_violation(error) => EndOfRepeat::Refused,
+        StartWorkflowError::Broker(_) | StartWorkflowError::OutcomeUnknown { .. } => {
+            EndOfRepeat::SaysNothing
         }
-        Err(StartWorkflowError::IdRangeNotOpen { .. }) => {
-            let mut retry_conn =
-                checkout_batch(pool, &LOAD_REPEAT_RETENTION_CLASSES, deadline).await?;
-            if let Some(outcome) = classify_absent_workflow_batch_ranges(
-                &mut retry_conn,
-                log,
-                &batch.items,
-                &class_meta,
-                deadline,
-            )
-            .await?
-            {
-                return Ok(outcome);
-            }
-            Err(StartWorkflowError::IdRangeNotOpen {
-                item_index: 0,
-                retention_class_id: batch.items[0].retention_class_id,
-                range_id: None,
-            })
+        StartWorkflowError::IdRangeNotOpen { .. } => EndOfRepeat::RangeNotOpen,
+        StartWorkflowError::Validation(_)
+        | StartWorkflowError::ClusterSettingsNotRegistered
+        | StartWorkflowError::ValueOverRegisteredLimit { .. }
+        | StartWorkflowError::BatchTooLarge { .. }
+        | StartWorkflowError::ClientClockSkewTooLarge { .. }
+        | StartWorkflowError::DeadlineNotAfterDueTime { .. }
+        | StartWorkflowError::RetentionClassNotRegistered { .. }
+        | StartWorkflowError::WorkflowVersionNotRegistered { .. }
+        | StartWorkflowError::WakeUpRouteNotRegistered { .. }
+        | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }
+        | StartWorkflowError::KeyConflict { .. }
+        | StartWorkflowError::RunLimitFull { .. }
+        | StartWorkflowError::WorkflowRunIdConflict { .. } => EndOfRepeat::Refused,
+    }
+}
+
+/// The answer of a repeat whose own start ended with `ended`: a refusal waits
+/// until no copy of the call is open and looks for the runs of the first copy
+/// once more, and they answer the call.
+///
+/// Errors: as [`after_ended_sends`].
+async fn after_ended_starts(
+    pool: &CorePool,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    class_meta: &HashMap<i16, ClassMeta>,
+    ended: StartWorkflowError,
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
+    let end = end_of_start(&ended);
+    if end == EndOfRepeat::SaysNothing {
+        return Err(ended);
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WAIT_FOR_OPEN_STARTS, deadline).await?;
+    let run_ids: Vec<Uuid> = items.iter().map(|item| item.workflow_run_id).collect();
+    let wait = WAIT_FOR_OPEN_STARTS
+        .bind()
+        .value(&LOCK_NS_ROOT_START_ID)
+        .value(&run_ids)
+        .finish();
+    let _waited = query_on(&mut conn, log, &wait, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let found = first_copy_of_starts(&mut conn, log, items, class_meta, deadline).await?;
+    match (found, end) {
+        (Some(outcome), _) => Ok(outcome),
+        (None, EndOfRepeat::RangeNotOpen) => {
+            classify_absent_workflow_batch_ranges(&mut conn, log, items, class_meta, deadline)
+                .await?
+                .ok_or(ended)
         }
-        Err(other) => Err(other),
+        (None, EndOfRepeat::Refused | EndOfRepeat::SaysNothing) => Err(ended),
+    }
+}
+
+/// The outcome of the first copy, from the runs of the call that their leaves
+/// hold. `None`: no leaf holds a run of the call.
+async fn first_copy_of_starts(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<Option<RepeatOutcome<StartWorkflowBatchAnswer>>, StartWorkflowError> {
+    let mut found = probe_workflow_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
+    if found.is_empty() {
+        return Ok(None);
+    }
+    // As in `first_copy_of_sends`: a second pass shows every run of a copy
+    // that committed between the reads of two leaves.
+    if found.len() < items.len() {
+        found = probe_workflow_runs_by_leaf(conn, log, items, class_meta, deadline).await?;
+    }
+    let outcome = reconstruct_committed_workflow_batch(conn, log, items, &found, deadline).await?;
+    confirm_replication(conn, log, deadline).await?;
+    Ok(Some(outcome))
+}
+
+/// What the id ranges say about a call that no leaf holds a run of, as
+/// [`answer_of_absent_sends`].
+async fn answer_of_absent_starts(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    items: &[PreparedWorkflowStart],
+    class_meta: &HashMap<i16, ClassMeta>,
+    deadline: WorkDeadline,
+) -> Result<Option<RepeatOutcome<StartWorkflowBatchAnswer>>, StartWorkflowError> {
+    let absent =
+        classify_absent_workflow_batch_ranges(conn, log, items, class_meta, deadline).await?;
+    match absent {
+        Some(RepeatOutcome::RefusedFirstCallNotCommitted { .. }) => {
+            let found = first_copy_of_starts(conn, log, items, class_meta, deadline).await?;
+            Ok(found.or(absent))
+        }
+        Some(RepeatOutcome::OutcomeUnknowable { .. } | RepeatOutcome::Repaired { .. }) | None => {
+            Ok(absent)
+        }
     }
 }
 
@@ -2886,106 +3152,61 @@ async fn probe_workflow_runs_by_leaf(
     Ok(found)
 }
 
+/// The answer of a committed start batch, as [`reconstruct_committed_batch`].
 async fn reconstruct_committed_workflow_batch(
     conn: &mut PooledConnection,
     log: StatementLog,
     items: &[PreparedWorkflowStart],
     found: &HashMap<Uuid, ProbedWorkflowRun>,
     deadline: WorkDeadline,
-) -> Result<StartWorkflowBatchAnswer, StartWorkflowError> {
-    let mut missing_key_digests: Vec<Uuid> = Vec::new();
+) -> Result<RepeatOutcome<StartWorkflowBatchAnswer>, StartWorkflowError> {
+    let mut without_run: Vec<ItemWithoutRun<'_>> = Vec::new();
     for item in items {
-        if let Some(row) = found.get(&item.workflow_run_id) {
-            if row.request_digest != item.request_digest {
+        match found.get(&item.workflow_run_id) {
+            Some(row) if row.request_digest != item.request_digest => {
                 return Err(StartWorkflowError::WorkflowRunIdConflict {
                     workflow_run_id: item.workflow_run_id,
                 });
             }
-        } else if let Some(once) = &item.once {
-            missing_key_digests.push(once.key_digest);
-        } else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "committed workflow batch is missing unkeyed workflow run {}",
-                item.workflow_run_id
-            ))
-            .into());
+            Some(_) => {}
+            None => without_run.push(ItemWithoutRun {
+                run_id: item.workflow_run_id,
+                retention_class_id: item.retention_class_id,
+                request_digest: item.request_digest,
+                once: item.once.as_ref(),
+            }),
         }
     }
-
-    let mut replayed_keys: HashMap<Uuid, ReplayedKeyRow> = HashMap::new();
-    if !missing_key_digests.is_empty() {
-        let key_rows = query_on(
-            conn,
-            log,
-            &LOOKUP_REPLAYED_KEYS
-                .bind()
-                .value(&missing_key_digests)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
-        for row in &key_rows {
-            let kd: Uuid =
-                column(row, &LOOKUP_REPLAYED_KEYS, "key_digest").map_err(BrokerError::from)?;
-            let sid: Uuid =
-                column(row, &LOOKUP_REPLAYED_KEYS, "subject_id").map_err(BrokerError::from)?;
-            let st: i16 = column(row, &LOOKUP_REPLAYED_KEYS, "state").map_err(BrokerError::from)?;
-            let ek: Option<i16> =
-                column(row, &LOOKUP_REPLAYED_KEYS, "end_kind").map_err(BrokerError::from)?;
-            let exp: Option<DateTime<Utc>> =
-                column(row, &LOOKUP_REPLAYED_KEYS, "expires_at").map_err(BrokerError::from)?;
-            replayed_keys.insert(
-                kd,
-                ReplayedKeyRow {
-                    subject_id: sid,
-                    state: st,
-                    end_kind: ReplayedRunEnd::decode_row(LOOKUP_REPLAYED_KEYS.name(), ek)?,
-                    expires_at: exp,
-                },
-            );
-        }
-    }
+    let replays = match replays_of_first_call(conn, log, &without_run, deadline).await? {
+        FirstReplays::Known(replays) => replays,
+        FirstReplays::Removed(removed) => return Ok(RepeatOutcome::OutcomeUnknowable { removed }),
+    };
 
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
-        if let Some(row) = found.get(&item.workflow_run_id) {
-            outcomes.push(start_outcome_of_answer_facts(
+        outcomes.push(match found.get(&item.workflow_run_id) {
+            Some(row) => start_outcome_of_answer_facts(
                 item.workflow_run_id,
                 row.workflow_version_id,
                 row.version,
                 row.form,
-                StartAnswerFacts {
-                    answer_due_at: row.answer.answer_due_at,
-                    answer_route_id: row.answer.answer_route_id,
-                    deadline: row.answer.deadline,
-                    run_limit_id: row.answer.run_limit_id,
-                    answer_limit_kind: row.answer.answer_limit_kind,
-                    answer_limit_wait_seq: row.answer.answer_limit_wait_seq,
-                    answer_limit_arrives_at: row.answer.answer_limit_arrives_at,
-                },
-            )?);
-        } else if let Some(once) = &item.once {
-            let Some(rk) = replayed_keys.get(&once.key_digest) else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "replayed keyed workflow item {} has no key row",
-                    once.key_digest
-                ))
-                .into());
-            };
-            outcomes.push(StartWorkflowItemOutcome::Replayed {
-                workflow_run_id: rk.subject_id,
-                end_kind: if rk.state == 2 {
-                    rk.end_kind
-                } else {
-                    ReplayedRunEnd::NotEnded
-                },
-                kept_until: if rk.state == 2 { rk.expires_at } else { None },
-            });
-        }
+                row.answer,
+            )?,
+            None => {
+                let key = replay_of(&replays, item.workflow_run_id)?;
+                let (end_kind, kept_until) = key.end_and_window();
+                StartWorkflowItemOutcome::Replayed {
+                    workflow_run_id: key.subject_id,
+                    end_kind,
+                    kept_until,
+                }
+            }
+        });
     }
-
-    Ok(StartWorkflowBatchAnswer { items: outcomes })
+    Ok(RepeatOutcome::Repaired {
+        first_call_committed: true,
+        answer: StartWorkflowBatchAnswer { items: outcomes },
+    })
 }
 
 async fn classify_absent_workflow_batch_ranges(
@@ -3051,14 +3272,18 @@ async fn classify_absent_workflow_batch_ranges(
         match (range_id, state) {
             (Some(rid), Some(3..=5)) => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    retention_class_id,
-                    range_id: rid,
+                    removed: RemovedRecord::IdRange {
+                        retention_class_id,
+                        range_id: rid,
+                    },
                 }));
             }
             (Some(rid), Some(2)) if purged_at.is_some() => {
                 return Ok(Some(RepeatOutcome::OutcomeUnknowable {
-                    retention_class_id,
-                    range_id: rid,
+                    removed: RemovedRecord::IdRange {
+                        retention_class_id,
+                        range_id: rid,
+                    },
                 }));
             }
             (Some(rid), Some(2)) => {
@@ -3100,6 +3325,8 @@ async fn classify_absent_workflow_batch_ranges(
     Ok(None)
 }
 
+#[cfg(test)]
+mod batch_record_tests;
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -3632,8 +3859,10 @@ mod tests {
         assert_eq!(
             rep_detaching,
             RepeatOutcome::OutcomeUnknowable {
-                retention_class_id: fx.period_14d_class,
-                range_id: closed_range_id,
+                removed: RemovedRecord::IdRange {
+                    retention_class_id: fx.period_14d_class,
+                    range_id: closed_range_id,
+                },
             }
         );
 
@@ -3683,8 +3912,10 @@ mod tests {
         assert_eq!(
             rep_dropped,
             RepeatOutcome::OutcomeUnknowable {
-                retention_class_id: fx.period_14d_class,
-                range_id: closed_range_id,
+                removed: RemovedRecord::IdRange {
+                    retention_class_id: fx.period_14d_class,
+                    range_id: closed_range_id,
+                },
             }
         );
     }

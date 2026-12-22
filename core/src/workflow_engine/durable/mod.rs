@@ -21,6 +21,8 @@
 
 mod body_panic;
 #[cfg(test)]
+mod changed_input_tests;
+#[cfg(test)]
 mod claim_fence_tests;
 #[cfg(test)]
 mod context_wire_not_known_tests;
@@ -32,18 +34,27 @@ mod database_step_fault_tests;
 #[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
+mod end_statement_tests;
+#[cfg(test)]
 mod exactly_once_tests;
 pub mod frontier;
 #[cfg(test)]
 mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
+#[cfg(test)]
+mod inline_attempt_work_tests;
 pub mod inline_step;
+#[cfg(test)]
+mod inline_step_app_tests;
+mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
 #[cfg(test)]
 mod linger_due_time_tests;
+#[cfg(test)]
+mod lost_inline_end_tests;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
 #[cfg(test)]
@@ -53,10 +64,13 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+#[cfg(test)]
+mod refused_calls_tests;
 pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
+mod replay_words;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
@@ -67,6 +81,8 @@ mod semantics_tests;
 #[cfg(test)]
 mod started_step_tests;
 #[cfg(test)]
+mod step_attempt_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
@@ -74,11 +90,17 @@ pub(crate) mod step_hooks;
 mod step_retry;
 #[cfg(test)]
 mod step_run_read_tests;
+pub(crate) mod step_without_body;
+#[cfg(test)]
+mod step_without_body_tests;
+mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
+#[cfg(test)]
+mod wake_up_work_tests;
 
 #[cfg(test)]
 mod tests;
@@ -112,6 +134,7 @@ pub use database_step::{
 };
 pub(crate) use frontier::{
     run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+    RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
@@ -863,12 +886,15 @@ static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// Registers a code with the id after the highest one. It writes nothing, and
+/// gives no row, when another writer holds the code or that id: the statement
+/// waits for the end of that writer first.
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_ensure_error_code_id",
     "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
      SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
      FROM horsies.horsies_error_codes \
-     ON CONFLICT (code) DO NOTHING \
+     ON CONFLICT DO NOTHING \
      RETURNING error_code_id",
     &[ParameterType::Text],
 );
@@ -926,7 +952,14 @@ pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerEr
     })
 }
 
-/// Resolves or registers an error code name in `horsies_error_codes`.
+/// Resolves or registers an error code name in `horsies_error_codes`, in a
+/// READ COMMITTED transaction.
+///
+/// Two writers that register two new codes at once compute the same id. The
+/// later one waits for the earlier one, writes nothing, and computes its id
+/// again in a new snapshot. So each pass after the first one follows a commit
+/// of another writer, and the deadline of the unit bounds the passes: a
+/// statement after it fails.
 pub(crate) async fn lookup_error_code_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -934,39 +967,15 @@ pub(crate) async fn lookup_error_code_id_in(
     deadline: WorkDeadline,
 ) -> Result<i32, BrokerError> {
     let code = code.as_str();
-    let rows = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = rows.first() {
-        return Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?);
+    loop {
+        for statement in [&LOOKUP_ERROR_CODE_ID, &ENSURE_ERROR_CODE_ID] {
+            let bound = statement.bind().value(&code).finish();
+            let rows = query_in(tx, log, &bound, deadline).await?;
+            if let Some(row) = rows.first() {
+                return Ok(column(row, statement, "error_code_id")?);
+            }
+        }
     }
-    let ins_rows = query_in(
-        tx,
-        log,
-        &ENSURE_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = ins_rows.first() {
-        return Ok(column(row, &ENSURE_ERROR_CODE_ID, "error_code_id")?);
-    }
-    let rows2 = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows2.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "error code {code:?} could not be resolved in horsies_error_codes"
-        )));
-    };
-    Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?)
 }
 
 /// Parameters for persisting a durable `publish` step (`kind = 8`).

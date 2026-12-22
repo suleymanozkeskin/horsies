@@ -97,9 +97,11 @@ async def test_a_stuck_shared_task_waits_for_its_neighbour_then_its_retry_runs_i
     assert first_pid == neighbour_pid
     assert len(attempts) == 2 and attempts[0].began_at is not None
     assert isinstance(attempts[0].end, horsies.AttemptEndedByHorsies)
-    assert attempts[0].end.code in {horsies.BuiltInCode.TASK_TIMEOUT, horsies.BuiltInCode.TASK_STUCK}
-    # The timeout is recorded at the deadline; the child is killed only after the neighbour ended (it completed above).
-    assert (attempts[0].end.ended_at - attempts[0].began_at).total_seconds() < neighbour_seconds
+    # guarantee: R16
+    assert attempts[0].end.code is horsies.BuiltInCode.TASK_STUCK
+    # The stuck body runs on until the child is killed, and the kill waits for the neighbour (it completed above): the
+    # attempt ends then, and its retry begins after it.
+    assert attempts[1].began_at is not None and attempts[1].began_at >= attempts[0].end.ended_at
 
 @pytest.mark.e2e
 @pytest.mark.asyncio

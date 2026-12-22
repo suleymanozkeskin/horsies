@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     CommandOutcome, PublishedAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome, StartOutcome,
-    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WorkflowCommand,
-    WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WorkerEntry,
+    WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
@@ -42,6 +42,58 @@ async fn get_json(web: &WebUi, path: &str) -> Value {
         serde_json::from_str(&body).unwrap_or_else(|cause| panic!("{path}: {cause}"));
     assert!(value.is_object(), "{path}: {value}");
     value
+}
+
+/// The published values that the run detail at `path` shows, with no time.
+async fn shown_values(web: &WebUi, path: &str) -> Vec<Value> {
+    let detail = get_json(web, path).await;
+    detail["published_values"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{path}: no list of published values: {detail}"))
+        .iter()
+        .map(|value| {
+            json!({
+                "name": value["name"],
+                "publish_count": value["publish_count"],
+                "value": value["value"],
+            })
+        })
+        .collect()
+}
+
+/// The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts.
+async fn assert_worker_load(app: &horsies::Client, web: &WebUi, pid: u32) {
+    let health = app.ops().health().await.expect("the health report");
+    let seats: Vec<u32> = health
+        .workers
+        .iter()
+        .filter_map(|entry| match entry {
+            WorkerEntry::Reported(facts) if facts.pid == pid => Some(facts.seats_total),
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+        .collect();
+    let listed = get_json(web, "/api/workers").await;
+    let number = listed["workers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list of workers: {listed}"))
+        .iter()
+        .find(|worker| worker["snapshot"]["pid"] == json!(pid))
+        .and_then(|worker| worker["worker_id"].as_i64())
+        .unwrap_or_else(|| panic!("no worker of pid {pid}: {listed}"));
+    let load = get_json(web, &format!("/api/workers/{number}/history?window=HOUR")).await;
+    let loaded: BTreeSet<u64> = load["points"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list of points: {load}"))
+        .iter()
+        .filter_map(|point| point["seats"].as_u64())
+        .collect();
+    // guarantee: O17
+    assert_eq!(
+        loaded,
+        seats.iter().copied().map(u64::from).collect(),
+        "{load}"
+    );
+    assert_eq!(seats.len(), 1, "{seats:?}");
 }
 
 fn workflow_uuid(id: &WorkflowRunId) -> uuid::Uuid {
@@ -273,33 +325,24 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     assert!(task_rows[0].get::<_, i64>(2) > 0, "{task_rows:?}");
 
     let web = app.ops().web_ui(false);
-    let detail = get_json(&web, &format!("/api/tasks/{feed_uuid}")).await;
-    let published_values = detail["published_values"]
-        .as_array()
-        .expect("the task published values");
-    // guarantee: E07p
-    assert_eq!(published_values.len(), 1, "{published_values:?}");
-    let value = &published_values[0];
     // guarantee: E07p
     assert_eq!(
-        value["publish_count"].as_i64(),
-        Some(QUOTE_COUNT),
-        "{value}"
+        shown_values(&web, &format!("/api/tasks/{feed_uuid}")).await,
+        [json!({
+            "name": "dur04_quote",
+            "publish_count": QUOTE_COUNT,
+            "value": {"kind": "shown", "json": QUOTE_COUNT.to_string()},
+        })]
     );
     // guarantee: E07p
-    assert_eq!(value["value"]["kind"].as_str(), Some("stored"), "{value}");
-    // guarantee: E07p
-    assert!(value["value"]["bytes"].as_i64().unwrap_or(0) > 0, "{value}");
-    let value_name_id = value["value_name_id"].as_i64().expect("the value name id");
-    let name_row = client
-        .query_one(
-            "SELECT name FROM horsies.horsies_value_names WHERE value_name_id::bigint = $1",
-            &[&value_name_id],
-        )
-        .await
-        .expect("the value name row");
-    // guarantee: E07p
-    assert_eq!(name_row.get::<_, String>(0), "dur04_quote");
+    assert_eq!(
+        shown_values(&web, &format!("/api/workflows/{run_uuid}")).await,
+        [json!({
+            "name": "dur04_watch",
+            "publish_count": 2,
+            "value": {"kind": "shown", "json": "2"},
+        })]
+    );
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
@@ -324,6 +367,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let app = producer(obs::definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(false);
+    assert_worker_load(&app, &web, worker_pid).await;
     let label = "obs04-order-1";
     let started = when_range_open(async || app.start(obs::graph_call(label)).await).await;
     let run = match started {
@@ -484,14 +528,6 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         Some(child_id.as_str()),
         "{child_run_json}"
     );
-    let child_ref = obs::child_ref(workflow_id_of_json(&child_id));
-    let child_state = app.state(&child_ref).await.expect("state of obs04_child");
-    // guarantee: O17
-    assert_eq!(
-        child_run_json["state"].as_str(),
-        Some(web_state_name(&child_state.state)),
-        "{child_run_json:?}"
-    );
 
     let end = wait_for_end(&app, &run, STEP_BOUND + Duration::from_secs(10)).await;
     assert_eq!(
@@ -500,6 +536,16 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
             label: label.to_owned()
         }),
         "obs04_graph end"
+    );
+    // The child ended before its parent: its state is the same in two reads one after the other.
+    let ended_child = get_json(&web, &format!("/api/workflows/{child_id}")).await;
+    let child_ref = obs::child_ref(workflow_id_of_json(&child_id));
+    let child_state = app.state(&child_ref).await.expect("state of obs04_child");
+    // guarantee: O17
+    assert_eq!(
+        ended_child["run"]["state"].as_str(),
+        Some(web_state_name(&child_state.state)),
+        "{ended_child:?}"
     );
     let final_detail = get_json(&web, &format!("/api/workflows/{run_uuid}")).await;
     let final_run = &final_detail["run"];

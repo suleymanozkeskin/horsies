@@ -15,8 +15,13 @@
 //!   ([`settle_wake_up_exit_share`]), and a wake-up kept for its fresh
 //!   confirmation goes to the confirmations of the worker; a wake-up that
 //!   never reached a child (the stop of the pools) is released unhosted,
-//!   due again at once for any worker ([`UnhostedWakeUps`]); a wake-up whose
-//!   child was killed and whose exit was not seen is left to the reaper.
+//!   due again at once for any worker and with no wake-up record
+//!   ([`UnhostedWakeUps`]); a wake-up whose child was killed ends once the
+//!   exit is seen, or at the seat lease bound, and only a worker that stops
+//!   before that leaves it to the reaper.
+//! - Once the seat is free, that task reads the steps of an end whose frame
+//!   has no count from the wake-up record, for the metric of recorded steps
+//!   ([`count_steps_of_end`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -35,16 +40,19 @@ use uuid::Uuid;
 
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
+use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::catalog::SeatEndCode;
 use crate::telemetry::worker::WorkerTelemetry;
+use crate::worker::cancel_router::WakeUpFenceKey;
 use crate::worker::children::WakeUpSeats;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
-use crate::worker::executor::protocol::WakeUpEndNotWrittenFrame;
+use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpEndedFrame};
 use crate::worker::executor::slots::{
     wake_up_end, ChildOfRun, ExecutionMode, NotRunCause, SubmittedWakeUp, WakeUpEnd,
     WakeUpExitShare, WakeUpSettlement,
 };
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
-use crate::workflow_engine::wake_up::WakeUpReleaseOutcome;
+use crate::workflow_engine::wake_up::{StepsRecorded, WakeUpRecordKey, WakeUpReleaseOutcome};
 
 /// What the worker did with the begun wake-ups that no child took (the
 /// stop or the failure of the pools), each released unhosted: its run is
@@ -142,6 +150,33 @@ pub(super) fn dispatch_wake_up(
     ));
 }
 
+/// What the settlement of the end of a wake-up leaves to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SettledEnd {
+    pub(super) after: AfterWakeUp,
+    pub(super) steps: StepsOfEnd,
+}
+
+impl SettledEnd {
+    /// The settlement of a wake-up that is over, with its steps in `steps`.
+    /// Pure.
+    const fn over(steps: StepsOfEnd) -> Self {
+        Self {
+            after: AfterWakeUp::Settled,
+            steps,
+        }
+    }
+}
+
+/// Where the metric of recorded steps gets the steps of a settled wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepsOfEnd {
+    /// The metric has the count of the frame, or this worker wrote no end.
+    NothingToRead,
+    /// Only the wake-up record has them.
+    InTheRecord,
+}
+
 /// What the worker does after the end of a wake-up was settled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AfterWakeUp {
@@ -175,7 +210,8 @@ async fn settle_wake_up(
     dispatch
         .telemetry
         .wake_up_ended(&end, &wake_up, dispatched_at);
-    let after = settle_end(&dispatch, &wake_up, end).await;
+    let record = record_of(&wake_up);
+    let settled = settle_end(&dispatch, &wake_up, end).await;
     #[cfg(test)]
     super::forget_hold::before_forget(&wake_up.workflow_name, wake_up.workflow_run_id).await;
     #[cfg(test)]
@@ -186,7 +222,33 @@ async fn settle_wake_up(
         &dispatch.dispatched,
     )
     .await;
-    after_settled(&dispatch, wake_up, after);
+    after_settled(&dispatch, wake_up, settled.after);
+    count_steps_of_end(&dispatch, record, settled.steps).await;
+}
+
+/// The key of the record of the begun `wake_up`. Pure.
+pub(super) const fn record_of(wake_up: &PreparedBegunWakeUp) -> WakeUpRecordKey {
+    WakeUpRecordKey {
+        run: WorkflowRunLocation {
+            workflow_run_id: wake_up.workflow_run_id,
+            retention_class_id: wake_up.retention_class_id,
+        },
+        wake_up_generation: wake_up.claim_generation,
+    }
+}
+
+/// Adds the steps of the settled wake-up of `record` to the metric when only
+/// the record has them ([`WorkerCoordinator::count_recorded_steps`]). The
+/// caller has freed the seat and forgotten the run.
+pub(super) async fn count_steps_of_end(
+    dispatch: &WakeUpDispatch,
+    record: WakeUpRecordKey,
+    steps: StepsOfEnd,
+) {
+    match steps {
+        StepsOfEnd::NothingToRead => {}
+        StepsOfEnd::InTheRecord => dispatch.coordinator.count_recorded_steps(&[record]).await,
+    }
 }
 
 /// Acts on `after`, what the settle of the end of `wake_up` left: forgets a
@@ -230,27 +292,32 @@ pub(super) async fn settle_end(
     dispatch: &WakeUpDispatch,
     wake_up: &PreparedBegunWakeUp,
     end: WakeUpEnd,
-) -> AfterWakeUp {
+) -> SettledEnd {
     match end {
-        WakeUpEnd::Ended(_committed_by_the_child) => AfterWakeUp::Settled,
+        WakeUpEnd::Ended(committed_by_the_child) => {
+            SettledEnd::over(steps_of_committed_end(&committed_by_the_child))
+        }
         WakeUpEnd::EndNotWritten(not_written) => {
-            write_not_written(&dispatch.coordinator, wake_up, &not_written).await;
-            AfterWakeUp::Settled
+            SettledEnd::over(write_not_written(&dispatch.coordinator, wake_up, &not_written).await)
         }
         WakeUpEnd::LostWithChild(share) => settle_exit(dispatch, &share).await,
         WakeUpEnd::NotDispatched(cause) => {
             release_unhosted(dispatch, wake_up, cause).await;
-            AfterWakeUp::Settled
+            SettledEnd::over(StepsOfEnd::NothingToRead)
         }
         WakeUpEnd::EndUnknown { pid } => {
             tracing::error!(
                 workflow_run_id = %wake_up.workflow_run_id,
+                wake_up_generation = wake_up.claim_generation,
                 pid = pid.get(),
-                "the child of the wake-up was killed and its exit was not seen; it may still run \
-                 the wake-up, so nothing is written, and the reaper releases its entry once the \
-                 worker is declared dead"
+                "the worker stops while the exit of the killed child of the wake-up is not seen; \
+                 the child may still run the wake-up, so nothing is written, and the reaper \
+                 releases its entry once the worker is declared dead"
             );
-            AfterWakeUp::Settled
+            dispatch
+                .coordinator
+                .note_wake_up_may_still_run(wake_up.workflow_run_id);
+            SettledEnd::over(StepsOfEnd::NothingToRead)
         }
         WakeUpEnd::NotBegun => panic!(
             "the begun wake-up of workflow run {} (generation {}) ended as not begun",
@@ -259,41 +326,66 @@ pub(super) async fn settle_end(
     }
 }
 
-/// Writes the end that the child of `wake_up` could not commit. A failed
-/// write is logged with its cause.
+/// Where the steps of an end that the child committed are: in its frame when
+/// the engine counted them, else only in the record. Pure.
+fn steps_of_committed_end(frame: &WakeUpEndedFrame) -> StepsOfEnd {
+    let Some(ended_how) = SeatEndCode::from_db_code(frame.ended_how) else {
+        return StepsOfEnd::NothingToRead;
+    };
+    match StepsRecorded::at_end(ended_how, frame.steps_recorded) {
+        StepsRecorded::Known(_in_the_frame) => StepsOfEnd::NothingToRead,
+        StepsRecorded::CountFromJournal => StepsOfEnd::InTheRecord,
+    }
+}
+
+/// Writes the end that the child of `wake_up` could not commit; gives where
+/// its steps are. A failed write is logged with its cause: no record has the
+/// steps yet.
 async fn write_not_written(
     coordinator: &WorkerCoordinator,
     wake_up: &PreparedBegunWakeUp,
     not_written: &WakeUpEndNotWrittenFrame,
-) {
+) -> StepsOfEnd {
     tracing::warn!(
         workflow_run_id = %wake_up.workflow_run_id,
+        wake_up_generation = wake_up.claim_generation,
         detail = not_written.detail.as_str(),
         "the child could not commit the end of the wake-up ({}); the worker writes it",
         not_written.detail.as_str()
     );
-    if let Err(error) = coordinator
+    match coordinator
         .write_wake_up_end_not_written(wake_up, not_written)
         .await
     {
-        log_left_to_the_reaper(wake_up.workflow_run_id, &error);
+        Ok(_written) => StepsOfEnd::InTheRecord,
+        Err(error) => {
+            log_left_to_the_reaper(key_of(wake_up), &error);
+            StepsOfEnd::NothingToRead
+        }
     }
 }
 
 /// Settles the exit of a child of a wake-up (`share`); a wake-up lost in a
-/// reused child is kept for its fresh confirmation.
-async fn settle_exit(dispatch: &WakeUpDispatch, share: &WakeUpExitShare) -> AfterWakeUp {
+/// reused child is kept for its fresh confirmation. A dead child reported no
+/// steps: only the record has them.
+async fn settle_exit(dispatch: &WakeUpDispatch, share: &WakeUpExitShare) -> SettledEnd {
     let settlement =
         settle_wake_up_exit_share(&dispatch.coordinator, &dispatch.dispatched, share).await;
     match settlement {
         WakeUpSettlement::KeptForFreshConfirmation {
             new_claim_generation,
-        } => AfterWakeUp::KeptForConfirmation {
-            generation: new_claim_generation,
+        } => SettledEnd {
+            after: AfterWakeUp::KeptForConfirmation {
+                generation: new_claim_generation,
+            },
+            steps: StepsOfEnd::InTheRecord,
         },
-        WakeUpSettlement::Released(_)
-        | WakeUpSettlement::NotKept(_)
-        | WakeUpSettlement::NotWritten => AfterWakeUp::Settled,
+        // An answer that this write changed nothing leaves the record to an
+        // earlier write, whose reply was lost.
+        WakeUpSettlement::Released(_) | WakeUpSettlement::NotKept(_) => {
+            SettledEnd::over(StepsOfEnd::InTheRecord)
+        }
+        WakeUpSettlement::NotWritten => SettledEnd::over(StepsOfEnd::NothingToRead),
     }
 }
 
@@ -305,11 +397,16 @@ async fn release_unhosted(
     cause: NotRunCause,
 ) {
     let released = dispatch.coordinator.release_unhosted_wake_up(wake_up).await;
-    count_release(dispatch, wake_up.workflow_run_id, cause, released);
+    count_release(dispatch, key_of(wake_up), cause, released);
 }
 
-/// Counts the release `released` of the wake-up of `run` that no child took
-/// for `cause`.
+/// The run and the generation that name `wake_up`. Pure.
+fn key_of(wake_up: &PreparedBegunWakeUp) -> WakeUpFenceKey {
+    WakeUpFenceKey::new(wake_up.workflow_run_id, wake_up.claim_generation)
+}
+
+/// Counts the release `released` of the wake-up `key` that no child took for
+/// `cause`.
 ///
 /// # Panics
 ///
@@ -318,7 +415,7 @@ async fn release_unhosted(
 /// the claim and no child had the wake-up.
 pub(super) fn count_release(
     dispatch: &WakeUpDispatch,
-    run: Uuid,
+    key: WakeUpFenceKey,
     cause: NotRunCause,
     released: Result<WakeUpReleaseOutcome, WorkerCoordinatorError>,
 ) {
@@ -339,23 +436,26 @@ pub(super) fn count_release(
             | WakeUpReleaseOutcome::RunAbsent,
         ) => unhosted.not_held += 1,
         Ok(WakeUpReleaseOutcome::Defect) => panic!(
-            "the unhosted release of the wake-up of workflow run {run} ({cause:?}) answered \
-             Defect: a newer generation began or another worker holds this one, yet no child had \
-             the wake-up"
+            "the unhosted release of the wake-up of workflow run {} ({cause:?}) answered Defect: \
+             a newer generation began or another worker holds this one, yet no child had the \
+             wake-up",
+            key.workflow_run_id
         ),
         Err(error) => {
-            log_left_to_the_reaper(run, &error);
+            log_left_to_the_reaper(key, &error);
             unhosted.left_to_the_reaper += 1;
         }
     }
 }
 
-/// Logs a wake-up end that the worker could not write: its sends were
-/// refused for good, or the worker stops by the liveness rule (the end was
-/// held for `T_self`, or did not fit the held end store).
-pub(super) fn log_left_to_the_reaper(run: Uuid, error: &WorkerCoordinatorError) {
+/// Logs an end of the wake-up `key` that the worker could not write: its
+/// sends were refused for good, or the worker stops by the liveness rule (the
+/// end was held for `T_self`, or did not fit the held end store).
+pub(super) fn log_left_to_the_reaper(key: WakeUpFenceKey, error: &WorkerCoordinatorError) {
+    let run = key.workflow_run_id;
     tracing::error!(
         workflow_run_id = %run,
+        wake_up_generation = key.claim_generation,
         %error,
         "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \
          releases its entry once the worker is declared dead"

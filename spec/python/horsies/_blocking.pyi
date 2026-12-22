@@ -584,7 +584,8 @@ class Horsies(NoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
+        the bodies (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
@@ -1101,7 +1102,8 @@ class WorkflowContext:
     def new_id(self) -> UUID:
         """A recorded UUID."""
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+        this point before it. A replay gives the recorded answer."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](

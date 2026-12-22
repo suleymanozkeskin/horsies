@@ -1,5 +1,5 @@
 // How a task body ends when its value or its stored input does not fit its declared type, on the test runtime.
-// The four ends are four codes: a return value that does not fit the output type and a return value that cannot be
+// The ends have three codes: a return value that does not fit the output type and a return value that cannot be
 // encoded end `RETURN_TYPE_MISMATCH`, a body that returns no `ok(...)` or `err(...)` ends `RETURN_NOT_A_TASK_RESULT`,
 // a stored input that does not decode ends `STORED_INPUT_UNREADABLE` and the body does not run. Nothing is stored for
 // a failed end. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL). The addon
@@ -41,6 +41,16 @@ const DateOut = defineTask({
   retry: Retry.none(),
 });
 
+const TextOut = defineTask({
+  name: "end_text_out",
+  input: h.object({ n: h.int() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+  retention: Retention.days(7),
+  retry: Retry.none(),
+});
+
 const Point = defineTask({
   name: "end_point",
   input: h.object({ x: h.int(), y: h.int() }),
@@ -56,6 +66,8 @@ const bodyRuns: string[] = [];
 const WRONG_TYPE = implement(IntOut, async (): Promise<TaskResult<number>> => ok("not an int" as never));
 
 const UNENCODABLE = implement(DateOut, async () => ok(new Date("invalid") as never));
+
+const NOT_UTF8 = implement(TextOut, async () => ok("half of a pair: \ud800"));
 
 const NO_RESULT = implement(IntOut, async (): Promise<TaskResult<number>> => undefined as never);
 
@@ -131,6 +143,13 @@ describe("how a task body ends when a value does not fit", () => {
 
   test("a return value that cannot be encoded ends RETURN_TYPE_MISMATCH", async () => {
     const ended = await endOf("unencodable", Definitions({ tasks: [UNENCODABLE] }), (rt) => rt.app.send(DateOut, { n: 1 }));
+
+    assert.equal(ended.kind, "NOT_COMPLETED", ended.text);
+    assert.equal(ended.code, "RETURN_TYPE_MISMATCH", ended.text);
+  });
+
+  test("a text that UTF-8 cannot encode ends RETURN_TYPE_MISMATCH, so no run completes with a value that nobody can read", async () => {
+    const ended = await endOf("not_utf8", Definitions({ tasks: [NOT_UTF8] }), (rt) => rt.app.send(TextOut, { n: 1 }));
 
     assert.equal(ended.kind, "NOT_COMPLETED", ended.text);
     assert.equal(ended.code, "RETURN_TYPE_MISMATCH", ended.text);

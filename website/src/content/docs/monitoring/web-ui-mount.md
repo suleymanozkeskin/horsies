@@ -15,7 +15,7 @@ tags: [web ui, mount, asgi, fastapi, authentication]
 | `False` | The page and the read routes. A command route answers 403 `NOT_AUTHORIZED`. |
 | `True` | The same, and the command routes of [Action Semantics](/horsies/monitoring/action-semantics/). |
 
-The UI app does **no authentication**. A request that reaches it can read every run, value and worker of the database that the app is connected to. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
+The UI app does **no authentication**. A request that reaches it can read the facts of every run and worker of the database that the app is connected to: names, keys, times, codes and error messages. The API gives the size of a stored value (an output, error data, a published value), never the value. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
 
 ## A FastAPI Site with a Bearer Token
 
@@ -145,12 +145,13 @@ The UI app reads the mount path from the `root_path` of the ASGI scope. A site t
 | Path | Method | Access |
 |------|--------|--------|
 | `/` | GET | public, the page |
+| `/runs/{id}` | GET | public, the page. It opens the [run of this address](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) |
 | `/api/meta` | GET | reports the version, the schema state, whether commands are on, and whether this viewer can act |
 | `/api/tasks`, `/api/tasks/{id}` | GET | read |
 | `/api/workflows`, `/api/workflows/{id}` | GET | read |
-| `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/health`, `/api/runs` | GET | read |
+| `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs` | GET | read |
 | `/api/events` | GET | read, server-sent events: one bounded window per request (at most 1,000 events) with ids, codes and positions only |
 | `/metrics` | GET | read, the [fleet metrics](/horsies/observability/fleet-collector/) of the cluster in the Prometheus text format |
 | `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
 
-A run in these paths is named by its UUID, as the page shows it.
+The API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run, as `to_text()` of the id gives it. A path takes that text or the UUID of the run. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.

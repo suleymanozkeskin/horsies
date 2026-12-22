@@ -19,6 +19,7 @@ use DecodeCause
 use DecodeRefusal
 use EncodeCause
 use EncodeRefusal
+use EndRequestReasonNotice
 use EventField
 use EventNamedValue
 use EventRecord

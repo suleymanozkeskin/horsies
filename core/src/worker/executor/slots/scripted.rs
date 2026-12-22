@@ -24,6 +24,8 @@ use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, RunWor
 use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::WorkflowRunState;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
@@ -35,7 +37,7 @@ use crate::worker::executor::protocol::{
     PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame,
     RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
     SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
-    TaskInputText, TaskTimeoutMicros, ThreadSeats, HEADER_BYTES,
+    TaskInputText, TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
 use crate::worker::retry::read_stored_options;
@@ -155,6 +157,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -225,6 +228,40 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             trace: crate::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    }
+}
+
+/// The begun wake-up of the workflow run `run`, of claim generation 3 and a
+/// time limit that no test reaches.
+pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
+    WakeUpFrame {
+        workflow_run_id: Uuid::from_u128(run),
+        retention_class_id: 2,
+        workflow_version_id: 11,
+        pending_version_id: None,
+        workflow_name: "app.flows.order".to_owned(),
+        workflow_version: 1,
+        form: WorkflowForm::DurableFunction,
+        max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
+        run_state: WorkflowRunState::Active,
+        wake_up_placement: 1,
+        wake_up_crash_count: 0,
+        wake_up_suspect_count: 0,
+        deadline: None,
+        end_window_ends_at: None,
+        had_older_running_defect: false,
+        worker_id: 5,
+        claim_generation: 3,
+        began_at: Utc::now(),
+        wake_up_time_limit_micros: 30_000_000,
+        wake_up_time_slice_micros: 10_000_000,
+        wake_up_linger_micros: 2_000_000,
+        cancel_grace_micros: 1_000_000,
+        wake_up_crash_limit: 3,
+        trace: crate::events::RunTrace::NoCarrier,
+        run_trace_id: Uuid::from_u128(0x33),
+        run_span_id: 11,
+        wake_up_span_id: 12,
     }
 }
 
@@ -628,6 +665,26 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
         pid_file.display(),
         boot_any_kind(),
         read_frame()
+    ))
+}
+
+/// A child of any kind that appends its pid to `pid_file`, then boots and
+/// serves nothing, as [`idle_child_recording_pid`], while no file
+/// `boot_failure` exists. A child that starts while that file exists reads its
+/// init frame and ends before its ready frame, with the exit code that the
+/// file holds: from the write of the file on, no replacement child boots.
+pub(crate) fn idle_child_until_its_boots_fail(
+    pid_file: &Path,
+    boot_failure: &Path,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; if [ -e '{failure}' ]; then {init}exit \"$(cat '{failure}')\"; fi; \
+         {boot}{next}exit 3",
+        pid = pid_file.display(),
+        failure = boot_failure.display(),
+        init = read_frame(),
+        boot = boot_any_kind(),
+        next = read_frame(),
     ))
 }
 
@@ -1559,16 +1616,18 @@ async fn children_released_at_once_take_each_ticket_once() {
 
 /// An isolated pool of `slots` slots, alone on its board, whose children
 /// come from `source`; its runner beats go to `live`.
-pub(super) fn start_isolated_from(
+pub(super) fn start_isolated_from<S>(
     spawner: &Spawner,
-    source: &Arc<super::held_exits::HeldExits>,
+    source: &Arc<S>,
     slots: usize,
     config: IsolatedPoolConfig,
     live: LiveDispatches,
-) -> (IsolatedPool, Arc<PoolBoard>) {
+) -> (IsolatedPool, Arc<PoolBoard>)
+where
+    S: crate::worker::executor::supervisor::ChildSource + 'static,
+{
     let board = Arc::new(PoolBoard::new(layout(slots, 0, 0)));
-    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> =
-        Arc::<super::held_exits::HeldExits>::clone(source);
+    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> = Arc::<S>::clone(source);
     let pool =
         IsolatedPool::start_from_source(config, Arc::clone(&board), spawner.handle(), source, live);
     (pool, board)

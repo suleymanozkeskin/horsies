@@ -14,13 +14,19 @@
 //!    - Code `18` (`TimeLimitInDatabaseCall`, unblamed) when firing inside a
 //!      horsies database call or final commit phase.
 //!    - Code `14` (`StuckChildKilled`, blamed) when the occupant does not stop
-//!      within `cancel_grace`.
+//!      within `cancel_grace` after the limit. A cancel of the worker makes no
+//!      occupant stuck sooner: the worker kills the child at its drain deadline,
+//!      and the wake-up is then lost at the shutdown (`7`, unblamed).
 //! 3. **Body drop strictly before final commit**: on every exit path (clean
 //!    suspend, re-arm, yield, linger expiry/preemption, time-limit cancel, or
 //!    parent cancel), the body future is dropped and confirmed dropped BEFORE
 //!    the final suspend/re-arm/release/end commit starts. A database step
 //!    that runs at the time limit is cancelled by its own watchdog
-//!    (`workflow_engine::durable::database_step`), not by the host.
+//!    (`workflow_engine::durable::database_step`), not by the host. A wake-up
+//!    that the worker cancels ends as a clean yield only when its body gave a
+//!    decision without a failed database call: a body that met a database
+//!    failure at its stop can leave an attempt in flight, which the next
+//!    wake-up recovers by the record of this one.
 //! 4. **Reconnect reconciliation on `OutcomeUnknown`**: if the final commit
 //!    returns an ambiguous reply, the host calls `reconcile_lost_wake_up_reply`
 //!    (`horsies_commit_waits_for_replication()` + generation fence) to avoid
@@ -49,8 +55,8 @@ use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
-    RearmWakeUpRequest, SuspendWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -60,8 +66,8 @@ mod turn;
 pub use body_hosting::{
     BodyFuture, BodyHosting, SeatJob, SeatThreadRefused, SeatThreads, TimedBodies,
 };
-use body_task::BodyTask;
 pub use body_task::WakeUpBodyPlace;
+use body_task::{BodyEnd, BodyTask};
 
 // ---------------------------------------------------------------------------
 // Seat kind & phase tracking
@@ -218,11 +224,27 @@ pub enum WakeUpBodyDecision {
     QuarantinedWorkflowRun { steps_recorded: i32 },
     /// Durable workflow moved to a new segment (`ended_how = 6`).
     NewSegment { steps_recorded: i32 },
-    /// Body encountered a transient database error (NEVER blamed / NEVER increments crash_count).
+    /// Body encountered a transient database error (`ended_how = 26`; NEVER blamed / NEVER
+    /// increments crash_count).
     TransientDbFailure {
         steps_recorded: i32,
         retry_due_at: Option<DateTime<Utc>>,
     },
+}
+
+impl WakeUpBodyDecision {
+    /// The seat end of a wake-up that ends with this decision. Pure.
+    pub(crate) const fn seat_end(&self) -> SeatEndCode {
+        match self {
+            Self::Suspend { .. } => SeatEndCode::Suspended,
+            Self::ReArm { .. } => SeatEndCode::ReArmed,
+            Self::Yield { .. } => SeatEndCode::Yielded,
+            Self::WorkflowRunEnded { .. } => SeatEndCode::WorkflowRunEnded,
+            Self::QuarantinedWorkflowRun { .. } => SeatEndCode::QuarantinedWorkflowRun,
+            Self::NewSegment { .. } => SeatEndCode::NewSegment,
+            Self::TransientDbFailure { .. } => SeatEndCode::DatabaseCallFailed,
+        }
+    }
 }
 
 /// Control messages delivered from the worker parent to an active wake-up turn.
@@ -232,7 +254,7 @@ pub enum WakeUpControlSignal {
     LingerWake,
     /// Preempt linger immediately so another due wake-up can use this seat.
     SuspendLingerNow,
-    /// Stop the wake-up immediately for `cause`.
+    /// Ask the body to stop now, for `cause`.
     Cancel(WakeUpCancelCause),
 }
 
@@ -260,6 +282,10 @@ pub struct WakeUpCommitRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub ended_how: SeatEndCode,
+    /// The steps that the runs of the engine reported, also a run that the host
+    /// stopped. The record of a failure (a time limit, a transient database
+    /// error) does not take it: a run that failed at a database call reports
+    /// none, so the server counts the steps ([`StepsRecorded::at_end`]).
     pub steps_recorded: i32,
     pub next_due_at: Option<DateTime<Utc>>,
     pub next_route_id: Option<i32>,
@@ -370,7 +396,10 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                         claim_generation: request.claim_generation,
                         crash_limit: request.crash_limit,
                         failure: WakeUpFailureKind::TransientDatabaseError {
-                            steps_recorded: request.steps_recorded,
+                            steps_recorded: StepsRecorded::at_end(
+                                request.ended_how,
+                                request.steps_recorded,
+                            ),
                             retry_due_at: request.next_due_at,
                         },
                     },
@@ -449,7 +478,10 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 failure: WakeUpFailureKind::BlamedCrash {
                                     ended_how: code,
                                     exit: None,
-                                    steps_recorded: request.steps_recorded,
+                                    steps_recorded: StepsRecorded::at_end(
+                                        code,
+                                        request.steps_recorded,
+                                    ),
                                     next_due_at: request.next_due_at,
                                     next_route_id: request.next_route_id,
                                 },
@@ -474,7 +506,9 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                     | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
                     | SeatEndCode::StoredInputUnreadable
                     | SeatEndCode::SeatOccupantLeaseExpired
-                    | SeatEndCode::SeatDefect) => {
+                    | SeatEndCode::SeatDefect
+                    | SeatEndCode::DatabaseCallFailed
+                    | SeatEndCode::InlineStepStoppedByDatabaseFailure) => {
                         record_wake_up_crash_or_quarantine(
                             &self.pool,
                             self.log,
@@ -487,7 +521,10 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 failure: WakeUpFailureKind::UnblamedSeatEnd {
                                     ended_how: code,
                                     exit: None,
-                                    steps_recorded: request.steps_recorded,
+                                    steps_recorded: StepsRecorded::at_end(
+                                        code,
+                                        request.steps_recorded,
+                                    ),
                                     next_due_at: request.next_due_at,
                                     next_route_id: request.next_route_id,
                                 },
@@ -531,7 +568,7 @@ pub struct WakeUpTurnContext {
     pub phase: WakeUpPhaseTracker,
     pub cancel: CancellationToken,
     pub wake_up_deadline: Instant,
-    /// Whether this run of the body may keep the claim at a suspend.
+    /// Until when a suspend of the body may keep the claim.
     pub linger: LingerWindow,
     /// The steps that the earlier runs of the body in this wake-up recorded.
     pub steps_recorded_before: i32,
@@ -556,8 +593,9 @@ pub enum WakeUpTurnOutcome {
         reconciled_after_outcome_unknown: bool,
         linger_wakes_handled: u32,
     },
-    /// Wake-up did not stop within `cancel_grace`; child must report stuck so
-    /// the parent kills the child process (`SeatEndCode::StuckChildKilled`, `14`).
+    /// Wake-up did not stop within `cancel_grace` after its time limit; child
+    /// must report stuck so the parent kills the child process
+    /// (`SeatEndCode::StuckChildKilled`, `14`).
     Stuck(WakeUpStuckFrame),
     /// The engine panicked outside the body (the body's own panic is caught
     /// in the engine and quarantines the run): a defect of the core. Nothing
@@ -621,14 +659,14 @@ impl WakeUpHost {
     }
 }
 
-/// Whether a run of the body that starts `elapsed` into the wake-up may
-/// keep the claim at a suspend: only while the time slice has time left and
-/// the linger time is above zero, so the wake-up's time limit (above the
-/// time slice and the linger time) is never reached by a linger. Pure.
-fn linger_window_of(policy: &WakeUpPolicy, elapsed: Duration) -> LingerWindow {
-    match !policy.wake_up_linger.is_zero() && elapsed < policy.wake_up_time_slice {
-        true => LingerWindow::Open,
-        false => LingerWindow::Closed,
+/// Until when a suspend of a wake-up that started at `started` may keep the
+/// claim: while the time slice has time left, and only with a linger time
+/// above zero. So the wake-up's time limit (above the time slice and the linger
+/// time) is never reached by a linger. Pure.
+fn linger_window_of(policy: &WakeUpPolicy, started: Instant) -> LingerWindow {
+    match policy.wake_up_linger.is_zero() {
+        true => LingerWindow::Closed,
+        false => LingerWindow::OpenUntil(started + policy.wake_up_time_slice),
     }
 }
 
@@ -735,42 +773,47 @@ async fn linger_after_suspend(
     }
 }
 
-/// Cancels and awaits the spawned body task within `cancel_grace`, ensuring
-/// its future and [`BodyDropSentinel`] have been dropped before returning `true`.
-async fn stop_body_within_grace(
+/// How a body that the host cancelled stopped.
+enum StoppedBody {
+    /// It ended in the time that it had with this end, and its future was
+    /// dropped.
+    InTime(BodyEnd),
+    /// It did not end in that time, or its future was not dropped.
+    Stuck,
+}
+
+/// Awaits the cancelled body task for at most `time`, ensuring its future and
+/// [`BodyDropSentinel`] have been dropped before returning its end
+/// ([`StoppedBody::InTime`]). A task that goes on for longer is aborted.
+async fn stop_body_within(
     mut handle: BodyTask,
     body_dropped: &AtomicBool,
-    cancel_grace: Duration,
-) -> bool {
-    let grace = tokio::time::sleep(cancel_grace);
-    tokio::pin!(grace);
+    time: Duration,
+) -> StoppedBody {
+    let time_passed = tokio::time::sleep(time);
+    tokio::pin!(time_passed);
 
-    let finished_cooperatively = tokio::select! {
+    let ended = tokio::select! {
         biased;
-        _ = &mut handle => true,
-        () = &mut grace => false,
-    };
-
-    if !finished_cooperatively {
-        handle.abort();
-        // Give tokio a bounded window to poll-abort and drop the task future.
-        let abort_wait = tokio::time::timeout(Duration::from_millis(50), handle).await;
-        if abort_wait.is_err() || !body_dropped.load(Ordering::SeqCst) {
-            return false;
+        ended = &mut handle => ended,
+        () = &mut time_passed => {
+            handle.abort();
+            // Give tokio a bounded window to poll-abort and drop the task future. A body
+            // that had to be aborted is stuck, dropped or not.
+            let _dropped_or_not = tokio::time::timeout(Duration::from_millis(50), handle).await;
+            return StoppedBody::Stuck;
         }
-        // Uncooperative body had to be aborted after cancel grace expired -> stuck!
-        return false;
-    }
+    };
 
     // Cooperative completion: ensure sentinel drop is observed.
     let spin_start = Instant::now();
     while !body_dropped.load(Ordering::SeqCst) {
         if spin_start.elapsed() > Duration::from_millis(50) {
-            return false;
+            return StoppedBody::Stuck;
         }
         tokio::task::yield_now().await;
     }
-    true
+    StoppedBody::InTime(ended)
 }
 
 /// Executes the final commit and reconciles `OutcomeUnknown` via
@@ -1256,6 +1299,198 @@ mod tests {
         }
     }
 
+    /// The seat end of a wake-up that a failed database call ended, for a cause
+    /// that may clear.
+    const DATABASE_FAILURE: SeatEndCode = SeatEndCode::DatabaseCallFailed;
+
+    /// Who stops the body of [`stopped_turn`].
+    #[derive(Debug, Clone, Copy)]
+    enum StoppedBy {
+        /// The worker cancels the wake-up; its time limit is far away.
+        Worker,
+        TimeLimit,
+    }
+
+    /// Runs a turn whose body is stopped by `by` and then ends by `end`. Gives
+    /// the outcome of the turn and the count of its final commits.
+    async fn stopped_turn(
+        by: StoppedBy,
+        end: fn() -> WakeUpBodyDecision,
+    ) -> (WakeUpTurnOutcome, usize) {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let commit_calls = Arc::new(AtomicUsize::new(0));
+        let committer = MockCommitter {
+            body_dropped_flag: Arc::clone(&body_dropped),
+            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+            commit_calls: Arc::clone(&commit_calls),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        };
+        let time_limit_ms = match by {
+            StoppedBy::Worker => 30_000,
+            StoppedBy::TimeLimit => 40,
+        };
+        let hosted = test_hosted(WakeUpSeatKind::Alone, time_limit_ms, 0, 5_000);
+        let (worker, mut control) = mpsc::channel(1);
+        let outcome = WakeUpHost::run_turn(&hosted, &committer, &mut control, move |ctx| {
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
+            let worker = worker.clone();
+            async move {
+                let _recorder = recorder;
+                match by {
+                    StoppedBy::Worker => worker
+                        .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+                        .await
+                        .expect("the host reads its control channel"),
+                    StoppedBy::TimeLimit => {}
+                }
+                ctx.cancel.cancelled().await;
+                end()
+            }
+        })
+        .await
+        .expect("the turn has an outcome");
+        (outcome, commit_calls.load(Ordering::SeqCst))
+    }
+
+    /// The seat end and the recorded steps of a wake-up that `outcome` ended.
+    fn end_and_steps(outcome: &WakeUpTurnOutcome) -> Option<(i16, i32)> {
+        match outcome {
+            WakeUpTurnOutcome::Ended { frame, .. } => Some((frame.ended_how, frame.steps_recorded)),
+            WakeUpTurnOutcome::Stuck(_) | WakeUpTurnOutcome::EnginePanicked(_) => None,
+        }
+    }
+
+    /// A wake-up that is stopped while its body runs, and the seat end that it
+    /// gets.
+    struct StoppedCase {
+        by: StoppedBy,
+        /// What the body gives after its cancel.
+        end: fn() -> WakeUpBodyDecision,
+        seat_end: SeatEndCode,
+    }
+
+    /// A stopped wake-up ends by how its body stopped. The worker's cancel is
+    /// a clean yield after a decision of the body, and the database failure
+    /// that the body met at its stop; a panic of the engine commits no end.
+    /// The time limit keeps its own code. The steps that the body recorded
+    /// before the stop count in each end.
+    #[tokio::test]
+    async fn a_stopped_wake_up_ends_by_how_its_body_stopped() {
+        let yields = || WakeUpBodyDecision::Yield { steps_recorded: 4 };
+        let fails = || WakeUpBodyDecision::TransientDbFailure {
+            steps_recorded: 4,
+            retry_due_at: None,
+        };
+        let cases = [
+            StoppedCase {
+                by: StoppedBy::Worker,
+                end: yields,
+                seat_end: SeatEndCode::Yielded,
+            },
+            StoppedCase {
+                by: StoppedBy::Worker,
+                end: fails,
+                seat_end: DATABASE_FAILURE,
+            },
+            StoppedCase {
+                by: StoppedBy::TimeLimit,
+                end: yields,
+                seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
+            },
+        ];
+        for StoppedCase { by, end, seat_end } in cases {
+            let (outcome, commits) = stopped_turn(by, end).await;
+            assert_eq!(
+                end_and_steps(&outcome),
+                Some((seat_end.to_db_code(), 4)),
+                "{by:?} {seat_end:?}"
+            );
+            assert_eq!(commits, 1, "{by:?} {seat_end:?}");
+        }
+
+        let (outcome, commits) = stopped_turn(StoppedBy::Worker, || {
+            std::panic::resume_unwind(Box::new("the engine failed at its stop"))
+        })
+        .await;
+        assert!(
+            matches!(&outcome, WakeUpTurnOutcome::EnginePanicked(panicked)
+                if panicked.cause == "the engine failed at its stop"),
+            "{outcome:?}"
+        );
+        assert_eq!(commits, 0, "a panic of the engine commits no end");
+    }
+
+    /// Runs a turn of `hosted` that the worker cancels while its body runs. The
+    /// body goes on for `goes_on` after the cancel, and then yields.
+    async fn turn_whose_body_goes_on(
+        hosted: &HostedWakeUp,
+        goes_on: Duration,
+    ) -> WakeUpTurnOutcome {
+        let body_dropped = Arc::new(AtomicBool::new(false));
+        let committer = MockCommitter {
+            body_dropped_flag: Arc::clone(&body_dropped),
+            observed_body_dropped_at_commit: Arc::new(AtomicBool::new(false)),
+            commit_calls: Arc::new(AtomicUsize::new(0)),
+            reconcile_calls: Arc::new(AtomicUsize::new(0)),
+            fail_first_with_outcome_unknown: false,
+            reconcile_resolution: LostReplyResolution::RunAbsent,
+        };
+        let (worker, mut control) = mpsc::channel(1);
+        WakeUpHost::run_turn(hosted, &committer, &mut control, move |ctx| {
+            let recorder = DropRecorder(Arc::clone(&body_dropped));
+            let worker = worker.clone();
+            async move {
+                let _recorder = recorder;
+                worker
+                    .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+                    .await
+                    .expect("the host reads its control channel");
+                ctx.cancel.cancelled().await;
+                tokio::time::sleep(goes_on).await;
+                WakeUpBodyDecision::Yield { steps_recorded: 4 }
+            }
+        })
+        .await
+        .expect("the turn has an outcome")
+    }
+
+    /// A body goes on for longer than its cancel grace after the cancel of a
+    /// worker that stops: the host reports nothing stuck, and the wake-up ends
+    /// as a clean yield when the body ended.
+    #[tokio::test]
+    async fn a_body_that_goes_on_after_a_worker_stop_is_not_stuck() {
+        let hosted = test_hosted(WakeUpSeatKind::Alone, 30_000, 0, 50);
+        let outcome = turn_whose_body_goes_on(&hosted, Duration::from_millis(500)).await;
+        assert_eq!(
+            end_and_steps(&outcome),
+            Some((SeatEndCode::Yielded.to_db_code(), 4)),
+            "{outcome:?}"
+        );
+    }
+
+    /// A body that does not end after the cancel of a worker is stuck when a
+    /// body that nobody cancelled is: at the end of the cancel grace after the
+    /// time limit of its wake-up.
+    #[tokio::test]
+    async fn a_worker_stop_makes_no_body_stuck_before_its_time_limit_and_grace() {
+        const TIME_LIMIT_MS: u64 = 400;
+        const GRACE_MS: u64 = 50;
+        let hosted = test_hosted(WakeUpSeatKind::Alone, TIME_LIMIT_MS, 0, GRACE_MS);
+        let started = Instant::now();
+        let outcome = turn_whose_body_goes_on(&hosted, Duration::from_secs(60)).await;
+        let stuck_after = started.elapsed();
+        assert!(
+            matches!(outcome, WakeUpTurnOutcome::Stuck(_)),
+            "{outcome:?}"
+        );
+        assert!(
+            stuck_after >= Duration::from_millis(TIME_LIMIT_MS + GRACE_MS),
+            "{stuck_after:?}"
+        );
+    }
+
     #[tokio::test]
     async fn linger_wake_runs_second_turn_and_suspend_linger_now_preempts_cleanly() {
         let body_dropped = Arc::new(AtomicBool::new(false));
@@ -1450,8 +1685,8 @@ mod tests {
         assert!(took < Duration::from_secs(3), "woken after {took:?}");
     }
 
-    /// A run of the body may keep the claim only while the time slice has
-    /// time left and the linger time is above zero.
+    /// A suspend may keep the claim only while the time slice has time left
+    /// and the linger time is above zero.
     #[test]
     fn the_linger_window_is_open_only_within_the_time_slice() {
         let policy = |linger_ms: u64| {
@@ -1464,18 +1699,13 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(
-            linger_window_of(&policy(2_000), Duration::from_secs(1)),
-            LingerWindow::Open
-        );
-        assert_eq!(
-            linger_window_of(&policy(2_000), Duration::from_secs(10)),
-            LingerWindow::Closed
-        );
-        assert_eq!(
-            linger_window_of(&policy(0), Duration::ZERO),
-            LingerWindow::Closed
-        );
+        let started = Instant::now();
+        let window = linger_window_of(&policy(2_000), started);
+        assert!(window.is_open_at(started + Duration::from_secs(1)));
+        assert!(!window.is_open_at(started + Duration::from_secs(10)));
+        let no_linger = linger_window_of(&policy(0), started);
+        assert_eq!(no_linger, LingerWindow::Closed);
+        assert!(!no_linger.is_open_at(started));
     }
 
     #[tokio::test]

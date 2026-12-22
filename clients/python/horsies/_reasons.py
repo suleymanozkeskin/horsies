@@ -283,6 +283,8 @@ class BuiltInCode(StrEnum):
     TASK_TIMEOUT = 'TASK_TIMEOUT'
     TASK_STUCK = 'TASK_STUCK'
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
+    INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
+    'The end of an inline step was not written, because a database call of its wake-up failed.'
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
@@ -825,7 +827,7 @@ class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
 
 @final
 class RunOfAnotherDefinition(_RetryAfterCallChange):
-    """The typed ref names a run of another definition (`found`)."""
+    """The ref names a run of another definition, or of the other workflow form (`found`)."""
 
     __slots__ = ('_found',)
     def __init__(self, *, found: NamedTarget, subject: ReasonSubject, detail: str) -> None:
@@ -1768,5 +1770,6 @@ class CheckProblemCode(StrEnum):
     TEXT_NOT_UTF8 = 'TEXT_NOT_UTF8'
     APP_DATABASE_NAME_REPEATED = 'APP_DATABASE_NAME_REPEATED'
     RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
+    UNION_MEMBERS_SHARE_JSON_FORM = 'UNION_MEMBERS_SHARE_JSON_FORM'
     SCHEDULE_LIMIT_KEY_INVALID = 'SCHEDULE_LIMIT_KEY_INVALID'
     WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'

@@ -306,6 +306,50 @@ async fn the_refusals_of_a_run_command_hold_command_on_own_run_only_in_the_attem
     assert!(!PauseWorkflowRun::REFUSALS.contains(&RefusalCode::CancelRefusedTaskRunning));
 }
 
+// ---- a command id that another command used ----
+
+#[tokio::test]
+async fn a_cancel_with_the_command_id_of_another_cancel_is_refused_and_cancels_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let first = cancel_task(send_plain(&fx, "first").await, CancelScope::StopIfRunning);
+    let used = first.command_id;
+    run_first(&on, first)
+        .await
+        .expect("the first cancel applies");
+    let run = send_plain(&fx, "second").await;
+    let mut second = cancel_task(run, CancelScope::StopIfRunning);
+    second.command_id = used;
+
+    let refused = refusal_of(run_first(&on, second).await);
+
+    assert_eq!(refused.kind, RefusalKind::CommandIdReused);
+    let with_its_own_id = run_first(&on, cancel_task(run, CancelScope::StopIfRunning))
+        .await
+        .expect("the second run was not cancelled before");
+    assert_eq!(with_its_own_id.effect(), CommandEffect::Applied);
+}
+
+#[tokio::test]
+async fn a_resume_with_the_command_id_of_a_pause_is_refused_and_the_run_stays_paused() {
+    let h = workflow_harness().await;
+    let on = app_on(h.db.url()).await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let pause = PauseWorkflowRun { facts: facts(run) };
+    let used = pause.facts.command_id;
+    run_first(&on, pause).await.expect("the pause applies");
+    let mut resume = ResumeWorkflowRun { facts: facts(run) };
+    resume.facts.command_id = used;
+
+    let refused = refusal_of(run_first(&on, resume).await);
+
+    assert_eq!(refused.kind, RefusalKind::CommandIdReused);
+    let paused = run_first(&on, PauseWorkflowRun { facts: facts(run) })
+        .await
+        .expect("the run is paused already");
+    assert_eq!(paused.effect(), CommandEffect::AlreadyInTargetState);
+}
+
 // ---- commands on a workflow run ----
 
 #[tokio::test]
@@ -442,8 +486,22 @@ async fn a_command_on_a_run_that_does_not_exist_is_refused_by_the_state_of_its_i
     );
 }
 
+/// The refusal of a command for durable functions on a run of the graph `name`.
+fn run_of_graph(name: &str) -> RefusalKind {
+    RefusalKind::RunOfAnotherDefinition {
+        found: crate::refusal::NamedTarget {
+            kind: crate::refusal::NameKind::Workflow,
+            name: registered_name(name),
+        },
+    }
+}
+
+fn registered_name(name: &str) -> crate::refusal::RegisteredName {
+    crate::refusal::RegisteredName::new(name.to_owned()).expect("a name")
+}
+
 #[tokio::test]
-async fn a_graph_run_refuses_an_end_request_and_a_version_move() {
+async fn an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph_that_the_run_is_of() {
     let h = workflow_harness().await;
     let on = app_on(h.db.url()).await;
     let run = h.start_graph("wf.main", 1, b"{}").await;
@@ -451,18 +509,16 @@ async fn a_graph_run_refuses_an_end_request_and_a_version_move() {
         facts: facts(run),
         window: EndWindow::new(Duration::from_secs(60)).expect("a window"),
     };
-    assert_eq!(
-        refusal_of(run_first(&on, end).await).kind,
-        RefusalKind::GraphRunRefusesEndRequest
-    );
+    let end = refusal_of(run_first(&on, end).await);
+    assert_eq!(end.kind, run_of_graph("wf.main"));
+    assert!(end.detail.as_str().contains("graph wf.main"), "{end:?}");
     let moved = MoveWorkflowToVersion {
         facts: facts(run),
         version: VersionNumber::new(1).expect("a version"),
     };
-    assert_eq!(
-        refusal_of(run_first(&on, moved).await).kind,
-        RefusalKind::VersionMoveOfGraphRun
-    );
+    let moved = refusal_of(run_first(&on, moved).await);
+    assert_eq!(moved.kind, run_of_graph("wf.main"));
+    assert!(moved.detail.as_str().contains("graph wf.main"), "{moved:?}");
 }
 
 #[tokio::test]
@@ -559,8 +615,10 @@ fn every_refusal_of_the_state_of_a_workflow_run_has_its_class() {
             RefusalKind::CommandOnOwnRun,
         ),
         (
-            CommandRefusal::VersionMoveOfGraphRun,
-            RefusalKind::VersionMoveOfGraphRun,
+            CommandRefusal::RunOfAnotherDefinition {
+                found: registered_name("wf.main"),
+            },
+            run_of_graph("wf.main"),
         ),
         (
             CommandRefusal::VersionNotRegistered { version: 3 },
@@ -648,8 +706,10 @@ fn every_refusal_of_an_end_request_has_its_class() {
     let ended_at = DateTime::<Utc>::UNIX_EPOCH;
     let cases = vec![
         (
-            EndRequestRefusal::GraphRunRefusesEndRequest,
-            RefusalKind::GraphRunRefusesEndRequest,
+            EndRequestRefusal::RunOfAnotherDefinition {
+                found: registered_name("wf.main"),
+            },
+            run_of_graph("wf.main"),
         ),
         (
             EndRequestRefusal::NotAllowedInState {

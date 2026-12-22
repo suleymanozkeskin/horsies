@@ -103,16 +103,19 @@ async function waitWorkerStateById(
   );
 }
 
+/** Waits until every body start after the first `prior` ones is in a process of `worker`, and there are enough of them.
+ * The process tree is read at each look: a child process that starts later belongs to the worker too. */
 async function waitStarts(
   url: string,
-  options: { readonly prior: number; readonly pids: ReadonlySet<number>; readonly what: string },
+  options: { readonly prior: number; readonly worker: harness.WorkerProcess; readonly what: string },
 ): Promise<ledger.BodyStart[]> {
   return await harness.waitUntil(
     async () => {
       const starts = await ledger.bodyStarts(url, "import");
       const fresh = starts.slice(options.prior);
+      const pids = workerTreePids(options.worker);
 
-      if (fresh.length >= KEYS.length && fresh.every((start) => options.pids.has(start.pid))) {
+      if (fresh.length >= KEYS.length && fresh.every((start) => pids.has(start.pid))) {
         return starts;
       }
 
@@ -231,11 +234,10 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     }
 
     const root = started.run;
-    const w1Pids = workerTreePids(w1);
 
     const startsW1 = await waitStarts(scenario.url, {
       prior: 0,
-      pids: w1Pids,
+      worker: w1,
       what: "six import bodies of W1 at the gate",
     });
 
@@ -243,7 +245,6 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
 
     const w2 = scenario.workers.start(locator, { name: "w2" });
     const w2Id = await helpersH.liveWorkerId(app, w2.pid);
-    const w2Pids = workerTreePids(w2);
 
     const stepRuns = await importStepRuns(app, prog, root);
     const claimsOfW1: AttemptClaim[] = [];
@@ -258,7 +259,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
 
     const startsBoth = await waitStarts(scenario.url, {
       prior: KEYS.length,
-      pids: w2Pids,
+      worker: w2,
       what: "six retried import bodies of W2 at the gate",
     });
 
@@ -352,6 +353,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     const exitCode = await w1.waitForExit(harness.durationMs(harness.WORKER_STOP_BOUND));
 
     assert.equal(exitCode, SELF_STOPPED_BY_LIVENESS_EXIT, `${String(exitCode)}: ${w1.logTail()}`);
+    assert.match(w1.logTail(), /worker self-stopping via liveness watchdog/u);
     assert.deepEqual(await w1.leakedChildren(), []);
     const state = await readWorkerState(app, w1Id);
 
@@ -838,7 +840,7 @@ describe("FLT-04 frozen inline and database steps", () => {
 
         const startsW1 = await waitStarts(scenario.url, {
           prior: 0,
-          pids: workerTreePids(w1),
+          worker: w1,
           what: "six import bodies of W1 at the gate",
         });
 
@@ -856,7 +858,7 @@ describe("FLT-04 frozen inline and database steps", () => {
           process.kill(w1.pid, "SIGSTOP");
           starts = await waitStarts(scenario.url, {
             prior: KEYS.length,
-            pids: workerTreePids(w2),
+            worker: w2,
             what: "six retried import bodies of W2 at the gate",
           });
           running = children.stillRunning();

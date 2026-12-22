@@ -5,11 +5,14 @@ earlier builder run (each was a panic of the core, `HorsiesDefect: the core pani
 
 from __future__ import annotations
 
+import inspect
 from datetime import timedelta
 from typing import Any, cast
 
+import pytest
+
 import horsies
-from horsies import AllOf, GraphBuilder, GraphEnd, values_of
+from horsies import AllOf, GraphBuilder, GraphEnd, QuorumOf, values_of
 from tests.unit.test_graph_builder import _ListIn, _StepIn, _g_step, _g_sum
 from tests.unit.test_pt_graph_check import _check, _graph, _problems
 
@@ -53,6 +56,45 @@ def test_an_end_join_member_named_twice_is_graph_join_member_repeated() -> None:
         return g.end(output=a, completes_when=AllOf(a, a))
 
     assert _codes(_check(_graph('ccc_end_member_twice', build))) == ['GRAPH_JOIN_MEMBER_REPEATED']
+
+
+def test_a_quorum_above_its_members_names_the_node_and_the_numbers_and_points_at_the_call_of_the_node() -> None:
+    lines: list[int] = []
+
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        frame = inspect.currentframe()
+        assert frame is not None
+        lines.append(frame.f_lineno + 1)
+        b = g.task('b', _g_step, data, waits_for=QuorumOf(2, a))
+        return g.end(output=b, completes_when=AllOf(b))
+
+    result = _check(_graph('ccc_quorum_detail', build))
+    assert isinstance(result, horsies.Err), result
+    [problem] = result.error.problems
+    assert problem.code is horsies.CheckProblemCode.QUORUM_ABOVE_DEPENDENCY_COUNT
+    assert problem.detail == 'the join that the node `b` waits for needs 2 members, and it has 1'
+    assert isinstance(problem.location, horsies.SourceLocation), problem
+    assert problem.location.line == lines[0]
+
+
+@pytest.mark.parametrize(
+    ('min_completed', 'code'),
+    [
+        (0, 'QUORUM_NOT_ABOVE_ZERO'),
+        (-1, 'QUORUM_NOT_ABOVE_ZERO'),
+        (3, 'QUORUM_ABOVE_DEPENDENCY_COUNT'),
+        (70_000, 'QUORUM_ABOVE_DEPENDENCY_COUNT'),
+    ],
+)
+def test_a_quorum_that_the_blueprint_cannot_hold_has_the_code_of_the_quorum(min_completed: int, code: str) -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        b = g.task('b', _g_step, data)
+        last = g.task('last', _g_step, data, waits_for=QuorumOf(min_completed, a, b))
+        return g.end(output=last, completes_when=AllOf(last))
+
+    assert _codes(_check(_graph('ccc_quorum', build))) == [code]
 
 
 def test_an_output_node_without_a_value_is_output_node_has_no_value() -> None:

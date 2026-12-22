@@ -55,6 +55,7 @@ describe("the web UI segment fill warning", () => {
         assert.ok(steps >= 1, `the test runtime ran no step: ${String(steps)}`);
         const web = rt.app.ops.webUi({ allowCommands: false });
         const path = `/api/workflows/${workflowRunIdToUuid(started.run.id)}`;
+
         const response = await web.handle({
           method: "GET",
           path,

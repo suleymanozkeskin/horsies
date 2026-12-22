@@ -42,9 +42,9 @@
 //! while its stop is not reported: a run that passed its deadline, or whose
 //! body returned and has no end path in progress, is ending already. The cancel reports keep the cause of
 //! the stop. Once the parent sent the stop, every end of the run at a kill
-//! or a loss of its child is the end of that stop: `Cancelled` (the cancel
-//! statement recorded the attempt) or `ClaimLost` (the claim is lost); no
-//! write depends on it.
+//! or a loss of its child is the end of that stop. After a stop request the
+//! end statement ends the run as cancelled, whatever the seat end is. After
+//! the loss of the claim (`ClaimLost`) nothing is written.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -383,7 +383,8 @@ pub enum StopReportFrame {
 }
 
 impl StopReportFrame {
-    fn run(&self) -> RunRef {
+    /// The run that the report is about.
+    pub fn run(&self) -> RunRef {
         match self {
             Self::SecondCancel(run) => *run,
             Self::RunStuck(frame) => frame.run,
@@ -996,8 +997,8 @@ pub struct SeenLoss(ChildLost);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LossSight {
     Seen(SeenLoss),
-    /// The attempt may still run: stale recovery decides, or the slot
-    /// waits for the exit.
+    /// The child may still run its occupants: they wait for the exit
+    /// ([`super::unseen_exit`]).
     NotSeen(ChildLost),
 }
 

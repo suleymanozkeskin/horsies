@@ -1,6 +1,7 @@
 """Generate horsies/src/code_sets.rs: the exact code types and the reason sets of the API specification, from the model.
 
-Input: the model (tools/model.py reads model/*.toml) and model/forms-rust.toml (the split forms). Output, in one file:
+Input: the model (tools/model.py reads model/*.toml), model/forms-rust.toml (the split forms) and the variants of
+`AnyRefusal` in horsies/src/refusal_map.rs. Output, in one file:
 - `ReasonCode`: one variant per distinct code text over the ReasonCode catalog and the coded catalogs (flat; no
   variant wraps another enum).
 - `FailureCause` (BuiltInCode and WorkflowFailureCause) and `CallerStatementCause` (TransientCode and DeployCode):
@@ -20,6 +21,7 @@ With no `--api-dir`, reads `spec/` at the repository root. (`--check`: exit 1 wh
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -30,6 +32,8 @@ from rustfmt_text import formatted  # noqa: E402
 
 RUST_DIR = Path(__file__).resolve().parent.parent
 TARGET = RUST_DIR / "horsies" / "src" / "code_sets.rs"
+# The file of the enum `AnyRefusal`, which each reason set is read from. The enum is the one list of its variants.
+REFUSAL_MAP = RUST_DIR / "horsies" / "src" / "refusal_map.rs"
 DEFAULT_API_DIR = Path(__file__).resolve().parents[3] / "spec"
 
 
@@ -395,7 +399,7 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
     if name != "ReasonCode":
         lines.append(f"code_text!({name});")
         return lines
-    lines += [f"impl {name} {{", "    /// Every code, in the order of the model.", f"    pub const ALL: &'static [{name}] = &["]
+    lines += [f"impl {name} {{", "    /// Every code, in the order of their declaration.", f"    pub const ALL: &'static [{name}] = &["]
     lines.extend(f"        {name}::{camel(code)}," for code in codes)
     lines += ["    ];", "", "    /// The stable code text (`\"RUN_NOT_FOUND\"`, `\"DATABASE_UNREACHABLE\"`).",
               "    pub fn text(self) -> &'static str {", "        match self {"]
@@ -409,12 +413,39 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
 END_CLASSES = ("SystemFailure", "Cancelled", "DeadlinePassed")
 
 
-def render_wire_impls(group: ReasonSet) -> list[str]:
-    """How a reason set is read from a core refusal (`FromAnyRefusal`), or from the wire (an end reason set)."""
+def refusal_patterns() -> dict[str, str]:
+    """The pattern of each variant of `AnyRefusal` by its name, in the order of the enum: `AnyRefusal::RunNotFound(_)`,
+    `AnyRefusal::KeyConflict { .. }`, `AnyRefusal::ScheduleNameTaken`. A line of the enum in another form stops the
+    generator."""
+    _, start, rest = REFUSAL_MAP.read_text().partition("\npub enum AnyRefusal {\n")
+    body, end, _ = rest.partition("\n}\n")
+    if not start or not end:
+        raise SystemExit(f"{REFUSAL_MAP.name}: the enum AnyRefusal was not found")
+    # The named members of a variant and the comments say nothing about its pattern.
+    variants = re.sub(r"(?ms)^    (\w+) \{$.*?^    \},$", r"    \1 { .. },", re.sub(r"(?m)^ *//.*\n", "", body))
+    patterns: dict[str, str] = {}
+    for line in variants.split("\n"):
+        found = re.fullmatch(r"    (\w+)(\([\w<>]+\)| \{ \.\. \}|),", line)
+        if found is None:
+            raise SystemExit(f"{REFUSAL_MAP.name}: a variant of AnyRefusal has a form that this script does not know: {line!r}")
+        name, members = found.groups()
+        patterns[name] = f"AnyRefusal::{name}{'(_)' if members.startswith('(') else members}"
+    return patterns
+
+
+def render_wire_impls(group: ReasonSet, refusals: dict[str, str]) -> list[str]:
+    """How a reason set is read from a core refusal (`FromAnyRefusal`), or from the wire (an end reason set). `refusals`:
+    the pattern of each refusal. The conversion names each one that it gives back, so a new refusal stops the build
+    until this script has judged it for each set."""
     if any(reason in END_CLASSES for reason in group.reasons):
         return [f"end_reason_wire! {{ {group.name} {{ {', '.join(group.reasons)} }} }}"]
     lines = [f"impl FromAnyRefusal for {group.name} {{",
              "    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {", "        match any {"]
+    taken = {"LostReplyRepeatable" if reason == "LostReply" else reason
+             for reason in group.reasons if reason != "InvalidConfig"}
+    unknown = sorted(taken - refusals.keys())
+    if unknown:
+        raise SystemExit(f"{group.name}: AnyRefusal has no variant for {unknown}")
     for reason in group.reasons:
         match reason:
             case "TransientError" | "DeployError" | "InvalidCall":
@@ -430,7 +461,8 @@ def render_wire_impls(group: ReasonSet) -> list[str]:
                           "                .map_err(AnyRefusal::CallerTransactionFailed),"]
             case _:
                 lines.append(f"            AnyRefusal::{reason}(found) => Ok({group.name}::{reason}(found)),")
-    lines += ["            other => Err(other),", "        }", "    }", "}"]
+    given_back = " | ".join(pattern for name, pattern in refusals.items() if name not in taken)
+    lines += [f"            other @ ({given_back}) => Err(other),", "        }", "    }", "}"]
     return lines
 
 
@@ -450,6 +482,7 @@ def render_registries(code_sets: dict[str, CodeSet], reason_sets: list[ReasonSet
 
 def render(model: model_module.Model) -> str:
     code_sets, reason_sets = collect(model)
+    refusals = refusal_patterns()
     out: list[str] = [HEADER]
     flat: list[str] = []
     for part in FLAT_PARTS:
@@ -541,7 +574,7 @@ def render(model: model_module.Model) -> str:
         out.append("")
         out.append(f"reason_set!({group.name} {{ {', '.join(group.reasons)} }});")
         out.append("")
-        out.extend(render_wire_impls(group))
+        out.extend(render_wire_impls(group, refusals))
     out.append("")
     out.extend(render_registries(code_sets, reason_sets))
     return "\n".join(out) + "\n"

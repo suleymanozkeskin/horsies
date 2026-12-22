@@ -37,8 +37,9 @@ async def test_a_rerun_of_a_rerun_runs_on_a_live_worker_and_its_body_sees_the_re
     lines = path.read_text(encoding='utf-8').splitlines()
     assert len(lines) == 3, lines
     assert lines[0] == 'first:SentByCaller:SentByCaller:None', lines
-    assert lines[1].startswith('first:RerunOf:SentByCaller:') and str(first.id) in lines[1], lines
-    assert lines[2].startswith('first:RerunOf:SentByCaller:') and str(second.run.id) in lines[2], lines
+    # A rerun starts a tree of its own, so it is the origin of the root run too.
+    assert lines[1].startswith('first:RerunOf:RerunOf:') and str(first.id) in lines[1], lines
+    assert lines[2].startswith('first:RerunOf:RerunOf:') and str(second.run.id) in lines[2], lines
 
 
 @pytest.mark.e2e

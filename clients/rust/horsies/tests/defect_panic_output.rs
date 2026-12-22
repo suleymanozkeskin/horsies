@@ -6,10 +6,11 @@ use std::panic::PanicHookInfo;
 use std::process::Command;
 use std::time::Duration;
 
-use horsies::{Client, Config, Database, Definitions};
+use horsies::{Client, Config, Database, Definitions, TestSettings};
 
 const UNUSED_DB: &str = "postgresql://postgres@127.0.0.1:1/unused";
 const DEFECT_PROBE_ENV: &str = "HORSIES_RUST_CLIENT_DEFECT_PROBE";
+const NO_CLIENT_PROBE_ENV: &str = "HORSIES_RUST_CLIENT_DEFECT_WITHOUT_CLIENT_PROBE";
 const USER_HOOK_PROBE_ENV: &str = "HORSIES_RUST_CLIENT_USER_HOOK_PROBE";
 
 fn client() -> Client {
@@ -25,6 +26,15 @@ fn defect_panic_probe() {
     }
     let client = client();
     let _ = client.with_give_up_after(Duration::from_nanos(1));
+}
+
+/// Raises a client defect in a process that has created no client.
+#[test]
+fn defect_without_a_client_probe() {
+    if std::env::var_os(NO_CLIENT_PROBE_ENV).is_none() {
+        return;
+    }
+    let _ = TestSettings::new(UNUSED_DB).give_up_after(Duration::from_nanos(1));
 }
 
 /// Sets a user hook, creates a client, then panics with a plain text payload.
@@ -63,6 +73,17 @@ fn a_defect_panic_in_a_process_with_a_client_prints_its_subject_and_cause() {
         stderr.contains("horsies defect at Client::with_give_up_after"),
         "{stderr}"
     );
+    assert!(stderr.contains("is no give_up_after"), "{stderr}");
+    assert!(!stderr.contains("Box<dyn Any>"), "{stderr}");
+}
+
+/// A defect that comes before any client exists names its call and cause too.
+#[test]
+fn a_defect_panic_in_a_process_with_no_client_prints_its_subject_and_cause() {
+    let probe = run_probe("defect_without_a_client_probe", NO_CLIENT_PROBE_ENV);
+    let stderr = String::from_utf8_lossy(&probe.stderr);
+    assert!(!probe.status.success(), "the probe did not fail: {stderr}");
+    assert!(stderr.contains("horsies defect at "), "{stderr}");
     assert!(stderr.contains("is no give_up_after"), "{stderr}");
     assert!(!stderr.contains("Box<dyn Any>"), "{stderr}");
 }

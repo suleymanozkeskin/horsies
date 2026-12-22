@@ -120,6 +120,7 @@ async fn query_rows(
 ) -> Result<Vec<Row>, BrokerError> {
     tx.query_unnamed(name, sql, types, values, deadline)
         .await
+        .map(|answer| answer.rows)
         .map_err(|cause| {
             let _ = name;
             BrokerError::Statement(cause)
@@ -228,6 +229,12 @@ pub(crate) async fn read_commit_span_rows_in(
     }
 }
 
+/// The id column `name` of `row` for a log record: no value when the row
+/// does not hold a readable id.
+fn logged_id(row: &Row, name: &'static str) -> Option<tracing::field::DisplayValue<Uuid>> {
+    get::<Uuid>(row, name).ok().map(tracing::field::display)
+}
+
 fn get<T>(row: &Row, name: &'static str) -> Result<T, BrokerError>
 where
     T: for<'a> crate::db::FromSql<'a>,
@@ -322,6 +329,7 @@ fn wake_up_end_text(ended_how: i16) -> &'static str {
         21 => "neighbour_stuck",
         24 => "seat_lease_expired",
         25 => "seat_defect",
+        26 => "database_call_failed",
         _ => "unknown",
     }
 }
@@ -573,7 +581,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_run_span(run_row, &rows.run_signals) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a run span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(run_row, "id"),
+                    "a run span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -581,7 +592,11 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_wake_up_span(row) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a wake-up span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    wake_up_generation = get::<i64>(row, "wake_up_generation").ok(),
+                    "a wake-up span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -595,7 +610,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         let step_seq = match get::<i32>(row, "step_seq") {
             Ok(step_seq) => step_seq,
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    "a step span could not be built and is dropped: {error}"
+                );
                 continue;
             }
         };
@@ -603,9 +621,40 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_step_span(row, &signal_rows) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    step_seq,
+                    "a step span could not be built and is dropped: {error}"
+                );
             }
         }
     }
     super::submit(spans);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{wake_up_end_text, wake_up_is_error};
+    use crate::catalog::WakeUpEndCode;
+
+    /// The span of a wake-up names each end code of the catalog with a text of
+    /// its own.
+    #[test]
+    fn the_span_of_a_wake_up_names_each_end_code_of_the_catalog() {
+        let mut texts = HashSet::new();
+        for code in WakeUpEndCode::ALL {
+            let text = wake_up_end_text(code.to_db_code());
+            assert_ne!(text, "unknown", "{code}");
+            assert!(texts.insert(text), "{code} has the text {text} of another");
+        }
+    }
+
+    #[test]
+    fn the_span_of_a_wake_up_that_a_failed_database_call_ended_is_an_error() {
+        let failed = WakeUpEndCode::DatabaseCallFailed.to_db_code();
+        assert_eq!(wake_up_end_text(failed), "database_call_failed");
+        assert!(wake_up_is_error(failed));
+    }
 }

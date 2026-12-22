@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Self, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Self, cast, final, overload
 
 import horsies._core as _core
 from horsies._app import AsyncCallerTransaction, AsyncHorsies, InvalidConfig
@@ -17,7 +17,15 @@ from horsies._catalog.catalog import CrashPoint as CrashPoint
 from horsies._context import AsyncAttempt
 from horsies._definitions import DatabaseStepTask, Definitions, Error, Task
 from horsies._outcomes import Err, Ok, TaskResult
-from horsies._reasons import CallName, DeployError, InvalidCall, StepLimitReached, TransientError
+from horsies._reasons import (
+    CallName,
+    DeployError,
+    InvalidCall,
+    InvalidCallCode,
+    ReasonSubject,
+    StepLimitReached,
+    TransientError,
+)
 from horsies.core.compile import (
     compile_test_runtime_inputs,
     client_refusal,
@@ -29,6 +37,7 @@ from horsies.core.outcome_map import reason_of
 from horsies.core.refusals import decode_refusal
 from horsies.core.retry_wire import td_us
 from horsies.core.wire_fields import required_field
+from horsies.core.wire_sends import _duration_out_of_range
 
 if TYPE_CHECKING:
     from horsies._codes import (
@@ -48,9 +57,35 @@ if TYPE_CHECKING:
     )
 
 
+_LARGEST_BRIDGE_COUNT: Final[int] = 2**32 - 1
+"""The largest count that the bridge carries: an unsigned number of 32 bits. The core judges every smaller one."""
+
+
+def _argument_refusal[Code: InvalidCallCode](code: Code, field: str, detail: str) -> InvalidCall[Code]:
+    """The refusal `code` of the argument `field` of a test runtime call. The core reads such an argument as a malformed
+    call, so the client answers it."""
+    return InvalidCall(code=code, field=field, subject=ReasonSubject(call=CallName.TEST_RUNTIME, target=None), detail=detail)
+
+
+def _count_refusal(count: int, field: str, minimum: int, maximum: int) -> InvalidCall[TestRunUntilIdleInvalid] | None:
+    """`COUNT_OUT_OF_RANGE` for a `count` outside `minimum` to `maximum`, else `None`."""
+    if minimum <= count <= maximum:
+        return None
+    return _argument_refusal(InvalidCallCode.COUNT_OUT_OF_RANGE, field, f'{field} {count} is outside {minimum} to {maximum}')
+
+
+def _advance_refusal(by: timedelta) -> InvalidCall[TestClockAdvanceInvalid] | None:
+    """`DURATION_OUT_OF_RANGE` for a clock step below zero or one that does not fit the wire, else `None`. The core
+    refuses zero and a step above its maximum."""
+    if by < timedelta(0):
+        return _argument_refusal(InvalidCallCode.DURATION_OUT_OF_RANGE, 'by', f'by is {by}; the test clock moves forward only')
+    # SAFETY: the helper gives the code `DURATION_OUT_OF_RANGE` only, a member of `TestClockAdvanceInvalid`.
+    return cast('InvalidCall[TestClockAdvanceInvalid] | None', _duration_out_of_range(CallName.TEST_RUNTIME, 'by', by))
+
+
 @final
 class TestClock:
-    """Database clock (`horsies_now()`) controlled by `TestRuntime`."""
+    """The database clock (`horsies_now()`) of the test runtime."""
 
     __slots__ = ('_core',)
     _core: _core.CoreTestRuntime
@@ -65,6 +100,10 @@ class TestClock:
         | DeployError[TestClockAdvanceDeploy]
         | TransientError[TestClockAdvanceTransient]
     ]:
+        """Moves the clock by `by` (> 0) and gives the new UTC time; due timers fire at the next step."""
+        refused = _advance_refusal(by)
+        if refused is not None:
+            return Err(refused)
         meta, values = wt.encode_test_clock_advance(by)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -93,7 +132,7 @@ class TestClock:
 
 @final
 class TestRuntime:
-    """In-process deterministic test runtime backed by a real PostgreSQL test database."""
+    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema."""
 
     __slots__ = ('_core', '_app', '_clock')
     _core: _core.CoreTestRuntime
@@ -115,9 +154,14 @@ class TestRuntime:
     ) -> Ok[TestRuntime] | Err[
         InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
     ]:
-        """Makes a fresh schema in the test database at `url` and registers `definitions`. `give_up_after` is the
-        bound of the app's calls: `None` is the core default, and zero is one try."""
-        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after)
+        """Makes a fresh schema in the test database at `url` and registers `definitions` with no worker profile
+        (`wake_up_crash_limit` 1 to 1,000; `give_up_after` 0 or more, default 5 s: the bound of the app's calls; zero is one
+        try). Refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test
+        database that another live runtime holds (`TEST_DATABASE_IN_USE`).
+        """
+        refusal = client_refusal(definitions, CallName.CREATE, give_up_after=give_up_after) or _count_refusal(
+            wake_up_crash_limit, 'wake_up_crash_limit', 0, _LARGEST_BRIDGE_COUNT
+        )
         if refusal is not None:
             return Err(refusal)
         inputs = compile_test_runtime_inputs(definitions)
@@ -162,7 +206,7 @@ class TestRuntime:
         return self._clock
 
     def crash_at(self, point: CrashPoint) -> None:
-        """Simulates a process crash when the next engine pass reaches `point`, then recovers as a fresh worker."""
+        """The next pass of the engine that reaches `point` dies; a fresh worker recovers."""
         self._core.crash_at(point.value)
 
     def lose_next_reply(self, call: CallName) -> None:
@@ -179,6 +223,7 @@ class TestRuntime:
         self._core.lose_reply_until_give_up(call.value)
 
     async def step(self) -> Ok[bool] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+        """Runs one due item (an attempt, a wake-up, a timer, a schedule fire); `Ok(False)`: nothing was due."""
         meta, values = wt.encode_test_step()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -192,6 +237,7 @@ class TestRuntime:
         return Ok(wt.decode_test_step_answer(ans_meta, ans_values))
 
     async def lose_worker(self) -> Ok[None] | Err[DeployError[TestRunDeploy] | TransientError[TestRunTransient]]:
+        """Loses the worker with its claims; the next step recovers as a new worker."""
         meta, values = wt.encode_test_lose_worker()
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:
@@ -210,20 +256,26 @@ class TestRuntime:
         self,
         task: Task[In, T, E],
         stand_in: Callable[[AsyncAttempt, In], Awaitable[TaskResult[T, E]]] | Callable[[Attempt, In], TaskResult[T, E]],
-    ) -> None: ...
+    ) -> None:
+        """Replaces the body of a task in this runtime."""
     @overload
     def with_body[In, T, E: Error](
         self,
         task: DatabaseStepTask[In, T, E],
         stand_in: Callable[[AsyncCallerTransaction, In], Awaitable[TaskResult[T, E]]]
         | Callable[[CallerTransaction, In], TaskResult[T, E]],
-    ) -> None: ...
+    ) -> None:
+        """Replaces the body of a database step task in this runtime."""
     def with_body(
         self,
         task: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any],
         # SAFETY: the stand-in has the signature of the body of the task; the typed overloads above check it.
         stand_in: Callable[..., Any],
     ) -> None:
+        """Replaces the body of a task in this runtime.
+
+        Replaces the body of a database step task in this runtime.
+        """
         if isinstance(task, DatabaseStepTask):
             runner, is_blocking = wrap_database_step_body(task, stand_in=stand_in)
             self._core.with_database_step_body(task.name, runner, is_blocking)
@@ -242,6 +294,12 @@ class TestRuntime:
         | DeployError[TestRunUntilIdleDeploy]
         | TransientError[TestRunUntilIdleTransient]
     ]:
+        """Runs every due item until idle (`max_steps` 1 to 1,000,000) and gives the number of steps."""
+        refused = _count_refusal(
+            max_steps, 'max_steps', _defaults.RUN_UNTIL_IDLE_STEPS_MINIMUM, _defaults.RUN_UNTIL_IDLE_STEPS_MAXIMUM
+        )
+        if refused is not None:
+            return Err(refused)
         meta, values = wt.encode_test_run_until_idle(max_steps)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         if not answered:

@@ -30,15 +30,19 @@ use crate::broker::terminalization::{
 };
 use crate::broker::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
+use crate::core::defaults::{
+    END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
+};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
 use crate::core::history::purge::{run_purge_pass, PurgeOptions, PurgePassReport};
 use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
+use crate::db::{CheckoutClass, CorePool, FromSql, ParameterType, Row, TypedStatement};
 use crate::log_targets::STALE_RUNNING_PASS;
+use crate::telemetry::logged_step::LoggedStep;
+use crate::worker::executor::slots::AttemptLog;
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, RelayError, RelayPassReport, RelaySource,
 };
@@ -53,6 +57,7 @@ mod retention_ports;
 pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
+pub(crate) use owner_gone::read_begun_attempts_of_runs;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
@@ -63,6 +68,12 @@ pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
+
+/// The most batches of expired key rows that one pass deletes. Engine tuning:
+/// the count of [`PURGE_MAX_BATCHES_PER_PASS`]. A larger count clears a backlog
+/// in fewer passes and holds the later steps of the pass longer; no answer
+/// depends on it, since every read takes an expired key row for no row.
+pub const EXPIRED_KEY_BATCHES_PER_PASS: u32 = PURGE_MAX_BATCHES_PER_PASS;
 
 /// Default batch size for claim-lease expiry, deadline expiry, and state-7
 /// arrival passes inside [`run_reaper_pass`].
@@ -185,8 +196,43 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-static READ_TASK_RETRY_META_MARKER: TypedStatement =
-    TypedStatement::new("recovery_read_task_retry_meta", "SELECT 1", &[]);
+/// Deletes key rows whose run ended and whose keep window passed longer ago
+/// than the window of the request records, oldest first: a repeat of a keyed
+/// batch reads the row of a key that its first call met. A key kept forever
+/// expires at infinity and the key of an open run has no expiry, so neither is
+/// one. A row that a keyed call holds locked is skipped: the call moves the
+/// key to its new run.
+static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
+    "sweep_expired_idempotency_keys",
+    "WITH settings AS ( \
+         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
+         FROM horsies.horsies_cluster_settings \
+         LIMIT 1 \
+     ), \
+     victim AS ( \
+         SELECT k.key_digest \
+         FROM horsies.horsies_idempotency_keys k \
+         WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
+         ORDER BY k.expires_at ASC \
+         LIMIT $1 \
+         FOR UPDATE SKIP LOCKED \
+     ) \
+     DELETE FROM horsies.horsies_idempotency_keys k \
+     USING victim v \
+     WHERE k.key_digest = v.key_digest",
+    &[ParameterType::Int8],
+);
+
+static READ_LOST_TASK_RUNS_MARKER: TypedStatement =
+    TypedStatement::new("recovery_read_lost_task_runs", "SELECT 1", &[]);
+
+/// The name of the statement that reads the lost task runs of one leaf.
+const READ_LOST_TASK_RUNS_LEAF: &str = "recovery_read_lost_task_runs_leaf";
+
+/// The state code of a queue entry whose attempt began and has no stop
+/// request. A begun entry of a dead worker is in this state or in state 5
+/// (stop requested).
+const BEGUN: i16 = 3;
 
 // ---------------------------------------------------------------------------
 // DeadWorkerEntryReleaser implementation for state IN (3, 5)
@@ -216,23 +262,23 @@ impl TaskEndDeadWorkerReleaser {
     }
 }
 
-struct TaskRetryMeta {
+/// What the end of a dead worker's attempt needs of its task run: the retry
+/// facts, and the step and the trace that its log record names.
+struct LostTaskRun {
     max_attempts: i16,
     options_encoded: Vec<u8>,
+    step_seq: Option<i32>,
+    trace_id: Option<Uuid>,
 }
 
-async fn load_task_retry_metadata(
+/// The task runs of `entries`, by id. A task run whose leaf or row is gone is
+/// left out.
+async fn read_lost_task_runs(
     pool: &CorePool,
     log: StatementLog,
     entries: &[DeadWorkerBegunAttempt],
-) -> Result<HashMap<Uuid, TaskRetryMeta>, BrokerError> {
-    let begun_only: Vec<&DeadWorkerBegunAttempt> =
-        entries.iter().filter(|e| e.state == 3).collect();
-    if begun_only.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    let class_ids: Vec<i16> = begun_only
+) -> Result<HashMap<Uuid, LostTaskRun>, BrokerError> {
+    let class_ids: Vec<i16> = entries
         .iter()
         .map(|e| e.retention_class_id)
         .collect::<BTreeSet<_>>()
@@ -245,14 +291,14 @@ async fn load_task_retry_metadata(
         .await
         .map_err(|cause| {
             BrokerError::Statement(crate::db::StatementFailure::NotSent {
-                statement: READ_TASK_RETRY_META_MARKER.name(),
+                statement: READ_LOST_TASK_RUNS_MARKER.name(),
                 cause: crate::db::NotSentCause::Checkout(cause),
             })
         })?;
     let class_meta = load_retention_classes_on(&mut conn, log, &class_ids, deadline).await?;
 
     let mut by_leaf: BTreeMap<(i16, String), Vec<Uuid>> = BTreeMap::new();
-    for entry in &begun_only {
+    for entry in entries {
         if let Some(&meta) = class_meta.get(&entry.retention_class_id) {
             let leaf = retention_leaf_name(
                 "horsies_task_runs",
@@ -267,10 +313,10 @@ async fn load_task_retry_metadata(
         }
     }
 
-    let mut result = HashMap::with_capacity(begun_only.len());
+    let mut result = HashMap::with_capacity(entries.len());
     for ((retention_class_id, leaf_name), ids) in by_leaf {
         let sql = format!(
-            "SELECT t.id, t.max_attempts, o.options AS options_encoded \
+            "SELECT t.id, t.max_attempts, o.options AS options_encoded, t.step_seq, t.trace_id \
              FROM horsies.{leaf_name} t \
              JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
              WHERE t.id = ANY($1::uuid[]) \
@@ -279,7 +325,7 @@ async fn load_task_retry_metadata(
         let rows = match query_unnamed_on(
             &mut conn,
             log,
-            "recovery_read_task_retry_meta_leaf",
+            READ_LOST_TASK_RUNS_LEAF,
             &sql,
             &[ParameterType::UuidArray, ParameterType::Int2],
             &[&ids, &retention_class_id],
@@ -293,30 +339,13 @@ async fn load_task_retry_metadata(
         };
 
         for row in &rows {
-            let id: Uuid = row.try_get("id").map_err(|cause| RowDecodeError::Column {
-                statement: "recovery_read_task_retry_meta_leaf",
-                column: "id",
-                cause,
-            })?;
-            let max_attempts: i16 =
-                row.try_get("max_attempts")
-                    .map_err(|cause| RowDecodeError::Column {
-                        statement: "recovery_read_task_retry_meta_leaf",
-                        column: "max_attempts",
-                        cause,
-                    })?;
-            let options_encoded: Vec<u8> =
-                row.try_get("options_encoded")
-                    .map_err(|cause| RowDecodeError::Column {
-                        statement: "recovery_read_task_retry_meta_leaf",
-                        column: "options_encoded",
-                        cause,
-                    })?;
             result.insert(
-                id,
-                TaskRetryMeta {
-                    max_attempts,
-                    options_encoded,
+                lost_column(row, "id")?,
+                LostTaskRun {
+                    max_attempts: lost_column(row, "max_attempts")?,
+                    options_encoded: lost_column(row, "options_encoded")?,
+                    step_seq: lost_column(row, "step_seq")?,
+                    trace_id: lost_column(row, "trace_id")?,
                 },
             );
         }
@@ -325,10 +354,22 @@ async fn load_task_retry_metadata(
     Ok(result)
 }
 
+/// The column `name` of a row of [`READ_LOST_TASK_RUNS_LEAF`].
+fn lost_column<'row, T: FromSql<'row>>(
+    row: &'row Row,
+    name: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: READ_LOST_TASK_RUNS_LEAF,
+        column: name,
+        cause,
+    })
+}
+
 /// Evaluates whether a dead worker's `state = 3` attempt should retry with
 /// `ATTEMPT_LOST_WITH_WORKER` based on stored `retry_policy` task options.
-fn compute_recovery_retry(attempt: i16, meta: Option<&TaskRetryMeta>) -> Option<EndTaskRunRetry> {
-    let meta = meta?;
+fn compute_recovery_retry(attempt: i16, lost: Option<&LostTaskRun>) -> Option<EndTaskRunRetry> {
+    let meta = lost?;
     if meta.max_attempts <= 1 || attempt >= meta.max_attempts {
         return None;
     }
@@ -367,7 +408,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                 return Ok(0);
             }
 
-            let meta_by_id = load_task_retry_metadata(pool, log, entries).await?;
+            let lost_runs = read_lost_task_runs(pool, log, entries).await?;
             let mut total_handled: u64 = 0;
 
             for chunk in entries.chunks(END_BATCH_MAXIMUM) {
@@ -390,8 +431,8 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
 
                     // State 5 (StopRequested) never retries; horsies_end_task_run overrides
                     // to Cancelled using stop_cause.
-                    let retry = if entry.state == 3 {
-                        compute_recovery_retry(entry.attempt, meta_by_id.get(&entry.task_run_id))
+                    let retry = if entry.state == BEGUN {
+                        compute_recovery_retry(entry.attempt, lost_runs.get(&entry.task_run_id))
                     } else {
                         None
                     };
@@ -438,11 +479,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                                 if let Some(entry) =
                                     chunk.iter().find(|e| e.task_run_id == *task_run_id)
                                 {
-                                    log_stale_running_task_failed(
-                                        *task_run_id,
-                                        entry.attempt,
-                                        None,
-                                    );
+                                    log_lost_attempt_ended(entry, lost_runs.get(task_run_id));
                                 }
                             }
                         }
@@ -469,9 +506,41 @@ pub struct OperationalSweepReport {
     pub operator_commands_deleted: u64,
     pub operator_commands_sweep_mark: Option<DateTime<Utc>>,
     pub schedule_fire_refusals_deleted: u64,
+    pub expired_keys_deleted: u64,
 }
 
-/// Prunes bounded batches from all five unpartitioned operational tables.
+/// Deletes the key rows that [`SWEEP_EXPIRED_KEYS`] names in batches of `batch_size`
+/// rows, each its own transaction, until a batch is short or
+/// [`EXPIRED_KEY_BATCHES_PER_PASS`] batches ran; the next pass goes on with
+/// the rest. Returns the count of deleted rows.
+///
+/// Errors: a failed statement; the batches before it stay deleted.
+pub(crate) async fn sweep_expired_keys(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i64,
+) -> Result<u64, BrokerError> {
+    let limit = batch_size.max(1);
+    let statement = &SWEEP_EXPIRED_KEYS;
+    let mut deleted = 0_u64;
+    for _batch in 0..EXPIRED_KEY_BATCHES_PER_PASS {
+        log.log(statement);
+        let batch = pool
+            .execute(
+                CheckoutClass::Reserved,
+                &statement.bind().value(&limit).finish(),
+                pool.worker_parent_work_deadline(),
+            )
+            .await?;
+        deleted = deleted.saturating_add(batch);
+        if batch < limit.unsigned_abs() {
+            break;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Prunes bounded batches from all six unpartitioned operational tables.
 pub async fn sweep_operational_tables(
     pool: &CorePool,
     log: StatementLog,
@@ -537,6 +606,8 @@ pub async fn sweep_operational_tables(
         )
         .await?;
 
+    let expired_keys_deleted = sweep_expired_keys(pool, log, limit).await?;
+
     Ok(OperationalSweepReport {
         worker_states_deleted,
         child_incidents_deleted,
@@ -545,6 +616,7 @@ pub async fn sweep_operational_tables(
         operator_commands_deleted,
         operator_commands_sweep_mark,
         schedule_fire_refusals_deleted,
+        expired_keys_deleted,
     })
 }
 
@@ -688,6 +760,27 @@ fn collect_step<T, E: std::fmt::Display>(
     }
 }
 
+/// The reap step: it fails also when a release of a dead worker failed on its
+/// own, although the pass reaped the others.
+fn collect_reap_step(
+    outcome: &StepOutcome<ReapWorkersReport, BrokerError>,
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    let step = RecoveryStep::ReapDeadWorkers;
+    let failed_releases = outcome.done().map(|report| &report.failed_releases);
+    match failed_releases.and_then(|failed| Some((failed.count(), failed.first()?))) {
+        Some((count, first)) => failures.push(RecoveryStepFailure {
+            step,
+            cause: format!(
+                "failed releases of dead workers: {count}; the first, of worker {}: {}",
+                first.worker_id, first.cause
+            ),
+        }),
+        None => collect_step(step, outcome, failures, succeeded),
+    }
+}
+
 fn collect_partition_sub_step<T>(
     step: RecoveryStep,
     outcome: &SubStepOutcome<T>,
@@ -732,12 +825,7 @@ impl ReaperPassReport {
             &mut failures,
             &mut succeeded,
         );
-        collect_step(
-            RecoveryStep::ReapDeadWorkers,
-            &self.reaped,
-            &mut failures,
-            &mut succeeded,
-        );
+        collect_reap_step(&self.reaped, &mut failures, &mut succeeded);
         collect_step(
             RecoveryStep::LeaseExpiry,
             &self.lease_expired_returned,
@@ -941,7 +1029,9 @@ impl PassRun<'_> {
     }
 }
 
-/// Runs the death declaration and the reap of the dead workers' entries.
+/// Runs the death declaration and the reap of the dead workers' entries. The
+/// worker stop cuts the reap, which can hold many releases: the next pass of
+/// any worker goes on with the rest.
 async fn run_worker_steps(
     context: &ReaperPassContext<'_>,
     memory: &mut ReaperPassMemory,
@@ -961,14 +1051,17 @@ async fn run_worker_steps(
         run.report.declared_dead = run.settle(declared);
     }
     if run.may_run() {
-        let reaped = reap_unreaped_workers(
+        let reap = reap_unreaped_workers(
             context.main_pool,
             context.log,
             options.reap,
             Some(context.release_hook),
-        )
-        .await;
-        run.report.reaped = run.settle(reaped);
+        );
+        tokio::select! {
+            biased;
+            () = context.stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            reaped = reap => run.report.reaped = run.settle(reaped),
+        }
     }
 }
 
@@ -1014,7 +1107,9 @@ async fn run_task_steps(
     }
 }
 
-/// Runs the run limit grow and idle key steps that `options` turns on.
+/// Runs the run limit grow and idle key steps that `options` turns on. The
+/// worker stop cuts the grow pass, which can hold many batches: the next pass of
+/// any worker goes on with the rest.
 async fn run_limit_steps(
     main_pool: &CorePool,
     log: StatementLog,
@@ -1024,8 +1119,13 @@ async fn run_limit_steps(
     if !options.run_grow_pass {
         run.report.grow_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result = run_grow_pass(main_pool, log, options.grow_batch).await;
-        run.report.grow_pass = run.settle(result);
+        let stop = run.stop;
+        let grow = run_grow_pass(main_pool, log, options.grow_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            grown = grow => run.report.grow_pass = run.settle(grown),
+        }
     }
     if !options.run_idle_key_sweep {
         run.report.idle_keys_swept = StepOutcome::Off;
@@ -1206,16 +1306,33 @@ pub async fn run_death_watch_pass(
     report
 }
 
-/// Emits the structured attempt-scoped log event when recovery marks a stale
-/// running attempt as failed.
-pub(crate) fn log_stale_running_task_failed(task_id: Uuid, attempt: i16, trace_id: Option<Uuid>) {
-    tracing::info!(
-        target: STALE_RUNNING_PASS,
-        task_run_id = %task_id,
-        attempt,
-        trace_id = trace_id.map(tracing::field::display),
-        "stale RUNNING task marked FAILED",
-    );
+/// Logs that recovery ended the task run of a dead worker's attempt `entry`
+/// for good. A begun attempt with no retry left ends as failed; the stop of a
+/// stop-requested attempt ends it as cancelled. `lost` is absent when the
+/// leaf of the task run is gone: the record then names no step and no trace.
+fn log_lost_attempt_ended(entry: &DeadWorkerBegunAttempt, lost: Option<&LostTaskRun>) {
+    let step = LoggedStep::of_columns(entry.workflow_run_id, lost.and_then(|run| run.step_seq));
+    let named = AttemptLog::of_columns(entry.attempt, step, lost.and_then(|run| run.trace_id));
+    match entry.state == BEGUN {
+        true => tracing::info!(
+            target: STALE_RUNNING_PASS,
+            task_run_id = %entry.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            trace_id = named.trace_id.log_field(),
+            "stale RUNNING task marked FAILED",
+        ),
+        false => tracing::info!(
+            target: STALE_RUNNING_PASS,
+            task_run_id = %entry.task_run_id,
+            attempt = named.attempt.get(),
+            workflow_run_id = named.step.run_field(),
+            step_seq = named.step.seq_field(),
+            trace_id = named.trace_id.log_field(),
+            "stale stop-requested task marked CANCELLED",
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -1247,6 +1364,7 @@ mod dead_worker_releaser_tests {
     use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::test_support::LogCapture;
 
     #[tokio::test]
     async fn dead_worker_releaser_reaps_claimed_begun_retry_and_cancelling_entries() {
@@ -1413,6 +1531,8 @@ mod dead_worker_releaser_tests {
         assert!(p1.declared_dead.expect_done().is_empty());
 
         // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
+        let capture = LogCapture::new();
+        let capturing = capture.set_default();
         let p2 = run_reaper_pass(
             ReaperPassContext {
                 main_pool: &fx.core,
@@ -1429,6 +1549,7 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
+        drop(capturing);
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(p2.declared_dead.expect_done()[0].worker_id, dead_worker_id);
         assert_eq!(p2.reaped.expect_done().total_reaped_workers(), 1);
@@ -1486,6 +1607,24 @@ mod dead_worker_releaser_tests {
         assert_eq!(out_c, RunEndKind::Cancelled.to_db_code());
         assert_eq!(by_c, AttemptEndedBy::TaskRunCancel.to_db_code());
         assert_eq!(code_c, "TASK_CANCELLED");
+
+        // The record of each end names the end that its row has. The attempt
+        // that waits for its retry has no end and no record.
+        let ended = |message: &str| -> Vec<Option<String>> {
+            capture
+                .lines_starting(tracing::Level::INFO, message)
+                .iter()
+                .map(|line| line.field("task_run_id").map(str::to_owned))
+                .collect()
+        };
+        assert_eq!(
+            ended("stale RUNNING task marked FAILED"),
+            vec![Some(id_begun_term.to_string())]
+        );
+        assert_eq!(
+            ended("stale stop-requested task marked CANCELLED"),
+            vec![Some(id_cancelling.to_string())]
+        );
 
         // 5. Dead worker has reaped_at stamped!
         let reaped_at: Option<DateTime<Utc>> =
@@ -1683,8 +1822,8 @@ mod dead_worker_releaser_tests {
             .get(0);
         assert_eq!(free_before, 0);
 
-        // Observe dead worker, then advance past death_span with max_entries_per_step = 1
-        // so first reap pass releases ONLY 1 of 2 wake-ups and MUST keep reaped_at NULL!
+        // Observe the dead worker, then advance past its death span. The reap reads one entry at a
+        // time, and one pass releases both wake-ups and stamps reaped_at.
         let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
@@ -1730,35 +1869,9 @@ mod dead_worker_releaser_tests {
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(
             p2.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
+            2
         );
-        assert!(
-            p2.reaped.expect_done().workers[0].reaped_at.is_none(),
-            "reaped_at MUST remain NULL while dead worker still owns a state-2 wake-up"
-        );
-
-        // Second reap pass releases the remaining wake-up and stamps reaped_at!
-        let p3 = run_reaper_pass(
-            ReaperPassContext {
-                main_pool: &pool,
-                session_pool: &pool,
-                log: StatementLog::Off,
-                self_worker_id: Some(peer.worker_id),
-                release_hook: &releaser,
-                relay_inputs: ReaperRelayInputs { codec: None },
-                stop: &CancellationToken::new(),
-            },
-            &mut memory,
-            t0 + Duration::from_millis(200),
-            &opts,
-        )
-        .await
-        .expect_no_failed_step();
-        assert_eq!(
-            p3.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
-        );
-        assert!(p3.reaped.expect_done().workers[0].reaped_at.is_some());
+        assert!(p2.reaped.expect_done().workers[0].reaped_at.is_some());
 
         // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
         let free_after: i64 = db

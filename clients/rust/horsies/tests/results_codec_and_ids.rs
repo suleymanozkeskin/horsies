@@ -7,10 +7,12 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, CallName, CodecContext, Config, Database, Decoded, DeferredCall,
-    Definitions, Execution, HorsiesError, NoError, ParseInvalid, ParseLostInvalid, Queue,
-    ReasonCode, Retention, Retry, Task, TaskRunId, TaskSpec, ValueCodec, WorkflowRunId,
+    Attempt, AttemptStop, CallName, ChangeToken, CodecContext, Config, Database, Decoded,
+    DeferredCall, Definitions, Execution, FeedPosition, HorsiesError, InvalidCall, NoError,
+    PageCursor, ParseInvalid, ParseLostInvalid, QuarantineId, Queue, ReasonCode, Retention, Retry,
+    Task, TaskRunId, TaskSpec, ValueCodec, WorkerId, WorkflowRunId,
 };
+use horsies_core::text_forms::TextFormKind;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, HorsiesError, Serialize, Deserialize)]
@@ -101,6 +103,65 @@ fn id_types_round_trip_through_display_and_from_str() {
     assert_eq!(bad_wf.code, ParseInvalid::TextFormMalformed);
 }
 
+/// A text of `length` bytes with the prefix of `kind`. It is no text that horsies wrote.
+fn filled(kind: TextFormKind, length: usize) -> String {
+    let mut bytes = vec![b'A'; length];
+    bytes[..kind.prefix().len()].copy_from_slice(kind.prefix().as_bytes());
+    String::from_utf8(bytes).expect("an ASCII text")
+}
+
+/// Why the id `Id` refuses `text`.
+fn refusal_of_id<Id>(text: &str) -> InvalidCall<ParseInvalid>
+where
+    Id: FromStr<Err = InvalidCall<ParseInvalid>> + std::fmt::Debug,
+{
+    text.parse::<Id>().expect_err("the text is no id")
+}
+
+/// Fails unless `detail` gives the `size` of the refused text and the bound of its `kind`.
+#[track_caller]
+fn names_the_size(detail: &str, kind: TextFormKind, size: usize) {
+    for bytes in [size, kind.max_bytes()] {
+        assert!(detail.contains(&format!("{bytes} ")), "{kind:?}: {detail}");
+    }
+}
+
+/// An id comes from outside, for example from a URL. A text above the bound of its kind is refused like every other text
+/// that is no id.
+#[test]
+fn an_id_text_above_the_bound_of_its_kind_is_refused_as_malformed_with_its_size() {
+    type RefusalOf = fn(&str) -> InvalidCall<ParseInvalid>;
+    let ids: [(TextFormKind, RefusalOf); 7] = [
+        (TextFormKind::TaskRunId, refusal_of_id::<TaskRunId>),
+        (TextFormKind::WorkflowRunId, refusal_of_id::<WorkflowRunId>),
+        (TextFormKind::QuarantineId, refusal_of_id::<QuarantineId>),
+        (TextFormKind::WorkerId, refusal_of_id::<WorkerId>),
+        (TextFormKind::FeedPosition, refusal_of_id::<FeedPosition>),
+        (TextFormKind::ChangeToken, refusal_of_id::<ChangeToken>),
+        (TextFormKind::PageCursor, refusal_of_id::<PageCursor>),
+    ];
+    for (kind, refusal_of) in ids {
+        for size in [kind.max_bytes() + 1, 5_003] {
+            let refused = refusal_of(&filled(kind, size));
+            assert_eq!(refused.code, ParseInvalid::TextFormMalformed, "{kind:?}");
+            names_the_size(&refused.detail, kind, size);
+        }
+        // A text of exactly the bound is read, and refused for what it holds.
+        let refused = refusal_of(&filled(kind, kind.max_bytes()));
+        assert_eq!(refused.code, ParseInvalid::TextFormMalformed, "{kind:?}");
+        let detail = refused.detail;
+        assert!(detail.starts_with("malformed "), "{kind:?}: {detail}");
+    }
+}
+
+#[test]
+fn a_document_with_an_id_text_above_its_bound_does_not_read() {
+    let kind = TextFormKind::TaskRunId;
+    let document = format!("\"{}\"", filled(kind, 5_003));
+    let refused = serde_json::from_str::<TaskRunId>(&document).expect_err("the text is no id");
+    names_the_size(&refused.to_string(), kind, 5_003);
+}
+
 #[test]
 fn failure_and_refusal_types_implement_std_error() {
     fn assert_is_error<E: Error + Send + Sync + 'static>() {}
@@ -128,6 +189,32 @@ fn deferred_call_and_lost_send_parse_refuse_corrupt_text() {
     let err = ChargeTask::parse_lost_send("corrupt-lost-send")
         .expect_err("corrupt lost send text must fail");
     assert_eq!(err.code, ParseLostInvalid::TextFormMalformed);
+}
+
+#[test]
+fn a_held_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
+    let kind = TextFormKind::DeferredCall;
+    let size = kind.max_bytes() + 1;
+    let refused = DeferredCall::parse(&filled(kind, size)).expect_err("the text is no held call");
+    assert_eq!(
+        refused.code,
+        horsies::ParseDeferredInvalid::TextFormMalformed
+    );
+    names_the_size(&refused.detail, kind, size);
+}
+
+/// The bound of a lost call text is 344 MiB, and this test holds one text of that size.
+#[test]
+fn a_lost_call_text_above_its_bound_is_refused_as_malformed_with_its_size() {
+    let kind = TextFormKind::OutcomeUnknown;
+    let size = kind.max_bytes() + 1;
+    let text = filled(kind, size);
+    let refused = horsies::parse_lost_call(&text).expect_err("the text is no lost call");
+    assert_eq!(refused.code, ParseInvalid::TextFormMalformed);
+    names_the_size(&refused.detail, kind, size);
+    let refused = ChargeTask::parse_lost_send(&text).expect_err("the text is no lost send");
+    assert_eq!(refused.code, ParseLostInvalid::TextFormMalformed);
+    names_the_size(&refused.detail, kind, size);
 }
 
 #[test]

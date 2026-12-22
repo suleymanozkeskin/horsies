@@ -31,13 +31,15 @@ use super::{
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+};
 use crate::core::history::enqueue::resolve::{
     bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
     stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowShape,
     StatementValue,
@@ -46,6 +48,7 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{at_most_batch, column, param, param_opt, read, read_opt};
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// The origin of a task run that a rerun creates.
@@ -95,12 +98,20 @@ static OWED_COLUMNS: &[CallerColumn] = &[
     column("caller_transaction", CallerType::Int8),
 ];
 
-/// Inserts the task runs and their feed event of an inline send. The columns
-/// that an array cannot hold as `NULL` come as a value array and a presence
-/// array (`1` present, `0` absent): the caller contract has no `NULL`
+/// Inserts the task runs of an inline send, their queue entries and their feed
+/// event, in one statement: a caller that drops the call (a timeout) and then
+/// commits stores all of them or none of them, never a run that no worker
+/// finds.
+///
+/// The entry of an unlimited run is claimable (state `1`); the entry of a
+/// limited run waits in state `7` until its due time. `$26` is the database
+/// clock of the call: the time at which a waiting entry was parked.
+///
+/// The columns that an array cannot hold as `NULL` come as a value array and a
+/// presence array (`1` present, `0` absent): the caller contract has no `NULL`
 /// elements in an array.
-static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
-    "enqueue_caller_insert_task_runs_and_feed",
+static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::new(
+    "enqueue_caller_insert_task_runs_queue_and_feed",
     "WITH inserted AS ( \
          INSERT INTO horsies.horsies_task_runs ( \
              id, workflow_run_id, sent_by_workflow_run_id, limit_key_digest, request_digest, \
@@ -137,6 +148,34 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
          ORDER BY u.id \
          RETURNING id, origin, invocation, task_name_id, sent_at, \
                    rerun_of_task_run_id, sent_by_workflow_run_id, sent_by_step_seq \
+     ), queued AS ( \
+         INSERT INTO horsies.horsies_attempt_queue ( \
+             task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
+             lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
+             begun_at, stop_requested_at, deadline, route_id, worker_id, \
+             task_name_id, run_limit_id, priority, state, attempt, claims, \
+             origin, suspect_count, stop_cause, retention_class_id, \
+             queue_stripe, cluster_stripe \
+         ) \
+         SELECT \
+             q.task_run_id, NULL, CASE WHEN q.limited = 1 THEN q.limit_key_digest END, q.due_at, \
+             CASE WHEN q.limited = 1 THEN q.due_at END, \
+             NULL, NULL, CASE WHEN q.limited = 1 THEN $26::timestamptz END, NULL, NULL, \
+             NULL, NULL, CASE WHEN q.has_deadline = 1 THEN q.deadline END, q.route_id, NULL, \
+             q.task_name_id, CASE WHEN q.limited = 1 THEN q.run_limit_id END, q.priority, \
+             CASE WHEN q.limited = 1 THEN 7::smallint ELSE 1::smallint END, 1::smallint, 0::smallint, \
+             $21::smallint, 0::smallint, NULL, q.retention_class_id, \
+             NULL, NULL \
+         FROM unnest( \
+             $1::uuid[], $2::smallint[], $3::uuid[], $8::timestamptz[], $9::smallint[], \
+             $10::timestamptz[], $11::integer[], $12::integer[], $14::integer[], $15::smallint[], \
+             $17::smallint[] \
+         ) AS q( \
+             task_run_id, limited, limit_key_digest, due_at, has_deadline, \
+             deadline, task_name_id, route_id, run_limit_id, priority, \
+             retention_class_id \
+         ) \
+         ORDER BY q.task_run_id \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -183,71 +222,22 @@ static CALLER_INSERT_TASK_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Uuid,
         ParameterType::Int4,
-    ],
-);
-
-/// Inserts the attempt queue entries of an inline send: an entry of an
-/// unlimited run is claimable (state `1`); an entry of a limited run waits in
-/// state `7` until its due time.
-static CALLER_INSERT_ATTEMPT_QUEUE: TypedStatement = TypedStatement::new(
-    "enqueue_caller_insert_attempt_queue",
-    "INSERT INTO horsies.horsies_attempt_queue ( \
-         task_run_id, workflow_run_id, limit_key_digest, due_at, arrives_at, \
-         lease_until, claimed_at, parked_at, claim_generation, limit_wait_seq, \
-         begun_at, stop_requested_at, deadline, route_id, worker_id, \
-         task_name_id, run_limit_id, priority, state, attempt, claims, \
-         origin, suspect_count, stop_cause, retention_class_id, \
-         queue_stripe, cluster_stripe \
-     ) \
-     SELECT \
-         u.task_run_id, NULL, CASE WHEN u.limited = 1 THEN u.limit_key_digest END, u.due_at, \
-         CASE WHEN u.limited = 1 THEN u.due_at END, \
-         NULL, NULL, CASE WHEN u.limited = 1 THEN $12::timestamptz END, NULL, NULL, \
-         NULL, NULL, CASE WHEN u.has_deadline = 1 THEN u.deadline END, u.route_id, NULL, \
-         u.task_name_id, CASE WHEN u.limited = 1 THEN u.run_limit_id END, u.priority, \
-         CASE WHEN u.limited = 1 THEN 7::smallint ELSE 1::smallint END, 1::smallint, 0::smallint, \
-         $13::smallint, 0::smallint, NULL, u.retention_class_id, \
-         NULL, NULL \
-     FROM unnest( \
-         $1::uuid[], $2::smallint[], $3::uuid[], $4::timestamptz[], $5::smallint[], \
-         $6::timestamptz[], $7::integer[], $8::integer[], $9::integer[], $10::smallint[], \
-         $11::smallint[] \
-     ) AS u( \
-         task_run_id, limited, limit_key_digest, due_at, has_deadline, \
-         deadline, route_id, task_name_id, run_limit_id, priority, \
-         retention_class_id \
-     ) \
-     ORDER BY u.task_run_id",
-    &[
-        ParameterType::UuidArray,
-        ParameterType::Int2Array,
-        ParameterType::UuidArray,
-        ParameterType::TimestamptzArray,
-        ParameterType::Int2Array,
-        ParameterType::TimestamptzArray,
-        ParameterType::Int4Array,
-        ParameterType::Int4Array,
-        ParameterType::Int4Array,
-        ParameterType::Int2Array,
-        ParameterType::Int2Array,
         ParameterType::Timestamptz,
-        ParameterType::Int2,
     ],
 );
 
-/// Owes one route notice for each route in `$1` and counts them.
-static CALLER_OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "enqueue_caller_owe_route_notices",
-    "SELECT count(horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send'))::bigint \
-            AS owed, \
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, and counts them.
+static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
+    "enqueue_caller_owe_notices",
+    "SELECT count(horsies.horsies_owe_notice(n.channel, n.payload))::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
-     FROM ( \
-         SELECT DISTINCT route_id \
-         FROM unnest($1::integer[]) AS u(route_id) \
-         ORDER BY route_id \
-     ) r",
-    &[ParameterType::Int4Array],
+     FROM unnest($1::text[], $2::text[]) AS n(channel, payload)",
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
+
+/// The payload of the doorbell that a send owes on each route.
+const SEND_DOORBELL_PAYLOAD: &str = "send";
 
 fn flag(set: bool) -> i16 {
     i16::from(set)
@@ -480,8 +470,8 @@ async fn load_route_map<T: CallerTransaction>(
     Ok(map)
 }
 
-/// The values that the two inserts of an inline send bind, one entry for each
-/// item, in item order.
+/// The values that the insert of an inline send binds, one entry for each item,
+/// in item order.
 struct InsertColumns {
     ids: Vec<Uuid>,
     limited: Vec<i16>,
@@ -570,7 +560,8 @@ impl InsertColumns {
     }
 }
 
-/// Inserts the task runs with their feed event, then the queue entries.
+/// Inserts the task runs with their queue entries and their feed event, in one
+/// statement.
 async fn insert_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     columns: InsertColumns,
@@ -579,22 +570,7 @@ async fn insert_rows<T: CallerTransaction>(
     durable_sender: Option<crate::broker::enqueue_task::DurableSendLineage>,
     db_now: DateTime<Utc>,
 ) -> Result<(), CallerCallError> {
-    let queue_values = vec![
-        param(columns.ids.clone()),
-        param(columns.limited.clone()),
-        param(columns.limit_keys.clone()),
-        param(columns.due_ats.clone()),
-        param(columns.has_deadline.clone()),
-        param(columns.deadlines.clone()),
-        param(columns.route_ids.clone()),
-        param(columns.task_name_ids.clone()),
-        param(columns.run_limit_ids.clone()),
-        param(columns.priorities.clone()),
-        param(columns.classes.clone()),
-        param(db_now),
-        param(origin),
-    ];
-    let run_values = vec![
+    let values = vec![
         param(columns.ids),
         param(columns.limited),
         param(columns.limit_keys),
@@ -620,38 +596,46 @@ async fn insert_rows<T: CallerTransaction>(
         param_opt(lineage.map(|l| l.rerun_root_task_run_id)),
         param_opt(durable_sender.map(|d| d.sent_by_workflow_run_id)),
         param_opt(durable_sender.map(|d| d.sent_by_step_seq)),
+        param(db_now),
     ];
-    let runs = CallerStatement::with_shape(
-        &CALLER_INSERT_TASK_RUNS_AND_FEED,
-        run_values,
+    let insert = CallerStatement::with_shape(
+        &CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED,
+        values,
         &[],
         RowShape::NoRows,
     )?;
-    let _rows = run.execute(&runs).await?;
-    let queue = CallerStatement::with_shape(
-        &CALLER_INSERT_ATTEMPT_QUEUE,
-        queue_values,
-        &[],
-        RowShape::NoRows,
-    )?;
-    let _rows = run.execute(&queue).await?;
+    let _feed_rows = run.execute(&insert).await?;
     Ok(())
 }
 
-/// Owes the notice of each route that a claimable entry was written to, in
-/// the caller's transaction, and gives what that transaction owes at its
-/// commit: nothing for no route, else its notices under its id (the
+/// Owes, in the caller's transaction, the doorbell of each route in `routes`
+/// (a claimable entry was written to it), and the notice that wakes the
+/// arrival of a run that is due at once. Gives what that transaction owes at
+/// its commit: nothing for no notice, else its notices under its id (the
 /// transaction wrote the entries, so it has one).
 async fn owe_notices<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     routes: &[i32],
+    arrivals: RunsToArrive,
 ) -> Result<OwedAtCommit, CallerCallError> {
-    if routes.is_empty() {
+    let mut channels: Vec<String> = routes
+        .iter()
+        .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+        .collect();
+    let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+    match arrivals {
+        RunsToArrive::NoneDue => {}
+        RunsToArrive::DueAtOnce => {
+            channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+            payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+        }
+    }
+    if channels.is_empty() {
         return Ok(OwedAtCommit::Nothing);
     }
     let statement = CallerStatement::with_shape(
-        &CALLER_OWE_ROUTE_NOTICES,
-        vec![param(routes.to_vec())],
+        &CALLER_OWE_NOTICES,
+        vec![param(channels), param(payloads)],
         OWED_COLUMNS,
         RowShape::One,
     )?;
@@ -679,9 +663,12 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
         build(&LOAD_TASK_REGISTRATIONS, TASK_COLUMNS, at_most),
         build(&LOAD_QUEUES_BY_NAME, QUEUE_COLUMNS, at_most),
         build(&LOAD_ATTEMPT_ROUTES, ROUTE_COLUMNS, at_most),
-        build(&CALLER_INSERT_TASK_RUNS_AND_FEED, &[], RowShape::NoRows),
-        build(&CALLER_INSERT_ATTEMPT_QUEUE, &[], RowShape::NoRows),
-        build(&CALLER_OWE_ROUTE_NOTICES, OWED_COLUMNS, RowShape::One),
+        build(
+            &CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED,
+            &[],
+            RowShape::NoRows,
+        ),
+        build(&CALLER_OWE_NOTICES, OWED_COLUMNS, RowShape::One),
     ]
 }
 
@@ -739,7 +726,8 @@ fn check_inline_items(items: &[PreparedTaskSend]) -> Result<(), SendTaskError> {
 /// caller rolls it back.
 ///
 /// The written batch comes with what the caller's transaction owes at its
-/// commit: the doorbells of the routes that it wrote claimable entries to.
+/// commit: the doorbells of the routes that it wrote claimable entries to, and
+/// the notice of its limited runs that are due at once.
 ///
 /// Errors: [`OutboxError::Send`] for a domain or boundary refusal of an item,
 /// [`OutboxError::CallerStatement`] for a statement that the caller's driver
@@ -783,7 +771,9 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     )
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
-    let owed = owe_notices(run, &notice_routes).await?;
+    let limited = resolved.iter().filter(|meta| meta.run_limit_id.is_some());
+    let arrivals = RunsToArrive::by(db_now, limited.map(|meta| meta.due_at));
+    let owed = owe_notices(run, &notice_routes, arrivals).await?;
     Ok(CallerCommit::new(
         AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: outcomes },

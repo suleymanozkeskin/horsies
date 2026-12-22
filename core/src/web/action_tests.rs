@@ -16,6 +16,7 @@ use super::{Actions, Bytes, StatusCode, WebHandler, WebUiConfig, MAX_REQUEST_BOD
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
+use crate::operations::commands::test_kit::sweep_operator_commands;
 use crate::operations::wire::families::sends::test_support::{client_giving_up_after, client_on};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -300,6 +301,129 @@ async fn a_queue_pause_and_resume_answer_each_state_of_the_queue() {
     assert_eq!(queues[0]["queue_name"], "default", "{queues}");
     assert_eq!(resume, StatusCode::OK, "{resume_body}");
     assert_eq!(resume_body["outcome"], "APPLIED");
+}
+
+#[tokio::test]
+async fn a_command_id_that_another_command_used_answers_409_on_each_command() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let first = super::db_tests::send_plain_task(&fx).await;
+    let second = super::db_tests::send_plain_task(&fx).await;
+    let used = fx.mint_id_at_db_now().await;
+    let cancel =
+        format!(r#"{{"reason":"stop","command_id":"{used}","scope":"ONLY_IF_NOT_RUNNING"}}"#);
+    let plain = format!(r#"{{"reason":"stop","command_id":"{used}"}}"#);
+    let (status, answer) = post(&handler, &format!("/api/tasks/{first}/cancel"), &cancel).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    for (path, body) in [
+        (format!("/api/tasks/{second}/cancel"), &cancel),
+        ("/api/queues/default/pause".to_owned(), &plain),
+        (format!("/api/workers/{}/drain", fx.ids.worker_id), &plain),
+    ] {
+        let (status, answer) = post(&handler, &path, body).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
+        assert_eq!(answer["code"], "COMMAND_ID_REUSED", "{path}: {answer}");
+    }
+}
+
+/// The commands of `fx` that a swept record can lose, each with its path and
+/// the text of the fields that its body has besides the reason and the id.
+async fn commands_on(fx: &TaskSendFixture) -> [(String, &'static str); 3] {
+    let run = super::db_tests::send_plain_task(fx).await;
+    [
+        (
+            format!("/api/tasks/{run}/cancel"),
+            r#","scope":"ONLY_IF_NOT_RUNNING""#,
+        ),
+        ("/api/queues/default/pause".to_owned(), ""),
+        (format!("/api/workers/{}/drain", fx.ids.worker_id), ""),
+    ]
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_command_whose_record_retention_deleted_answers_409() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let commands = commands_on(&fx).await;
+    sweep_operator_commands(fx.pool.url()).await;
+
+    for (path, fields) in commands {
+        let command_id = fx.mint_id_at_db_now().await;
+        let body = format!(r#"{{"reason":"stop","command_id":"{command_id}"{fields}}}"#);
+
+        let (status, answer) = post(&handler, &path, &body).await;
+
+        assert_eq!(
+            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
+            "{path}: {answer}"
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{path}: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_command_from_a_clock_behind_the_deleted_records_is_no_lost_record() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let handler = handler_on(fx.pool.url());
+    let commands = commands_on(&fx).await;
+    sweep_operator_commands(fx.pool.url()).await;
+
+    for (path, fields) in commands {
+        let body = format!(r#"{{"reason":"stop"{fields}}}"#);
+
+        let (status, answer) = post(&handler, &path, &body).await;
+
+        assert_eq!(answer["code"], "UNEXPECTED_REFUSAL", "{path}: {answer}");
+        assert_eq!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{path}: {answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_of_a_workflow_command_whose_record_retention_deleted_answers_409() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    use crate::core::history::identity::uuid7::mint_workflow_id;
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let h = GraphTestHarness::default_harness().await;
+    let handler = handler_on(h.db.url());
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    sweep_operator_commands(h.db.url()).await;
+
+    for (command, body) in WORKFLOW_COMMANDS {
+        let command_id = mint_workflow_id().expect("a command id");
+        let with_id = body.replacen('{', &format!(r#"{{"command_id":"{command_id}","#), 1);
+
+        let (status, answer) = post(
+            &handler,
+            &format!("/api/workflows/{run}/commands/{command}"),
+            &with_id,
+        )
+        .await;
+
+        assert_eq!(
+            answer["code"], "REQUEST_RECORD_LOST_TO_RETENTION",
+            "{command}: {answer}"
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{command}: {answer}");
+    }
+    h.teardown().await;
 }
 
 #[tokio::test]
@@ -781,6 +905,27 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     h.teardown().await;
 }
 
+#[tokio::test]
+async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let h = GraphTestHarness::default_harness().await;
+    let handler = handler_on(h.db.url());
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let (status, answer) = post(
+        &handler,
+        &format!("/api/workflows/{run}/commands/move_to_version"),
+        r#"{"reason":"the next version","version":2}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "VERSION_MOVE_OF_GRAPH_RUN", "{answer}");
+    h.teardown().await;
+}
+
 #[test]
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
@@ -863,11 +1008,6 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             },
             StatusCode::CONFLICT,
             ApiCode::QuarantineNotCurrent,
-        ),
-        (
-            RefusalKind::VersionMoveOfGraphRun,
-            StatusCode::CONFLICT,
-            ApiCode::VersionMoveOfGraphRun,
         ),
         (
             RefusalKind::VersionMoveChangesRunLimit,

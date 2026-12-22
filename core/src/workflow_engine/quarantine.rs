@@ -28,7 +28,8 @@
 //!
 //! Every transaction that lifts a quarantine deletes the current quarantine
 //! row: an unblock, a cancel or a fail (`workflow_engine::lifecycle`), the
-//! begin that enters ending at a timer, and the end of the run.
+//! cancel of the run's parent (`workflow_engine::child_cascade`), the begin
+//! that enters ending at a timer, and the end of the run.
 
 #![deny(
     clippy::too_many_lines,
@@ -47,6 +48,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
 
 pub mod detail;
 pub mod list;
@@ -275,6 +277,9 @@ pub enum QuarantineWrite {
 }
 
 /// Quarantines one run inside the caller's transaction. The caller commits.
+/// When a cancel of its parent waits in the inbox of the run, the run enters
+/// its ending in the same transaction
+/// ([`enter_ending_by_waiting_cancel_in`]); the answer is the quarantine.
 ///
 /// Errors: a failed statement or an undecodable row ([`BrokerError`]).
 ///
@@ -314,7 +319,24 @@ pub(crate) async fn quarantine_run_in(
         event_seq: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?,
         quarantined_at: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantined_at")?,
     };
-    Ok(decode_quarantine_answer(request, &answer))
+    let written = decode_quarantine_answer(request, &answer);
+    match written {
+        QuarantineWrite::Quarantined(_) => {
+            Box::pin(enter_ending_by_waiting_cancel_in(
+                tx,
+                log,
+                request.run,
+                deadline,
+            ))
+            .await?;
+        }
+        QuarantineWrite::AlreadyQuarantined(_)
+        | QuarantineWrite::AlreadyEnded(_)
+        | QuarantineWrite::StateKept(_)
+        | QuarantineWrite::LostClaim
+        | QuarantineWrite::RunAbsent => {}
+    }
+    Ok(written)
 }
 
 /// The row of `horsies_quarantine_workflow_run`.

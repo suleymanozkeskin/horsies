@@ -9,8 +9,9 @@ Run with the Python of the client (no `uv run`: it would build the extension):
     clients/python/.venv/bin/python website/scripts/errors_reference.py --check
     clients/python/.venv/bin/python website/scripts/errors_reference.py --write --reasons PATH/reasons.toml
 
-`--check` compares the codes of each section of the page with the enum of the
-section, and the reason names of the table with the reason classes of the client.
+`--check` compares the codes of each section of the page, and the number of codes
+that the page names, with the enum of the section, and the reason names of the table
+with the reason classes of the client.
 With `--reasons PATH` it also compares the whole page with the generated text.
 `--write` needs `--reasons`: the meanings and the `retry` condition of each reason
 come from the `reasons.toml` of the API model. The meanings of the codes of an
@@ -61,8 +62,9 @@ BUILT_IN = {
     "TASK_TIMEOUT": "The attempt ran longer than the `timeout` of the task.",
     "TASK_STUCK": "The body did not stop after its cancel rounds, and its child process was killed. The task is blamed.",
     "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT": "An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step.",
+    "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE": "The end of an inline step was not written, because a database call of its wake-up failed.",
     "ATTEMPT_CRASHED_ITS_CHILD_PROCESS": "The attempt was alone in a fresh child process, and the child died. The attempt is blamed.",
-    "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed.",
+    "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS": "A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code.",
     "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED": "A reused child process died with this one run in it. The run is not blamed.",
     "ATTEMPT_LOST_WITH_WORKER": "The worker process was lost.",
     "ATTEMPT_LOST_AT_WORKER_SHUTDOWN": "The drain of the worker at its stop ended the attempt.",
@@ -72,49 +74,55 @@ BUILT_IN = {
     "NEIGHBOUR_STUCK": "The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed.",
     "TASK_BLOCKED_EVENT_LOOP": "The body held the event loop of its shared async child process for too long. The task is blamed.",
     "STEP_INPUT_REFUSED": "The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back.",
-    "RUN_LIMIT_FULL": "A run limit refused the run when it arrived.",
+    "RUN_LIMIT_FULL": "A step or a child workflow of a workflow run met a full run limit with `WhenFull.REFUSE`.",
     "CHILD_DEPTH_LIMIT_REACHED": "A child workflow was not started: its nesting depth would pass 32.",
     "SIGNAL_WAIT_TIMED_OUT": "The `until` of a signal wait node of a graph passed before the signal came.",
     "UNHANDLED_FAILED_OUTCOME": "The body returned while a failed outcome of one of its calls was never looked at.",
     "FAILED_OUTCOME_RETURNED": "The body returned the failed outcome of one of its calls. `cause` holds the returned outcome.",
     "UNHANDLED_MAYBE_OUTCOME": "The body returned while a `Maybe...` outcome of one of its calls was never looked at.",
-    "TASK_EXCEPTION": "The worker caught an exception outside the task wrapper, or a validator raised on a default.",
-    "WORKER_CRASHED": "The worker process that ran the attempt crashed.",
-    "DATABASE_ERROR": "A database statement of a task or step failed.",
-    "WORKER_RESOLUTION_ERROR": "The worker could not resolve a definition for the run.",
-    "WORKER_SERIALIZATION_ERROR": "A worker value could not be serialized.",
-    "RESULT_DESERIALIZATION_ERROR": "A stored result could not be deserialized.",
-    "RUN_ENQUEUE_FAILED": "Enqueuing a run failed.",
-    "CHILD_GRAPH_LOAD_FAILED": "The graph definition of a child run could not be loaded.",
-    "RUN_RECOVERY_LIMIT_REACHED": "Run recovery reached its attempt limit.",
-    "CHILD_GRAPH_DEPTH_LIMIT_REACHED": "A child graph run reached the maximum nesting depth.",
-    "TASK_BLOCKED_LOOP": "A task body blocked the loop of its shared child process.",
-    "RUN_START_INCOMPLETE": "A run start did not finish.",
-    "START_REFUSED": "A run start was refused by the core.",
-    "GRAPH_CONTEXT_MISSING_ID": "A graph context value had no node id.",
-    "NODE_NOT_IN_CONTEXT": "A node is not in the graph context.",
-    "NO_TYPE_AVAILABLE": "No type is available for the requested value.",
-    "WAIT_TIMEOUT": "A wait reached its deadline.",
-    "TASK_NOT_FOUND": "The task definition was not found.",
-    "RUN_NOT_FOUND": "The run was not found.",
-    "NODE_NOT_FOUND": "The graph node was not found.",
-    "RESULT_NOT_AVAILABLE": "The result of the run is not available.",
-    "RESULT_NOT_READY": "The result of the run is not ready.",
-    "ASYNC_CONTEXT": "A sync get was called on a thread that runs an event loop, so this call site cannot wait for the value.",
-    "INVALID_INPUT": "The input of a call or body was invalid.",
-    "WAIT_INSIDE_TASK": "A result wait was called in a process that runs task bodies, so it returns at once and waits for nothing.",
-    "UNKNOWN_CUSTOM_CODE": "A custom error code is not declared by the error type.",
-    "TASK_CANCELLED": "The task run was cancelled.",
-    "TASK_EXPIRED": "The task run expired.",
-    "RUN_EXPIRED": "The workflow run expired.",
-    "RUN_FAILED": "The workflow run ended failed.",
-    "RUN_CANCELLED": "The workflow run ended cancelled.",
-    "CHILD_RUN_FAILED": "A child run ended failed.",
-    "RUN_SUCCESS_CASE_NOT_MET": "A graph workflow: every node ended and no success case held.",
-    "RUN_OUTPUT_SKIPPED": "The workflow output was skipped.",
+    "WORKER_RESOLUTION_ERROR": "The child process has no body for the task.",
+    "WORKER_SERIALIZATION_ERROR": "The stored input is not valid JSON, the result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB).",
+    "TASK_CANCELLED": "The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`.",
     "VALUE_TOO_LARGE_TO_RECORD": "A durable step value is over the size limit of a stored value.",
     "VALUE_TOO_LARGE_TO_PUBLISH": "A value published by a durable step is over the stored size limit.",
 }
+# The codes of 0.8 that a retry policy names for a condition that has other codes now. The engine never writes them.
+OLD_RETRY_CODES = {
+    "WORKER_CRASHED": "`ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and the codes of `PROCESS_LOSS_CODES`",
+    "TASK_EXCEPTION": "`UNHANDLED_EXCEPTION`",
+    "TASK_BLOCKED_LOOP": "`TASK_BLOCKED_EVENT_LOOP`",
+}
+# The other codes of 0.8 that the engine never writes.
+OLD_CODES = (
+    "DATABASE_ERROR",
+    "RESULT_DESERIALIZATION_ERROR",
+    "RUN_ENQUEUE_FAILED",
+    "CHILD_GRAPH_LOAD_FAILED",
+    "RUN_RECOVERY_LIMIT_REACHED",
+    "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
+    "RUN_START_INCOMPLETE",
+    "START_REFUSED",
+    "GRAPH_CONTEXT_MISSING_ID",
+    "NODE_NOT_IN_CONTEXT",
+    "NO_TYPE_AVAILABLE",
+    "WAIT_TIMEOUT",
+    "TASK_NOT_FOUND",
+    "RUN_NOT_FOUND",
+    "NODE_NOT_FOUND",
+    "RESULT_NOT_AVAILABLE",
+    "RESULT_NOT_READY",
+    "ASYNC_CONTEXT",
+    "INVALID_INPUT",
+    "WAIT_INSIDE_TASK",
+    "UNKNOWN_CUSTOM_CODE",
+    "TASK_EXPIRED",
+    "RUN_EXPIRED",
+    "RUN_FAILED",
+    "RUN_CANCELLED",
+    "CHILD_RUN_FAILED",
+    "RUN_SUCCESS_CASE_NOT_MET",
+    "RUN_OUTPUT_SKIPPED",
+)
 WORKFLOW_FAILURE = {
     "FAILED_BY_OPERATOR": "An operator ended the run with `app.fail`.",
     "FAILED_BY_RUN": "Another run ended it with `ctx.fail`.",
@@ -145,12 +153,12 @@ QUARANTINE = {
     "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception.",
     "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order.",
     "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input.",
-    "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times.",
-    "STEP_NOT_IN_DEFINITIONS": "The run has a step whose task is not in the definitions of the worker.",
-    "SENT_RUN_NOT_IN_DEFINITIONS": "A recorded send or start names a definition that the worker does not have.",
-    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read names a run whose definition the worker does not have.",
+    "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times in a row.",
+    "STEP_NOT_IN_DEFINITIONS": "A step or a child call names a target that is not registered, or that the version does not list: the targets that its body names at the call sites, plus `waits_on`. No step was written.",
+    "SENT_RUN_NOT_IN_DEFINITIONS": "A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made.",
+    "OBSERVED_RUN_NOT_IN_DEFINITIONS": "A wait or a read of the body names a run of a definition that `waits_on` of the version does not list.",
     "SEGMENT_FULL": "The segment reached `max_steps_per_segment`.",
-    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record.",
+    "RECORD_UNREADABLE": "A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value. The detail names the record and the cause. The input or the output of a step, a recorded value, a published value or a reply that the value codec does not encode has this reason too: repair the codec, then unblock the run.",
     "GRAPH_BUILD_REFUSED": "The graph that the builder made was refused: it breaks a rule of a graph.",
     "WAKE_UP_END_NOT_RECORDED": "A wake-up ended and its end was not recorded.",
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
@@ -172,7 +180,14 @@ def check_complete(meanings: dict[str, str], enum: type[Enum]) -> None:
 def table(meanings: dict[str, str], enum: type) -> str:
     rows = ["| Code | Meaning |", "|------|---------|"]
     for member in enum:
-        rows.append(f"| `{member.value}` | {meanings[member.value]} |")
+        if member.value in meanings:
+            rows.append(f"| `{member.value}` | {meanings[member.value]} |")
+    return "\n".join(rows)
+
+
+def old_retry_code_table() -> str:
+    rows = ["| Code of 0.8 | Codes of 0.9.0 |", "|-------------|----------------|"]
+    rows.extend(f"| `{code}` | {successor} |" for code, successor in OLD_RETRY_CODES.items())
     return "\n".join(rows)
 
 
@@ -197,7 +212,7 @@ def code_list(enum: type) -> str:
 
 def generate(reasons: dict[str, dict[str, object]]) -> str:
     """Return the text of the page."""
-    check_complete(BUILT_IN, r.BuiltInCode)
+    check_complete({**BUILT_IN, **OLD_RETRY_CODES, **dict.fromkeys(OLD_CODES, '')}, r.BuiltInCode)
     check_complete(WORKFLOW_FAILURE, r.WorkflowFailureCause)
     check_complete(CANCEL, r.CancelCause)
     check_complete(DEADLINE, r.DeadlineCause)
@@ -214,7 +229,7 @@ tags: [errors, codes, reasons, reference]
 
 horsies has two kinds of code. A **run end code** says why a task run or a workflow run ended without a value. A **reason code** says why a call of the client did not happen, or may not have happened. Every code is part of a closed set, and a `match` over a set is exhaustive.
 
-A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code may not equal a built-in code or `WORKFLOW_STOPPED`: the app refuses it with `ERROR_CODE_RESERVED`.
+A declared error of the author is a third kind: a class that extends `horsies.Error` with its own code. A declared code starts with `A-Z` and then uses `A-Z`, `0-9` and `_` (1 to 64 bytes); another text gives `ERROR_CODE_TEXT_INVALID`. It may not equal a built-in code, `WORKFLOW_STOPPED`, an outcome kind or a reason name or code: the app refuses it with `ERROR_CODE_RESERVED`.
 
 ## Run End Codes
 
@@ -223,6 +238,12 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 ### Failure Codes (`BuiltInCode`)
 
 {table(BUILT_IN, r.BuiltInCode)}
+
+`BuiltInCode` also holds the codes of 0.8 that 0.9.0 never writes. `horsies check` accepts them in a retry policy, but no attempt ends with one, so they never start a retry. A retry policy that names one of these three codes needs the new code:
+
+{old_retry_code_table()}
+
+- The other codes of 0.8 in `BuiltInCode`: {", ".join(f"`{code}`" for code in OLD_CODES)}.
 
 `PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/tasks/retry-policy/).
 
@@ -240,7 +261,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 ### Quarantine Reasons (`QuarantineReason`)
 
-The engine quarantines a workflow run when it cannot go on while the run is active. A quarantine ends the run never by itself: an operator unblocks, fails or cancels it. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+The engine quarantines a workflow run when a wake-up of the run cannot go on. The run waits, and its deadline still counts. An operator unblocks, fails or cancels it. A wake-up that fails after a command moved the run to paused or ending writes no quarantine: the run keeps its state. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 {table(QUARANTINE, r.QuarantineReason)}
 
@@ -299,7 +320,7 @@ A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not 
 
 ## Configuration Problems
 
-`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):
+`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: the place in the source, or the cause why there is none (see [CLI Reference](/horsies/cli/#horsies-check)). The codes of `CheckProblemCode` ({len(_app.CheckProblemCode)} codes):
 
 {code_list(_app.CheckProblemCode)}.
 
@@ -329,10 +350,23 @@ def table_codes(text: str) -> set[str]:
     return set(re.findall(r'^\| `([A-Za-z_]+)` \|', text, re.MULTILINE))
 
 
-def line_codes(text: str, label: str) -> set[str]:
+def old_codes(text: str) -> set[str]:
+    """The codes of the list item that names the codes of 0.8 without a successor."""
+    line = next((l for l in text.split('\n') if l.startswith('- The other codes of 0.8')), None)
+    if line is None:
+        sys.exit('errors_reference: the page has no list item for the other codes of 0.8')
+    return set(re.findall(r'`([A-Z][A-Z0-9_]+)`', line.split(':', 1)[1]))
+
+
+def list_item(text: str, label: str) -> str:
+    """Return the line of the list item of `label`."""
     line = next((l for l in text.split('\n') if l.startswith(f'- `{label}`')), None)
     if line is None:
         sys.exit(f'errors_reference: the page has no list item for `{label}`')
+    return line
+
+
+def line_codes(line: str) -> set[str]:
     return set(re.findall(r'`([A-Z][A-Z0-9_]+)`', line.split(':', 1)[1]))
 
 
@@ -355,8 +389,17 @@ def compare_codes(problems: list[str], where: str, page_codes: set[str], enum: t
         problems.append(f'{where}: page lacks {sorted(have - page_codes)}, page has too many {sorted(page_codes - have)}')
 
 
+def compare_number(problems: list[str], text: str, enum: type[Enum]) -> None:
+    """Compare the number of codes that `text` names, as `(30 codes`, with the enum."""
+    named = re.search(r'\((\d+) codes', text)
+    page_number = 'no number of' if named is None else named.group(1)
+    if page_number != str(len(enum)):
+        problems.append(f'`{enum.__name__}`: the page says {page_number} codes, the client has {len(enum)}')
+
+
 def check_structure(page: str) -> list[str]:
-    """Compare each code list of the page with the enum of the client. Return one line per difference."""
+    """Compare each code list of the page, and the number of codes that it names, with the enum of the client. Return one
+    line per difference."""
     problems: list[str] = []
     sections: list[tuple[str, type[Enum]]] = [
         ('### Failure Codes (`BuiltInCode`)', r.BuiltInCode),
@@ -366,17 +409,25 @@ def check_structure(page: str) -> list[str]:
         ('### Quarantine Reasons (`QuarantineReason`)', r.QuarantineReason),
     ]
     for heading, enum in sections:
-        compare_codes(problems, heading, table_codes(section_text(page, heading)), enum)
+        text = section_text(page, heading)
+        codes = table_codes(text)
+        if enum is r.BuiltInCode:
+            codes |= old_codes(text)
+        compare_codes(problems, heading, codes, enum)
     coded = section_text(page, '### The Coded Reasons')
     lists: list[tuple[str, type[Enum]]] = [
         ('TransientError', r.TransientCode),
         ('DeployError', r.DeployCode),
         ('InvalidCall', r.InvalidCallCode),
-        ('CallerTransactionFailed', r.CallerTransactionCode),
     ]
     for label, enum in lists:
-        compare_codes(problems, f'`{label}`', line_codes(coded, label), enum)
+        line = list_item(coded, label)
+        compare_number(problems, line, enum)
+        compare_codes(problems, f'`{label}`', line_codes(line), enum)
+    one_more_family = list_item(coded, 'CallerTransactionFailed')
+    compare_codes(problems, '`CallerTransactionFailed`', line_codes(one_more_family), r.CallerTransactionCode)
     config = section_text(page, '## Configuration Problems')
+    compare_number(problems, config, _app.CheckProblemCode)
     compare_codes(problems, '`CheckProblemCode`', set(re.findall(r'`([A-Z][A-Z0-9_]+)`', config)), _app.CheckProblemCode)
     page_reasons = table_codes(section_text(page, '## Reasons of Calls'))
     client_reasons = client_reason_names()

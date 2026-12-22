@@ -6,8 +6,9 @@ from __future__ import annotations
 import dataclasses
 from datetime import timedelta
 
+import horsies
 import pytest
-from tests.e2e.generated import driver
+from tests.e2e.generated import case_runner, driver
 from tests.e2e.generated.bounds import GEN_VERSION
 from tests.e2e.generated.case import (
     Graph,
@@ -34,6 +35,14 @@ from tests.e2e.generated.case_runner import CaseNotObserved, CaseObserved, run_c
 from tests.e2e.generated.checks import format_report, judge
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.observe import observation_text
+from tests.e2e.generated.palette import Palette
+from tests.e2e.generated.runs import EngineFailure
+from tests.e2e.generated.test_model_review import (
+    child_graph_started_after_a_retry,
+    child_graph_that_its_parent_cancels,
+    second_step_of_a_child,
+    step_queued_after_a_retry,
+)
 from tests.e2e.generated.validate import iter_runs
 from tests.e2e.generated.views import JsonObject
 
@@ -153,3 +162,63 @@ async def test_a_window_past_its_real_time_bound_is_a_grid_violation_with_the_ov
     assert isinstance(result, CaseNotObserved), result
     assert isinstance(result.failure, driver.GridViolation)
     assert result.failure.cause == 'window_too_slow'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('window', [1, 2])
+async def test_a_signal_whose_send_is_slow_still_arrives_before_a_wait_that_ends_in_its_window(
+    window: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait opens in window 0 and ends in the window of the event: at its start plus the real seconds that passed before the
+    wait opened. The send takes a minute of test time, far more than those seconds. The signal reaches the open wait, because
+    the driver sends the event before the window starts; a send after the jump to the start would find the wait over and give
+    `buffered`."""
+    slow_send = timedelta(minutes=1)
+    runtimes: list[horsies.TestRuntime] = []
+    drive, send_event = driver.drive, driver.send_event
+
+    async def drive_and_keep_the_runtime(case: Case, pal: Palette, runtime: horsies.TestRuntime) -> driver.DriveResult:
+        runtimes.append(runtime)
+        return await drive(case, pal, runtime)
+
+    async def send_event_slowly(
+        app: horsies.AsyncHorsies, pal: Palette, index: int, event: Event
+    ) -> driver.EventReport | EngineFailure:
+        advanced = await runtimes[-1].clock.advance(slow_send)
+        assert isinstance(advanced, horsies.Ok), advanced
+        return await send_event(app, pal, index, event)
+
+    monkeypatch.setattr(case_runner, 'drive', drive_and_keep_the_runtime)
+    monkeypatch.setattr(driver, 'send_event', send_event_slowly)
+    wait = WaitFirst(members=(ArrivalMember(label='A', signal='GenAsk', match_key=None),), until=window)
+    event = Event(window, SendSignal(path='r', signal='GenAsk', payload='p0', match_key=None, dedup_key=None))
+    case = _durable_case((wait,), events=(event,))
+    observed = await _observed(case)
+    assert [(e.index, e.window, e.outcome) for e in observed.driven.events] == [(0, window, 'delivered')]
+    _assert_judged(case, observed.observation)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('case', 'attempts', 'cancelled_child'),
+    [
+        pytest.param(second_step_of_a_child(), {'r.t1': 1, 'r.c.s0': 1, 'r.c.s1': 0}, 'r.c', id='second_step_of_a_child'),
+        pytest.param(step_queued_after_a_retry(), {'r.a': 3, 'r.c.s1': 0}, 'r.c', id='step_queued_after_a_retry'),
+        pytest.param(child_graph_started_after_a_retry(), {'r.q': 2, 'r.c.y': 1}, None, id='child_graph_started_after_a_retry'),
+        pytest.param(
+            child_graph_that_its_parent_cancels(), {'r.x': 1, 'r.c.a': 0, 'r.c.b': 0}, 'r.c', id='child_graph_that_its_parent_cancels'
+        ),
+    ],
+)
+async def test_the_engine_takes_the_work_of_a_window_by_its_due_time(
+    case: Case, attempts: dict[str, int], cancelled_child: str | None
+) -> None:
+    """C2, R5: the order that the model gives to the work of one window is the order of the engine. The checker alone does not
+    show it, because it lets a child that is cancelled in its last window end either way. A step that was never begun has no
+    attempt."""
+    observed = await _observed(case)
+    _assert_judged(case, observed.observation)
+    works, runs = observed.observation['works'], observed.observation['runs']
+    assert {path: len(works[path]['attempts']) if path in works else 0 for path in attempts} == attempts
+    if cancelled_child is not None:
+        assert runs[cancelled_child]['end'] == {'end': 'CANCELLED', 'cause': 'parent_ended'}

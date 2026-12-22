@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doc_texts  # noqa: E402
 import context_bodies  # noqa: E402
 import gen_class_from_stub as gen  # noqa: E402
 
@@ -26,12 +27,18 @@ ASYNC_TO_BLOCKING_NAMES = {
 }
 
 
+_SHIELDED_WRITE = context_bodies.BODIES[('AsyncOutputWriter', 'write')]
+"""The body of the async `output.write`. A blocking write has no caller that asyncio cancels, so it needs no shield."""
+
+
 def to_blocking(text: str) -> str:
     """The blocking form of async source: one transform, never edited by hand."""
     text = text.replace('await self._eng._call_async(', 'self._eng._call_blocking(')
     text = text.replace('await self._core.run_wire_async(', 'self._core.run_wire_blocking(')
     text = text.replace('await self._wait_all(', 'self._wait_all(')
     text = text.replace('await self.new_id()', 'self.new_id()')
+    text = text.replace(_SHIELDED_WRITE, 'self._write_in_turn(chunk)\n')
+    text = text.replace('async with self._turn:', 'with self._turn:').replace('asyncio.Lock', 'threading.Lock')
     text = text.replace('async def ', 'def ')
     text = text.replace('from horsies._app import', 'from horsies._blocking import')
     for old, new in ASYNC_TO_BLOCKING_NAMES.items():
@@ -126,6 +133,7 @@ def main(argv: list[str]) -> int:
     (package / '_context_calls.py').write_text(
         context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + context_bodies.POSTLUDE + '\n\n\n' + async_text + '\n\n' + blocking_text
     )
+    doc_texts.apply_texts(package / '_context_calls.py', stubs)
     return 0
 
 

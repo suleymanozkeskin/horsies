@@ -55,7 +55,9 @@ use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
 use crate::client::connect_stage::value_codec_of;
-use crate::client::{ConnectInputs, Connected, ConnectedScope, FaultSeam};
+use crate::client::{
+    AttemptApp, ConnectInputs, Connected, ConnectedScope, FaultSeam, SendsAndStarts,
+};
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
@@ -81,7 +83,7 @@ use crate::worker::executor::protocol::{
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
+use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBound};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
@@ -542,6 +544,7 @@ impl StartedBeats {
         };
         let liveness = LivenessState::new(CancellationToken::new());
         let held = HeldOccupants::default();
+        held.give_lease(Some(plan.timing.self_stop_after));
         let beat_bell = BeatBell::new();
         let regains = LockRegains::new();
         let config = WorkerBeatRuntimeConfig {
@@ -694,7 +697,6 @@ fn coordinator_of(
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
             wake_up_routes: setup.wake_up.routes.clone(),
-            wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
             registered_workflow_versions: setup.wake_up.versions.clone(),
             segment_limits: setup.wake_up.segment_limits.clone(),
             wake_up_policy: plan.wake_up_policy,
@@ -816,7 +818,7 @@ pub(super) async fn boot_worker(
                 beats,
                 serving,
             };
-            let stopped = super::serve::stop_worker(booted).await;
+            let stopped = Box::pin(super::serve::stop_worker(booted)).await;
             Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::Children(stopped),
             )))
@@ -977,7 +979,7 @@ async fn boot_serving(
         ids.worker_id,
         beats,
         stop,
-        notices_pipeline.route(),
+        notices_pipeline.route(Arc::clone(context.pools) as _),
     )
     .await
     {
@@ -1101,6 +1103,15 @@ pub(crate) struct HandlerParts {
     pub(super) child: HandlerChildParts,
 }
 
+/// The sends and starts setting of the client that serves the worker. A worker
+/// that a test starts with no client turned nothing off. Pure.
+fn sends_and_starts_of(app: &AttemptApp) -> SendsAndStarts {
+    match app {
+        AttemptApp::OfClient(facts) => facts.build_facts().sends_and_starts,
+        AttemptApp::NoClient => SendsAndStarts::Allowed,
+    }
+}
+
 /// The handler child of the worker, started on `spawner` when the telemetry
 /// boot asked for one.
 fn start_handler_child(
@@ -1113,6 +1124,7 @@ fn start_handler_child(
         need,
         launch: &context.plan.launch,
         stored_value_limit: context.plan.stored_value_limit,
+        sends_and_starts: sends_and_starts_of(&context.start.app),
         cpus: children.child_cpus(),
         spawner: spawner.handle(),
     })
@@ -1240,7 +1252,9 @@ async fn start_children(
         workload: plan.workload,
         telemetry: context.telemetry.telemetry.clone(),
         stored_value_limit: plan.stored_value_limit,
+        sends_and_starts: sends_and_starts_of(&context.start.app),
         notices,
+        seat_lease_bound: SeatLeaseBound::of(&plan.timing),
     };
     let children = WorkerChildren::start(
         profile,

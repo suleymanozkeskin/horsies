@@ -42,7 +42,8 @@ use crate::workflow_engine::signals::{
     SignalSendError, SignalSender,
 };
 
-/// The provisional sequence of the signal being sent: it is matched last.
+/// The provisional sequence of the signal being sent: it is matched last. The
+/// signal has no inbox item yet, so it comes after every item of the inbox too.
 const NEW_SIGNAL_SEQ: i64 = i64::MAX;
 
 static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
@@ -118,23 +119,6 @@ struct EncodedSignal {
     arrived_at: DateTime<Utc>,
 }
 
-/// The refusal of a signal that names another workflow than `found_name`, the
-/// stored workflow of the run `workflow_run_id`. Pure.
-///
-/// Errors: a stored workflow name that is no registered name is a broken
-/// contract of the history read.
-fn other_definition_refusal(
-    workflow_run_id: Uuid,
-    found_name: &str,
-) -> Result<SignalRefusal, BrokerError> {
-    let found = RegisteredName::new(found_name.to_owned()).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
-        ))
-    })?;
-    Ok(SignalRefusal::RunOfAnotherDefinition { found })
-}
-
 /// The target of a locked send, read under its lock.
 struct LockedTarget {
     leaves: WorkflowRunLeaves,
@@ -157,10 +141,12 @@ pub(crate) async fn apply_signal_locked_in_tx(
     };
     if let Some(expected) = &prepared.expected_workflow_name {
         if *expected != target.facts.workflow_name {
-            return Ok(SignalApplyOutcome::Refused(other_definition_refusal(
-                prepared.target.workflow_run_id,
-                &target.facts.workflow_name,
-            )?));
+            let found: RegisteredName = target
+                .facts
+                .definition_name(prepared.target.workflow_run_id)?;
+            return Ok(SignalApplyOutcome::Refused(
+                SignalRefusal::RunOfAnotherDefinition { found },
+            ));
         }
     }
     let name =
@@ -306,7 +292,10 @@ async fn lookup_signal_name(
     }))
 }
 
-async fn probe_dedup_row(
+/// The stored signal with the dedup digest of `prepared` in its target run,
+/// whose leaves are `leaves`. `None`: the run holds no such signal. Reads
+/// only, in every state of the run.
+pub(super) async fn probe_dedup_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,

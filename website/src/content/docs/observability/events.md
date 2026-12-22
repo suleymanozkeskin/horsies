@@ -31,7 +31,7 @@ Use `on_notice` to send what a worker does to another system. Delivery is best e
 
 ## How To
 
-In Python, `app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
+In Python, `app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. An `async def` function or a generator function is refused with a `HorsiesDefect`, because nothing awaits it. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
 
 `app.py` uses `tasks.py` and `producer.py` of the [Overview](/horsies/observability/overview/):
 
@@ -127,7 +127,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 | `SignalConsumedEvent` | A run took a signal | `run`, `signal`, `step` |
 | `SignalNotConsumedAtEndEvent` | A run ended with a signal not taken | `run`, `signal` |
 | `CommandAppliedEvent` | A command that changed no state was applied | `run`, `command`, `reason`, `issued_by` |
-| `EndRequestedEvent` | An end was requested | `run`, `window_ends_at`, `reason` |
+| `EndRequestedEvent` | An end was requested | `run`, `window_ends_at`, `reason` (`EndRequestReasonErased` in `app.history` when the value codec of the app erased it) |
 | `EndHookNotStartedEvent` | An end hook started no run | `run`, `step`, `hook`, `code`: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK` |
 | `ChildStepReleasedEvent` | A parent run ended and released a child run | `run`, `step`, `child` |
 | `DuplicateInboxItemDroppedEvent` | A duplicate inbox item was dropped when applied | `run`, `item_kind` |

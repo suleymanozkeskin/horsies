@@ -23,13 +23,21 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{SegmentStepLimit, SegmentStepLimitOutOfRange};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
+use crate::catalog::{
+    ChildProcessExitKind, EndingTaskPolicy, QuarantineReason, SeatEndCode, WorkflowRunState,
+};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
+use crate::core::defaults::{
+    DEFAULT_MAX_STEPS_PER_SEGMENT, ERROR_MESSAGE_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
+};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, QuarantineId, WorkflowRunCommand,
     WorkflowRunCommandAction,
+};
+use crate::workflow_engine::wake_up::{
+    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpExitFacts,
+    WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// Runs one wake-up of the next due run of the parent route with `body`.
@@ -666,6 +674,14 @@ async fn quarantine_of(fx: &DurableFixture, run: Uuid) -> QuarantineId {
     QuarantineId::from_event_seq(seq)
 }
 
+/// Unblocks the quarantined run `run`, as an operator does.
+pub(super) async fn unblock(fx: &DurableFixture, run: Uuid) {
+    let quarantine = quarantine_of(fx, run).await;
+    let _answer = operator_command(fx, run, WorkflowRunCommandAction::Unblock { quarantine })
+        .await
+        .expect("the unblock applies");
+}
+
 /// The state, the intended end and the quarantine reason of `run`.
 async fn standing_of(fx: &DurableFixture, run: Uuid) -> (i16, Option<i16>, Option<i16>) {
     let row = fx
@@ -725,14 +741,7 @@ async fn a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command() {
             None
         )
     );
-    let quarantine = quarantine_of(&fx, unblocked).await;
-    operator_command(
-        &fx,
-        unblocked,
-        WorkflowRunCommandAction::Unblock { quarantine },
-    )
-    .await
-    .expect("the unblock applies");
+    unblock(&fx, unblocked).await;
     assert_eq!(
         standing_of(&fx, unblocked).await,
         (WorkflowRunState::Active.to_db_code(), None, None)
@@ -919,6 +928,116 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
         (state, quarantine),
         (WorkflowRunState::Failed.to_db_code(), None)
     );
+}
+
+/// Error data over the default stored value limit.
+const DATA_OVER_THE_LIMIT_BYTES: usize = 9_000_000;
+
+/// Checks the two outcomes of a failed step that the body saw, in its first run
+/// and in a replay: they are one, with the message cut to its bound and with no
+/// data, because the record holds none over the limit.
+fn assert_first_run_equals_replay(seen: &Mutex<Vec<DurableStepOutcome>>) {
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.len(), 2, "one outcome for each wake-up");
+    let sizes: Vec<(Option<usize>, Option<usize>)> = seen
+        .iter()
+        .map(|outcome| match outcome {
+            DurableStepOutcome::Failed {
+                error_message,
+                error_data,
+                ..
+            } => (
+                error_message.as_ref().map(String::len),
+                error_data.as_ref().map(Vec::len),
+            ),
+            other @ (DurableStepOutcome::Succeeded(_)
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. }) => panic!("expected a failure, got {other:?}"),
+        })
+        .collect();
+    let of_the_record = (Some(ERROR_MESSAGE_MAXIMUM), None);
+    assert_eq!(sizes, vec![of_the_record, of_the_record]);
+    assert!(seen[0] == seen[1], "the replay gives another failure");
+}
+
+/// The body of an inline step fails with a long message and with too much
+/// error data: the first run of the durable body gets what a replay gets.
+#[tokio::test]
+async fn the_first_run_after_a_failed_inline_step_gets_the_failure_that_a_replay_gets() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::default();
+    for _wake_up in 0..2 {
+        let seen = Arc::clone(&seen);
+        let _report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let fails = |_input: Vec<u8>| async {
+                        Err(InlineStepBodyError::Declared {
+                            error_code: "CARD_DECLINED".to_owned(),
+                            error_message: Some("m".repeat(ERROR_MESSAGE_MAXIMUM + 1)),
+                            error_data: Some(vec![b'1'; DATA_OVER_THE_LIMIT_BYTES]),
+                            retryable: false,
+                        })
+                    };
+                    let config = InlineStepConfig::default();
+                    let failed = ctx
+                        .inline_step("work.inline", b"{}".to_vec(), config, &[], fails)
+                        .await?;
+                    seen.lock().expect("seen").push(failed);
+                    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        advance_clock(&fx, 61).await;
+    }
+    assert_first_run_equals_replay(&seen);
+}
+
+/// The same rule for a database step.
+#[tokio::test]
+async fn the_first_run_after_a_failed_database_step_gets_the_failure_that_a_replay_gets() {
+    let fx = DurableFixture::new().await;
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
+    };
+    let _run = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::default();
+    for _wake_up in 0..2 {
+        let (seen, target) = (Arc::clone(&seen), target.clone());
+        let _report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let config = DatabaseStepConfig::default();
+                    let failed = ctx
+                        .database_step(&target, "work.db", b"{}".to_vec(), config, &[], |_db_tx| {
+                            Box::pin(async {
+                                Err(DatabaseStepBodyError::Declared {
+                                    error_code: "CARD_DECLINED".to_owned(),
+                                    error_message: Some("m".repeat(ERROR_MESSAGE_MAXIMUM + 1)),
+                                    error_data: Some(vec![b'1'; DATA_OVER_THE_LIMIT_BYTES]),
+                                })
+                            })
+                        })
+                        .await?;
+                    seen.lock().expect("seen").push(failed);
+                    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        advance_clock(&fx, 61).await;
+    }
+    assert_first_run_equals_replay(&seen);
 }
 
 /// A database step past its declared timeout ends its attempt `TASK_TIMEOUT`
@@ -1280,7 +1399,7 @@ async fn signals_of(fx: &DurableFixture, run: Uuid) -> i64 {
 
 /// The caller sends the signal `approval` to the run `parent`; it is
 /// accepted.
-async fn send_approval(fx: &DurableFixture, parent: Uuid) {
+pub(super) async fn send_approval(fx: &DurableFixture, parent: Uuid) {
     let prepared = crate::workflow_engine::signals::prepare_signal(
         approval_for(fx, parent, "dur.parent"),
         crate::workflow_engine::signals::SignalSender::Caller,
@@ -1730,4 +1849,193 @@ async fn every_context_read_gives_the_same_answer_on_every_replay() {
         (state, quarantine),
         (WorkflowRunState::Completed.to_db_code(), None)
     );
+}
+
+/// One wake-up of a function whose inline step fails at its first attempt and
+/// retries 60 s later. `tries` counts the attempts.
+async fn wake_up_with_a_flaky_inline_step(
+    fx: &DurableFixture,
+    tries: &Arc<AtomicUsize>,
+) -> DurableTurnOutcome {
+    let counted = Arc::clone(tries);
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let report = wake_up!(fx, &options, move |ctx| {
+        Box::pin(async move {
+            let config = InlineStepConfig {
+                retry: StepRetry::from_stored_options(&flaky_retry_options(1, 60)),
+                ..InlineStepConfig::default()
+            };
+            let outcome = ctx
+                .inline_step("work.inline", b"{}".to_vec(), config, &[], move |_input| {
+                    let attempt = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                    async move {
+                        match attempt {
+                            1 => Err(InlineStepBodyError::Declared {
+                                error_code: "FLAKY".to_owned(),
+                                error_message: None,
+                                error_data: None,
+                                retryable: true,
+                            }),
+                            _ => Ok(b"\"done\"".to_vec()),
+                        }
+                    }
+                })
+                .await?;
+            assert_eq!(outcome, DurableStepOutcome::Succeeded(b"\"done\"".to_vec()));
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    });
+    report.outcome
+}
+
+/// The stored options of a task that retries the crash of its child process,
+/// twice, each time after 60 s.
+const RETRIES_A_CRASH: &str = r#"{"retry_policy":{"max_retries":2,"intervals_micros":[60000000,60000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#;
+
+/// Runs the next wake-up of `fx` into the body of its inline step and lets the
+/// child process die there: a blamed crash, with a crash limit of 2.
+async fn crash_inside_the_inline_step(fx: &DurableFixture) -> WakeUpReleaseOutcome {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let stopped = tokio::time::timeout(
+        Duration::from_millis(500),
+        run_durable_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &options,
+            |ctx| Box::pin(crashing_inline_step(ctx)),
+        ),
+    )
+    .await;
+    assert!(
+        stopped.is_err(),
+        "the wake-up stops inside its inline step: {stopped:?}"
+    );
+    record_wake_up_crash_or_quarantine(
+        &fx.pool,
+        StatementLog::Off,
+        &WakeUpCrashRecordRequest {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+            worker_id: begun.worker_id,
+            claim_generation: begun.claim_generation,
+            crash_limit: 2,
+            failure: WakeUpFailureKind::BlamedCrash {
+                ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
+                exit: Some(
+                    WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(11))
+                        .expect("an OS signal carries its number"),
+                ),
+                steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
+                next_due_at: None,
+                next_route_id: None,
+            },
+        },
+    )
+    .await
+    .expect("record the crash")
+}
+
+/// A body whose inline step never ends by itself.
+async fn crashing_inline_step(
+    ctx: &mut DurableContext,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let config = InlineStepConfig {
+        retry: StepRetry::from_stored_options(RETRIES_A_CRASH.as_bytes()),
+        ..InlineStepConfig::default()
+    };
+    let _never = ctx
+        .inline_step("work.inline", b"{}".to_vec(), config, &[], |_input| async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(b"\"never\"".to_vec())
+        })
+        .await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+/// Promise G19: a wake-up crash loop quarantines at the crash limit. An inline
+/// step runs in the wake-up, so its crash is a crash of the wake-up. The retry
+/// waits for the delay of its policy. The wake-up that finds the retry not due
+/// yet is clean, but it says nothing about the crash: the count stays.
+#[tokio::test]
+async fn an_inline_step_that_crashes_in_each_attempt_reaches_the_crash_limit() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let _all_tasks = fx
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_task_options SET options = $1",
+            &[&RETRIES_A_CRASH.as_bytes()],
+        )
+        .await
+        .expect("give the tasks the retry policy");
+
+    assert_eq!(
+        crash_inside_the_inline_step(&fx).await,
+        WakeUpReleaseOutcome::Released
+    );
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let waiting = wake_up!(&fx, &options, |ctx| Box::pin(crashing_inline_step(ctx)));
+    let DurableTurnOutcome::Suspend {
+        next_due_at: Some(retry_due_at),
+        ..
+    } = waiting.outcome
+    else {
+        panic!("the wake-up after the crash waits for the retry: {waiting:?}")
+    };
+    assert!(retry_due_at > database_now(&fx).await, "{retry_due_at}");
+
+    advance_clock(&fx, 60).await;
+    assert_eq!(
+        crash_inside_the_inline_step(&fx).await,
+        WakeUpReleaseOutcome::Quarantined
+    );
+    assert_eq!(
+        fx.read_run_state_and_quarantine(run).await,
+        (
+            WorkflowRunState::Quarantined.to_db_code(),
+            Some(QuarantineReason::WakeUpCrashLimitReached.to_db_code())
+        )
+    );
+}
+
+/// An event that wakes the function before the retry of its inline step is due
+/// starts no attempt: the delay of the retry policy holds, and the function
+/// suspends to the same due time again.
+#[tokio::test]
+async fn a_signal_does_not_start_the_retry_of_an_inline_step_before_its_delay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let tries = Arc::new(AtomicUsize::new(0));
+    let first = wake_up_with_a_flaky_inline_step(&fx, &tries).await;
+    let DurableTurnOutcome::Suspend {
+        next_due_at: Some(retry_due_at),
+        ..
+    } = first
+    else {
+        panic!("the first wake-up suspends to the retry: {first:?}")
+    };
+
+    advance_clock(&fx, 10).await;
+    send_approval(&fx, run).await;
+    let early = wake_up_with_a_flaky_inline_step(&fx, &tries).await;
+    assert_eq!(
+        tries.load(Ordering::SeqCst),
+        1,
+        "an attempt ran 50 s before its retry was due"
+    );
+    assert!(
+        matches!(early, DurableTurnOutcome::Suspend { next_due_at: Some(due), .. } if due == retry_due_at),
+        "the early wake-up suspends to the retry due at {retry_due_at}: {early:?}"
+    );
+
+    advance_clock(&fx, 60).await;
+    let last = wake_up_with_a_flaky_inline_step(&fx, &tries).await;
+    assert!(
+        matches!(last, DurableTurnOutcome::Completed { .. }),
+        "{last:?}"
+    );
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
 }

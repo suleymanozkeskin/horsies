@@ -31,6 +31,7 @@ use crate::refusal::{
 };
 use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
+use crate::worker_manifest::EventHandlers;
 
 /// What asked the worker to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +79,10 @@ fn stop_cause_of(stop: &CancellationToken) -> WorkerStopCause {
 /// The answer of a run that ended without a start refusal. A worker that
 /// stopped for a schema stop answers the schema refusal
 /// (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with its versions as numbers). A
-/// service loop that died while the worker served is a defect: the worker
-/// stopped, and the process supervisor restarts the process.
+/// worker that stopped because its children could not serve on answers the
+/// refusal that the same cause has at a start. A service loop that died while
+/// the worker served is a defect: the worker stopped, and the process
+/// supervisor restarts the process.
 fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeStopped, Refusal> {
     match end {
         WorkerRunEnd::Stopped(_) | WorkerRunEnd::StoppedDuringBoot(_) => Ok(ServeStopped {
@@ -87,6 +90,9 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
             stopped_at: Utc::now(),
         }),
         WorkerRunEnd::SchemaStopped { stop, .. } => Err(serve_refusal(schema_stop_failure(&stop))),
+        WorkerRunEnd::ChildrenFailed { failure, .. } => {
+            Err(serve_refusal(failure.failure(&SERVE_SITE)))
+        }
         WorkerRunEnd::ServiceLoopDied { death, .. } => {
             tracing::error!(
                 service = death.service.name(),
@@ -121,18 +127,21 @@ impl ClientCore {
     /// installs the schema and registers the definitions.
     ///
     /// Steps, in order: the guards; the stage (a closed client is a defect);
-    /// the worker choice; the notice handlers: the set that `on_notice`
-    /// built is taken (`Open` becomes `Taken`), and when it holds a handler
-    /// its names are written into the handlers of the worker manifest; then
-    /// the worker runs. Serving twice on one client runs the second worker with
-    /// the manifest as configured.
+    /// the worker choice; the notice handlers: the registration ends (`Open`
+    /// becomes `Served`), and when a handler is registered the names are
+    /// written into the handlers of the worker manifest; then the worker runs.
+    /// Serving again on one client, for example after a transient refusal,
+    /// runs a worker with the same manifest and the same handlers.
     ///
     /// Answers: [`ServeStopped`] when the worker stopped gracefully. A worker
     /// whose build is older than the oldest version that the database serves
     /// (a breaking migration applied while it ran) stops at once with no
-    /// drain, and answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. After a
-    /// refusal at or past the registration, the worker row stays registered
-    /// with no beat: a peer's reaper declares it dead.
+    /// drain, and answers `DATABASE_SCHEMA_NEWER_THAN_CLIENT`. A worker whose
+    /// children cannot serve on (no replacement child can start, or a child of
+    /// a kind that was down at the start is over its memory limit) stops
+    /// gracefully, and answers the `DeployError` that the cause has at a start.
+    /// After a refusal at or past the registration, the worker row stays
+    /// registered with no beat: a peer's reaper declares it dead.
     ///
     /// Errors: the [`Refusal`] of the v9 answer: `InvalidCall`
     /// (`WORKER_CONFIG_MISSING`, nothing is written), `DeployError` or
@@ -151,8 +160,9 @@ impl ClientCore {
             CheckedWorker::Worker(manifest) => (**manifest).clone(),
             CheckedWorker::NoWorker => return Err(serve_refusal(worker_config_missing())),
         };
-        if let Some(handlers) = self.take_notice_handlers().filter(|set| !set.is_empty()) {
-            manifest.handlers = handlers.manifest();
+        match self.handlers_of_served_worker() {
+            EventHandlers::NoHandlers => {}
+            handlers @ EventHandlers::Handlers { .. } => manifest.handlers = handlers,
         }
         let config = self.checked().config();
         let start = WorkerStart {

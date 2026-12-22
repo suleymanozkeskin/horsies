@@ -23,9 +23,9 @@ describe('the boot gates of the shell', () => {
     );
     renderWithQueries(<AppShell />);
     // The meta query retries a failure twice before the shell shows it.
-    expect(await screen.findByText('DATABASE_UNAVAILABLE: down', {}, { timeout: 6000 })).toBeTruthy();
+    expect(await screen.findByText('DATABASE_UNAVAILABLE: down')).toBeTruthy();
     expect(screen.queryByText('No horsies schema')).toBeNull();
-  }, 10000);
+  });
 
   it('has a screen for each schema state that differs', async () => {
     for (const [state, version, title] of [

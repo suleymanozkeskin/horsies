@@ -1,6 +1,8 @@
 //! Live PostgreSQL tests of the commands on a workflow run: the state rules,
 //! the follow-ups of the wake-up, the records and the refusals.
 
+use std::time::Duration;
+
 use uuid::Uuid;
 
 use super::*;
@@ -23,6 +25,7 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, CurrentQuarantine, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
+use crate::workflow_engine::start::WorkflowStartDue;
 use crate::workflow_engine::wake_up::{
     begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp,
 };
@@ -183,8 +186,14 @@ pub(crate) async fn quarantine_by_wake_up(
     }
 }
 
+const A_MONTH: Duration = Duration::from_secs(2_592_000);
+
 /// Starts a run of `wf.limited`, which declares its WAIT limit of one place.
 async fn start_limited(h: &GraphTestHarness) -> Uuid {
+    start_limited_due(h, WorkflowStartDue::Immediate).await
+}
+
+async fn start_limited_due(h: &GraphTestHarness, due: WorkflowStartDue) -> Uuid {
     let mut item = crate::broker::workflow_start::WorkflowStartItem::new(
         "wf.limited",
         Some(1),
@@ -193,6 +202,7 @@ async fn start_limited(h: &GraphTestHarness) -> Uuid {
     );
     item.declared_run_limit =
         Some(crate::core::history::enqueue::DeclaredRunLimitBinding::whole("commands.wait"));
+    item.due = due;
     let config = crate::broker::workflow_start::PrepareWorkflowStartConfig::default();
     let prepared =
         crate::broker::workflow_start::prepare_workflow_start(&item, &config).expect("prepare");
@@ -683,6 +693,23 @@ async fn a_cancel_widens_the_policy_of_an_ending_once_and_otherwise_finds_the_ru
 
 #[tokio::test]
 async fn a_cancel_of_a_run_waiting_for_its_limit_place_takes_it_out_of_the_wait_line_and_ends_it() {
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: STOP,
+    };
+    ends_out_of_the_wait_line(cancel, WorkflowRunState::Cancelled).await;
+}
+
+#[tokio::test]
+async fn a_fail_of_a_run_waiting_for_its_limit_place_takes_it_out_of_the_wait_line_and_ends_it() {
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: STOP,
+    };
+    ends_out_of_the_wait_line(fail, WorkflowRunState::Failed).await;
+}
+
+/// `action` on the second run of a limit with one place ends it in `end` while
+/// the first run still holds the place.
+async fn ends_out_of_the_wait_line(action: WorkflowRunCommandAction, end: WorkflowRunState) {
     let h = harness().await;
     let holder = start_limited(&h).await;
     let waiter = start_limited(&h).await;
@@ -692,13 +719,7 @@ async fn a_cancel_of_a_run_waiting_for_its_limit_place_takes_it_out_of_the_wait_
         1,
         "the second run waits for the place"
     );
-    h.command_applies(
-        waiter,
-        WorkflowRunCommandAction::Cancel {
-            running_steps: STOP,
-        },
-    )
-    .await;
+    h.command_applies(waiter, action).await;
     assert_eq!(count(&h, waiters, waiter).await, 0);
     let entry = "SELECT state::int8 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
     assert_eq!(
@@ -707,14 +728,37 @@ async fn a_cancel_of_a_run_waiting_for_its_limit_place_takes_it_out_of_the_wait_
         "the entry left the wait line and is due"
     );
     let _ = h.drive_until_quiescent(None, 30).await;
-    assert_eq!(
-        h.read_run(waiter, None).await.run.state,
-        WorkflowRunState::Cancelled
-    );
+    assert_eq!(h.read_run(waiter, None).await.run.state, end);
     assert_eq!(
         h.read_run(holder, None).await.run.state,
         WorkflowRunState::Completed
     );
+    h.teardown().await;
+}
+
+/// A delayed run of a limited workflow arrives at its limit when it is due. A
+/// command that ends it does not wait for that time.
+#[tokio::test]
+async fn a_cancel_and_a_fail_of_a_delayed_limited_run_end_it_before_it_is_due() {
+    let h = harness().await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: STOP,
+    };
+    let fail = WorkflowRunCommandAction::Fail {
+        running_steps: STOP,
+    };
+    let entry = "SELECT state::int8 FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
+    for (action, end) in [
+        (cancel, WorkflowRunState::Cancelled),
+        (fail, WorkflowRunState::Failed),
+    ] {
+        let run = start_limited_due(&h, WorkflowStartDue::AfterDelay(A_MONTH)).await;
+        assert_eq!(count(&h, entry, run).await, 7, "the run arrives when due");
+        h.command_applies(run, action).await;
+        assert_eq!(count(&h, entry, run).await, 1, "the entry is claimable");
+        let _ = h.drive_until_quiescent(None, 30).await;
+        assert_eq!(h.read_run(run, None).await.run.state, end);
+    }
     h.teardown().await;
 }
 
@@ -856,13 +900,13 @@ async fn a_command_on_an_absent_run_answers_its_absence() {
 }
 
 /// The crash limit of the begins of these tests.
-const CRASH_LIMIT: i16 = 3;
+pub(crate) const CRASH_LIMIT: i16 = 3;
 const CRASH_COUNT: &str =
     "SELECT wake_up_crash_count::int8 FROM horsies.horsies_workflow_runs WHERE id = $1";
 
 /// Puts the crash count of `run` at the limit, then begins its due wake-up
 /// under the limit: the begin quarantines the run and runs nothing.
-async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
+pub(crate) async fn stop_at_the_crash_limit(h: &GraphTestHarness, run: Uuid) {
     let client = crate::test_support::connect(h.db.url()).await;
     let _updated = client
         .execute(

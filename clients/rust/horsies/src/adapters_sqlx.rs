@@ -1,7 +1,7 @@
 //! Feature-gated `sqlx` PostgreSQL adapter implementing [`crate::CallerConnection`].
 
 use chrono::{DateTime, Utc};
-use sqlx::postgres::{PgArguments, PgConnection, PgRow, PgTypeInfo};
+use sqlx::postgres::{PgArguments, PgConnection, PgDatabaseError, PgRow, PgTypeInfo};
 use sqlx::{
     Arguments, AssertSqlSafe, Column, Either, Executor, Postgres, Row, SqlSafeStr, Statement,
     Transaction, TypeInfo,
@@ -10,10 +10,14 @@ use uuid::Uuid;
 
 use crate::caller_adapter::{
     format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
-    parse_pg_timestamptz,
+    parse_pg_timestamptz, server_error_text,
 };
 use crate::client::{CallerConnection, CallerStatementError};
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the errors are the set of the sqlx crate, which can grow: an error that is no server answer and no lost connection has no SQLSTATE"
+)]
 fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
     let sqlstate = match &err {
         sqlx::Error::Database(db) => match db.code() {
@@ -25,10 +29,14 @@ fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
         }
         _ => String::new(),
     };
-    CallerStatementError {
-        sqlstate,
-        message: err.to_string(),
-    }
+    let server_error = err
+        .as_database_error()
+        .and_then(|error| error.try_downcast_ref::<PgDatabaseError>());
+    let message = match server_error {
+        Some(server) => server_error_text(server.message(), server.detail(), server.hint()),
+        None => err.to_string(),
+    };
+    CallerStatementError { sqlstate, message }
 }
 
 fn bind_arg(

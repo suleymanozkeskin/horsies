@@ -69,6 +69,7 @@ CheckProblemCode = [
   { add = "TEXT_NOT_UTF8", source = "a text of a check that is not valid UTF-8 (a name, a node id, a worker command); the subject names which text; all clients" },
   { add = "APP_DATABASE_NAME_REPEATED", source = "the configuration lists one app database name twice; it was VALUE_OUT_OF_BOUND in Rust and silently one entry in Python and TypeScript" },
   { add = "RECORD_UNION_MEMBERS_OVERLAP", source = "a union of records has two members a decoder cannot tell apart (one input fits both and the decoder takes the first member); check refuses the union" },
+  { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
   { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body with an unnameable step or child call, an unreadable body, or a context passed on must declare its possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
@@ -189,6 +190,7 @@ members = [
   "TASK_TIMEOUT",
   "TASK_STUCK",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
@@ -322,7 +324,7 @@ members = [
   "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
-  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
+  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
 ]
 
 [catalog.ReasonCode]
@@ -357,6 +359,7 @@ OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
 NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
 BODY_SOURCE_NOT_AVAILABLE = ["python", "typescript"]  # a Rust body always carries its tokens at compile time (the attribute is required)
 DECLARED_ERROR_IS_FINAL = ["python"]
+UNION_MEMBERS_SHARE_JSON_FORM = ["python"]  # a TypeScript schema has no union of value kinds, and the Rust client cannot read the shape of a type
 SCHEDULE_OPTION_NOT_FOR_TARGET = ["rust"]  # a Python and a TypeScript schedule type takes no option that its target refuses
 BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = ["rust"]
 PANIC_STRATEGY_IS_ABORT = ["rust"]  # a Rust program built with panic = "abort"; two causes, two codes
@@ -723,7 +726,8 @@ source = "core/src/catalog/closed_codes.rs: the codes that end a task run (a pas
 codes = [
   "UNHANDLED_EXCEPTION", "UNHANDLED_FAILED_OUTCOME", "UNHANDLED_MAYBE_OUTCOME", "RETURN_TYPE_MISMATCH",
   "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK",
-  "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+  "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+  "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER",
   "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT",
   "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP",
@@ -1445,5 +1449,6 @@ SCHEDULE_OPTION_NOT_FOR_TARGET = "Remove the option: the target of the schedule 
 TEXT_NOT_UTF8 = "Give a text that UTF-8 can encode; remove any lone surrogate."
 APP_DATABASE_NAME_REPEATED = "List each app database name once."
 RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal field with a different value in each member, or make their required fields differ."
+UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
 WAIT_TARGETS_NOT_DECLARED = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."

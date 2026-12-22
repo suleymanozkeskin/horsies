@@ -8,14 +8,17 @@
 //! - retries a transient fault (it took no effect), as the same copy;
 //! - repeats a write whose reply was lost, as the repeat copy of the same
 //!   operation (same run id): the repeat finds the first call, or applies the
-//!   same request now;
+//!   same request now; a call whose key repairs it runs the copy that its
+//!   operation names ([`CoreOperation::SAME_CALL_AGAIN_RUNS`]);
 //! - makes the call again, as the first copy with the same run id, when a
 //!   repeat proves that the first call did not commit.
 //!
 //! After the bound a call that no try can have written answers its last
 //! transient fault; a call that a try may have written answers
 //! `OutcomeUnknown` with its text for a later `app.repeat`.
-//! `OutcomeUnknowable` comes only from a repeat and ends the call at once.
+//! `OutcomeUnknowable` comes only from a repeat and ends the call at once. A
+//! call that has no such refusal answers the `OutcomeUnknown` of its lost try,
+//! and a later `app.repeat` of the text answers `OutcomeUnknowable`.
 //!
 //! What it does not do: it runs no caller-transaction call, no call of an
 //! attempt and no call of a durable context (the commit of the caller and
@@ -36,6 +39,7 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,8 +134,15 @@ pub(crate) enum Judged<A> {
     Again(Again),
 }
 
-/// The judgement of a try that ran as `ran` with `reach` before it. Pure.
-pub(crate) fn judge<A>(applied: Applied<A>, ran: CallCopy, reach: WriteReach) -> Judged<A> {
+/// The judgement of a try that ran as `ran` with `reach` before it;
+/// `called_again` is the copy of the operation that runs after a lost reply
+/// that the same call repairs. Pure.
+pub(crate) fn judge<A>(
+    applied: Applied<A>,
+    ran: CallCopy,
+    reach: WriteReach,
+    called_again: CallCopy,
+) -> Judged<A> {
     let failure = match applied {
         Applied::Failed(failure) => failure,
         Applied::Answered(_) | Applied::Crashed(_) => return Judged::Finished(applied),
@@ -153,7 +164,7 @@ pub(crate) fn judge<A>(applied: Applied<A>, ran: CallCopy, reach: WriteReach) ->
             failure,
         ),
         (FailureClass::LostReplyCallAgain, _) => again(
-            CallCopy::First,
+            called_again,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyCalledAgain,
             failure,
@@ -288,7 +299,7 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             &op.lost_reply(),
         );
         tries = tries.saturating_add(1);
-        let again = match judge(applied, copy, reach) {
+        let again = match judge(applied, copy, reach, O::SAME_CALL_AGAIN_RUNS) {
             Judged::Finished(applied) => return applied,
             Judged::Again(again) => again,
         };
@@ -321,6 +332,50 @@ fn end_call<A>(
     Applied::Failed(failure)
 }
 
+/// The refusals of a call that its caller asked for as `copy`. The caller of a
+/// repeat learns also that the record of the first call is gone
+/// (`OutcomeUnknowable`); no first copy gives that answer. Pure.
+fn refusals_of_copy(
+    copy: CallCopy,
+    refusals: &'static [RefusalCode],
+) -> Cow<'static, [RefusalCode]> {
+    match copy {
+        CallCopy::First => Cow::Borrowed(refusals),
+        CallCopy::Repeat => Cow::Owned(
+            refusals
+                .iter()
+                .copied()
+                .chain([RefusalCode::OutcomeUnknowable])
+                .collect(),
+        ),
+    }
+}
+
+/// The final try as the answer of a call that refuses with `allowed`: a repeat
+/// that found that the outcome of the lost try cannot be known answers
+/// `lost_kind`, the lost reply of that try, when the call has no
+/// `OutcomeUnknowable`. Every other outcome is unchanged. Pure.
+fn as_answer_of_the_call<A>(
+    applied: Applied<A>,
+    lost_kind: &RefusalKind,
+    allowed: &[RefusalCode],
+) -> Applied<A> {
+    match applied {
+        Applied::Failed(Failure::Refused {
+            kind: RefusalKind::OutcomeUnknowable { .. },
+            detail,
+            target,
+        }) if !allowed.contains(&RefusalCode::OutcomeUnknowable) => {
+            Applied::Failed(Failure::Refused {
+                kind: lost_kind.clone(),
+                detail,
+                target,
+            })
+        }
+        other @ (Applied::Answered(_) | Applied::Crashed(_) | Applied::Failed(_)) => other,
+    }
+}
+
 /// Runs `op` on `on` as [`dispatch`](crate::operations::dispatch) does, with
 /// the retry and the repair inside `within`.
 ///
@@ -338,13 +393,18 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
         target: op.target(),
     };
     let lost_kind = crate::operations::dispatch::lost_reply_kind(&op.lost_reply());
-    let applied = apply_within_bound(on, op, mode, faults, within).await;
+    let refusals = refusals_of_copy(mode.copy, O::REFUSALS);
+    let applied = as_answer_of_the_call(
+        apply_within_bound(on, op, mode, faults, within).await,
+        &lost_kind,
+        &refusals,
+    );
     settle(
         applied,
         O::CALL,
         subject,
         lost_kind,
-        O::REFUSALS,
+        &refusals,
         faults,
         O::PROGRESS_WRITE_ANSWER,
     )

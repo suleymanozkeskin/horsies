@@ -42,20 +42,24 @@ use super::{
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
+use crate::core::codec::{check_json_text, object_members};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyText};
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
-    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
-    assemble_step_input_with_plain, whole_value_source, NodeInputBinding, StepInputEncoding,
+    assemble_step_input_with_plain, whole_value_source, ArgsMergeError, NodeInputBinding,
+    StepInputEncoding,
 };
 use crate::workflow_engine::durable::step_deadline::{
-    resolve_child_deadline, resolve_step_deadline,
+    child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
 };
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
@@ -504,6 +508,24 @@ impl PendingRootStarts {
             .map(|root| root.route_id);
         tasks.chain(children).collect()
     }
+
+    /// The roots whose arrival answered that they wait for a place. Pure.
+    fn arrived_waiting(&self) -> [ArrivedWaiting; 2] {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|root| root.placement.state == EntryState::WaitingForPlace)
+            .map(|root| root.task_run_id);
+        let children = self
+            .children
+            .iter()
+            .filter(|root| root.placement.state == EntryState::WaitingForPlace)
+            .map(|root| root.child_run_id);
+        [
+            ArrivedWaiting::TaskRuns(tasks.collect()),
+            ArrivedWaiting::WorkflowRuns(children.collect()),
+        ]
+    }
 }
 
 /// What the preparation of every root of a slice reads and writes in common:
@@ -653,12 +675,47 @@ async fn load_bound_cancelled_causes_in(
     Ok(causes)
 }
 
+/// Why a root has no input to start with.
+#[derive(Debug)]
+enum RootInputRefusal {
+    /// The input is above the stored value limit: the step fails.
+    TooLarge { actual: usize, limit: usize },
+    /// A stored part of the input does not read, or the codec does not encode
+    /// the input: the run quarantines.
+    Unreadable(QuarantineDetail),
+}
+
+impl RootInputRefusal {
+    /// The refusal that `cause` makes of the input of the step `step_seq`,
+    /// which `what` names. Pure.
+    fn of(cause: &ArgsMergeError, what: &str, step_seq: i32) -> Self {
+        match cause {
+            ArgsMergeError::InputTooLarge { actual, limit } => Self::TooLarge {
+                actual: *actual,
+                limit: *limit,
+            },
+            ArgsMergeError::InvalidCodecHeader { .. }
+            | ArgsMergeError::InvalidPlainJson { .. }
+            | ArgsMergeError::DuplicateField { .. }
+            | ArgsMergeError::ValueBindingNotSucceeded { .. }
+            | ArgsMergeError::MissingOutcome { .. }
+            | ArgsMergeError::Codec(_)
+            | ArgsMergeError::MalformedEnvelope { .. } => {
+                Self::Unreadable(QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepInput,
+                    &format!("failed to assemble input for {what} {step_seq}: {cause}"),
+                ))
+            }
+        }
+    }
+}
+
 /// The input of a root: its static input and its bindings to upstream values
 /// that ended before `rank_bound`, loading signal payloads for bound signal
 /// waits and cancel causes for bound cancelled steps.
 ///
-/// Errors: a statement failure returns `Err(BrokerError)`. An unreadable stored
-/// record returns `Ok(Err(QuarantineDetail))` so the slice quarantines the run.
+/// Errors: a statement failure returns `Err(BrokerError)`; an input that the
+/// root cannot start with returns `Ok(Err(RootInputRefusal))`.
 async fn assemble_root_input_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -666,7 +723,7 @@ async fn assemble_root_input_in(
     outcomes: &HashMap<i32, StepOutcomeRow>,
     rank_bound: i32,
     spec: RootInputSpec<'_>,
-) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), QuarantineDetail>, BrokerError> {
+) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), RootInputRefusal>, BrokerError> {
     let signal_payloads =
         load_bound_signal_payloads_in(tx, ctx, steps, outcomes, rank_bound, spec.bindings).await?;
     let cancelled_causes =
@@ -681,18 +738,14 @@ async fn assemble_root_input_in(
     );
     let upstream = match upstream {
         Ok(upstream) => upstream,
-        Err(detail) => return Ok(Err(detail)),
+        Err(detail) => return Ok(Err(RootInputRefusal::Unreadable(detail))),
     };
     let static_input = steps
         .get(&spec.step_seq)
         .and_then(|s| s.static_input.as_deref());
-    let upstream_role = whole_value_source(static_input, spec.bindings)
-        .map(|source| upstream_value_role(ctx.shape, source))
-        .unwrap_or(CodecRole::Output);
     let encoding = StepInputEncoding {
         codec: ctx.codec,
-        target_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
-        upstream_role,
+        tree_root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
     };
     Ok(assemble_step_input_with_plain(
         static_input,
@@ -701,21 +754,116 @@ async fn assemble_root_input_in(
         ctx.stored_value_limit,
         encoding,
     )
-    .map_err(|cause| {
+    .map_err(|cause| RootInputRefusal::of(&cause, spec.what, spec.step_seq)))
+}
+
+/// The input of a root, or the answer of its start when it cannot start with
+/// it: the step failed with `STEP_INPUT_REFUSED` for an input above the stored
+/// value limit, a quarantine for an input that does not read.
+///
+/// Writes: the failed outcome of the step.
+///
+/// Errors: a statement failed.
+async fn root_input_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    run: &mut WorkflowRunLeafRow,
+    steps: &mut BTreeMap<i32, StepRow>,
+    outcomes: &mut HashMap<i32, StepOutcomeRow>,
+    spec: RootInputSpec<'_>,
+) -> Result<Result<(Vec<u8>, Option<Vec<u8>>), DispatchStepResult>, BrokerError> {
+    let step_seq = spec.step_seq;
+    let rank_bound = run.next_ended_rank;
+    match assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec).await? {
+        Ok(assembled) => Ok(Ok(assembled)),
+        Err(RootInputRefusal::Unreadable(detail)) => {
+            Ok(Err(DispatchStepResult::Quarantine(detail)))
+        }
+        Err(RootInputRefusal::TooLarge { actual, limit }) => {
+            let code = BuiltInCode::StepInputRefused;
+            let message =
+                format!("the step input of {actual} bytes is above the limit of {limit} bytes");
+            refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, &message)
+                .await
+                .map(Err)
+        }
+    }
+}
+
+/// The output of a run whose output node waited for the signal `signal_seq`:
+/// the payload of the signal, encoded for the `Output` role, under which every
+/// reader of a result decodes it. `None` when the row of the signal is gone.
+///
+/// Errors: a statement failure returns `Err(BrokerError)`; a payload that does
+/// not decode, or that does not encode as an output, returns the quarantine
+/// `Ok(Err(QuarantineDetail))`.
+pub(super) async fn signal_output_in(
+    tx: &mut Transaction<'_>,
+    ctx: &RootStartContext<'_>,
+    signal_seq: i64,
+) -> Result<Result<Option<Vec<u8>>, QuarantineDetail>, BrokerError> {
+    let payload = load_signal_payload_in(
+        tx,
+        ctx.log,
+        ctx.signals_leaf,
+        ctx.begun.workflow_run_id,
+        ctx.begun.retention_class_id,
+        signal_seq,
+        ctx.deadline,
+    )
+    .await?;
+    let Some(payload) = payload else {
+        return Ok(Ok(None));
+    };
+    let tree_root = CodecRoot::workflow_run(ctx.root_workflow_run_id);
+    Ok(output_of_payload(ctx.codec, &payload, tree_root).map(Some))
+}
+
+/// The stored signal payload `payload` of the tree `tree_root` as a stored
+/// output of that tree. An erased payload keeps its bytes: its key is the key
+/// of the tree, so they read as erased under every role.
+///
+/// The output has no other bound than its column: the payload was inside the
+/// stored value limit when its signal was accepted.
+///
+/// Errors: the quarantine of a payload that does not decode, or of a value
+/// that the codec does not encode for storage. Pure but for the codec.
+fn output_of_payload(
+    codec: Option<&dyn ValueCodec>,
+    payload: &[u8],
+    tree_root: CodecRoot,
+) -> Result<Vec<u8>, QuarantineDetail> {
+    let as_payload = CodecContext::new(CodecRole::SignalPayload, tree_root);
+    let plain = match decode_stored_bytes(codec, payload, &as_payload) {
+        Ok(plain) => plain,
+        Err(ValueCodecError::Erased(_)) => return Ok(payload.to_vec()),
+        Err(
+            cause @ (ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }),
+        ) => {
+            return Err(QuarantineDetail::record_unreadable(
+                UnreadableRecord::StepOutcome,
+                &format!("the signal payload that is the output of the run: {cause}"),
+            ))
+        }
+    };
+    let as_output = CodecContext::new(CodecRole::Output, tree_root);
+    encode_stored_bytes(codec, &plain, &as_output, None).map_err(|cause| {
         QuarantineDetail::record_unreadable(
-            UnreadableRecord::StepInput,
-            &format!(
-                "failed to assemble input for {} {}: {cause}",
-                spec.what, spec.step_seq
-            ),
+            UnreadableRecord::ValueToStore,
+            &format!("the signal payload as the output of the run: {cause}"),
         )
-    }))
+    })
 }
 
 /// The codec role of a succeeded value of the step `step_seq`: a signal wait
 /// stores its payload under `SignalPayload`; every other produced value is an
 /// output under `Output`.
-fn upstream_value_role(shape: &DecodedGraphShape, step_seq: i32) -> CodecRole {
+pub(super) fn upstream_value_role(shape: &DecodedGraphShape, step_seq: i32) -> CodecRole {
     match shape.node(step_seq).map(|node| &node.kind) {
         Some(GraphNodeKind::SignalWait(_)) => CodecRole::SignalPayload,
         Some(
@@ -732,14 +880,17 @@ fn upstream_value_role(shape: &DecodedGraphShape, step_seq: i32) -> CodecRole {
 /// `plain`, or the quarantine detail that the node `step_seq` answers for a
 /// value that is not a JSON object (`INPUT_REFUSED`), an object without that
 /// field (`RUN_LIMIT_KEY_MISSING`), or a field value that is not a canonical
-/// key text (`INPUT_REFUSED`). Pure.
+/// key text (`INPUT_REFUSED`). The strict reader of stored values reads the
+/// text: a value at the bounds of a stored value gives its key. Pure.
 fn whole_value_key_text(
     step_seq: i32,
     plain: &[u8],
     key_field: &str,
 ) -> Result<CanonicalKeyText, QuarantineDetail> {
-    let parsed: Result<serde_json::Value, _> = serde_json::from_slice(plain);
-    let Ok(value) = parsed else {
+    let strict_text = std::str::from_utf8(plain)
+        .ok()
+        .filter(|text| check_json_text(text).is_ok());
+    let Some(text) = strict_text else {
         return Err(QuarantineDetail::graph_build_refused(std::iter::once(
             DetailProblem::new(
                 InvalidCallCode::InputRefused.as_str(),
@@ -747,7 +898,7 @@ fn whole_value_key_text(
             ),
         )));
     };
-    if !value.is_object() {
+    let Ok(members) = object_members(text) else {
         return Err(QuarantineDetail::graph_build_refused(std::iter::once(
             DetailProblem::new(
                 InvalidCallCode::InputRefused.as_str(),
@@ -757,15 +908,8 @@ fn whole_value_key_text(
                 ),
             ),
         )));
-    }
-    let fields: HashMap<String, Box<serde_json::value::RawValue>> = serde_json::from_slice(plain)
-        .map_err(|_| {
-        QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
-            InvalidCallCode::InputRefused.as_str(),
-            &format!("step {step_seq} whole input is not a JSON object"),
-        )))
-    })?;
-    let Some(field_raw) = fields.get(key_field) else {
+    };
+    let Some((_, key_value)) = members.iter().find(|(name, _)| name == key_field) else {
         return Err(QuarantineDetail::graph_build_refused(std::iter::once(
             DetailProblem::new(
                 InvalidCallCode::RunLimitKeyMissing.as_str(),
@@ -776,7 +920,7 @@ fn whole_value_key_text(
             ),
         )));
     };
-    canonical_key_text(field_raw.get().as_bytes()).map_err(|refused| {
+    canonical_key_text(key_value.as_bytes()).map_err(|refused| {
         QuarantineDetail::graph_build_refused(std::iter::once(DetailProblem::new(
             InvalidCallCode::InputRefused.as_str(),
             &format!(
@@ -901,7 +1045,8 @@ async fn ready_upstream_plain_value_in(
 /// upstream step already succeeded or succeeds in this slice from `inbox`, so
 /// the prelock takes its real key lock in ascending order and the node start
 /// uses the key of the real upstream value. A node whose key cannot be derived
-/// yet stays without a key and answers the quarantine when it starts.
+/// yet stays without a key: its start answers the quarantine of its input, or
+/// leaves the step ready for the next slice.
 pub(super) async fn derive_whole_value_limit_keys_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -935,89 +1080,88 @@ pub(super) async fn derive_whole_value_limit_keys_in(
     Ok(())
 }
 
-/// Sets the stored limit key of whole-value task node `step_seq` from the
-/// already-decoded plain input `plain_input` when the prepass did not fill it
-/// yet. A refused value answers the quarantine detail of the node start.
-fn fill_whole_value_task_key(
-    steps: &mut BTreeMap<i32, StepRow>,
+/// What the start of a root knows of the run limit key that its whole-value
+/// input gives.
+enum WholeValueKey {
+    /// The start needs no key from the input: the node binds no whole value, its
+    /// limit is not keyed by an input field, or the step holds its key, whose
+    /// lock the slice took.
+    Settled,
+    /// The input gives a key, and the slice took its limit key locks without
+    /// it: its source ended in this slice.
+    NotLocked,
+    /// The input gives no key: the quarantine of the start.
+    Refused(QuarantineDetail),
+}
+
+/// The run limit key of the task node `step_seq` at its start, from the
+/// already-decoded plain input `plain_input`. Pure.
+///
+/// Errors: the registry contract errors of the task's limit.
+fn whole_value_task_key(
+    step: Option<&StepRow>,
     step_seq: i32,
     spec: &GraphTaskNodeSpec,
     meta: &TaskDispatchMeta,
     plain_input: Option<&[u8]>,
-) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+) -> Result<WholeValueKey, BrokerError> {
     if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
-        return Ok(Ok(()));
+        return Ok(WholeValueKey::Settled);
     }
-    let Some(limit) = meta.run_limit(&spec.task_name)? else {
-        return Ok(Ok(()));
-    };
-    fill_whole_value_limit_key(
-        steps,
-        step_seq,
-        limit,
-        spec.run_limit_key_field.as_deref(),
-        plain_input,
-    )
+    let node_field = spec.run_limit_key_field.as_deref();
+    Ok(match meta.run_limit(&spec.task_name)? {
+        Some(limit) => whole_value_limit_key(step, step_seq, limit, node_field, plain_input),
+        None => WholeValueKey::Settled,
+    })
 }
 
-/// Sets the stored limit key of whole-value child node `step_seq` from the
-/// already-decoded plain input `plain_input` when the prepass did not fill it
-/// yet.
-fn fill_whole_value_child_key(
-    steps: &mut BTreeMap<i32, StepRow>,
+/// The run limit key of the child node `step_seq` at its start, from the
+/// already-decoded plain input `plain_input`. Pure.
+///
+/// Errors: the registry contract errors of the version's limit.
+fn whole_value_child_key(
+    step: Option<&StepRow>,
     step_seq: i32,
     spec: &GraphChildNodeSpec,
     meta: &ChildVersionDispatchMeta,
     plain_input: Option<&[u8]>,
-) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+) -> Result<WholeValueKey, BrokerError> {
     if whole_value_source(spec.static_input.as_deref(), &spec.input_bindings).is_none() {
-        return Ok(Ok(()));
+        return Ok(WholeValueKey::Settled);
     }
-    let Some(limit) = meta.run_limit(&spec.workflow_name)? else {
-        return Ok(Ok(()));
-    };
-    fill_whole_value_limit_key(
-        steps,
-        step_seq,
-        limit,
-        spec.run_limit_key_field.as_deref(),
-        plain_input,
-    )
+    let node_field = spec.run_limit_key_field.as_deref();
+    Ok(match meta.run_limit(&spec.workflow_name)? {
+        Some(limit) => whole_value_limit_key(step, step_seq, limit, node_field, plain_input),
+        None => WholeValueKey::Settled,
+    })
 }
 
-fn fill_whole_value_limit_key(
-    steps: &mut BTreeMap<i32, StepRow>,
+/// The run limit key of the whole-value node `step_seq` under `limit`. A key
+/// that the step row `step` does not hold was not known when the slice locked
+/// its limit keys: the next slice finds it before its locks
+/// ([`derive_whole_value_limit_keys_in`]), from the same stored value. Pure.
+fn whole_value_limit_key(
+    step: Option<&StepRow>,
     step_seq: i32,
     limit: TargetRunLimit<'_>,
     node_field: Option<&str>,
     plain_input: Option<&[u8]>,
-) -> Result<Result<(), QuarantineDetail>, BrokerError> {
+) -> WholeValueKey {
     let LimitKeying::InputField { key_field } = limit.keying else {
-        return Ok(Ok(()));
+        return WholeValueKey::Settled;
     };
-    if node_field != Some(key_field)
-        || steps
-            .get(&step_seq)
-            .is_none_or(|step| step.limit_key_digest.is_some())
-    {
-        return Ok(Ok(()));
+    if node_field != Some(key_field) || step.is_none_or(|step| step.limit_key_digest.is_some()) {
+        return WholeValueKey::Settled;
     }
     let Some(plain) = plain_input else {
-        return Ok(Err(QuarantineDetail::record_unreadable(
+        return WholeValueKey::Refused(QuarantineDetail::record_unreadable(
             UnreadableRecord::StepInput,
             &format!("step {step_seq} whole-value input missing decoded plain bytes"),
-        )));
+        ));
     };
     match whole_value_key_text(step_seq, plain, key_field) {
-        Ok(key_text) => {
-            let digest =
-                input_field_limit_key_digest(limit.limit_name, key_field, key_text.as_bytes());
-            if let Some(step) = steps.get_mut(&step_seq) {
-                step.limit_key_digest = Some(digest);
-            }
-            Ok(Ok(()))
-        }
-        Err(detail) => Ok(Err(detail)),
+        Ok(_key_text) => WholeValueKey::NotLocked,
+        Err(detail) => WholeValueKey::Refused(detail),
     }
 }
 
@@ -1121,7 +1265,9 @@ fn key_not_stored(
     )))
 }
 
-/// Fails step `step_seq` at once with `RUN_LIMIT_FULL`: its limit refused it.
+/// Fails step `step_seq` at once with `code`, before any work of it exists: its
+/// limit refused it (`RUN_LIMIT_FULL`), or its input is above the stored value
+/// limit (`STEP_INPUT_REFUSED`).
 async fn refuse_root_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1129,6 +1275,7 @@ async fn refuse_root_in(
     steps: &mut BTreeMap<i32, StepRow>,
     outcomes: &mut HashMap<i32, StepOutcomeRow>,
     step_seq: i32,
+    code: BuiltInCode,
     message: &str,
 ) -> Result<DispatchStepResult, BrokerError> {
     record_immediate_step_failure_in(
@@ -1142,7 +1289,7 @@ async fn refuse_root_in(
         steps,
         outcomes,
         step_seq,
-        BuiltInCode::RunLimitFull.as_str(),
+        code.as_str(),
         message,
         ctx.db_now,
         ctx.deadline,
@@ -1224,11 +1371,14 @@ fn limited_child<'a>(
 /// run limit, and its record in `starts`; the step is started in memory.
 ///
 /// Writes: the run limit rows of the arrival, or the failed outcome of the
-/// step when its limit refuses it. It writes no row of a started root; that
-/// is [`write_root_starts_in`].
+/// step when its limit refuses it or its input is above the stored value
+/// limit. It writes no row of a started root; that is
+/// [`write_root_starts_in`].
+///
+/// A step whose limit key the slice did not lock stays ready.
 ///
 /// Errors: a statement failed. A task that is not registered, and a step
-/// input that cannot be assembled, answer a quarantine, not an error.
+/// input that does not read, answer a quarantine, not an error.
 pub(super) async fn prepare_task_root_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1252,32 +1402,36 @@ pub(super) async fn prepare_task_root_in(
     let rank_bound = run.next_ended_rank;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "step");
     let (input, plain_input) =
-        match assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, input_spec).await? {
+        match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
-            Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+            Err(answer) => return Ok(answer),
         };
     let Ok(initial_deadline) = resolve_step_deadline(spec.deadline, ctx.db_now) else {
         let message = "task step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    match fill_whole_value_task_key(steps, step_seq, spec, meta, plain_input.as_deref())? {
-        Ok(()) => {}
-        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    let step = steps.get(&step_seq);
+    match whole_value_task_key(step, step_seq, spec, meta, plain_input.as_deref())? {
+        WholeValueKey::Settled => {}
+        WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
+        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     }
     let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
-            let message = "run limit is full (REFUSE)";
-            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+            let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
+            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
         Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
-    let (run_due_at, (deadline, deadline_scope)) =
-        match resolve_step_deadline(spec.deadline, placement.due_at) {
-            Ok(resolved) => (placement.due_at, resolved.columns()),
-            Err(_) => (ctx.db_now, initial_deadline.columns()),
-        };
+    let (run_due_at, resolved_deadline) = step_timing(
+        spec.deadline,
+        ctx.db_now,
+        initial_deadline,
+        placement.due_at,
+    );
+    let (deadline, deadline_scope) = resolved_deadline.columns();
     starts.tasks.push(StartedTaskRoot {
         task_run_id,
         step_seq,
@@ -1388,11 +1542,14 @@ fn started_child_root(
 /// memory.
 ///
 /// Writes: the run limit rows of the arrival, or the failed outcome of the
-/// step when its limit refuses it or its depth is too great. It writes no row
-/// of a started root; that is [`write_root_starts_in`].
+/// step when its limit refuses it, its depth is too great or its input is above
+/// the stored value limit. It writes no row of a started root; that is
+/// [`write_root_starts_in`].
+///
+/// A step whose limit key the slice did not lock stays ready.
 ///
 /// Errors: a statement failed. A workflow version that is not registered, and
-/// a step input that cannot be assembled, answer a quarantine, not an error.
+/// a step input that does not read, answer a quarantine, not an error.
 pub(super) async fn prepare_child_root_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
@@ -1421,34 +1578,37 @@ pub(super) async fn prepare_child_root_in(
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");
     let (input, plain_input) =
-        match assemble_root_input_in(tx, ctx, steps, outcomes, run.next_ended_rank, input_spec)
-            .await?
-        {
+        match root_input_in(tx, ctx, run, steps, outcomes, input_spec).await? {
             Ok(assembled) => assembled,
-            Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+            Err(answer) => return Ok(answer),
         };
     let Ok(initial_deadline) = resolve_child_deadline(spec.deadline, meta.run_deadline, ctx.db_now)
     else {
         let message = "child workflow step deadline passed before dispatch";
         return fail_deadline_passed_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
     };
-    match fill_whole_value_child_key(steps, step_seq, spec, meta, plain_input.as_deref())? {
-        Ok(()) => {}
-        Err(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+    let step = steps.get(&step_seq);
+    match whole_value_child_key(step, step_seq, spec, meta, plain_input.as_deref())? {
+        WholeValueKey::Settled => {}
+        WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
+        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     }
     let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
         Arrival::Placed(placement) => placement,
         Arrival::Refused => {
+            let code = BuiltInCode::RunLimitFull;
             let message = "child workflow run limit is full (REFUSE)";
-            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, message).await;
+            return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
         Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
-    let timing = match resolve_child_deadline(spec.deadline, meta.run_deadline, placement.due_at) {
-        Ok(resolved) => (placement.due_at, resolved),
-        Err(_) => (ctx.db_now, initial_deadline),
-    };
+    let timing = child_timing(
+        spec.deadline,
+        meta.run_deadline,
+        (ctx.db_now, initial_deadline),
+        placement.due_at,
+    );
     starts.children.push(started_child_root(
         child_run_id,
         step_seq,
@@ -1639,7 +1799,10 @@ async fn write_child_entries_in(
     let retention = ctx.begun.retention_class_id;
     let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
     let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
-    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots
+        .iter()
+        .map(|r| first_wake_up_due(r.placement.due_at, r.run_deadline))
+        .collect();
     let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
     let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
     let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
@@ -1677,7 +1840,8 @@ async fn write_child_entries_in(
 /// the roots: the distinct route priority pairs; the task runs with one feed
 /// group and their attempt queue entries; the child runs with one feed group
 /// and their wake-up entries; one owed notice per distinct route of a root
-/// whose entry is ready. Nothing is written when no root is pending.
+/// whose entry is ready; the entries of the roots that got a limit place since
+/// their arrival. Nothing is written when no root is pending.
 ///
 /// Errors: a statement failed, and the transaction is aborted then. A write
 /// that inserts another row count than it must is a contract error.
@@ -1710,6 +1874,9 @@ pub(super) async fn write_root_starts_in(
         write_child_roots_in(tx, ctx, root_workflow_run_id, child_depth, chunk).await?;
     }
     owe_route_notices_in(tx, ctx, &starts.ready_routes()).await?;
+    for arrived in starts.arrived_waiting() {
+        let _promoted = move_promoted_entries_in(tx, ctx.log, &arrived, ctx.deadline).await?;
+    }
     *starts = PendingRootStarts::default();
     Ok(())
 }
@@ -1747,4 +1914,119 @@ pub(crate) async fn owe_start_notices_on_routes_in(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
+
+    /// The key of the field `tenant` of `plain`, or the refusal of step 3.
+    fn key_of(plain: &str) -> Result<Vec<u8>, QuarantineDetail> {
+        whole_value_key_text(3, plain.as_bytes(), "tenant").map(CanonicalKeyText::into_bytes)
+    }
+
+    /// The object of the value is its first level.
+    #[test]
+    fn a_value_at_the_bounds_of_a_stored_value_gives_its_key() {
+        let arrays = MAX_VALUE_JSON_DEPTH - 1;
+        let deepest = "[".repeat(arrays) + &"]".repeat(arrays);
+        let longest = "9".repeat(MAX_INT_DIGITS);
+        for note in [deepest, longest] {
+            let value = format!(r#"{{"note":{note},"tenant": "acme" }}"#);
+            assert_eq!(key_of(&value), Ok(br#""acme""#.to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_value_with_no_key_names_what_it_is() {
+        let refused = |code: InvalidCallCode, problem: &str| {
+            Err(QuarantineDetail::graph_build_refused(std::iter::once(
+                DetailProblem::new(code.as_str(), problem),
+            )))
+        };
+        assert_eq!(
+            key_of(r#"{"tenant":"acme""#),
+            refused(
+                InvalidCallCode::InputRefused,
+                "step 3 whole input is not JSON"
+            )
+        );
+        assert_eq!(
+            key_of("[1]"),
+            refused(
+                InvalidCallCode::InputRefused,
+                "step 3 whole-value input is not a JSON object (cannot read run limit key field \"tenant\")"
+            )
+        );
+        assert_eq!(
+            key_of(r#"{"other":{"tenant":"acme"}}"#),
+            refused(
+                InvalidCallCode::RunLimitKeyMissing,
+                "step 3 has a whole-value input without the run limit key field \"tenant\""
+            )
+        );
+    }
+
+    /// A codec that frames each value with its role, raises for a value of
+    /// another role, and answers an erased value for `erased`.
+    struct RoleCodec;
+
+    impl ValueCodec for RoleCodec {
+        fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+            assert!(data != b"\"refused\"", "the codec refuses the value");
+            let mut framed = format!("{}:", context.role.as_str()).into_bytes();
+            framed.extend_from_slice(data);
+            framed
+        }
+
+        fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+            let framed = data
+                .strip_prefix(context.role.as_str().as_bytes())
+                .and_then(|rest| rest.strip_prefix(b":"))
+                .expect("a value of the role");
+            (framed != b"erased").then(|| framed.to_vec())
+        }
+    }
+
+    /// The stored value of `framed`, as [`RoleCodec`] writes it.
+    fn stored(framed: &str) -> Vec<u8> {
+        let mut bytes = vec![1_u8];
+        bytes.extend_from_slice(framed.as_bytes());
+        bytes
+    }
+
+    fn output_of(payload: &[u8]) -> Result<Vec<u8>, QuarantineDetail> {
+        let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
+        output_of_payload(Some(&RoleCodec), payload, tree_root)
+    }
+
+    #[test]
+    fn a_payload_becomes_an_output_and_an_erased_one_keeps_its_bytes() {
+        assert_eq!(
+            output_of(&stored("SIGNAL_PAYLOAD:1")),
+            Ok(stored("OUTPUT:1"))
+        );
+        let erased = stored("SIGNAL_PAYLOAD:erased");
+        assert_eq!(output_of(&erased), Ok(erased.clone()));
+        let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
+        assert_eq!(
+            output_of_payload(None, b"\x001", tree_root),
+            Ok(b"\x001".to_vec()),
+            "with no codec the bytes are the same"
+        );
+    }
+
+    #[test]
+    fn a_payload_that_does_not_read_and_an_output_that_does_not_encode_are_their_own_records() {
+        let record_of = |payload: &str| match output_of(&stored(payload)) {
+            Err(QuarantineDetail::RecordUnreadable { record, .. }) => record,
+            other => panic!("expected an unreadable record, got {other:?}"),
+        };
+        assert_eq!(record_of("OUTPUT:1"), UnreadableRecord::StepOutcome);
+        assert_eq!(
+            record_of("SIGNAL_PAYLOAD:\"refused\""),
+            UnreadableRecord::ValueToStore
+        );
+    }
 }

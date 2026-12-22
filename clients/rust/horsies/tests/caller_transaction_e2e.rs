@@ -8,10 +8,11 @@
 use std::time::Duration;
 
 use horsies::{
-    AppDatabase, CallerStatementCause, CallerTransactionFailed, Client, Config, Database,
-    Definitions, Execution, NoError, OutboxInstallDeploy, OutboxInstallInvalid,
-    OutboxInstallOutcome, OutboxInstallReason, Queue, RelayWake, Retention, Retry, Task, TaskSpec,
-    TestRuntime, TestRuntimeReason, TestSettings, TransactionSendReason, WaitAnswer,
+    AppDatabase, BatchItemRefused, BatchSendOutcome, BatchSendReason, CallerStatementCause,
+    CallerTransactionFailed, Client, Config, Database, Definitions, Execution, InvalidCallCode,
+    NoError, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallOutcome, OutboxInstallReason,
+    Queue, RelayWake, Retention, Retry, Task, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, TransactionBatchSendReason, TransactionSendReason, WaitAnswer,
 };
 
 const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
@@ -200,6 +201,115 @@ async fn install_outbox_creates_the_table_on_a_fresh_app_database_then_answers_a
                 other => panic!("an old outbox table is a deploy refusal, got {other:?}"),
             }
             client.close().await;
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+/// Checks that `reason` names the second item of a batch and its priority.
+fn assert_second_item_refused(reason: &BatchItemRefused) {
+    assert_eq!(reason.item, 1, "{reason:?}");
+    assert_eq!(
+        reason.cause.code,
+        InvalidCallCode::CountOutOfRange,
+        "{reason:?}"
+    );
+    assert_eq!(reason.cause.field, "priority", "{reason:?}");
+}
+
+/// The two calls of the test: one send and one batch, each with a priority that the client refuses before the core
+/// sees the call.
+#[derive(Debug, Clone, Copy)]
+enum RefusedByTheClient {
+    Send,
+    SendBatch,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_the_client_refuses_leaves_the_caller_transaction_able_only_to_roll_back() {
+    let database = ScratchDatabase::create("caller_client_refusal");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |runtime| {
+            let (mut pg_client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+                .await
+                .expect("tokio-postgres connect");
+            let connection_task = tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            pg_client
+                .batch_execute("CREATE TABLE app_orders (id text NOT NULL)")
+                .await
+                .expect("the table of the app");
+            for refused in [RefusedByTheClient::Send, RefusedByTheClient::SendBatch] {
+                let mut pg_tx = pg_client
+                    .transaction()
+                    .await
+                    .expect("begin the transaction");
+                pg_tx
+                    .execute("INSERT INTO app_orders (id) VALUES ('row')", &[])
+                    .await
+                    .expect("the row of the caller");
+                let good = EchoTask::call("good".to_owned());
+                let bad = EchoTask::call("bad".to_owned()).priority(0);
+                {
+                    let mut caller = runtime.app().transaction(&mut pg_tx);
+                    match refused {
+                        RefusedByTheClient::Send => match caller.send(bad).await {
+                            Err(TransactionSendReason::InvalidCall(reason)) => {
+                                assert_eq!(reason.field, "priority");
+                            }
+                            other => panic!("the client refuses the priority, got {other:?}"),
+                        },
+                        RefusedByTheClient::SendBatch => {
+                            match caller.send_batch(vec![good, bad]).await {
+                                Err(TransactionBatchSendReason::BatchItemRefused(reason)) => {
+                                    assert_second_item_refused(&reason);
+                                }
+                                other => {
+                                    panic!("the client refuses the second item, got {other:?}")
+                                }
+                            }
+                        }
+                    }
+                }
+                let later = pg_tx
+                    .execute("SELECT 1", &[])
+                    .await
+                    .expect_err("a later statement fails in the aborted transaction");
+                assert_eq!(later.code().map(|code| code.code()), Some("25P02"));
+                // The caller forgets the refusal: PostgreSQL turns the commit into a rollback.
+                pg_tx.commit().await.expect("the commit answers");
+                let rows = pg_client
+                    .query("SELECT id FROM app_orders", &[])
+                    .await
+                    .expect("read the rows");
+                assert!(rows.is_empty(), "{refused:?}: {rows:?}");
+            }
+            connection_task.abort();
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_the_app_names_the_item_that_the_client_refuses() {
+    let database = ScratchDatabase::create("caller_batch_item");
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url.clone()),
+        async |runtime| {
+            let good = EchoTask::call("good".to_owned());
+            let bad = EchoTask::call("bad".to_owned()).priority(0);
+            match runtime.app().send_batch(vec![good, bad]).await {
+                BatchSendOutcome::NotSent(BatchSendReason::BatchItemRefused(reason)) => {
+                    assert_second_item_refused(&reason);
+                }
+                other => panic!("the client refuses the second item, got {other:?}"),
+            }
             Ok(())
         },
     )

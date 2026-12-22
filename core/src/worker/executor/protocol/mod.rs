@@ -14,7 +14,22 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 21 ([`PROTOCOL_VERSION`]) keeps the framing of version 20.
+//! Version 23 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 22, and adds the child frame `feed_written`, which has no member:
+//! a wake-up of the child committed, so the worker orders the feed soon. A
+//! peer of version 22 is refused at boot.
+//!
+//! Version 22 ([`PROTOCOL_VERSION`] before version 23) keeps the framing and the content of
+//! version 21, and adds:
+//!
+//! - The init frame carries `sends_and_starts`: `allowed` or `turned_off`, the
+//!   setting of the client that serves the worker. A child that runs a wake-up
+//!   refuses the creating calls of its inline steps by it. An init frame
+//!   without the member is malformed.
+//!
+//! A peer of version 21 is refused at boot.
+//!
+//! Version 21 ([`PROTOCOL_VERSION`] before version 22) keeps the framing of version 20.
 //! `IsolatedWork::Run` carries `cancel_grace_micros`, so an isolated child
 //! waits the task's declared cancel grace (or `DEFAULT_CANCEL_GRACE_MICROS`
 //! when none is declared) for left work before cancelling it, matching shared
@@ -163,8 +178,8 @@
 //!
 //! - The parent frame `cancel_run` with its `target`: `isolated` with the
 //!   `task_id`, or `shared` with the `dispatch` and the `task_id`. The
-//!   cancel statement has moved the row to history and recorded the
-//!   attempt as `CANCELLED`; the child gives the cancel to the task code. A
+//!   cancel statement left a stop request on the entry of the attempt; the
+//!   child gives the cancel to the task code. A
 //!   `cancel_run` for a run that the child does not run is ignored: the end
 //!   of the run and the cancel can cross.
 //! - The child frame `cancel_fired` (`dispatch`, `task_id`): a shared child
@@ -311,4 +326,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 23;

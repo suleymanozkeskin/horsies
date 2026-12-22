@@ -11,6 +11,9 @@ use crate::core::config::child_sizing::{
 };
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{ChildConnection, DatabaseUrl, PythonProgram};
+use crate::worker::executor::slots::board::KilledChild;
+use crate::worker::executor::supervisor::{BootFailureCause, ExitState};
+use crate::worker::liveness::WorkerLivenessTiming;
 
 /// The worker id of every pool config of these tests.
 const WORKER_ID: i32 = 7;
@@ -59,8 +62,10 @@ fn facts_of(pending: usize, workload: WorkerWorkloadKind) -> PoolFacts {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
+        seat_lease_bound: SeatLeaseBound::of(&WorkerLivenessTiming::default()),
     }
 }
 
@@ -245,6 +250,21 @@ fn a_child_gets_the_database_only_when_its_worker_serves_workflows() {
     }
 }
 
+/// The init frame of every kind carries the sends and starts setting of the
+/// client that serves the worker: a wake-up child refuses by it.
+#[test]
+fn every_init_frame_carries_the_sends_and_starts_setting_of_the_worker() {
+    for setting in [SendsAndStarts::Allowed, SendsAndStarts::TurnedOff] {
+        let facts = PoolFacts {
+            sends_and_starts: setting,
+            ..facts(8)
+        };
+        for init in init_frames(&all_kinds(), &facts) {
+            assert_eq!(init.sends_and_starts, setting, "{:?}", init.child_kind);
+        }
+    }
+}
+
 /// Each pool config carries the launch of the host, the worker id, the
 /// recycle limits of its kind, the pending limit, the kill wait, and the
 /// rule that an unseen exit after a kill is left to the seat occupant lease
@@ -303,6 +323,115 @@ fn the_pool_config_carries_what_a_child_needs() {
             shared_thread: MemoryLimit::Off,
         }
     );
+}
+
+fn pid(number: u32) -> ProcessId {
+    ProcessId::new(number).expect("a test pid above 0")
+}
+
+/// The phase of a slot whose child could not start.
+fn down() -> SlotPhase {
+    SlotPhase::Down(crate::worker::executor::slots::DownState {
+        cause: BootFailureCause::SpawnFailed,
+        detail: "no child".to_owned(),
+        down_since: Utc::now(),
+        failed_boots: NonZeroU32::MIN,
+    })
+}
+
+/// The fact of a child with no drain clock.
+fn child(
+    pid: i32,
+    mode: ExecutionMode,
+    state: ChildState,
+    occupants: i16,
+    stuck: i16,
+) -> ChildProcessFact {
+    ChildProcessFact {
+        pid,
+        mode,
+        state,
+        occupants,
+        stuck,
+        drain: ChildDrainClock::NoDrainClock,
+    }
+}
+
+/// Counts with no shared thread child.
+fn counts(isolated: u32, shared_async: u32) -> ClassCounts {
+    ClassCounts {
+        isolated,
+        shared_async,
+        shared_thread: 0,
+    }
+}
+
+/// The seats of a snapshot are the declared ones, also of a slot that is
+/// down; the seats out of service are the seats of a slot that is down or
+/// that has no child to serve beside a killed one whose exit is not seen. A
+/// slot whose next child serves beside such a child is in service, and a slot
+/// that boots is too. Each child has its occupants: a serving one, and a
+/// killed one until its exit is seen.
+#[tokio::test]
+async fn the_board_facts_hold_the_declared_seats_the_seats_down_and_the_occupants_of_each_child() {
+    let board = Arc::new(PoolBoard::new(ChildLayout {
+        isolated: 2,
+        shared_async: 4,
+        shared_thread: 0,
+    }));
+    let view = ChildrenView {
+        board: Arc::clone(&board),
+        seats: SeatsPerChild {
+            shared_async: 4,
+            shared_thread: 0,
+        },
+    };
+    let serving = |number, runs| SlotPhase::Serving {
+        pid: pid(number),
+        runs,
+    };
+    let killed = |number, runs, stuck| KilledChild {
+        pid: pid(number),
+        runs,
+        stuck,
+    };
+    let (exits, not_seen) = tokio::sync::watch::channel(ExitState::Running);
+    board.set(0, serving(10, 1));
+    board.set(1, down());
+    board.set(2, serving(20, 3));
+    board.keep_killed_until_exit(3, killed(30, 4, 1), not_seen.clone());
+    board.set(4, serving(41, 0));
+    board.keep_killed_until_exit(4, killed(40, 2, 0), not_seen);
+
+    let facts = view.board_facts();
+
+    let (isolated, shared) = (ExecutionMode::Isolated, ExecutionMode::SharedAsync);
+    assert_eq!(
+        facts,
+        BoardFacts {
+            seats: counts(2, 16),
+            seats_down: counts(1, 4),
+            slots_down: counts(1, 0),
+            children: vec![
+                child(10, isolated, ChildState::Serving, 1, 0),
+                child(20, shared, ChildState::Serving, 3, 0),
+                child(30, shared, ChildState::Killed, 4, 1),
+                child(41, shared, ChildState::Serving, 0, 0),
+                child(40, shared, ChildState::Killed, 2, 0),
+            ],
+        }
+    );
+    assert_eq!(facts.seats_in_service(), counts(1, 12));
+
+    let _running = exits.send_replace(ExitState::ReapedElsewhere);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while view.board_facts().children.len() > 3 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a killed child leaves the facts once its exit is seen");
+    assert_eq!(view.board_facts().seats_down, counts(1, 0));
 }
 
 /// The claim budget is `max(seats + prefetch_buffer, claimed_per_worker)`,

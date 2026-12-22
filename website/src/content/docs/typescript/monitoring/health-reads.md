@@ -206,12 +206,12 @@ first run: COMPLETED
 - `app.state` gave `OPEN RUNNING` for the first run. The `text` of a state is `OPEN` and its code, or `ENDED` and its end.
 - The queue `reports` has a cap of 2, so 2 attempts are claimed and 2 wait.
 - The list shows the order of the page, not the order of the sends.
-- The worker snapshot is written about once a second, so `seats` can lag a moment behind the runs.
-- The live check of the test database found three items. A `PROBLEM` blocks a deploy. A `FINDING` does not. The codes are in the `CheckProblemCode` type.
+- A worker writes a snapshot every 30 seconds, so `seats` can lag behind the runs.
+- The live check of the test database found three items. A `PROBLEM` needs a decision before a deploy. A `FINDING` is advice. The codes are in the `CheckProblemCode` type.
 
 ## `app.ops.listRuns`
 
-`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page), `position` (the feed position of the snapshot) and `scanLimitReached`. Pass `nextPage` as `after` for the next page. A cursor of one list is refused by another list.
+`pageSize` is 1 to 1,000. A page has `items`, `nextPage` (absent on the last page), `position` (the feed position of the snapshot) and `scanLimitReached`. Pass `nextPage` as `after` for the next page. Go on until `nextPage` is absent: a bounded scan can give a short or an empty page with `nextPage` set (`scanLimitReached`). A cursor of one list is refused by another list.
 
 `RunFilter` names the list. Each constructor takes one options object.
 
@@ -219,13 +219,15 @@ first run: COMPLETED
 |--------|-------|
 | `RunFilter.taskRuns({ task, state, end, before })` | Open task runs, or the ones that ended not completed. |
 | `RunFilter.notCompletedTaskRuns({ task, before })` | Task runs that ended `FAILED`, `CANCELLED` or `DEADLINE_PASSED`. |
-| `RunFilter.liveTaskRuns({ task })` | Claimed and running task runs, from a bounded scan. |
+| `RunFilter.liveTaskRuns({ task })` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan. |
 | `RunFilter.workflowRuns({ workflow, state, end, before })` | Workflow runs of a graph or a durable function. |
 | `RunFilter.notCompletedWorkflowRuns({ workflow, before })` | Workflow runs that ended not completed. |
 | `RunFilter.quarantined({ workflow, reasons, before })` | Quarantined workflow runs. |
 | `RunFilter.childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)` | The children, the steps and the reruns of a run. |
 
-`task` and `workflow` take a definition or a name. `before` bounds the list by the time of the record.
+`task` and `workflow` take a definition or a name. A workflow definition lists the runs of its version. A name lists the runs of every version. `before` bounds the list by the time of the record.
+
+`RunFilter.taskRuns` lists no completed run. Read the completed task runs from the event feed.
 
 ## `app.ops.health()`
 
@@ -262,7 +264,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 
 ## `app.ops.replayTest({ maxRuns })`
 
-The call replays the open runs of each durable function on this build. The replay has no side effect. It answers:
+The call replays the open runs of each durable function on this build. The replay has no side effect and runs no step. A run whose next inline or database step has no body in this build is a problem. The call answers:
 
 | Outcome | Meaning |
 |---------|---------|

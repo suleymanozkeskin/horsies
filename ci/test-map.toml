@@ -37,34 +37,102 @@ groups = [
 # A changed path that no rule below covers selects this named group.
 group = "fallback"
 
+# Lint groups chosen by area: every matching entry adds its groups (unlike
+# [[rules]], which stops at the first matching rule).
+[[lint]]
+paths = [
+  "core/**",
+  "clients/rust/**",
+  "clients/python/bridge/**",
+  "clients/typescript/bridge/**",
+  "clients/python/codegen/**",
+  "clients/typescript/codegen/**",
+  "tools/contract-check/**",
+  # Files that change what the workspace clippy run compiles or reports.
+  "Cargo.toml",
+  "Cargo.lock",
+  "clippy.toml",
+  "rust-toolchain.toml",
+]
+groups = ["rust-workspace-clippy"]
+
+[[lint]]
+paths = ["clients/rust/**"]
+groups = ["rust-e2e-clippy"]
+
+# The Rust doc texts are the texts of the spec crate.
+[[lint]]
+paths = ["clients/rust/horsies/**", "spec/rust/**", "clients/rust/tests/surface/**"]
+groups = ["rust-doc-texts"]
+
+[[lint]]
+paths = ["clients/typescript/**"]
+groups = ["typescript-tsc-client", "typescript-tsc-tests", "typescript-lint", "typescript-lint-client"]
+
+[[lint]]
+paths = ["clients/python/**"]
+groups = ["python-pyright", "python-kein-slop", "python-ruff"]
+
+# A changed test file of these entries runs itself, beside the groups of
+# [[rules]]. `{file}` is the path below `root`, `{stem}` the file name without
+# its last suffix. The time bound is per file: the longest scenario file of a
+# complete run took 640 s (TypeScript claims scenario).
+[[changed_tests]]
+client = "python"
+paths = ["clients/python/tests/e2e/scenarios/test_*.py"]
+root = "clients/python"
+command = ".venv/bin/pytest -q -p no:cacheprovider {file}"
+runner = "pytest"
+timeout_seconds = 900
+
+[[changed_tests]]
+client = "typescript"
+paths = ["clients/typescript/tests/e2e/scenarios/*.test.ts"]
+root = "clients/typescript"
+command = "bun test ./{file} --timeout 300000"
+runner = "bun"
+timeout_seconds = 900
+
+[[changed_tests]]
+client = "rust"
+paths = ["clients/rust/tests/e2e/tests/*.rs"]
+root = "."
+command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test {stem} -- --test-threads 1"
+runner = "cargo"
+timeout_seconds = 900
+
 # Core crate modules.
 [[rules]]
+paths = ["clients/python/tests/e2e/statement_costs/**"]
+groups = ["python-statement-costs"]
+
+[[rules]]
 paths = ["core/src/broker/claims/**"]
-groups = ["core-claims"]
+groups = ["core-claims", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/outbox/**"]
-groups = ["core-broker-outbox"]
+groups = ["core-broker-outbox", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/ops/**"]
-groups = ["core-broker-ops"]
+groups = ["core-broker-ops", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/migrations/**"]
-groups = ["core-broker-migrations"]
+groups = ["core-broker-migrations", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/schedules/**"]
-groups = ["core-broker-schedules"]
+groups = ["core-broker-schedules", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/partition_maintenance/**"]
-groups = ["core-broker-partitions"]
+groups = ["core-broker-partitions", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/**"]
-groups = ["core-broker"]
+groups = ["core-broker", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/operations/caller/**"]
@@ -86,69 +154,80 @@ groups = ["core-operations-reads"]
 paths = ["core/src/operations/wire/**"]
 groups = ["core-operations-wire"]
 
+# The names of the calls are an input of a generator of the Rust client.
+[[rules]]
+paths = ["core/src/operations/call_name.rs"]
+groups = ["core-operations", "rust-client-generated"]
+
 [[rules]]
 paths = ["core/src/operations/**"]
 groups = ["core-operations"]
 
 [[rules]]
 paths = ["core/src/worker/liveness/fault_tests.rs"]
-groups = ["core-worker-liveness-faults"]
+groups = ["core-worker-liveness-faults", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/liveness/**"]
-groups = ["core-worker-liveness"]
+groups = ["core-worker-liveness", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/supervisor/**"]
-groups = ["core-worker-supervisor"]
+groups = ["core-worker-supervisor", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/slots/**"]
-groups = ["core-worker-slots"]
+groups = ["core-worker-slots", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/**"]
-groups = ["core-worker-executor"]
+groups = ["core-worker-executor", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/from_manifest/**"]
-groups = ["core-worker-serve"]
+groups = ["core-worker-serve", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/recovery/**"]
-groups = ["core-worker-recovery"]
+groups = ["core-worker-recovery", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/retry/**"]
-groups = ["core-worker-retry"]
+groups = ["core-worker-retry", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/scheduler/**"]
-groups = ["core-worker-scheduler"]
+groups = ["core-worker-scheduler", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/runner_beats/**"]
-groups = ["core-worker-runner-beats"]
+groups = ["core-worker-runner-beats", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/worker.rs"]
-groups = ["core-worker-lifecycle"]
+groups = ["core-worker-lifecycle", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/**"]
-groups = ["core-worker"]
+groups = ["core-worker", "python-statement-costs"]
+
+# The durable engine waits for the end of a body before it frees its seat.
+[[rules]]
+paths = ["core/src/workflow_engine/durable/**"]
+groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]
-groups = ["core-workflow-engine"]
+groups = ["core-workflow-engine", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/client/**"]
 groups = ["core-client"]
 
+# The codes of the check problems are an input of a generator of the Rust client.
 [[rules]]
 paths = ["core/src/check/**"]
-groups = ["core-check"]
+groups = ["core-check", "rust-client-generated"]
 
 [[rules]]
 paths = ["core/src/web/**"]
@@ -176,7 +255,17 @@ groups = ["core-db"]
 
 [[rules]]
 paths = ["core/src/host/**"]
-groups = ["core-host"]
+groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
+
+# The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
+[[rules]]
+paths = ["core/src/catalog.rs", "core/src/catalog/**", "core/src/refusal/**"]
+groups = ["core-contracts", "rust-client-generated"]
+
+# The list of the cases that the three suites run.
+[[rules]]
+paths = ["core/tests/fixtures/body_ends/**"]
+groups = ["body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
 paths = ["core/src/**", "core/tests/**", "core/Cargo.toml", "core/check-rules/**", "core/derive/**"]
@@ -196,7 +285,11 @@ paths = ["clients/python/horsies/**"]
 groups = ["python-unit", "python-typing"]
 
 [[rules]]
-paths = ["clients/python/bridge/**", "clients/python/codegen/**"]
+paths = ["clients/python/bridge/**"]
+groups = ["python-unit", "python-extension", "body-ends-python"]
+
+[[rules]]
+paths = ["clients/python/codegen/**"]
 groups = ["python-unit", "python-extension"]
 
 [[rules]]
@@ -220,6 +313,10 @@ paths = ["clients/python/tests/e2e/generated/**"]
 groups = ["python-generated-unit"]
 
 [[rules]]
+paths = ["clients/python/tests/e2e/*body_ends*"]
+groups = ["body-ends-python"]
+
+[[rules]]
 paths = ["clients/python/tests/e2e/**"]
 groups = ["python-e2e-scenarios"]
 
@@ -241,7 +338,11 @@ paths = ["clients/typescript/horsies/**"]
 groups = ["typescript-unit", "typescript-typing"]
 
 [[rules]]
-paths = ["clients/typescript/bridge/**", "clients/typescript/codegen/**"]
+paths = ["clients/typescript/bridge/**"]
+groups = ["typescript-unit", "body-ends-typescript"]
+
+[[rules]]
+paths = ["clients/typescript/codegen/**"]
 groups = ["typescript-unit"]
 
 [[rules]]
@@ -271,6 +372,10 @@ groups = ["typescript-integration"]
 [[rules]]
 paths = ["clients/typescript/tests/e2e/generated/**"]
 groups = ["typescript-e2e-generated"]
+
+[[rules]]
+paths = ["clients/typescript/tests/e2e/body_ends*", "clients/typescript/tests/support/body_end*"]
+groups = ["body-ends-typescript"]
 
 [[rules]]
 paths = ["clients/typescript/tests/e2e/**"]
@@ -308,6 +413,10 @@ paths = ["clients/rust/tests/acme-billing/**"]
 groups = ["rust-acme"]
 
 [[rules]]
+paths = ["clients/rust/horsies/tests/body_ends_live.rs"]
+groups = ["body-ends-rust"]
+
+[[rules]]
 paths = ["clients/rust/horsies/tests/**"]
 groups = ["rust-client-tests"]
 
@@ -316,8 +425,12 @@ paths = ["clients/rust/tests/e2e/generated/**"]
 groups = ["rust-e2e-generated"]
 
 [[rules]]
+paths = ["clients/rust/scripts/**"]
+groups = ["rust-client-generated"]
+
+[[rules]]
 paths = ["clients/rust/horsies/**"]
-groups = ["rust-client-lib"]
+groups = ["rust-client-lib", "rust-client-generated"]
 
 [[rules]]
 paths = ["clients/rust/**"]
@@ -326,7 +439,7 @@ groups = ["rust-client-lib"]
 # Specification, fault harness and cross-client checks.
 [[rules]]
 paths = ["spec/**"]
-groups = ["spec-rules"]
+groups = ["spec-rules", "rust-client-generated"]
 
 [[rules]]
 paths = ["faults/**"]
@@ -357,106 +470,136 @@ groups = ["docs-python", "docs-typescript"]
 paths = ["website/src/content/docs/**"]
 groups = ["docs-python"]
 
+# The web page and its committed build.
+[[rules]]
+paths = ["webui/**", "core/webui-dist/**"]
+groups = ["webui"]
+
 [[rules]]
 paths = ["website/**", "**/*.md"]
 groups = ["docs-python"]
 
 # Test groups. `runner` is pytest, cargo, bun, node or shell. `targets` are the
 # test paths or name prefixes that the group covers, for quarantine matching.
+# The exact number of transactions of each call and each step, on a live worker behind a counting proxy. A change of the
+# broker, the worker or the workflow engine can add one that no other test sees. 34 s after the build.
+[groups.python-statement-costs]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/statement_costs"
+timeout_seconds = 180
+runner = "pytest"
+lane = "live"
+targets = ["clients/python/tests/e2e/statement_costs"]
+
 [groups.smoke-python-isolated]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'isolated'"
 timeout_seconds = 180
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
 
 [groups.smoke-python-shared-async]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'shared_async'"
 timeout_seconds = 180
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
 
 [groups.smoke-python-shared-thread]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'shared_thread'"
 timeout_seconds = 180
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/e2e/scenarios/test_mod_04_one_seat.py"]
 
 [groups.smoke-typescript-isolated]
 command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_mod_04_one_seat.test.ts --timeout 180000 --test-name-pattern 'mod_04.*\\[isolated\\]'"
 timeout_seconds = 180
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/e2e/scenarios/test_mod_04_one_seat.test.ts"]
 
 [groups.smoke-typescript-shared-async]
 command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_mod_04_one_seat.test.ts --timeout 180000 --test-name-pattern 'mod_04.*\\[shared_async\\]'"
 timeout_seconds = 180
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/e2e/scenarios/test_mod_04_one_seat.test.ts"]
 
 [groups.smoke-typescript-shared-thread]
 command = "cd clients/typescript && bun test ./tests/e2e/scenarios/test_tsk_01_capture.test.ts --timeout 240000 --test-name-pattern 'tsk_01_capture.*\\[shared_thread\\]'"
 timeout_seconds = 240
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/e2e/scenarios/test_tsk_01_capture.test.ts"]
 
 [groups.smoke-rust-isolated]
 command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_isolated -- --exact --test-threads 1"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["mod_04_isolated"]
 
 [groups.smoke-rust-shared-async]
 command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_shared_async -- --exact --test-threads 1"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["mod_04_shared_async"]
 
 [groups.smoke-rust-shared-thread]
 command = "cargo test --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --test mod_04_one_seat mod_04_shared_thread -- --exact --test-threads 1"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["mod_04_shared_thread"]
 
 [groups.smoke-fault-lost-begin-reply]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates -- --exact --test-threads 1"
 timeout_seconds = 420
 runner = "cargo"
+lane = "live"
 targets = ["worker::task_path_fault_tests::fault_lost_begin_reply_reset_peer_reconciles_without_duplicates"]
 
 [groups.core-claims]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::claims::tests -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::claims::tests"]
 
 [groups.core-broker-outbox]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::outbox:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::outbox::"]
 
 [groups.core-broker-ops]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::ops:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::ops::"]
 
 [groups.core-broker-migrations]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::migrations:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::migrations::"]
 
 [groups.core-broker-schedules]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::schedules:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::schedules::"]
 
 [groups.core-broker-partitions]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::partition_maintenance:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["broker::partition_maintenance::"]
 
 [groups.core-broker]
@@ -465,36 +608,42 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 # The bound is about twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 780
 runner = "cargo"
+lane = "live"
 targets = ["broker::"]
 
 [groups.core-operations-caller]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::caller:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["operations::caller::"]
 
 [groups.core-operations-sends]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::sends:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["operations::sends::"]
 
 [groups.core-operations-commands]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::commands:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["operations::commands::"]
 
 [groups.core-operations-reads]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::reads:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["operations::reads::"]
 
 [groups.core-operations-wire]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations::wire:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["operations::wire::"]
 
 [groups.core-operations]
@@ -504,36 +653,42 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
+lane = "live"
 targets = ["operations::"]
 
 [groups.core-worker-liveness-faults]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::liveness::fault_tests:: -- --test-threads 1"
 timeout_seconds = 420
 runner = "cargo"
+lane = "live"
 targets = ["worker::liveness::fault_tests::"]
 
 [groups.core-worker-liveness]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::liveness::tests -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::liveness::tests"]
 
 [groups.core-worker-supervisor]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor::supervisor::tests -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::executor::supervisor::tests"]
 
 [groups.core-worker-slots]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor::slots:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::executor::slots::"]
 
 [groups.core-worker-executor]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::executor:: -- --test-threads 4"
 timeout_seconds = 420
 runner = "cargo"
+lane = "live"
 targets = ["worker::executor::"]
 
 [groups.core-worker-serve]
@@ -542,36 +697,42 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 # The bound is about twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 600
 runner = "cargo"
+lane = "live"
 targets = ["worker::from_manifest::"]
 
 [groups.core-worker-recovery]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::recovery:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::recovery::"]
 
 [groups.core-worker-retry]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::retry:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::retry::"]
 
 [groups.core-worker-scheduler]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::scheduler:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::scheduler::"]
 
 [groups.core-worker-runner-beats]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::runner_beats:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::runner_beats::"]
 
 [groups.core-worker-lifecycle]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib worker::worker:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["worker::worker::"]
 
 [groups.core-worker]
@@ -581,6 +742,7 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
+lane = "live"
 targets = ["worker::"]
 
 [groups.core-workflow-engine]
@@ -590,138 +752,161 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 # The bound is more than twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 1200
 runner = "cargo"
+lane = "live"
 targets = ["workflow_engine::"]
 
 [groups.core-client]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib client:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["client::"]
 
 [groups.core-check]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib check:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["check::"]
 
 [groups.core-web]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib web:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["web::"]
 
 [groups.core-telemetry]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib telemetry:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["telemetry::"]
 
 [groups.core-core]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib core:: -- --test-threads 4"
 timeout_seconds = 360
 runner = "cargo"
+lane = "live"
 targets = ["core::"]
 
 [groups.core-feed]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib feed:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["feed::"]
 
 [groups.core-events]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib events:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["events::"]
 
 [groups.core-db]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib db:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["db::"]
 
 [groups.core-host]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib host:: -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["host::"]
 
 [groups.core-contracts]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test db_statement_layer --test listener_contract --test log_message_errors --test partition_seed_guard --test public_surface --test user_value_text --test web_public_api --test workflow_run_state_writers --test writer_inventory -- --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["db_statement_layer", "listener_contract", "log_message_errors", "partition_seed_guard", "public_surface", "user_value_text", "web_public_api", "workflow_run_state_writers", "writer_inventory"]
 
 [groups.fallback]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --test public_surface -- --test-threads 4"
 timeout_seconds = 180
 runner = "cargo"
+lane = "live"
 targets = ["public_surface"]
 
 [groups.python-unit]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/unit"
 timeout_seconds = 300
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/unit"]
 
 [groups.python-typing]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/typing"
 timeout_seconds = 240
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/typing"]
 
 [groups.python-extension]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/extension"
 timeout_seconds = 300
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/extension"]
 
 [groups.python-integration]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/integration"
 timeout_seconds = 420
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/integration"]
 
 [groups.python-e2e-scenarios]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_tsk_01_capture.py"
 timeout_seconds = 300
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/e2e/scenarios/test_tsk_01_capture.py"]
 
 [groups.python-generated-unit]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/generated/test_runner_parts.py tests/e2e/generated/test_shrink.py"
 timeout_seconds = 300
 runner = "pytest"
+lane = "live"
 targets = ["clients/python/tests/e2e/generated/test_runner_parts.py", "clients/python/tests/e2e/generated/test_shrink.py"]
 
 [groups.typescript-unit]
 command = "cd clients/typescript && bun test tests/unit"
 timeout_seconds = 240
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/unit"]
 
 [groups.typescript-typing]
 command = "cd clients/typescript && bun test tests/typing"
 timeout_seconds = 180
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/typing"]
 
 [groups.typescript-lint-tests]
 command = "cd clients/typescript && bun test tests/lint"
 timeout_seconds = 180
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/lint"]
 
 [groups.typescript-loader]
 command = "cd clients/typescript && node --test tests/loader/*.test.ts"
 timeout_seconds = 180
 runner = "node"
+lane = "live"
 targets = ["clients/typescript/tests/loader"]
 
 [groups.typescript-eslint-plugin]
 command = "cd clients/typescript/eslint-plugin && node --test 'tests/**/*.test.ts'"
 timeout_seconds = 180
 runner = "node"
+lane = "live"
 targets = ["clients/typescript/eslint-plugin/tests"]
 
 [groups.typescript-integration]
@@ -729,18 +914,44 @@ command = "cd clients/typescript && bun test tests/integration --timeout 120000"
 # 382 tests: 666 s at a load of 12 to 40 on 16 cores. The bound is about twice that time: it ends a hang, not a slow host.
 timeout_seconds = 1320
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/integration"]
 
 [groups.typescript-e2e-live]
 command = "cd clients/typescript && bun test ./tests/e2e/live_worker.test.ts --timeout 120000"
 timeout_seconds = 240
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/e2e/live_worker.test.ts"]
+
+# How a body ends, against a live worker: one suite for each client over the one list of cases in
+# core/tests/fixtures/body_ends. The cases run beside each other; the longest one waits for a child that is stuck.
+[groups.body-ends-python]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_body_ends_live.py"
+timeout_seconds = 300
+runner = "pytest"
+lane = "live"
+targets = ["clients/python/tests/e2e/test_body_ends_live.py"]
+
+[groups.body-ends-typescript]
+command = "cd clients/typescript && bun test ./tests/e2e/body_ends_live.test.ts --timeout 240000"
+timeout_seconds = 300
+runner = "bun"
+lane = "live"
+targets = ["clients/typescript/tests/e2e/body_ends_live.test.ts"]
+
+[groups.body-ends-rust]
+command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --test body_ends_live -- --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["body_ends_live"]
 
 [groups.typescript-e2e-generated]
 command = "cd clients/typescript && HORSIES_GEN_SEED=1 bun test tests/e2e/generated/test_generated.test.ts tests/e2e/generated/test_generated_runner.test.ts --timeout 120000"
 timeout_seconds = 300
 runner = "bun"
+lane = "live"
 targets = ["clients/typescript/tests/e2e/generated/test_generated.test.ts", "clients/typescript/tests/e2e/generated/test_generated_runner.test.ts"]
 
 [groups.rust-client-lib]
@@ -749,94 +960,206 @@ command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --lib 
 # The bound is about twice the longest time: it ends a hang, not a slow host.
 timeout_seconds = 480
 runner = "cargo"
+lane = "live"
 targets = ["horsies"]
 
 [groups.rust-client-tests]
 command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --tests -- --test-threads 1"
 timeout_seconds = 360
 runner = "cargo"
+lane = "live"
 targets = ["horsies"]
 
 [groups.rust-e2e-generated]
 command = "cargo build --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --bin generated-driver && HORSIES_GEN_DRIVER=\"${CARGO_TARGET_DIR:-target}/debug/generated-driver\" clients/python/.venv/bin/python clients/rust/tests/e2e/generated/test_generated.py --seeds 1 --jobs 1"
 timeout_seconds = 600
 runner = "shell"
+lane = "live"
 targets = ["clients/rust/tests/e2e/generated/test_generated.py"]
 
 [groups.rust-programs]
 command = "cargo test --offline --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["programs"]
 
 [groups.rust-acme]
 command = "cargo test --offline --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1"
 timeout_seconds = 300
 runner = "cargo"
+lane = "live"
 targets = ["acme-billing"]
 
 [groups.docs-rust]
 command = "cargo check --offline --locked --manifest-path clients/rust/tests/docs-check/Cargo.toml --all-targets"
 timeout_seconds = 300
 runner = "shell"
+lane = "cargo"
 targets = []
 
 [groups.rust-examples-check]
 command = "cargo check --offline --locked --examples --manifest-path clients/rust/examples/Cargo.toml"
 timeout_seconds = 300
 runner = "shell"
+lane = "cargo"
 targets = []
 
 [groups.rust-showcase-check]
 command = "cargo check --offline --locked --all-targets --manifest-path clients/rust/examples/showcase/Cargo.toml"
 timeout_seconds = 300
 runner = "shell"
+lane = "cargo"
 targets = []
 
 [groups.rust-end-path-bench-check]
 command = "cargo check --offline --locked --manifest-path tools/end-path-bench/rust/Cargo.toml"
 timeout_seconds = 300
 runner = "shell"
+lane = "cargo"
 targets = []
 
 [groups.docs-python]
 command = "cd clients/python && .venv/bin/python -m tests.docs_examples.check"
 timeout_seconds = 300
 runner = "shell"
+lane = "static"
 targets = []
 
 [groups.docs-typescript]
 command = "cd clients/typescript && bun tests/docs-check/run.ts"
 timeout_seconds = 300
 runner = "shell"
+lane = "static"
+targets = []
+
+# Each generator of the Rust client renders its file again and compares it with the committed one. It needs rustfmt and
+# no build. To write a file, run its script with no argument.
+[groups.rust-client-generated]
+command = "cd clients/rust && python3 -I scripts/gen_code_sets.py --check && python3 -I scripts/gen_mirror.py --check && python3 -I scripts/gen_blocking.py --check"
+timeout_seconds = 120
+runner = "shell"
+lane = "static"
+targets = []
+
+# The page: its tests, its type check, and that the committed build of the core
+# is the build of its sources (`check-core-dist.sh` runs the last two). The
+# install writes the packages of the lock file; it downloads a package once.
+[groups.webui]
+command = "cd webui && bun install --frozen-lockfile && bun run test && scripts/check-core-dist.sh"
+timeout_seconds = 300
+runner = "shell"
+lane = "static"
 targets = []
 
 [groups.spec-rules]
 command = "python3 -I spec/tools/test_check_parity_rules.py"
 timeout_seconds = 120
 runner = "shell"
+lane = "static"
 targets = []
 
 [groups.fault-unit]
 command = "clients/python/.venv/bin/pytest -q -p no:cacheprovider -c clients/python/pyproject.toml --rootdir . faults/tests_unit faults/tier1/tests_unit faults/tier2/tests_unit"
 timeout_seconds = 300
 runner = "pytest"
+lane = "live"
 targets = ["faults/tests_unit", "faults/tier1/tests_unit", "faults/tier2/tests_unit"]
 
 [groups.python-bounds-inventory]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_bounds_registry.py"
 timeout_seconds = 120
 runner = "pytest"
+lane = "static"
 targets = ["clients/python/tests/unit/test_bounds_registry.py"]
 
 [groups.crossclient-unit]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider ../../crossclient/test_*.py"
 timeout_seconds = 180
 runner = "pytest"
+lane = "live"
 targets = ["crossclient"]
 
 [groups.ci-selector]
 command = "python3 -m unittest discover -s ci -p 'test_select_tests.py'"
 timeout_seconds = 120
 runner = "shell"
+lane = "static"
+targets = []
+
+# Timeouts of the lint groups: three times the time measured on horsies-build on
+# 2026-12-22 (load average 9 to 21, at most 4 static rows at once), and at least
+# 60 s (engine tuning: a short row then does not time out when the host load is
+# higher; it changes no result). Measured, in seconds: workspace clippy 399
+# (local packages cleaned), e2e clippy 252 (local packages cleaned), tsc client
+# 2.5, tsc tests 3.4, lint 7.2, lint-client 45.5, pyright 38.8, kein-slop 9.9,
+# ruff 0.7.
+[groups.rust-workspace-clippy]
+command = "cargo clippy --offline --workspace --all-targets -- -D warnings"
+timeout_seconds = 1200
+runner = "shell"
+lane = "cargo"
+targets = []
+
+[groups.rust-e2e-clippy]
+command = "cargo clippy --offline --manifest-path clients/rust/tests/e2e/Cargo.toml --all-targets -- -D warnings"
+timeout_seconds = 760
+runner = "shell"
+lane = "cargo"
+targets = []
+
+[groups.typescript-tsc-client]
+command = "cd clients/typescript && tests/node_modules/.bin/tsc -p horsies --noEmit"
+timeout_seconds = 60
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.typescript-tsc-tests]
+command = "cd clients/typescript && tests/node_modules/.bin/tsc -p tests --noEmit"
+timeout_seconds = 60
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.typescript-lint]
+command = "cd clients/typescript && bun run lint"
+timeout_seconds = 60
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.typescript-lint-client]
+command = "cd clients/typescript && node eslint-plugin/lint-client.ts"
+timeout_seconds = 140
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.python-pyright]
+command = "cd clients/python && .venv/bin/pyright -p pyproject.toml horsies"
+timeout_seconds = 120
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.python-kein-slop]
+command = "cd clients/python && uvx --offline --python 3.13 --from kein-slop==0.2.1 kein-slop check horsies tests"
+timeout_seconds = 60
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.python-ruff]
+command = "cd clients/python && uvx --offline ruff@0.17.8 check --no-cache --select B006,RUF012,E722,S110,E721,F632,E711,SIM115,B909,ANN001,ANN201,ANN202,PGH003,FIX001,FIX002,FIX004,ASYNC210,ASYNC220,ASYNC221,ASYNC222,ASYNC230,ASYNC251 horsies tests"
+timeout_seconds = 60
+runner = "shell"
+lane = "static"
+targets = []
+
+[groups.rust-doc-texts]
+command = "cargo test --offline --manifest-path clients/rust/tests/surface/Cargo.toml --test doc_texts"
+timeout_seconds = 900
+runner = "cargo"
+lane = "cargo"
 targets = []

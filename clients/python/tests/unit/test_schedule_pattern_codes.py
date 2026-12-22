@@ -48,6 +48,19 @@ def test_an_interval_below_one_second_in_whole_seconds_stays_value_out_of_bound(
     assert _codes_of(SchedulePattern.interval(timedelta(0))) == {CheckProblemCode.VALUE_OUT_OF_BOUND}
 
 
+@pytest.mark.parametrize(
+    ('every', 'words'),
+    [(timedelta(0), 'must be at least 1 second, got 0 seconds'), (timedelta(seconds=-5), "'-PT5S' has a sign")],
+)
+def test_the_text_of_a_refused_interval_names_the_length_that_the_schedule_gives(every: timedelta, words: str) -> None:
+    schedule = Schedule(
+        's', target=_task, input=1, pattern=SchedulePattern.interval(every), timezone=ZoneInfo('UTC'), catch_up=1
+    )
+    checked = horsies.check(Definitions(tasks=(_task,), schedules=(schedule,)))
+    assert isinstance(checked, Err), checked
+    assert words in checked.error.problems[0].detail
+
+
 def test_a_valid_pattern_passes() -> None:
     schedule = Schedule(
         's', target=_task, input=1, pattern=SchedulePattern.cron('0 9 * * 1-5'), timezone=ZoneInfo('UTC'), catch_up=1

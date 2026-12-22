@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Reads of every page of a run, and the invariant checks of the catalog (catalog.md section 4).
+"""Reads of every page of a run, and the invariant checks of the catalog.
 
 Each check reads public surfaces (the app's reads) and the ledger, and raises AssertionError naming the subject and
 the difference. Expected values come from the scenario's own specification, never from the reads under test.
@@ -874,6 +874,7 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
+            | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
         ):
             return None
 

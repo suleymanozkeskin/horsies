@@ -93,6 +93,8 @@ pub(crate) struct AppOutboxStatements {
     /// A later page of a relay pass: the rows after the last row the pass
     /// read, queued at or before the time of its first read.
     pub(crate) fetch_page_after: TypedStatement,
+    /// Whether a row that can make one workflow run is queued.
+    pub(crate) start_is_queued: TypedStatement,
     pub(crate) delete_row: TypedStatement,
 }
 
@@ -222,6 +224,7 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
         ),
         fetch_first_page: fetch_first_page_statement(&table),
         fetch_page_after: fetch_page_after_statement(&table),
+        start_is_queued: start_is_queued_statement(&table),
         delete_row: TypedStatement::with_text(
             "relay_delete_app_outbox_row",
             format!("DELETE FROM {table} WHERE command_id = $1"),
@@ -268,6 +271,35 @@ fn fetch_page_after_statement(table: &str) -> TypedStatement {
             ParameterType::Uuid,
             ParameterType::Timestamptz,
         ],
+    )
+}
+
+/// Whether a row of `table` that can make the workflow run `$1` is queued. A
+/// start, a signal-or-start and a rerun have the id of their run as their
+/// command id. A start batch holds the 16 bytes of the id of each of its runs
+/// in its payload: the statement searches the oldest `$2` batches, and answers
+/// `true` when at least that many are queued. Pure.
+fn start_is_queued_statement(table: &str) -> TypedStatement {
+    TypedStatement::with_text(
+        "relay_start_is_in_app_outbox",
+        format!(
+            "SELECT CASE \
+                 WHEN EXISTS ( \
+                     SELECT 1 FROM {table} s WHERE s.command_id = $1 AND s.kind IN (1, 5, 8) \
+                 ) THEN true \
+                 ELSE ( \
+                     SELECT count(*) >= $2 \
+                            OR coalesce(bool_or(position(uuid_send($1) IN b.payload) > 0), false) \
+                     FROM ( \
+                         SELECT q.payload FROM {table} q \
+                         WHERE q.kind = 6 \
+                         ORDER BY q.queued_at ASC \
+                         LIMIT $2 \
+                     ) AS b \
+                 ) \
+             END AS start_is_queued"
+        ),
+        &[ParameterType::Uuid, ParameterType::Int8],
     )
 }
 
@@ -343,6 +375,7 @@ mod tests {
             &statements.probe_row,
             &statements.fetch_first_page,
             &statements.fetch_page_after,
+            &statements.start_is_queued,
             &statements.delete_row,
         ] {
             assert!(

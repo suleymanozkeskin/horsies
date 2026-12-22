@@ -49,6 +49,9 @@ __all__ = [
     'OptionalReasonAbsent',
     'OptionalReasonPresent',
     'OptionalReason',
+    'EndRequestReasonNoticeGiven',
+    'EndRequestReasonNoticeErased',
+    'EndRequestReasonNotice',
     'RunRefNoticeTask',
     'RunRefNoticeWorkflow',
     'RunRefNotice',
@@ -120,7 +123,7 @@ __all__ = [
     'decode_event',
 ]
 
-EVENT_CONTRACT_VERSION: Final = 24
+EVENT_CONTRACT_VERSION: Final = 25
 
 
 type SignalDeliveryNotice = Literal['DELIVERED', 'BUFFERED']
@@ -242,6 +245,21 @@ class OptionalReasonPresent:
 
 
 type OptionalReason = OptionalReasonAbsent | OptionalReasonPresent
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EndRequestReasonNoticeGiven:
+    """The reason that the request gave."""
+
+    value: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EndRequestReasonNoticeErased:
+    """The value codec of the app erased the reason with the key of the run."""
+
+
+type EndRequestReasonNotice = EndRequestReasonNoticeGiven | EndRequestReasonNoticeErased
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -521,7 +539,7 @@ class WorkflowRunNoticeEndRequested:
 
     window_ends_at: datetime
 
-    reason: str
+    reason: EndRequestReasonNotice
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1339,6 +1357,35 @@ def _read_optional_reason_present(fields: list[object], here: _At) -> OptionalRe
     )
 
 
+def _read_end_request_reason_notice(value: object, at: _At) -> EndRequestReasonNotice | MalformedEvent:
+    parsed = _read_variant(value, at, 'EndRequestReasonNotice')
+    if isinstance(parsed, MalformedEvent):
+        return parsed
+    tag, fields = parsed
+    if tag == 'Given':
+        return _read_end_request_reason_notice_given(fields, at.inside('Given'))
+    elif tag == 'Erased':
+        return _read_end_request_reason_notice_erased(fields, at.inside('Erased'))
+    return at.refuse(f'EndRequestReasonNotice has no value {tag[:_MAX_REFUSED_NAME_CHARS]!r}')
+
+
+def _read_end_request_reason_notice_given(fields: list[object], here: _At) -> EndRequestReasonNoticeGiven | MalformedEvent:
+    if len(fields) != 1:
+        return here.refuse(f'expected 1 items, found {len(fields)}')
+    value_value = _read_text(fields[0], here.inside('value'), 1024)
+    if isinstance(value_value, MalformedEvent):
+        return value_value
+    return EndRequestReasonNoticeGiven(
+        value=value_value,
+    )
+
+
+def _read_end_request_reason_notice_erased(fields: list[object], here: _At) -> EndRequestReasonNoticeErased | MalformedEvent:
+    if len(fields) != 0:
+        return here.refuse(f'expected 0 items, found {len(fields)}')
+    return EndRequestReasonNoticeErased()
+
+
 def _read_run_ref_notice(value: object, at: _At) -> RunRefNotice | MalformedEvent:
     parsed = _read_variant(value, at, 'RunRefNotice')
     if isinstance(parsed, MalformedEvent):
@@ -1955,7 +2002,7 @@ def _read_workflow_run_notice_end_requested(fields: list[object], here: _At) -> 
     value_window_ends_at = _read_time(fields[1], here.inside('window_ends_at'))
     if isinstance(value_window_ends_at, MalformedEvent):
         return value_window_ends_at
-    value_reason = _read_text(fields[2], here.inside('reason'), 1024)
+    value_reason = _read_end_request_reason_notice(fields[2], here.inside('reason'))
     if isinstance(value_reason, MalformedEvent):
         return value_reason
     return WorkflowRunNoticeEndRequested(

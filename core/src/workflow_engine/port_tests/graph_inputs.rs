@@ -38,8 +38,8 @@ async fn a_child_node_takes_its_input_from_an_upstream_node_value() {
     });
     h.register_builder("wf.child", 1, |ctx| {
         let mut task = GraphTaskNodeSpec::new("t.a");
-        // The input of a child that the parent bound from an upstream value
-        // is an opaque bag of stored values: the node takes it as it is.
+        // The stored input of the run is a stored input of its tree: the
+        // node takes it as it is.
         task.static_input = Some(ctx.stored_input.clone());
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::task(1, "triple", task, vec![])],

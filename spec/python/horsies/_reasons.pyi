@@ -281,6 +281,8 @@ class BuiltInCode(StrEnum):
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+    INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+    """The end of an inline step was not written, because a database call of its wake-up failed."""
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -648,7 +650,7 @@ class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
 
 @final
 class RunOfAnotherDefinition(_RetryAfterCallChange):
-    """The typed ref names a run of another definition (`found`)."""
+    """The ref names a run of another definition, or of the other workflow form (`found`)."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_OF_ANOTHER_DEFINITION]: ...
     @property

@@ -3,7 +3,9 @@
 //! against the run end, in both orders. Each order gives the wake: a
 //! registration first is followed by a change notice that the change-waiter
 //! pass delivers; a change first is read by the registration, which then
-//! answers at once and leaves no waiter row.
+//! answers at once and leaves no waiter row. A wait on a task run against a
+//! retry, which replaces the entry that the registration locks: the
+//! registration holds the entry of the next attempt.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,14 +16,21 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use tokio_postgres::types::ToSql;
+use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
 use super::support::{at, checkout_statement, pid_in, signals_fixture, DURABLE, GRAPH};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
-use crate::catalog::WorkflowRunState;
+use crate::broker::terminalization::{
+    end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunRetry,
+};
+use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::lifecycle::AttemptFence;
 use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
@@ -30,12 +39,15 @@ use crate::workflow_engine::change_waiters::{
     TaskEndFailure, TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::journal_state::StoredObservedFact;
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
 use crate::workflow_engine::lifecycle::{
     run_command_locked_in_tx, run_workflow_run_command, CommandAnswer, CommandIssuer,
     CommandOutcome, WorkflowRunCommand, WorkflowRunCommandAction,
 };
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
-use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+use crate::workflow_engine::port_tests::support::{RunningTestAttempt, TaskHandlerOutcome};
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
@@ -422,6 +434,51 @@ async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> M
     register(h, end, SeenToken::NotSeenYet, waiter).await
 }
 
+/// The task run of a graph node stores its result on the outcome row of its
+/// step, and its own end row holds none. The end fact answers the result.
+#[tokio::test]
+async fn a_completed_step_task_run_answers_its_end_with_its_result() {
+    let mut h = signals_fixture().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let _graph = h.start_graph("wf.main", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("the graph starts");
+    let running = h.claim_and_begin_one_task().await.expect("the step is due");
+    let answer = TaskHandlerOutcome::Completed(b"42".to_vec());
+    h.finish_running_attempt(&running, answer, None).await;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let end = WatchedFact::TaskRun {
+        run: TaskRunLocation {
+            task_run_id: running.claimed.task_run_id,
+            retention_class_id: running.claimed.retention_class_id,
+        },
+        fact: TaskRunFact::End,
+    };
+    let read = register(&h, end, SeenToken::NotSeenYet, waiter).await;
+    let MemberFactRead::Changed(StoredObservedFact::TaskEnded {
+        outcome,
+        stored_result,
+        ..
+    }) = read
+    else {
+        panic!("the end fact, got {read:?}");
+    };
+    assert_eq!(outcome, TaskEndOutcome::Completed);
+    let mut stored = vec![CODEC_HEADER_PLAIN];
+    stored.extend_from_slice(b"42");
+    assert_eq!(stored_result, Some(stored));
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_failed_task_run_answers_its_end_with_its_code_and_a_given_message() {
     let h = signals_fixture().await;
@@ -504,5 +561,178 @@ async fn a_failed_task_run_without_a_message_answers_its_end_with_not_given() {
             stored_error_data: None,
         })
     );
+    h.teardown().await;
+}
+
+/// A begun first attempt of a new task run that has one attempt left.
+async fn begun_attempt_with_a_retry_left(h: &GraphTestHarness) -> RunningTestAttempt {
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    let mut item = TaskSendItem::new("t.echo", h.task_class_id, b"\"x\"".to_vec());
+    item.max_attempts = 2;
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepared");
+    let _sent = send_task(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("sent");
+    h.claim_and_begin_one_task().await.expect("a task is due")
+}
+
+/// The fact `fact` of the task run of `running`, as a wait watches it.
+fn task_fact(running: &RunningTestAttempt, fact: TaskRunFact) -> WatchedFact {
+    WatchedFact::TaskRun {
+        run: TaskRunLocation {
+            task_run_id: running.claimed.task_run_id,
+            retention_class_id: running.claimed.retention_class_id,
+        },
+        fact,
+    }
+}
+
+/// Runs `waiter` while a retry of the begun attempt `running` holds its entry
+/// with the change not committed; commits the retry, due at once, when
+/// `waiter` waits for it. Returns the waiter's output.
+async fn beside_a_held_retry<T>(
+    h: &GraphTestHarness,
+    running: &RunningTestAttempt,
+    waiter: impl std::future::Future<Output = T>,
+) -> T {
+    let claimed = &running.claimed;
+    let fence = AttemptFence::new(
+        claimed.task_run_id,
+        claimed.claim_generation,
+        h.ids.worker_id,
+        claimed.attempt,
+    )
+    .expect("a valid fence");
+    let retry = EndTaskRunItem::worker_failed(
+        fence,
+        claimed.retention_class_id,
+        SeatEndCode::BodyEnded,
+        None,
+        "TEMP_ERR",
+        None,
+        None,
+        Some(EndTaskRunRetry {
+            delay: Duration::ZERO,
+            retry_route_id: None,
+            next_suspect_count: None,
+        }),
+    );
+    let deadline = h.pool.caller_work_deadline();
+    let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let retrier = pid_in(&mut tx, deadline).await;
+    let written = end_task_run_batch_in_tx(
+        &mut tx,
+        StatementLog::Off,
+        None,
+        std::slice::from_ref(&retry),
+        EndBatchOptions::default(),
+        deadline,
+    )
+    .await
+    .expect("the retry");
+    assert!(written
+        .results
+        .iter()
+        .all(|(_, outcome)| outcome.is_retry()));
+    let observer = h.db.connect().await;
+    let (output, ()) = tokio::join!(waiter, async {
+        let _waits = wait_until_blocked_by(&observer, retrier, LockWait::Row).await;
+        tx.commit(deadline).await.expect("commit the retry");
+    });
+    output
+}
+
+/// An end wait whose registration waits for a retry waits for the end of the
+/// task run: the end of the next attempt wakes the waiter.
+#[tokio::test]
+async fn an_end_wait_registration_that_waits_for_a_retry_is_woken_by_the_next_attempt() {
+    let h = signals_fixture().await;
+    let running = begun_attempt_with_a_retry_left(&h).await;
+    let target = running.claimed.task_run_id;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let end = task_fact(&running, TaskRunFact::End);
+
+    let registration = register(&h, end, SeenToken::NotSeenYet, waiter);
+    let read = beside_a_held_retry(&h, &running, registration).await;
+
+    assert!(
+        matches!(read, MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
+        "got {read:?}"
+    );
+    let next = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the next attempt is due");
+    assert_eq!(
+        (next.claimed.task_run_id, next.claimed.attempt),
+        (target, 2)
+    );
+    let completed = TaskHandlerOutcome::Completed(b"1".to_vec());
+    h.finish_running_attempt(&next, completed, None).await;
+    assert_eq!(waiters_and_notices(&h, target, 1).await, (1, 1));
+    assert_eq!(pass_delivers(&h, waiter, 1).await, (1, 1));
+    h.teardown().await;
+}
+
+/// The entries of `task_run` that a publish of its attempt could lock now.
+async fn entries_free_for_a_publish(observer: &Client, task_run: Uuid) -> i64 {
+    count(
+        observer,
+        "SELECT count(*) FROM ( \
+             SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 \
+             FOR NO KEY UPDATE SKIP LOCKED \
+         ) AS free",
+        &[&task_run],
+    )
+    .await
+}
+
+/// A value wait whose registration waits for a retry holds the entry of the
+/// next attempt: a publish of that attempt comes before the read of the value
+/// or after the waiter row, never between them.
+#[tokio::test]
+async fn a_value_wait_registration_that_waits_for_a_retry_holds_the_next_attempt() {
+    let h = signals_fixture().await;
+    let running = begun_attempt_with_a_retry_left(&h).await;
+    let target = running.claimed.task_run_id;
+    let waiter = h.start_graph(DURABLE, 1, b"{}").await;
+    let value = task_fact(&running, TaskRunFact::PublishedValue { value_name_id: 1 });
+    let observer = h.db.connect().await;
+
+    let registration = async {
+        let deadline = h.pool.caller_work_deadline();
+        let mut conn = checkout_batch(&h.pool, checkout_statement(), deadline)
+            .await
+            .expect("a connection");
+        let mut tx = conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let read = register_in(&mut tx, value, SeenToken::NotSeenYet, waiter, &h, deadline).await;
+        let free = entries_free_for_a_publish(&observer, target).await;
+        tx.commit(deadline).await.expect("commit the registration");
+        (read, free)
+    };
+    let (read, free) = beside_a_held_retry(&h, &running, registration).await;
+
+    assert!(
+        matches!(read, MemberFactRead::Unchanged(SeenToken::PublishCount(0))),
+        "got {read:?}"
+    );
+    assert_eq!(free, 0, "a publish can come between the read and the row");
+    assert_eq!(entries_free_for_a_publish(&observer, target).await, 1);
     h.teardown().await;
 }

@@ -45,23 +45,44 @@ use crate::runs::{
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// The URL of a database. It can hold a password, so `Debug` does not show it.
+#[derive(Clone)]
+pub(crate) struct SecretUrl(String);
+
+impl SecretUrl {
+    pub(crate) fn new(url: impl Into<String>) -> SecretUrl {
+        SecretUrl(url.into())
+    }
+
+    /// The URL text, for the connection settings only. Never log it.
+    pub(crate) fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SecretUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretUrl(..)")
+    }
+}
+
 /// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
-    pub(crate) url: String,
+    pub(crate) url: SecretUrl,
     pub(crate) pool_size: Option<u32>,
     pub(crate) acquire_timeout: Option<Duration>,
     pub(crate) recycle_after: Option<Duration>,
     pub(crate) tcp_user_timeout: Option<Duration>,
-    pub(crate) pooler_session_url: Option<String>,
+    pub(crate) pooler_session_url: Option<SecretUrl>,
     pub(crate) log_statements: bool,
 }
 
 impl Database {
     pub fn new(url: impl Into<String>) -> Database {
         Database {
-            url: url.into(),
+            url: SecretUrl::new(url),
             pool_size: None,
             acquire_timeout: None,
             recycle_after: None,
@@ -89,7 +110,7 @@ impl Database {
     /// A transaction pooler is in front of the database; `url` is the pooler, and this is a session-mode URL for
     /// the statements that need a session (advisory locks, notices).
     pub fn pooler_session_url(mut self, url: impl Into<String>) -> Database {
-        self.pooler_session_url = Some(url.into());
+        self.pooler_session_url = Some(SecretUrl::new(url));
         self
     }
     /// Log each SQL statement of the client as one INFO record on the `horsies.sql` logger. Default: off.
@@ -105,7 +126,7 @@ impl Database {
 #[derive(Debug, Clone)]
 pub struct AppDatabase {
     pub(crate) name: String,
-    pub(crate) url: String,
+    pub(crate) url: SecretUrl,
     pub(crate) relay_wake: RelayWake,
     pub(crate) schema: Option<String>,
 }
@@ -119,7 +140,7 @@ impl AppDatabase {
     ) -> AppDatabase {
         AppDatabase {
             name: name.into(),
-            url: url.into(),
+            url: SecretUrl::new(url),
             relay_wake,
             schema: None,
         }
@@ -132,7 +153,7 @@ impl AppDatabase {
 }
 
 /// How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum RelayWake {
     /// LISTEN through the app database URL; a worker refuses to start when that URL goes through a transaction pooler.
     ListenOnDatabaseUrl,
@@ -140,6 +161,17 @@ pub enum RelayWake {
     ListenOnSessionUrl(String),
     /// No LISTEN; read the outbox at this interval (at least 100 ms).
     Poll(Duration),
+}
+
+/// Does not show the session URL: it can hold a password.
+impl std::fmt::Debug for RelayWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RelayWake::ListenOnDatabaseUrl => f.write_str("ListenOnDatabaseUrl"),
+            RelayWake::ListenOnSessionUrl(_url) => f.write_str("ListenOnSessionUrl(..)"),
+            RelayWake::Poll(interval) => f.debug_tuple("Poll").field(interval).finish(),
+        }
+    }
 }
 
 /// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8 MiB;
@@ -625,7 +657,7 @@ impl Config {
         }
     }
     /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
-    /// Zero is one try. No call: 5 seconds.
+    /// Zero is one try, with no repeat. No call: 5 seconds.
     pub fn give_up_after(mut self, bound: Duration) -> Config {
         self.give_up_after = Some(bound);
         self
@@ -662,14 +694,14 @@ impl Config {
 // Checks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
+/// The closed list of configuration, static-check and live-check problem codes.
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
 // model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
 // `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`,
-// `NodeInputTypeMismatch`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
+// `NodeInputTypeMismatch`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -850,11 +882,12 @@ pub enum CheckProblemCode {
     AppDatabaseNameRepeated,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes
     /// the first member. The Python and TypeScript clients send the shapes of their record unions to the core check;
-    /// the Rust client cannot inspect serde types, so a Rust serde untagged enum of structs keeps its required fields
-    /// disjoint or adds a required literal tag field: serde ignores unknown fields by default and takes the first
-    /// variant that fits.
+    /// the Rust client cannot inspect serde types, so a Rust `#[serde(untagged)]` enum of structs keeps its variants'
+    /// required fields disjoint or adds a required literal tag field with different values.
     RecordUnionMembersOverlap,
-    /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text.
+    /// A code schedule whose input lacks the field that the target's run limit takes its key from
+    /// (`InputField`), or holds a value there that is not a canonical key text (or is not a strict JSON object).
+    /// The subject names the schedule and the key field.
     ScheduleLimitKeyInvalid,
     /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
     WaitTargetsNotDeclared,
@@ -863,24 +896,7 @@ pub enum CheckProblemCode {
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
     pub fn text(self) -> &'static str {
-        match crate::mirror::check_problem_code_to_core(self) {
-            Some(core) => core.as_text(),
-            // The four codes that only the client lists. The text is the member name in SCREAMING_SNAKE_CASE.
-            None => match self {
-                CheckProblemCode::PanicStrategyIsAbort => "PANIC_STRATEGY_IS_ABORT",
-                CheckProblemCode::BodyScanBoundReached => "BODY_SCAN_BOUND_REACHED",
-                CheckProblemCode::GraphCheckInputDoesNotEncode => {
-                    "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
-                }
-                CheckProblemCode::CancelGraceOnBlockingSharedTask => {
-                    "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
-                }
-                other => crate::link::defect(
-                    "CheckProblemCode::text".to_owned(),
-                    format!("the core has no text for the check code {other:?}"),
-                ),
-            },
-        }
+        crate::mirror::check_problem_code_to_core(self).as_text()
     }
 }
 
@@ -1016,10 +1032,11 @@ impl DefinitionDefaults {
     }
 }
 
-/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
-/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `defaults` lists the
-/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
-/// `Display` prints them.
+/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
+/// not block (each with `CheckSeverity::Finding`): a body that the check could not read (for example a body with no
+/// source) and an outcome that a body drops. `defaults` lists the defaults that each definition uses (queue, retry,
+/// retention, cancel grace), in the order of the definitions; `Display` prints them, one line each: `[DEFAULT] queue
+/// (task charge): default (priority 50)`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {
@@ -1095,6 +1112,13 @@ pub trait CallerConnection: Send {
 /// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
 /// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
+///
+/// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
+/// writes commit with the step. A dropped statement that had not started when the body ends does not run.
+///
+/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
+/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
+/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
 #[derive(Debug)]
 pub struct StepConnection {
     requests: crate::step_connection::StepRequests,
@@ -1129,23 +1153,6 @@ impl CallerConnection for StepConnection {
     }
 }
 
-/// The connection of a caller transaction: borrowed from the caller, or owned (a blocking transaction owns the adapter
-/// that runs a blocking connection as an async one).
-#[derive(Debug)]
-pub(crate) enum ConnectionRef<'c, C> {
-    Borrowed(&'c mut C),
-    Owned(C),
-}
-
-impl<C> ConnectionRef<'_, C> {
-    pub(crate) fn get(&mut self) -> &mut C {
-        match self {
-            ConnectionRef::Borrowed(connection) => connection,
-            ConnectionRef::Owned(connection) => connection,
-        }
-    }
-}
-
 /// The caller's own transaction on the horsies database. An unkeyed send, an unkeyed send batch and an unkeyed rerun
 /// are written in it (`…OnCommit`: the run exists if and only if it commits); every other call is held (`…Held`:
 /// horsies applies it after the commit, and `call_answer` reads the apply). There is no `Maybe…`: the caller's commit
@@ -1153,11 +1160,14 @@ impl<C> ConnectionRef<'_, C> {
 /// purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the caller's driver
 /// transaction commits or rolls back, and the borrow ends at the last call.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
-    connection: ConnectionRef<'c, C>,
+    // Always a borrow. The transaction of a driver has a destructor: a field that can own a `C` would make it a part
+    // of the destructor of this type, and the borrow would then last until the end of the scope.
+    connection: &'c mut C,
     route: TransactionRoute,
 }
 
 /// Where the caller operations of a [`CallerTransaction`] run.
+#[derive(Clone)]
 pub(crate) enum TransactionRoute {
     /// On the caller's connection, through the link of the client.
     Client(Arc<ClientShared>),
@@ -1174,7 +1184,7 @@ impl<C: CallerConnection> CallerTransaction<'_, C> {
         match &self.route {
             TransactionRoute::Client(shared) => crate::caller_calls::Route::Client {
                 shared,
-                connection: self.connection.get(),
+                connection: &mut *self.connection,
             },
             TransactionRoute::Step { specs, requests } => {
                 crate::caller_calls::Route::Step { specs, requests }
@@ -1183,19 +1193,12 @@ impl<C: CallerConnection> CallerTransaction<'_, C> {
     }
 }
 
-// The constructors of the transaction of a database step. They sit in blocks that the generator of the blocking forms
+// The constructors that only the crate uses. They sit in blocks that the generator of the blocking forms
 // (`scripts/gen_blocking.py`) does not copy.
 impl<'c, K: CallerConnection> CallerTransaction<'c, K> {
-    /// The transaction of a database step body over `connection`, whose statements run through `requests`.
-    pub(crate) fn of_step_over(
-        specs: Arc<CallSpecs>,
-        requests: crate::step_connection::StepRequests,
-        connection: ConnectionRef<'c, K>,
-    ) -> CallerTransaction<'c, K> {
-        CallerTransaction {
-            connection,
-            route: TransactionRoute::Step { specs, requests },
-        }
+    /// The transaction over `connection`, whose calls take `route`.
+    pub(crate) fn over(connection: &'c mut K, route: TransactionRoute) -> CallerTransaction<'c, K> {
+        CallerTransaction { connection, route }
     }
 }
 
@@ -1204,17 +1207,17 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     /// back with the step. `connection` is the connection of the step.
     pub(crate) fn of_step(
         specs: Arc<CallSpecs>,
-        connection: StepConnection,
+        connection: &'c mut StepConnection,
     ) -> CallerTransaction<'c, StepConnection> {
         let requests = connection.requests().clone();
-        CallerTransaction::of_step_over(specs, requests, ConnectionRef::Owned(connection))
+        CallerTransaction::over(connection, TransactionRoute::Step { specs, requests })
     }
 }
 
 impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection.get()
+        self.connection
     }
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -1423,7 +1426,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
 /// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes one outbox row
 /// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
-    connection: ConnectionRef<'c, C>,
+    // Always a borrow, as in [`CallerTransaction`].
+    connection: &'c mut C,
     shared: Arc<ClientShared>,
     app_database: String,
 }
@@ -1432,7 +1436,23 @@ impl<C: CallerConnection> OutboxTransaction<'_, C> {
     fn route(&mut self) -> crate::caller_calls::Route<'_, C> {
         crate::caller_calls::Route::Client {
             shared: &self.shared,
-            connection: self.connection.get(),
+            connection: &mut *self.connection,
+        }
+    }
+}
+
+// The constructor that only the crate uses, in a block that the generator of the blocking forms does not copy.
+impl<'c, K: CallerConnection> OutboxTransaction<'c, K> {
+    /// The transaction over `connection`, whose calls are held in the outbox of `app_database`.
+    pub(crate) fn over(
+        connection: &'c mut K,
+        shared: Arc<ClientShared>,
+        app_database: String,
+    ) -> OutboxTransaction<'c, K> {
+        OutboxTransaction {
+            connection,
+            shared,
+            app_database,
         }
     }
 }
@@ -1449,7 +1469,7 @@ fn app_database_wire(
 impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     /// The driver connection of this open transaction.
     pub fn connection(&mut self) -> &mut C {
-        self.connection.get()
+        self.connection
     }
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
@@ -1755,7 +1775,7 @@ impl RunFilter {
     pub fn not_completed_workflow_runs() -> RunFilter {
         RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns)
     }
-    /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
+    /// `CLAIMED`, `RUNNING` and `CANCELLING` task runs (a bounded scan of at most 10,000 open entries per page: see
     /// `RunPage::scan_limit_reached`).
     pub fn live_task_runs() -> RunFilter {
         RunFilter::of(crate::registry::ListKind::LiveTaskRuns)
@@ -2145,6 +2165,11 @@ impl HostState {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         Client::create_in_form(
             definitions,
@@ -2301,10 +2326,10 @@ impl Client {
         &self,
         connection: &'c mut C,
     ) -> CallerTransaction<'c, C> {
-        CallerTransaction {
-            connection: ConnectionRef::Borrowed(connection),
-            route: TransactionRoute::Client(Arc::clone(&self.shared)),
-        }
+        CallerTransaction::over(
+            connection,
+            TransactionRoute::Client(Arc::clone(&self.shared)),
+        )
     }
     /// Wraps the caller's connection to the separate app database `app_database` (every call is held in its outbox).
     /// No I/O.
@@ -2313,11 +2338,11 @@ impl Client {
         connection: &'c mut C,
         app_database: &str,
     ) -> OutboxTransaction<'c, C> {
-        OutboxTransaction {
-            connection: ConnectionRef::Borrowed(connection),
-            shared: Arc::clone(&self.shared),
-            app_database: app_database.to_owned(),
-        }
+        OutboxTransaction::over(
+            connection,
+            Arc::clone(&self.shared),
+            app_database.to_owned(),
+        )
     }
     /// Reads the answer of the apply of a held call (`held.call`).
     pub async fn call_answer<D: HeldCall>(
@@ -2341,7 +2366,7 @@ impl Client {
         run: &W,
         max_wait: Duration,
     ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
-        crate::reads::wait_change(&self.shared, run.id(), run.definition_name(), max_wait).await
+        crate::reads::wait_change(&self.shared, run.id(), run.named_workflow(), max_wait).await
     }
     /// Waits up to `max_wait` for the next state change of a workflow run after `after`.
     pub async fn wait_change_after<W: WorkflowRef>(
@@ -2353,7 +2378,7 @@ impl Client {
         crate::reads::wait_change_after(
             &self.shared,
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             after,
             max_wait,
         )
@@ -2427,7 +2452,7 @@ impl Client {
         crate::reads::steps::<W::StepsReadReason>(
             &self.shared,
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             page,
         )
         .await
@@ -2443,7 +2468,7 @@ impl Client {
     }
     /// The runs that the run end hooks started.
     pub async fn end_hooks<W: WorkflowRef>(&self, run: &W) -> Result<EndHooksAnswer, ReadReason> {
-        crate::reads::end_hooks(&self.shared, run.id(), run.definition_name()).await
+        crate::reads::end_hooks(&self.shared, run.id(), run.named_workflow()).await
     }
     /// The runs that the end hooks of one step started (`step`: a 1-based step number or a node id).
     pub async fn step_end_hooks<W: WorkflowRef>(
@@ -2454,7 +2479,7 @@ impl Client {
         crate::reads::step_end_hooks::<W::StepEndHooksReadReason>(
             &self.shared,
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             step.into().into_address(),
         )
         .await
@@ -2465,7 +2490,7 @@ impl Client {
         run: &W,
         page: PageRequest,
     ) -> Result<Page<HistoryRow>, PageReadReason> {
-        crate::reads::history(&self.shared, run.id(), run.definition_name(), page).await
+        crate::reads::history(&self.shared, run.id(), run.named_workflow(), page).await
     }
     /// Cancels a run. A workflow run cancels its open steps and child runs. A cancel of a run quarantined while
     /// ending lifts the quarantine and keeps the run's intended end.
@@ -2570,28 +2595,6 @@ impl Client {
 // The internal constructors of the client. They sit in a second block so that the generator of the blocking forms
 // (`scripts/gen_blocking.py`), which copies the first block, does not copy them.
 impl Client {
-    /// `transaction` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_owned<'c, C: CallerConnection>(
-        &self,
-        connection: C,
-    ) -> CallerTransaction<'c, C> {
-        CallerTransaction {
-            connection: ConnectionRef::Owned(connection),
-            route: TransactionRoute::Client(Arc::clone(&self.shared)),
-        }
-    }
-    /// `transaction_in` for a connection that the transaction owns (the blocking forms). No I/O.
-    pub(crate) fn transaction_in_owned<'c, C: CallerConnection>(
-        &self,
-        connection: C,
-        app_database: &str,
-    ) -> OutboxTransaction<'c, C> {
-        OutboxTransaction {
-            connection: ConnectionRef::Owned(connection),
-            shared: Arc::clone(&self.shared),
-            app_database: app_database.to_owned(),
-        }
-    }
     /// The client of `definitions` and `config`, whose calls have the form `form`, in a build with the panic strategy
     /// `panic_strategy`.
     pub(crate) fn create_in_form(
@@ -2601,17 +2604,20 @@ impl Client {
         panic_strategy: crate::compile::PanicStrategy,
     ) -> Result<Client, InvalidConfig> {
         let pending_child = crate::child::detect_child_mode(definitions.registry(), config);
-        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)?;
+        let checked = crate::checks::check_config(definitions.registry(), config, panic_strategy)
+            .inspect_err(crate::child_boot::note_create_refused)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
         let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));
-        Ok(Client::over(Arc::new(ClientShared {
+        let client = Client::over(Arc::new(ClientShared {
             link: Link::new(core, form),
             registry,
             specs,
             host: Arc::new(HostState::new(pending_child)),
             logs: config.telemetry.logs,
-        })))
+        }));
+        crate::child_boot::note_create_passed();
+        Ok(client)
     }
 
     /// The client over `shared`, with its sub-surfaces.

@@ -1,6 +1,6 @@
 //! `CoreClient`, `CoreStopSignal`, and `check_definitions`: the PyO3 client
-//! handle over `horsies_core::client::ClientCore` (supporting both standalone
-//! clients and clients borrowed from a live `TestRuntime`).
+//! handle over `horsies_core::client::ClientCore`: a client of its own, or the
+//! app client of a test runtime.
 
 #![deny(
     clippy::too_many_lines,
@@ -27,13 +27,11 @@ use horsies_core::client::{
 };
 use horsies_core::host::AppCode;
 use horsies_core::operations::wire::refusal_record::refusal_record;
-use horsies_core::operations::wire::{WireCall, WireReply};
-use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal};
-use horsies_core::testing::TestRuntime;
+use horsies_core::operations::wire::WireCall;
+use horsies_core::refusal::{CoreComponent, DefectSubject, HorsiesDefect, Refusal};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
-use tokio::sync::RwLock;
 
 use crate::app_code::{add_py_notice_handler, parse_app_code, EventLoopSlot};
 use crate::attempt::PyWireReply;
@@ -80,44 +78,27 @@ impl CoreStopSignal {
     }
 }
 
-/// Target backing a `CoreClient`: either an owned `Arc<ClientCore>` or a live
-/// `TestRuntime` slot whose `app()` borrow is used under a shared read lock.
-#[derive(Clone)]
-pub enum ClientTarget {
-    Standalone(Arc<ClientCore>),
-    TestRuntime(Arc<RwLock<Option<TestRuntime>>>),
-}
-
 /// Client handle backing both `AsyncHorsies` and blocking `Horsies`.
 #[pyclass(module = "horsies._core", frozen)]
 pub struct CoreClient {
-    target: ClientTarget,
+    /// The client of the app: its own client, or the app client of a test
+    /// runtime. A call holds the client, never the test runtime, so the close
+    /// of a runtime waits for no call of the app: it closes this client, which
+    /// ends the calls in flight and refuses every later one.
+    client: Arc<ClientCore>,
     loop_slot: EventLoopSlot,
-    /// The client of the app for operations that need the client itself (the
-    /// web UI handler): the standalone client, or the app client of the test
-    /// runtime.
-    web_client: Option<Arc<ClientCore>>,
-    /// The format of the log lines that the app chose (`Telemetry.logs`).
-    log_format: LogFormat,
 }
 
 impl CoreClient {
-    pub fn from_test_runtime(
-        slot: Arc<RwLock<Option<TestRuntime>>>,
-        web_client: Arc<ClientCore>,
-        loop_slot: EventLoopSlot,
-    ) -> Self {
-        let log_format = web_client.log_format();
-        Self {
-            target: ClientTarget::TestRuntime(slot),
-            loop_slot,
-            web_client: Some(web_client),
-            log_format,
-        }
+    /// The handle of `client`, whose loop is the one that `loop_slot` holds.
+    pub fn new(client: Arc<ClientCore>, loop_slot: EventLoopSlot) -> Self {
+        Self { client, loop_slot }
     }
 
-    pub fn standalone_arc(&self) -> Option<Arc<ClientCore>> {
-        self.web_client.clone()
+    /// The client of the app, for an operation that needs the client itself
+    /// (the web UI handler).
+    pub fn client(&self) -> Arc<ClientCore> {
+        Arc::clone(&self.client)
     }
 }
 
@@ -183,14 +164,6 @@ fn close_outcome_str(outcome: CloseOutcome) -> &'static str {
     }
 }
 
-fn test_runtime_closed_defect() -> ! {
-    HorsiesDefect {
-        subject: DefectSubject::Component(CoreComponent::TestRuntime),
-        cause: DefectCause::ClientUsedAfterClose,
-    }
-    .raise()
-}
-
 type ClientCreateTuple<'py> = (Option<Py<CoreClient>>, Option<Bound<'py, PyDict>>);
 
 #[pymethods]
@@ -222,17 +195,8 @@ impl CoreClient {
             });
             match checked {
                 Ok(checked_client) => {
-                    let core_client = Arc::new(ClientCore::create(checked_client));
-                    let log_format = core_client.log_format();
-                    let py_client = Py::new(
-                        py,
-                        CoreClient {
-                            target: ClientTarget::Standalone(Arc::clone(&core_client)),
-                            loop_slot,
-                            web_client: Some(core_client),
-                            log_format,
-                        },
-                    )?;
+                    let client = Arc::new(ClientCore::create(checked_client));
+                    let py_client = Py::new(py, CoreClient::new(client, loop_slot))?;
                     Ok((Some(py_client), None))
                 }
                 Err(invalid) => {
@@ -255,14 +219,14 @@ impl CoreClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
         let kind = wire_call_kind(py, CoreComponent::ClientHandle, &call)?;
         call_async(py, core, "CoreClient.run_wire_async", kind, async move {
-            PyWireReply(dispatch_wire_on_target(target, call, CallForm::Async).await)
+            PyWireReply(Box::pin(client.run_wire(call, CallForm::Async)).await)
         })
     }
 
@@ -278,7 +242,7 @@ impl CoreClient {
             Ok(())
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
@@ -291,9 +255,7 @@ impl CoreClient {
             kind,
             BlockingBound::UntilTheOperationEnds,
             async move {
-                PyWireReply(
-                    dispatch_wire_on_target(target, call, CallForm::BlockingOnOwnRuntime).await,
-                )
+                PyWireReply(Box::pin(client.run_wire(call, CallForm::BlockingOnOwnRuntime)).await)
             },
         )
     }
@@ -308,7 +270,7 @@ impl CoreClient {
         self.loop_slot.capture_running(py);
         let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
@@ -320,23 +282,7 @@ impl CoreClient {
             core,
             "CoreClient.run_caller_wire_async",
             CallKind::Write,
-            async move {
-                let reply = match target {
-                    ClientTarget::Standalone(client) => {
-                        client.run_caller_wire(call, &mut tx, CallForm::Async).await
-                    }
-                    ClientTarget::TestRuntime(slot) => {
-                        let guard_rt = slot.read().await;
-                        let Some(rt) = guard_rt.as_ref() else {
-                            test_runtime_closed_defect()
-                        };
-                        rt.app()
-                            .run_caller_wire(call, &mut tx, CallForm::Async)
-                            .await
-                    }
-                };
-                PyWireReply(reply)
-            },
+            async move { PyWireReply(client.run_caller_wire(call, &mut tx, CallForm::Async).await) },
         )
     }
 
@@ -353,30 +299,18 @@ impl CoreClient {
             Ok(())
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         let call = WireCall {
             meta: meta.to_vec(),
             values: values.to_vec(),
         };
         let (mut caller_tx, mut stmt_rx) = BlockingPyCallerTransaction::pair();
         let op = async move {
-            let reply = match target {
-                ClientTarget::Standalone(client) => {
-                    client
-                        .run_caller_wire(call, &mut caller_tx, CallForm::BlockingOnOwnRuntime)
-                        .await
-                }
-                ClientTarget::TestRuntime(slot) => {
-                    let guard_rt = slot.read().await;
-                    let Some(rt) = guard_rt.as_ref() else {
-                        test_runtime_closed_defect()
-                    };
-                    rt.app()
-                        .run_caller_wire(call, &mut caller_tx, CallForm::BlockingOnOwnRuntime)
-                        .await
-                }
-            };
-            PyWireReply(reply)
+            PyWireReply(
+                client
+                    .run_caller_wire(call, &mut caller_tx, CallForm::BlockingOnOwnRuntime)
+                    .await,
+            )
         };
         let handle = core.runtime_handle();
         let mut task = handle.spawn(guard(core, "CoreClient.run_caller_wire_blocking", op));
@@ -400,7 +334,10 @@ impl CoreClient {
                 })
             });
             match step {
-                PumpStep::Stmt(req) => run_blocking_statement_on_thread(py, driver_runner, req),
+                // An exception that the driver adapter lets pass (Ctrl-C, an
+                // exit, a defect) is the caller's: it leaves the call. The
+                // receiver goes with it, so no later statement runs.
+                PumpStep::Stmt(req) => run_blocking_statement_on_thread(py, driver_runner, req)?,
                 PumpStep::Finished(Ok(guarded)) => {
                     let reply =
                         guarded_into_result(py, "CoreClient.run_caller_wire_blocking", guarded)?;
@@ -423,15 +360,8 @@ impl CoreClient {
         handler: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         catch_defect(py, CoreComponent::ClientHandle, || {
-            let ClientTarget::Standalone(client) = &self.target else {
-                HorsiesDefect {
-                    subject: DefectSubject::Component(CoreComponent::ClientHandle),
-                    cause: DefectCause::NoticeHandlerWithoutWorker,
-                }
-                .raise()
-            };
             let handler_obj = handler.clone().unbind();
-            client
+            self.client
                 .register_notice_handler(|set| add_py_notice_handler(set, name, handler_obj))
                 .map_err(|err| PyValueError::new_err(err.to_string()))
         })
@@ -440,7 +370,7 @@ impl CoreClient {
     /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`. A worker child
     /// passes it to `serve_child_blocking`.
     fn log_format(&self) -> &'static str {
-        match self.log_format {
+        match self.client.log_format() {
             LogFormat::Text => "TEXT",
             LogFormat::Json => "JSON",
         }
@@ -455,13 +385,13 @@ impl CoreClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         self.loop_slot.capture_running(py);
         let core = core_for_call(py).map_err(refusal_error)?;
-        set_record_output(RecordOutput::of_format(self.log_format));
+        set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
-        let target = self.target.clone();
+        let client = self.client();
         call_service_async(py, core, "CoreClient.serve_async", stop, async move {
-            PyServeOutcome(serve_on_target(target, token).await)
+            PyServeOutcome(Box::pin(client.serve(token)).await)
         })
     }
 
@@ -476,25 +406,25 @@ impl CoreClient {
             Ok(())
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
-        set_record_output(RecordOutput::of_format(self.log_format));
+        set_record_output(RecordOutput::of_format(self.client.log_format()));
         let token = stop_signal.get().token.clone();
         let token_for_stop = token.clone();
         let stop = StopSignal::new(move || token_for_stop.cancel());
-        let target = self.target.clone();
+        let client = self.client();
         run_blocking(py, core, "CoreClient.serve_blocking", &stop, async move {
-            PyServeOutcome(serve_on_target(target, token).await)
+            PyServeOutcome(Box::pin(client.serve(token)).await)
         })
     }
 
     fn close_async<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         call_async(
             py,
             core,
             "CoreClient.close_async",
             CallKind::Write,
-            async move { close_on_target(target).await },
+            async move { close_outcome_str(client.close().await) },
         )
     }
 
@@ -504,61 +434,15 @@ impl CoreClient {
             Ok(())
         })?;
         let core = core_for_call(py).map_err(refusal_error)?;
-        let target = self.target.clone();
+        let client = self.client();
         call_blocking_within(
             py,
             core,
             "CoreClient.close_blocking",
             CallKind::Write,
             BlockingBound::UntilTheOperationEnds,
-            async move { close_on_target(target).await },
+            async move { close_outcome_str(client.close().await) },
         )
-    }
-}
-
-async fn dispatch_wire_on_target(
-    target: ClientTarget,
-    call: WireCall,
-    form: CallForm,
-) -> WireReply {
-    match target {
-        ClientTarget::Standalone(client) => Box::pin(client.run_wire(call, form)).await,
-        ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
-            let Some(rt) = guard_rt.as_ref() else {
-                test_runtime_closed_defect()
-            };
-            Box::pin(rt.app().run_wire(call, form)).await
-        }
-    }
-}
-
-async fn serve_on_target(
-    target: ClientTarget,
-    token: CancellationToken,
-) -> Result<ServeStopped, Refusal> {
-    match target {
-        ClientTarget::Standalone(client) => Box::pin(client.serve(token)).await,
-        ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
-            let Some(rt) = guard_rt.as_ref() else {
-                test_runtime_closed_defect()
-            };
-            Box::pin(rt.app().serve(token)).await
-        }
-    }
-}
-
-async fn close_on_target(target: ClientTarget) -> &'static str {
-    match target {
-        ClientTarget::Standalone(client) => close_outcome_str(client.close().await),
-        ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
-            match guard_rt.as_ref() {
-                Some(rt) => close_outcome_str(rt.app().close().await),
-                None => "ALREADY_CLOSED",
-            }
-        }
     }
 }
 

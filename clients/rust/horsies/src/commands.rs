@@ -26,7 +26,9 @@ use crate::definitions::WhenFull;
 use crate::link::CallRunner;
 use crate::outcomes::*;
 use crate::reasons::*;
-use crate::refusal_map::{AnyRefusal, FromAnyRefusal, any_refusal, from_any, refusal_of};
+use crate::refusal_map::{
+    AnyRefusal, FromAnyRefusal, RefusalForm, any_refusal, from_any, refusal_of,
+};
 use crate::runs::*;
 use crate::state_map::command_applied_of;
 use crate::wire::{self, Args};
@@ -92,18 +94,21 @@ pub(crate) fn command_error<N: FromAnyRefusal>(
 }
 
 pub(crate) fn command_error_of<N: FromAnyRefusal>(any: AnyRefusal) -> CommandRefused<N> {
-    match any {
-        AnyRefusal::LostReplyRepeatable { reply, .. } => {
+    match any.form() {
+        RefusalForm::LostReplyRepeatable { reply, .. } => {
             CommandRefused::MaybeApplied(MaybeApplied {
                 reason: reply.calling_again("command"),
             })
         }
-        AnyRefusal::LostReplySameCall(_) => crate::link::defect(
+        RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "command".to_owned(),
             "expected a lost reply with retry ONLY_AS_REPEAT for a command, got SAME_CALL_AGAIN"
                 .to_owned(),
         ),
-        other => CommandRefused::NotApplied(from_any(other)),
+        other @ (RefusalForm::KeyConflict { .. }
+        | RefusalForm::ScheduleNameTaken
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => CommandRefused::NotApplied(from_any(other.into())),
     }
 }
 
@@ -274,20 +279,18 @@ pub(crate) async fn limit_list_runs(
         .read::<LimitRunsArgs>(call)
         .map_err(reason_of_invalid::<LimitRunsReadReason>)?;
     match shared.link.run::<ListLimitRuns>(request).await {
-        Ok(page) => {
-            let mut items = Vec::with_capacity(page.runs.len());
-            for limited in &page.runs {
-                items.push(crate::surfaces::run_summary_of(shared, &limited.summary).await);
-            }
-            Ok(RunPage {
-                items,
-                next_page: page
-                    .next
-                    .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
-                position: FeedPosition::of_core(page.position),
-                scan_limit_reached: false,
-            })
-        }
+        Ok(page) => Ok(RunPage {
+            items: page
+                .runs
+                .iter()
+                .map(|limited| crate::surfaces::run_summary_of(&limited.summary))
+                .collect(),
+            next_page: page
+                .next
+                .map(|cursor| PageCursor::of_text(crate::link::text_of(cursor.to_text()))),
+            position: FeedPosition::of_core(page.position),
+            scan_limit_reached: false,
+        }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }

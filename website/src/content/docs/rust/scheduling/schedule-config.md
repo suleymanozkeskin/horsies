@@ -89,15 +89,17 @@ pub fn scheduler() -> Scheduler {
 
 `Schedule::new(name, call, pattern, zone, catch_up)` takes the schedule name, a task, durable-function or graph call,
 a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and `catch_up` (1 to 2,147,483,647): the number of missed fires
-that run after downtime, oldest first; older ones are skipped and counted. The target call takes no option
+that run after downtime, oldest first; older ones are skipped and counted. A missed fire of a UTC day that is over
+and closed is refused: see [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The target call takes no option
 (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set
-`.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
+`.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`. A schedule of a workflow starts the
+version of the definition that its call names.
 
 ## SchedulePattern
 
 | Variant | Rule |
 |---|---|
-| `SchedulePattern::interval(every)` | Whole seconds, 1 second or more (`INTERVAL_EVERY_SECONDS`) |
+| `SchedulePattern::interval(every)` | Whole seconds, 1 second or more |
 | `SchedulePattern::hourly(minute, second)` | Each 0 to 59 |
 | `SchedulePattern::daily(hour, minute)` | `hour` 0 to 23, `minute` 0 to 59 |
 | `SchedulePattern::weekly(&[Weekday], hour, minute)` | At least one day, no repeat; `Weekday` is `Monday` to `Sunday` |
@@ -139,6 +141,7 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 
 - `Scheduler::new().check_interval(duration)` sets the time between two checks of the schedules (1 to 60 s, default 1 s).
 - Several schedulers never fire one slot twice.
+- Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
 - Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 
 ```rust
@@ -158,6 +161,10 @@ pub async fn enable_schedule(app: &Client, region: &str) -> Result<String, Strin
     }
 }
 ```
+
+- `fire_time` must be a fire time of the pattern in the zone of the schedule (`NOT_A_FIRE_TIME_OF_PATTERN`).
+- A refused fire by hand gives `NotFired` with `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `RUN_LIMIT_FULL` or `ID_RANGE_CLOSED`, or with the transient code `ID_RANGE_NOT_OPEN` while the id range of the fire time is not provisioned yet. The refusal writes no fire record, so the scheduler can still fire that fire time.
+- A data schedule whose target no worker registered is refused with `SCHEDULE_TARGET_NOT_REGISTERED`.
 
 A schedule call whose reply was lost gives a `Maybe...` outcome with `OnlyAsRepeat`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 

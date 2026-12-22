@@ -17,7 +17,7 @@ use super::super::cancel_tests::{begun_attempt, WORKER_ID};
 use super::super::end_path::BlockingLatch;
 use super::super::end_path::IsolatedReports;
 use super::super::in_process::run_isolated_in_process_scoped;
-use super::super::run::{run_blocking_body, RunFacts};
+use super::super::run::{run_blocking_body, RunFacts, RunLog};
 use super::super::run_work::{CancelCause, RunCancelSignal, RunScope};
 use super::super::seats::isolated_body;
 use super::*;
@@ -29,6 +29,7 @@ use crate::core::task::fn_trait::{
 };
 use crate::core::task::ResultBlocks;
 use crate::events::{MaxRetries, QueueName, TraceCarrierText};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::executor::protocol::{IsolatedWork, RunEnd, RunFrame, TaskInputText};
 
 /// The task name of the row that `seed_claimed` writes.
@@ -356,13 +357,17 @@ fn declined_code() -> TaskErrorCode {
 /// wrote; a row with no carrier gives none.
 #[test]
 fn a_stored_carrier_reaches_the_client_as_its_map() {
-    let task_id = Uuid::new_v4();
+    let run = RunLog {
+        task_id: Uuid::new_v4(),
+        attempt: AttemptNumber::SMALLEST,
+        step: LoggedStep::NotAStep,
+    };
     assert_eq!(
-        BodyCarrier::of_trace(task_id, &carrier_trace()),
+        BodyCarrier::of_trace(run, &carrier_trace()),
         BodyCarrier::Carrier(carrier_map())
     );
     assert_eq!(
-        BodyCarrier::of_trace(task_id, &RunTrace::NoCarrier),
+        BodyCarrier::of_trace(run, &RunTrace::NoCarrier),
         BodyCarrier::NoCarrier
     );
 }

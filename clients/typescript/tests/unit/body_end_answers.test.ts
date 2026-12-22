@@ -102,12 +102,14 @@ describe("the answer for the end of a task body", () => {
 
   it("a StopRequested returned by a task body encodes as kind STOP_REQUESTED", () => {
     const ledger = new OutcomeLedger();
+
     const stop = makeOutcome(
       "STOP_REQUESTED",
       { cause: "WORKER_DRAINING", requestedAt: new Date("2026-12-22T00:00:00.000Z") },
       ledger,
       "attempt.stopRequest",
     );
+
     const answer = encodeTaskResultToNativeAnswer(stop, h.int(), [], ledger);
 
     assert.deepEqual(answer, { kind: "STOP_REQUESTED" });

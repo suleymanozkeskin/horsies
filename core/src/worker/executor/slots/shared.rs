@@ -798,7 +798,7 @@ impl SharedPool {
     pub fn service(&self) -> Vec<SharedSlotService> {
         self.shared
             .board
-            .shared_slots_of(self.shared.class)
+            .slot_children_of(self.shared.class)
             .iter()
             .map(|children| SharedSlotService {
                 service: children.phase.service(),

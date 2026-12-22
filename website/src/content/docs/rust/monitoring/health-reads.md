@@ -59,12 +59,13 @@ has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ah
 
 ## Live Check and Replay
 
-- `app.ops().check_live().await` reads the database: connection budget, workers that disagree on settings or modes,
+- `app.ops().check_live().await` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes,
   waiting work on an unserved route, synchronous replication, idle-transaction timeout, outbox schema and schedule
   ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects.
   It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or
-  `ReplayIncomplete`. Run it before a deploy.
+  `ReplayIncomplete`. Run it before a deploy. The replay runs no step. A run whose next inline or database step has
+  no body in this build is a problem too.
 
 ## Install at Startup
 

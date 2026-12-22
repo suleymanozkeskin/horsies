@@ -51,11 +51,16 @@ pub mod input_text;
 #[cfg(test)]
 mod input_text_tests;
 pub mod model;
+pub(crate) mod outcomes;
+#[cfg(test)]
+mod outcomes_tests;
 #[cfg(test)]
 mod pure_tests;
 pub mod read;
 pub mod reference;
 pub mod resolve;
+#[cfg(test)]
+pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
 pub(crate) mod start;
 pub(crate) mod steps;

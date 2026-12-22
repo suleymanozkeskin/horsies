@@ -9,8 +9,9 @@
 //! - The relay of each database runs on its own: one bounded pass (at most
 //!   `RELAY_BATCH` answered rows; rows that fail for good are reported and
 //!   passed over) at the start, then one at each wake. A pass that ended at
-//!   its bound runs the next pass at once, since more rows may wait. The
-//!   failure of one database's pass is that database's outcome: it stops
+//!   its bound, or that answered a row while a signal waits for its start,
+//!   runs the next pass at once ([`RelayPassReport::asks_for_another_pass`]).
+//!   The failure of one database's pass is that database's outcome: it stops
 //!   neither its relay nor the others.
 //! - Every failure is logged with its subject (the database, the command id
 //!   and the step) and its cause.
@@ -32,7 +33,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
-use super::{relay_app_outbox, RelayError, RelayFailure, RelayPassReport};
+use super::{relay_app_outbox, RelayError, RelayFailure, RelayPassReport, WaitingSignal};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
@@ -248,10 +249,10 @@ async fn start_relay(
         log: _,
     } = settings;
     let server = ServerAddress::of_url(declared.database_url(), environment).map_err(|cause| {
-        AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::Url {
-            role: PoolRole::AppOutboxRelay,
+        AppOutboxRelayRefusal::PoolSettings(PoolSettingsError::of_url(
+            PoolRole::AppOutboxRelay,
             cause,
-        })
+        ))
     })?;
     let pool = app_outbox_relay_pool(declared.database_url(), config, loops, environment)
         .map_err(AppOutboxRelayRefusal::PoolSettings)?;
@@ -312,7 +313,7 @@ async fn log_connections_by_server(
 }
 
 /// The relay of one database until `stop`: a pass at the start, then a pass
-/// at each wake, or at once after a pass that may have left rows.
+/// at each wake, or at once after a pass that asks for another.
 ///
 /// Errors: [`AppOutboxListenStopped`] when its listener stopped.
 async fn relay_until_stopped(
@@ -333,7 +334,7 @@ async fn relay_until_stopped(
                 .telemetry
                 .relay_pass(crate::telemetry::labels::RelaySource::AppDatabase, relayed);
         }
-        if more_rows_may_wait(&report.outcome) {
+        if asks_for_another_pass(&report.outcome) {
             continue;
         }
         match relay.wake.wait(&stop, inputs.safety_pass_every).await {
@@ -357,13 +358,12 @@ async fn relay_until_stopped(
     Ok(())
 }
 
-/// Whether a pass ended at its bound of [`RELAY_BATCH`] answered rows: more
-/// rows may wait. Every other pass read every row queued when it began or
-/// stopped at a transient failure, and waits for the next wake; so rows that
-/// fail at every pass never keep the relay busy. Pure.
-fn more_rows_may_wait(outcome: &AppDatabaseRelayOutcome) -> bool {
+/// Whether the relay passes again at once
+/// ([`RelayPassReport::asks_for_another_pass`]). A pass whose page read failed
+/// waits for the next wake. Pure.
+fn asks_for_another_pass(outcome: &AppDatabaseRelayOutcome) -> bool {
     match outcome {
-        AppDatabaseRelayOutcome::Relayed(report) => report.total_processed() >= RELAY_BATCH,
+        AppDatabaseRelayOutcome::Relayed(report) => report.asks_for_another_pass(),
         AppDatabaseRelayOutcome::BatchReadFailed(_) => false,
     }
 }
@@ -438,12 +438,16 @@ impl fmt::Display for RelaySource<'_> {
     }
 }
 
-/// Logs the failures of one relay pass over `source`: an error line for
-/// each command that failed with an error that retrying does not clear, and
-/// a warning for the retryable failure that stopped the pass.
+/// Logs what one relay pass over `source` left queued: an error line for each
+/// command that failed with an error that retrying does not clear, an info
+/// line for each signal that waits for the start of its run, and a warning
+/// for the retryable failure that stopped the pass.
 pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassReport) {
     for failure in &report.failed {
         log_failed_command(source, failure);
+    }
+    for signal in &report.waiting_for_start {
+        log_waiting_signal(source, *signal);
     }
     if let Some(failure) = &report.stopped_by_retryable_failure {
         let RelayFailure {
@@ -475,6 +479,20 @@ fn log_failed_command(source: RelaySource<'_>, failure: &RelayFailure) {
         error = %cause,
         "the relay of caller command {command_id} from {source} failed at its {step}: {cause}; \
          {left}; the pass goes on with the next command"
+    );
+}
+
+fn log_waiting_signal(source: RelaySource<'_>, signal: WaitingSignal) {
+    let WaitingSignal {
+        command_id,
+        workflow_run_id,
+    } = signal;
+    tracing::info!(
+        %command_id,
+        %workflow_run_id,
+        %source,
+        "the signal of caller command {command_id} from {source} stays queued: the command that \
+         starts its workflow run {workflow_run_id} is not applied yet"
     );
 }
 

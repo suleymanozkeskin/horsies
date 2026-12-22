@@ -26,20 +26,23 @@ use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::{CallName, CoreOperation};
+use crate::operations::{CallCopy, CallName, CoreOperation};
 use crate::refusal::{Refusal, SubjectTarget};
 
 use super::auth::{
     WebAuthorizationPolicy, WebRequest, INTENT_HEADER, INTENT_VALUE, NOT_AUTHORIZED,
 };
+use super::child_exits;
 use super::commands;
 use super::common::{ApiCode, ApiError};
 use super::feed_stream;
 use super::fleet_route::{fleet_metrics, FleetMetrics};
 use super::handler::Actions;
+use super::name_list;
 use super::ops_routes;
 use super::refusal_answer::{answer_of_panic, api_error_of_refusal, DefectSite};
 use super::routes;
+use super::schedule_fires;
 use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
@@ -146,9 +149,7 @@ impl WebState {
     /// again.
     pub(crate) async fn open(&self) -> Result<Arc<OpenPools>, ApiError> {
         let connected = self.connect().await?;
-        connected
-            .open_pools()
-            .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
+        open_pools_of(&connected)
     }
 
     /// Runs the operation `op` through the client and answers its refusal
@@ -159,14 +160,33 @@ impl WebState {
         O: CoreOperation + Send + 'static,
         O::Answer: Send + 'static,
     {
+        self.run_copy(op, CallCopy::First).await
+    }
+
+    /// [`WebState::run`] for the copy `copy` of a call: a command whose
+    /// request gave its id runs as a repeat ([`ClientCore::run_copy`]).
+    pub(crate) async fn run_copy<O>(&self, op: O, copy: CallCopy) -> Result<O::Answer, ApiError>
+    where
+        O: CoreOperation + Send + 'static,
+        O::Answer: Send + 'static,
+    {
         let client = Arc::clone(&self.client);
-        let joined = tokio::spawn(async move { client.run(op, CallForm::Async).await }).await;
+        let joined =
+            tokio::spawn(async move { client.run_copy(op, CallForm::Async, copy).await }).await;
         match joined {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(refusal)) => Err(api_error_of_refusal(&refusal)),
             Err(failed) => Err(panic_answer(failed, DefectSite::Call)),
         }
     }
+}
+
+/// The open pools of `connected`, or 503 `DATABASE_UNAVAILABLE` when they
+/// cannot open.
+pub(crate) fn open_pools_of(connected: &Connected) -> Result<Arc<OpenPools>, ApiError> {
+    connected
+        .open_pools()
+        .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))
 }
 
 /// Why the connect gate gave no connected client.
@@ -209,6 +229,9 @@ pub(crate) struct MountPath(pub(crate) String);
 pub(crate) fn build_router(state: WebState) -> Router {
     let read_routes = routes::read_router()
         .merge(ops_routes::ops_router())
+        .merge(name_list::router())
+        .merge(child_exits::router())
+        .merge(schedule_fires::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

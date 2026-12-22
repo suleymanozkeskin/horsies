@@ -32,6 +32,8 @@ mod end_request;
 #[cfg(test)]
 mod held_calls_tests;
 pub(crate) mod matching;
+#[cfg(test)]
+mod refused_recorded_calls_tests;
 mod replies;
 mod signal_or_start;
 pub(crate) mod target_run;
@@ -39,6 +41,8 @@ pub(crate) mod target_run;
 mod tests;
 #[cfg(test)]
 mod wait_order_tests;
+#[cfg(test)]
+mod wait_rule_tests;
 
 use std::sync::Arc;
 
@@ -64,7 +68,8 @@ pub(crate) use apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome, StoredSignalRequest,
 };
 pub(crate) use end_request::{
-    decode_end_request_payload, request_end_locked_in_tx, EndRequestOutcome,
+    check_end_request_arguments, decode_end_request_payload, request_end_locked_in_tx,
+    EndRequestOutcome,
 };
 pub use end_request::{
     request_end, validate_end_request, EndRequestAnswer, EndRequestCommand, EndRequestError,
@@ -76,7 +81,8 @@ pub use replies::{
     SentSignalRef,
 };
 pub(crate) use signal_or_start::{
-    key_run_unlocked_in, prepare_held_signal_or_start, signal_or_start_in_tx, SignalOrStartTry,
+    prepare_held_signal_or_start, read_key_unlocked_in, signal_or_start_again,
+    signal_or_start_by_read_in_tx, signal_or_start_in_tx, SignalOrStartTry,
 };
 pub use signal_or_start::{
     prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,
@@ -208,8 +214,9 @@ pub enum SignalTargetKnowledge {
     Located,
     /// The call found no run of that id. The run may start in the caller's
     /// own transaction, so the call is held and the relay finds the run when
-    /// it applies the signal. The class of the target is then the class that
-    /// holds the call (the signal command row), never the class of the run.
+    /// it applies the signal, or answers why it is absent. The class of the
+    /// target is then the class that holds the call (the signal command row),
+    /// never the class of the run.
     NotYetLocated,
 }
 
@@ -306,25 +313,52 @@ impl SignalValidationError {
     }
 }
 
+/// The arguments of a signal that the client boundary checks: each fact that
+/// neither the receiver nor the database decides.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SignalArguments<'a> {
+    pub name: &'a str,
+    pub match_key: &'a SignalMatchKey,
+    pub dedup: &'a SignalDedup,
+    pub request_id: Uuid,
+}
+
+impl SignalArguments<'_> {
+    /// Checks the arguments. Pure.
+    pub(crate) fn check(&self) -> Result<(), SignalValidationError> {
+        validate_signal_name(self.name)?;
+        if !is_client_uuid7(self.request_id) {
+            return Err(SignalValidationError::RequestIdNotUuid7 {
+                request_id: self.request_id,
+            });
+        }
+        if let SignalMatchKey::Key(text) = self.match_key {
+            validate_match_key(text)?;
+        }
+        match self.dedup {
+            SignalDedup::ByRequestId => Ok(()),
+            SignalDedup::ByKey(key) => validate_text_bound(key.len(), DEDUP_KEY_PLAIN_MAXIMUM)
+                .map_err(|bytes| SignalValidationError::DedupKeyLength { bytes }),
+        }
+    }
+}
+
 /// Validates one signal request and computes its digests. Pure.
 pub fn prepare_signal(
     request: SignalSendRequest,
     sender: SignalSender,
 ) -> Result<PreparedSignal, SignalValidationError> {
-    validate_signal_name(&request.signal_name)?;
-    if !is_client_uuid7(request.request_id) {
-        return Err(SignalValidationError::RequestIdNotUuid7 {
-            request_id: request.request_id,
-        });
+    SignalArguments {
+        name: &request.signal_name,
+        match_key: &request.match_key,
+        dedup: &request.dedup,
+        request_id: request.request_id,
     }
+    .check()?;
     let match_key = prepare_match_key(request.match_key)?;
     let dedup_digest = match &request.dedup {
         SignalDedup::ByRequestId => request_id_digest(request.request_id),
-        SignalDedup::ByKey(key) => {
-            validate_text_bound(key.len(), DEDUP_KEY_PLAIN_MAXIMUM)
-                .map_err(|bytes| SignalValidationError::DedupKeyLength { bytes })?;
-            dedup_key_digest(key)
-        }
+        SignalDedup::ByKey(key) => dedup_key_digest(key),
     };
     Ok(PreparedSignal {
         target: request.target,
@@ -410,12 +444,17 @@ pub(crate) fn prepare_match_key(
     match match_key {
         SignalMatchKey::NoKey => Ok(PreparedMatchKey::NoKey),
         SignalMatchKey::Key(text) => {
-            validate_text_bound(text.len(), MATCH_KEY_PLAIN_MAXIMUM)
-                .map_err(|bytes| SignalValidationError::MatchKeyLength { bytes })?;
+            validate_match_key(&text)?;
             let digest = signal_match_key_digest(&text);
             Ok(PreparedMatchKey::Key { text, digest })
         }
     }
+}
+
+/// Checks the length of the text of a match key. Pure.
+fn validate_match_key(text: &str) -> Result<(), SignalValidationError> {
+    validate_text_bound(text.len(), MATCH_KEY_PLAIN_MAXIMUM)
+        .map_err(|bytes| SignalValidationError::MatchKeyLength { bytes })
 }
 
 /// `Ok` when `bytes` is in `1..=maximum`, else the length.

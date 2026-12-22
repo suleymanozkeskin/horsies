@@ -1393,7 +1393,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 52);
+    assert_eq!(functions.len(), 57);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1481,13 +1481,16 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_insert_version_move_refused_at_ending",
         "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",
+        "horsies_next_wake_up_route",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
         "horsies_release_begun_attempt",
-        "horsies_release_unreached_confirmation",
+        "horsies_release_unreached_attempt",
+        "horsies_release_unreached_wake_up",
         "horsies_release_wake_up",
         "horsies_renew_attempt_leases",
         "horsies_return_attempt_permits",
+        "horsies_return_permits",
         "horsies_return_wake_up_permits",
         "horsies_run_limit_arrive_attempt_locked",
         "horsies_run_limit_arrive_locked",
@@ -1497,8 +1500,10 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_run_limit_next_place",
         "horsies_run_limit_remove_waiter_locked",
         "horsies_run_limit_shrink_free",
+        "horsies_steps_recorded_since",
         "horsies_task_fact_leaf_name",
         "horsies_workflow_fact_leaf_name",
+        "horsies_workflow_run_is_ending",
     ];
 
     for form in [BaselineForm::Compact, BaselineForm::Readable] {

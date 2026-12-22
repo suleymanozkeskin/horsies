@@ -25,17 +25,15 @@ use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
 use crate::events::QueueName;
-use crate::worker::cancel_router::{
-    duration_to_run_lease, HeldChildControl, LiveDispatches, LiveWakeUps,
-};
+use crate::worker::cancel_router::{HeldChildControl, LiveDispatches, LiveWakeUps, SeatLease};
 use crate::worker::executor::placement::ChildCpus;
 pub use crate::worker::executor::protocol::MemoryLimit;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ProcessId, RunFrame, TaskInputText, WakeUpFrame,
 };
 use crate::worker::executor::supervisor::{
-    ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, RunLeaseLine, SpawnerHandle,
-    WorkerKillMark, CHILD_KILL_WAIT,
+    ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, LeaseRenewal, RunLeaseLine,
+    SpawnerHandle, WorkerKillMark, CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
 use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
 
@@ -55,10 +53,8 @@ impl ClaimRead {
     }
 }
 
-/// Lease-renewal write bound for forwarding updated seat leases to children.
-const LEASE_RENEWAL_WRITE_BOUND: Duration = Duration::from_secs(2);
-
 /// Bridge implementing [`HeldChildControl`] for an active [`ChildChannel`].
+#[derive(Clone)]
 pub(super) struct SlotHeldChild {
     id: ChildId,
     pid: ProcessId,
@@ -81,16 +77,53 @@ impl SlotHeldChild {
     }
 }
 
+impl SlotHeldChild {
+    /// Sends the child the time that `lease` has left once the line to the
+    /// child is held; the write is bounded by `write_bound`
+    /// ([`FRAME_WRITE_BOUND`] in a worker).
+    ///
+    /// A child that does not take the frame in that time is killed: a part of
+    /// the frame can be on its socket, so no later frame can reach it. The
+    /// loss reads as a death of the child, as for a run frame that it does
+    /// not take, not as a kill at the stop of the worker.
+    async fn renew_seat_lease(&self, lease: SeatLease, write_bound: Duration) {
+        let lease_now = || lease.run_lease_at(std::time::Instant::now());
+        match self.run_lease_line.renew(lease_now, write_bound).await {
+            LeaseRenewal::Sent | LeaseRenewal::ChildGone => {}
+            LeaseRenewal::LineBusy => tracing::debug!(
+                pid = self.pid.get(),
+                "the seat lease of a child was not renewed: its slot holds the socket of the \
+                 child; the next beat renews it",
+            ),
+            LeaseRenewal::WriteFailed(kind) => tracing::debug!(
+                pid = self.pid.get(),
+                error = ?kind,
+                "the seat lease of a child was not renewed: its socket is closed ({kind:?})",
+            ),
+            LeaseRenewal::WriteStalled => {
+                tracing::error!(
+                    pid = self.pid.get(),
+                    "a child did not take its seat lease frame in time; killing it",
+                );
+                match self.spawner.request_kill(self.id) {
+                    // The answer only feeds a log; the slot sees the loss.
+                    Ok(_answer) => {}
+                    Err(refused) => tracing::error!(
+                        pid = self.pid.get(),
+                        refused = ?refused,
+                        "cannot kill a child that did not take its seat lease frame",
+                    ),
+                }
+            }
+        }
+    }
+}
+
 impl HeldChildControl for SlotHeldChild {
-    fn update_seat_lease(&self, lease: Option<Duration>) {
-        let line = self.run_lease_line.clone();
+    fn update_seat_lease(&self, lease: SeatLease) {
+        let child = self.clone();
         drop(self.runtime.spawn(async move {
-            let _renewal = line
-                .renew(
-                    move || duration_to_run_lease(lease),
-                    LEASE_RENEWAL_WRITE_BOUND,
-                )
-                .await;
+            child.renew_seat_lease(lease, FRAME_WRITE_BOUND).await;
         }));
     }
 
@@ -753,7 +786,9 @@ pub enum Submitted {
     /// The task waits for a slot; its end comes on the receiver, exactly
     /// once.
     Queued(oneshot::Receiver<AttemptEnd>),
-    /// The task never reached a child; its row is still CLAIMED.
+    /// The task never reached a child: no body of its attempt ran. Its row
+    /// is begun; the row of a confirmation that waited for its fresh child is
+    /// claimed.
     NotDispatched(NotRunCause),
 }
 
@@ -1143,24 +1178,25 @@ impl IsolatedPool {
     }
 }
 
-/// Wait for the slot tasks of a pool to end within the drain timeout; then
-/// pass the drain deadline, wait 30 s more, and abort what is left. The
-/// report takes the tasks that the slots noted in `kills`.
+/// Wait for the slot tasks of a pool, and for the occupants of its lost
+/// children with no exit seen, to end within the drain timeout; then pass the
+/// drain deadline, wait [`AFTER_DRAIN_KILL_WAIT`] more, and abort what is
+/// left. The report takes the tasks that the slots noted in `kills`.
 pub(super) async fn stop_slots(
     slots: &mut JoinSet<()>,
     board: &PoolBoard,
     kills: &DrainKills,
     drain_timeout: Duration,
 ) -> PoolStopReport {
-    let ended = match join_all(slots, drain_timeout).await {
+    let ended = match join_all(slots, board, drain_timeout).await {
         true => SlotsEnded::InDrain,
         false => {
             board.pass_drain_deadline();
-            match join_all(slots, AFTER_DRAIN_KILL_WAIT).await {
+            match join_all(slots, board, AFTER_DRAIN_KILL_WAIT).await {
                 true => SlotsEnded::AfterKills,
                 false => {
                     slots.abort_all();
-                    let _ = join_all(slots, AFTER_DRAIN_KILL_WAIT).await;
+                    let _ = join_all(slots, board, AFTER_DRAIN_KILL_WAIT).await;
                     SlotsEnded::Aborted
                 }
             }
@@ -1169,9 +1205,10 @@ pub(super) async fn stop_slots(
     PoolStopReport::of(ended, kills.take())
 }
 
-/// Wait up to `bound` for every slot task. A panic of a slot task is a
-/// defect and is raised here. Returns whether every task ended.
-async fn join_all(slots: &mut JoinSet<()>, bound: Duration) -> bool {
+/// Wait up to `bound` for every slot task, then for the occupants of the
+/// lost children of `board` whose exit is not seen. A panic of a slot task is
+/// a defect and is raised here. Returns whether all of them ended.
+async fn join_all(slots: &mut JoinSet<()>, board: &PoolBoard, bound: Duration) -> bool {
     let all = async {
         while let Some(joined) = slots.join_next().await {
             // A cancelled slot task is the abort after the drain; only a
@@ -1182,9 +1219,13 @@ async fn join_all(slots: &mut JoinSet<()>, bound: Duration) -> bool {
                 }
             }
         }
+        board.no_unseen_exit_waits().await;
     };
     tokio::time::timeout(bound, all).await.is_ok()
 }
+
+#[cfg(test)]
+mod lease_tests;
 
 #[cfg(test)]
 mod stop_bound_tests {

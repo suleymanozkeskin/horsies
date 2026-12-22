@@ -1,0 +1,383 @@
+//! A step call whose task has no body in the process of the wake-up, on real
+//! wake-ups over the registered code of a host: the journal, then the
+//! definitions, then the missing body answers. Each case runs for an inline
+//! step and for a database step.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::database_step::{DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTx};
+use super::hosted_step_tests::{
+    app_with, count_rows, run_with, DATABASE_TASK, INLINE_TASK, SENT_TASK,
+};
+use super::step_without_body::InProcessStep;
+use super::tests::{flaky_retry_options, DurableFixture};
+use super::{
+    DurableBodyError, DurableBodyResult, DurableStepOutcome, DurableTaskRequest,
+    DurableTurnOutcome, DurableWakeUpReport, InlineStepConfig, StepRetry,
+};
+use crate::catalog::QuarantineReason;
+use crate::core::registry::task::TaskRegistry;
+use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
+use crate::host::{
+    AppCode, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody,
+    DurableBodyFuture, DurableContextHandle, InlineStepCall,
+};
+use crate::refusal::RegisteredName;
+use crate::workflow_engine::quarantine::{
+    CodePlace, DetailTarget, QuarantineDetail, StepDefinitionMiss,
+};
+
+/// A task that no definitions of the fixture name.
+const UNKNOWN_TASK: &str = "work.unknown";
+
+const FORMS: [InProcessStep; 2] = [InProcessStep::Inline, InProcessStep::Database];
+
+const STEP_OUTPUT: &[u8] = b"{\"kept\":1}";
+
+/// The delay of the one retry of a step of these tests.
+const RETRY_DELAY_SECONDS: u32 = 60;
+
+/// The task of the form `form` that the definitions of `dur.parent` list.
+const fn listed_task_of(form: InProcessStep) -> &'static str {
+    match form {
+        InProcessStep::Inline => INLINE_TASK,
+        InProcessStep::Database => DATABASE_TASK,
+    }
+}
+
+/// How the registered bodies of a process end their first attempt.
+#[derive(Debug, Clone, Copy)]
+enum FirstAttempt {
+    /// The attempt gives [`STEP_OUTPUT`].
+    Succeeds,
+    /// The attempt fails with the code `FLAKY`, which the step retries once.
+    FailsForARetry,
+}
+
+/// The registered body of both step forms.
+struct Registered(FirstAttempt);
+
+impl AsyncTaskFn for Registered {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let end = match self.0 {
+            FirstAttempt::Succeeds => {
+                RawTaskResult::Ok(ResultBlocks::from_vec(STEP_OUTPUT.to_vec()))
+            }
+            FirstAttempt::FailsForARetry => RawTaskResult::Err(
+                TaskError::custom("FLAKY", "the first attempt fails").expect("a custom code"),
+            ),
+        };
+        Box::pin(std::future::ready(end))
+    }
+}
+
+impl DatabaseStepBody for Registered {
+    fn run<'a, 'tx>(
+        &self,
+        _tx: DatabaseStepTx<'a, 'tx>,
+        _plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        let end = match self.0 {
+            FirstAttempt::Succeeds => Ok(STEP_OUTPUT.to_vec()),
+            FirstAttempt::FailsForARetry => Err(DatabaseStepBodyError::Declared {
+                error_code: "FLAKY".to_owned(),
+                error_message: None,
+                error_data: None,
+            }),
+        };
+        Box::pin(std::future::ready(end))
+    }
+}
+
+/// The code of a process that has a body for the listed task of each form.
+fn code_with_bodies(first: FirstAttempt) -> Arc<AppCode> {
+    let mut tasks = TaskRegistry::new();
+    tasks
+        .register(
+            INLINE_TASK,
+            RegisteredTask::Async {
+                task: Arc::new(Registered(first)),
+                metadata: TaskMetadata::default(),
+            },
+        )
+        .expect("the task registers");
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    let _replaced = steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("a name"),
+        Arc::new(Registered(first)),
+    );
+    app_with(tasks, steps)
+}
+
+fn code_with_no_body() -> Arc<AppCode> {
+    app_with(TaskRegistry::new(), BTreeMap::new())
+}
+
+/// Calls the step of `task` in the form `form`, with one retry.
+async fn call_step(
+    context: &DurableContextHandle,
+    form: InProcessStep,
+    task: &str,
+) -> Result<DurableStepOutcome, DurableBodyError> {
+    let retry = StepRetry::from_stored_options(&flaky_retry_options(1, RETRY_DELAY_SECONDS));
+    let (task_name, plain_input) = (task.to_owned(), b"{}".to_vec());
+    match form {
+        InProcessStep::Inline => {
+            context
+                .run_inline_step(InlineStepCall {
+                    task_name,
+                    plain_input,
+                    config: InlineStepConfig {
+                        retry,
+                        ..InlineStepConfig::default()
+                    },
+                    end_hooks: Vec::new(),
+                })
+                .await
+        }
+        InProcessStep::Database => {
+            context
+                .run_database_step(DatabaseStepCall {
+                    task_name,
+                    plain_input,
+                    config: DatabaseStepConfig {
+                        retry,
+                        ..DatabaseStepConfig::default()
+                    },
+                    end_hooks: Vec::new(),
+                })
+                .await
+        }
+    }
+}
+
+/// A body of three steps: a recorded time, the step of `task` in the form
+/// `form`, whose output it checks, and a queued step that it waits for.
+fn body_of(form: InProcessStep, task: &'static str) -> impl DurableBody {
+    move |context: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _started_at = context.now().await?;
+            let outcome = call_step(&context, form, task).await?;
+            assert_eq!(outcome, DurableStepOutcome::Succeeded(STEP_OUTPUT.to_vec()));
+            let _echoed = context
+                .run_step(DurableTaskRequest::new(SENT_TASK, b"\"after\"".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Completed(STEP_OUTPUT.to_vec()))
+        })
+    }
+}
+
+/// Runs the next wake-up of the parent run over `code`.
+async fn next_wake_up(
+    fx: &DurableFixture,
+    code: &Arc<AppCode>,
+    body: &dyn DurableBody,
+) -> DurableWakeUpReport {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    run_with(fx, &begun, code, body).await
+}
+
+/// Takes `task` out of the `step_definitions` of `dur.parent`: the task stays
+/// registered.
+async fn unlist(fx: &DurableFixture, task: &str) {
+    let removed = fx
+        .db
+        .client()
+        .execute(
+            "DELETE FROM horsies.horsies_workflow_version_waits \
+             WHERE workflow_version_id = $1 AND edge_kind = 1 AND target_kind = 1 \
+               AND target_id = ( \
+                   SELECT task_name_id FROM horsies.horsies_task_names WHERE name = $2)",
+            &[&fx.parent_vid, &task],
+        )
+        .await
+        .expect("the edge of the task goes");
+    assert_eq!(removed, 1, "{task} was a listed step");
+}
+
+async fn quarantine_detail_of(fx: &DurableFixture, run: Uuid) -> QuarantineDetail {
+    let stored = fx.quarantine_text(run).await;
+    QuarantineDetail::decode(stored.as_bytes())
+        .unwrap_or_else(|refused| panic!("the detail {stored:?} reads: {refused}"))
+}
+
+/// The step rows of `run`, and the task runs of its steps.
+async fn rows_of(fx: &DurableFixture, run: Uuid) -> (i64, i64) {
+    let steps = format!(
+        "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = '{run}'"
+    );
+    let task_runs =
+        format!("SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = '{run}'");
+    (
+        count_rows(fx, &steps).await,
+        count_rows(fx, &task_runs).await,
+    )
+}
+
+/// The rows of a run whose only written step is the recorded time.
+const ONLY_THE_RECORDED_TIME: (i64, i64) = (1, 0);
+
+/// A step on a task that the definitions do not list quarantines the run with
+/// `STEP_NOT_IN_DEFINITIONS`: the detail has the number of the step, the task
+/// and whether the task is registered. No row of the step is written.
+#[tokio::test]
+async fn a_step_on_a_task_outside_the_definitions_quarantines_the_run_before_it_is_written() {
+    let fx = DurableFixture::new().await;
+    for form in FORMS {
+        unlist(&fx, listed_task_of(form)).await;
+    }
+    let code = code_with_no_body();
+    for form in FORMS {
+        for (task, miss) in [
+            (UNKNOWN_TASK, StepDefinitionMiss::NotRegistered),
+            (listed_task_of(form), StepDefinitionMiss::NotListed),
+        ] {
+            let case = format!("{form:?} on {task}");
+            let run = fx.start_parent(b"{}").await;
+            let report = next_wake_up(&fx, &code, &body_of(form, task)).await;
+            assert!(
+                matches!(
+                    report.outcome,
+                    DurableTurnOutcome::Quarantined {
+                        reason: QuarantineReason::StepNotInDefinitions,
+                        ..
+                    }
+                ),
+                "{case}: {:?}",
+                report.outcome
+            );
+            assert_eq!(
+                quarantine_detail_of(&fx, run).await,
+                QuarantineDetail::StepNotInDefinitions {
+                    step_seq: 2,
+                    target: DetailTarget::task(task),
+                    miss,
+                },
+                "{case}"
+            );
+            assert_eq!(rows_of(&fx, run).await, ONLY_THE_RECORDED_TIME, "{case}");
+        }
+    }
+}
+
+/// A listed task with no body in this process quarantines the run with
+/// `WORKFLOW_CODE_RAISED`, and the message names the task. No row of the step
+/// is written.
+#[tokio::test]
+async fn a_listed_task_with_no_body_quarantines_the_run_with_the_name_of_the_task() {
+    let fx = DurableFixture::new().await;
+    let code = code_with_no_body();
+    for form in FORMS {
+        let task = listed_task_of(form);
+        let run = fx.start_parent(b"{}").await;
+        let report = next_wake_up(&fx, &code, &body_of(form, task)).await;
+        assert!(
+            matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+            "{form:?}: {:?}",
+            report.outcome
+        );
+        let detail = quarantine_detail_of(&fx, run).await;
+        let QuarantineDetail::WorkflowCodeRaised { place, message } = &detail else {
+            panic!("{form:?}: the code of the run has no body, got {detail:?}");
+        };
+        assert_eq!(*place, CodePlace::DurableFunctionBody, "{form:?}");
+        let expected = format!("no registered body for the step task {task}");
+        assert!(message.as_str().starts_with(&expected), "{message:?}");
+        assert_eq!(rows_of(&fx, run).await, ONLY_THE_RECORDED_TIME, "{form:?}");
+    }
+}
+
+/// A step with a recorded outcome needs no body: a process that has none for
+/// its task replays the outcome and runs the body of the run to its end.
+#[tokio::test]
+async fn a_recorded_step_replays_in_a_process_that_has_no_body_for_its_task() {
+    let fx = DurableFixture::new().await;
+    let with_bodies = code_with_bodies(FirstAttempt::Succeeds);
+    let with_no_body = code_with_no_body();
+    for form in FORMS {
+        let body = body_of(form, listed_task_of(form));
+        let run = fx.start_parent(b"{}").await;
+        let first = next_wake_up(&fx, &with_bodies, &body).await;
+        assert!(
+            matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+            "{form:?}: {:?}",
+            first.outcome
+        );
+        let _step_run = fx.complete_one_queued_task(b"\"echoed\"").await;
+
+        let second = next_wake_up(&fx, &with_no_body, &body).await;
+        assert!(
+            matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+            "{form:?}: {:?} {}",
+            second.outcome,
+            fx.quarantine_text(run).await
+        );
+    }
+}
+
+/// A started step whose retry is due needs its body: a process that has none
+/// quarantines the run, and the step keeps its one attempt.
+#[tokio::test]
+async fn a_step_with_a_due_retry_needs_its_body() {
+    let fx = DurableFixture::new().await;
+    let with_bodies = code_with_bodies(FirstAttempt::FailsForARetry);
+    let with_no_body = code_with_no_body();
+    for form in FORMS {
+        let body = body_of(form, listed_task_of(form));
+        let run = fx.start_parent(b"{}").await;
+        let first = next_wake_up(&fx, &with_bodies, &body).await;
+        assert!(
+            matches!(
+                first.outcome,
+                DurableTurnOutcome::Suspend {
+                    next_due_at: Some(_),
+                    ..
+                }
+            ),
+            "{form:?}: {:?}",
+            first.outcome
+        );
+        let until_due = format!(
+            "SELECT horsies.horsies_test_clock_advance(interval '{} seconds')",
+            RETRY_DELAY_SECONDS + 1
+        );
+        fx.db
+            .client()
+            .batch_execute(&until_due)
+            .await
+            .expect("the retry is due");
+
+        let second = next_wake_up(&fx, &with_no_body, &body).await;
+        assert!(
+            matches!(
+                second.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::WorkflowCodeRaised,
+                    ..
+                }
+            ),
+            "{form:?}: {:?}",
+            second.outcome
+        );
+        assert_eq!(
+            rows_of(&fx, run).await,
+            (2, 1),
+            "{form:?}: the time, the step"
+        );
+    }
+}

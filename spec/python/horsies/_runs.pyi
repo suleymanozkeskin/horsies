@@ -65,8 +65,8 @@ class DurableRunRef[In, T, E]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
-        """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
-        `RunOfAnotherDefinition` at its first read."""
+        """A ref from an id alone, for a durable-function run: it names no workflow, and the stored values are left
+        encoded. A read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T, E]: ...
 
 @final
@@ -80,7 +80,8 @@ class GraphRunRef[In, T]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
-        """A ref from an id alone: no definition check, stored values left encoded."""
+        """A ref from an id alone, for a graph run: it names no workflow, and the stored values are left encoded. A
+        read, a wait or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T]: ...
 
 type AnyTaskRunRef = TaskRunRef[object, object, object]
@@ -126,6 +127,7 @@ class RunForm(Enum):
     GRAPH = "GRAPH"
 
 class TaskRunStateCode(Enum):
+    """The lifecycle state of a task run."""
     WAITING = "WAITING"
     WAITS_FOR_WORKFLOW_RUN = "WAITS_FOR_WORKFLOW_RUN"
     """Awaiting a dependency or workflow wake-up transition before becoming claimable."""
@@ -135,6 +137,7 @@ class TaskRunStateCode(Enum):
     ENDED = "ENDED"
 
 class WorkflowRunStateCode(Enum):
+    """The lifecycle state of a workflow run."""
     ACTIVE = "ACTIVE"
     PAUSED = "PAUSED"
     QUARANTINED = "QUARANTINED"
@@ -145,6 +148,7 @@ class WorkflowRunStateCode(Enum):
     ENDED = "ENDED"
 
 class WorkflowCommand(Enum):
+    """A command on a workflow run, from an operator or from a run."""
     PAUSE = "PAUSE"
     RESUME = "RESUME"
     UNBLOCK = "UNBLOCK"
@@ -440,12 +444,12 @@ class EncodedValue:
 @final
 @dataclass(frozen=True)
 class ErrorDataErased:
-    """The declared error's data existed and was erased by retention."""
+    """The declared error's data existed and was erased: its codec key was destroyed."""
 
 @final
 @dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its data was erased by retention)."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its codec key was destroyed)."""
     code: str
     data: EncodedValue | ErrorDataErased | None
 
@@ -1041,7 +1045,7 @@ class SignalNotConsumedAtEndEvent:
     signal: str
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (21 codes)."""
+    """How a workflow wake-up ended (22 codes)."""
     SUSPENDED = "SUSPENDED"
     """The body waited; the run suspends until its next wake-up."""
     RE_ARMED = "RE_ARMED"
@@ -1084,6 +1088,8 @@ class WakeUpEndCode(Enum):
     """The seat lease of the wake-up expired."""
     SEAT_DEFECT = "SEAT_DEFECT"
     """The seat failed with a defect."""
+    DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
 
 @final
 @dataclass(frozen=True)
@@ -1157,10 +1163,16 @@ class CommandAppliedEvent:
 
 @final
 @dataclass(frozen=True)
+class EndRequestReasonErased:
+    """The reason of an end request was erased: the value codec of the app no longer has the key of the run."""
+
+@final
+@dataclass(frozen=True)
 class EndRequestedEvent:
+    """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
     run: WorkflowRunId
     window_ends_at: datetime
-    reason: str
+    reason: str | EndRequestReasonErased
 
 @final
 @dataclass(frozen=True)

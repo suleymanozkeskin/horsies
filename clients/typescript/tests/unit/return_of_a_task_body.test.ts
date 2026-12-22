@@ -1,0 +1,125 @@
+// The return of a task body fixes the end of its attempt: the package asks the core what came first, the return or a stop,
+// before it encodes what the body returned. After a stop nothing is encoded. A stand-in takes the place of the bridge.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import { runTaskBodyAttempt, taskImplementationsOf } from "../../horsies/src/engine/app.ts";
+import type { NativeCoreAttempt, NativeEndPathAnswer, NativeTaskAnswer } from "../../horsies/src/engine/bridge.ts";
+import { type Attempt, Definitions, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "../../horsies/src/index.ts";
+
+const WORK = defineTask({
+  name: "returns_a_value",
+  input: h.none(),
+  output: h.object({ number: h.int() }),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retention: Retention.days(1),
+});
+
+type Output = { readonly number: number };
+
+/** One run of a body, with what happened in it in order. */
+interface Played {
+  readonly answer: NativeTaskAnswer;
+  readonly events: readonly string[];
+}
+
+/** Runs `body` with a bridge that answers `first` to its return and, when `isStopped`, holds a stop request. `events` takes
+ * the question to the core; the body may add to it. */
+async function played(
+  first: () => ReturnType<NativeCoreAttempt["enterEndPath"]>,
+  body: (attempt: Attempt, events: string[]) => Promise<TaskResult<Output>>,
+  isStopped: boolean = false,
+): Promise<Played> {
+  const events: string[] = [];
+
+  const attempt: NativeCoreAttempt = {
+    metadata: () => ({ kind: "value", value: { taskRunId: "0192a3b4-c5d6-7e8f-9a0b-1c2d3e4f5a6b", taskName: WORK.name, attempt: 1, operationKey: "k", fencingToken: 1n, workerId: 1 } }),
+    stopRequest: () => ({ kind: "value", value: isStopped ? { cause: "OPERATOR", requestedAtUs: 1_700_000_000_000_000n } : null }),
+    enterEndPath: () => {
+      events.push("asked the core");
+
+      return first();
+    },
+    runWire: () => Promise.reject(new Error("a body of this test makes no call to the core")),
+  };
+
+  const definitions = Definitions({ tasks: [implement(WORK, (given) => body(given, events))] });
+  const impl = taskImplementationsOf(definitions).get(WORK.name);
+
+  assert.ok(impl !== undefined);
+
+  const answer = await runTaskBodyAttempt({
+    impl,
+    definitions,
+    valueCodec: undefined,
+    nativeAttempt: attempt,
+    input: new TextEncoder().encode("null"),
+    callBody: (call) => call(),
+  });
+
+  return { answer, events };
+}
+
+const gives = (answer: NativeEndPathAnswer) => () => ({ kind: "value", value: answer }) as const;
+
+/** A value that tells `events` when the package reads it for the encode. */
+function watchedValue(events: string[]): Output {
+  return {
+    get number() {
+      events.push("read the value");
+
+      return 7;
+    },
+  };
+}
+
+describe("the return of a task body", () => {
+  test("is told to the core before the value is encoded", async () => {
+    const { answer, events } = await played(gives("ENTERED"), async (_attempt, seen) => ok(watchedValue(seen)));
+
+    assert.deepEqual(events.slice(0, 2), ["asked the core", "read the value"]);
+    assert.equal(answer.kind, "OK");
+    assert.equal(new TextDecoder().decode(answer.output ?? undefined), '{"number":7}');
+  });
+
+  test("encodes nothing when a stop came before it", async () => {
+    const { answer, events } = await played(gives("ALREADY_STOPPED"), async (_attempt, seen) => ok(watchedValue(seen)));
+
+    assert.deepEqual(events, ["asked the core"]);
+    assert.deepEqual(answer, { kind: "STOP_REQUESTED" });
+  });
+
+  test("is not told to the core when the body answers a stop request", async () => {
+    const { answer, events } = await played(
+      gives("ENTERED"),
+      async (attempt) => {
+        const request = attempt.stopRequest();
+
+        assert.ok(request.kind === "STOP_REQUESTED");
+
+        return request;
+      },
+      true,
+    );
+
+    assert.deepEqual(events, []);
+    assert.deepEqual(answer, { kind: "STOP_REQUESTED" });
+  });
+
+  test("is no return when the body throws", async () => {
+    const { answer, events } = await played(gives("ENTERED"), () => Promise.reject(new Error("planned")));
+
+    assert.deepEqual(events, []);
+    assert.deepEqual(answer, { kind: "UNHANDLED", message: "Error: planned" });
+  });
+
+  test("ends the attempt with the defect of a question that failed", async () => {
+    const failed = () => ({ kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: "planned" } }) as const;
+    const { answer } = await played(failed, async () => ok({ number: 7 }));
+
+    assert.equal(answer.kind, "UNHANDLED");
+    assert.match(answer.message ?? "", /CoreAttempt\.enterEndPath: planned/u);
+  });
+});

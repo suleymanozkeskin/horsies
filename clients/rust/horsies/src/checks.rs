@@ -60,15 +60,7 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
 
 /// A client `ConfigProblem` back in core form, for rendering through the core's check report.
 pub(crate) fn core_problem_of(problem: &ConfigProblem) -> CheckProblem {
-    let Some(code) = crate::mirror::check_problem_code_to_core(problem.code) else {
-        crate::link::defect(
-            "check".to_owned(),
-            format!(
-                "API v10 check problem code {:?} has no core CheckProblemCode",
-                problem.code
-            ),
-        )
-    };
+    let code = crate::mirror::check_problem_code_to_core(problem.code);
     let severity = match problem.severity {
         CheckSeverity::Problem => CoreSeverity::Problem,
         CheckSeverity::Finding => CoreSeverity::Finding,
@@ -126,16 +118,22 @@ fn definition_defaults_of(defaults: &CoreDefinitionDefaults) -> DefinitionDefaul
     }
 }
 
+/// One problem or finding as a text: its code, its subject and its detail.
+pub(crate) fn item_text(problem: &ConfigProblem) -> String {
+    format!(
+        "{} [{}]: {}",
+        problem.code.text(),
+        problem.subject,
+        problem.detail
+    )
+}
+
 /// The `InvalidConfig` of `problems`: the list, and a detail text that names every item.
 pub(crate) fn invalid_config_of(call: CallName, problems: Vec<ConfigProblem>) -> InvalidConfig {
     let mut detail = format!("invalid horsies config ({} item(s))", problems.len());
     for problem in &problems {
-        detail.push_str(&format!(
-            "; {} [{}]: {}",
-            problem.code.text(),
-            problem.subject,
-            problem.detail
-        ));
+        detail.push_str("; ");
+        detail.push_str(&item_text(problem));
     }
     InvalidConfig {
         problems,
@@ -206,7 +204,7 @@ pub(crate) fn check_definitions_only(
         definitions: &compiled.definitions,
         code: &code,
         blueprints: &compiled.blueprints,
-        body_scans: &[],
+        body_scans: &compiled.body_scans,
         record_unions: &compiled.record_unions,
         host_problems: &compiled.client_problems,
     };
@@ -272,7 +270,7 @@ pub(crate) fn check_config(
         code: AppCode::new(compiled.parts),
         host_problems: compiled.client_problems,
         blueprints: compiled.blueprints,
-        body_scans: Vec::new(),
+        body_scans: compiled.body_scans,
         record_unions: compiled.record_unions,
     };
     answer_with_refusals(CallName::Create, check_client(inputs), &refusals, |_| &[])
@@ -318,7 +316,7 @@ mod tests {
             definitions: &compiled.definitions,
             code: &code,
             blueprints: &compiled.blueprints,
-            body_scans: &[],
+            body_scans: &compiled.body_scans,
             record_unions: &record_unions,
             host_problems: &compiled.client_problems,
         };

@@ -1,7 +1,13 @@
 //! Live PostgreSQL 18.2 test harness driving the 0.9.0 graph wake-up engine
 //! strictly through production broker, claim, terminalization, and read APIs.
+//!
+//! The harness gives its calls as boxed futures. A debug build keeps a slot for
+//! each future in the frame of the function that awaits it, so a long test over
+//! unboxed calls would fill the stack of its thread.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,11 +47,11 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, Se
 use crate::core::history::commands::CoverageOptions;
 use crate::core::lifecycle::attempt::AttemptFence;
 use crate::core::value_codec::{
-    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    CODEC_HEADER_PLAIN,
 };
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
-use crate::workflow_engine::args_merge::{decode_opaque_input_bag, is_opaque_input_bag};
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableWakeUpReport,
@@ -70,26 +76,34 @@ pub(crate) type DurableBodyFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
 >;
 
-/// Simple deterministic XOR codec for exercising opaque stored-bytes dataflow
-/// (`0x01` codec framing) without decoding user values in the graph engine.
+/// A codec that seals each value with its role and the root of its tree, as an
+/// authenticated cipher does with its associated data: the stored bytes do not
+/// show the plain text, and a value opens only under the role and the root that
+/// sealed it. It raises for every other value.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct XorCodec {
-    pub(crate) key: u8,
-}
+pub(crate) struct SealingCodec;
 
-impl XorCodec {
-    pub(crate) const fn new(key: u8) -> Self {
-        Self { key }
+impl SealingCodec {
+    const KEY: u8 = 0x5A;
+
+    fn seal_of(context: &CodecContext) -> String {
+        format!("{}/{}:", context.role.as_str(), context.root.to_text())
     }
 }
 
-impl ValueCodec for XorCodec {
-    fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
-        data.iter().map(|b| b ^ self.key).collect()
+impl ValueCodec for SealingCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mut sealed = Self::seal_of(context).into_bytes();
+        sealed.extend(data.iter().map(|byte| byte ^ Self::KEY));
+        sealed
     }
 
-    fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.iter().map(|b| b ^ self.key).collect())
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let seal = Self::seal_of(context);
+        let Some(sealed) = data.strip_prefix(seal.as_bytes()) else {
+            panic!("the value has no seal {seal}");
+        };
+        Some(sealed.iter().map(|byte| byte ^ Self::KEY).collect())
     }
 }
 
@@ -143,13 +157,15 @@ impl TaskExecContext {
         String::from_utf8(self.raw_input[1..].to_vec()).expect("valid UTF-8 input")
     }
 
-    /// Parses a custom-codec opaque input bag (`"HGI1"`).
-    pub(crate) fn opaque_bag(&self) -> crate::workflow_engine::args_merge::GraphOpaqueInputBag {
-        assert!(
-            is_opaque_input_bag(&self.raw_input),
-            "expected opaque input bag HGI1"
-        );
-        decode_opaque_input_bag(&self.raw_input).expect("valid HGI1 bag")
+    /// The input that the claim of the attempt gives to the body: the stored
+    /// input decoded with `codec` for the input role of the tree of the run.
+    ///
+    /// Errors: the refusal of the codec boundary; the claim then gives the
+    /// attempt back and the body never runs.
+    pub(crate) fn claimed_text(&self, codec: &dyn ValueCodec) -> Result<String, ValueCodecError> {
+        let context = CodecContext::new(CodecRole::Input, self.tree_root);
+        decode_stored_bytes(Some(codec), &self.raw_input, &context)
+            .map(|plain| String::from_utf8_lossy(&plain).into_owned())
     }
 }
 
@@ -236,6 +252,8 @@ pub(crate) struct HarnessConfig {
     /// Workflow retention classes that register before the class of the
     /// harness, so their ids are lower than `workflow_class_id`.
     pub(crate) workflow_classes_below: Vec<RetentionKind>,
+    /// The queues beside `default`, each with its permit limit.
+    pub(crate) capped_queues: Vec<(String, i32)>,
 }
 
 pub(crate) struct WorkflowSpecConfig {
@@ -249,6 +267,9 @@ pub(crate) struct WorkflowSpecConfig {
     pub(crate) observed_definitions: Vec<WaitTarget>,
     pub(crate) step_definitions: StepDefinitionList,
     pub(crate) run_deadline: crate::broker::registries::WorkflowRunDeadline,
+    /// The queue of the version's wake-ups.
+    pub(crate) wake_up_queue: String,
+    pub(crate) wake_up_priority: i16,
 }
 
 /// The `step_definitions` that the harness registers for a workflow version.
@@ -280,7 +301,16 @@ impl WorkflowSpecConfig {
             observed_definitions: Vec::new(),
             step_definitions: StepDefinitionList::EveryOtherDefinition,
             run_deadline: crate::broker::registries::WorkflowRunDeadline::NoDeadline,
+            wake_up_queue: "default".to_owned(),
+            wake_up_priority: 50,
         }
+    }
+
+    /// Declares the queue and the priority of the version's wake-ups.
+    pub(crate) fn with_wake_ups_on(mut self, queue: impl Into<String>, priority: i16) -> Self {
+        self.wake_up_queue = queue.into();
+        self.wake_up_priority = priority;
+        self
     }
 
     /// Registers exactly `targets` as the version's `step_definitions`.
@@ -358,6 +388,7 @@ impl Default for HarnessConfig {
                 "END_JOIN_NOT_MET".to_owned(),
             ],
             workflow_classes_below: Vec::new(),
+            capped_queues: Vec::new(),
         }
     }
 }
@@ -402,6 +433,13 @@ impl HarnessConfig {
 
     pub(crate) fn with_run_limit(mut self, lim: RunLimitDeclaration) -> Self {
         self.run_limits.push(lim);
+        self
+    }
+
+    /// Declares a queue that runs at most `permit_limit` attempts and
+    /// wake-ups at once.
+    pub(crate) fn with_capped_queue(mut self, name: impl Into<String>, permit_limit: i32) -> Self {
+        self.capped_queues.push((name.into(), permit_limit));
         self
     }
 
@@ -469,6 +507,28 @@ pub(crate) struct GraphTestHarness {
     pub(crate) builders: GraphBuilderRegistry,
     pub(crate) task_handlers: HashMap<String, TaskHandlerFn>,
     pub(crate) wake_up_options: GraphWakeUpOptions,
+}
+
+/// The queue `default`, with no permit limit, and the queues of
+/// `capped_queues`, each with its permit limit in one stripe.
+fn registered_queues(capped_queues: Vec<(String, i32)>) -> Vec<QueueDeclaration> {
+    let mut queues = vec![QueueDeclaration {
+        name: "default".to_owned(),
+        priority: 50,
+        permit_limit: None,
+        stripe_count: None,
+    }];
+    queues.extend(
+        capped_queues
+            .into_iter()
+            .map(|(name, permit_limit)| QueueDeclaration {
+                name,
+                priority: 50,
+                permit_limit: Some(permit_limit),
+                stripe_count: Some(1),
+            }),
+    );
+    queues
 }
 
 /// The registration request of a harness configuration, with its workflow
@@ -618,8 +678,8 @@ fn registration_request(
                 },
             },
             version: wf.version,
-            wake_up_queue: "default".to_owned(),
-            wake_up_priority: 50,
+            wake_up_queue: wf.wake_up_queue,
+            wake_up_priority: wf.wake_up_priority,
             execution_mode: ExecutionMode::SharedAsync,
             run_limit: wf.run_limit,
             run_deadline: wf.run_deadline,
@@ -647,12 +707,7 @@ fn registration_request(
             .chain([wf_rc, task_rc])
             .collect(),
         error_codes,
-        queues: vec![QueueDeclaration {
-            name: "default".to_owned(),
-            priority: 50,
-            permit_limit: None,
-            stripe_count: None,
-        }],
+        queues: registered_queues(cfg.capped_queues),
         run_limits: cfg.run_limits,
         tasks,
         workflows: wf_decls,
@@ -786,7 +841,16 @@ impl GraphTestHarness {
         out
     }
 
-    pub(crate) async fn start_graph(
+    pub(crate) fn start_graph<'a>(
+        &'a self,
+        workflow_name: &'a str,
+        version: i16,
+        plain_input: &'a [u8],
+    ) -> Pin<Box<impl Future<Output = Uuid> + 'a>> {
+        Box::pin(self.start_graph_unboxed(workflow_name, version, plain_input))
+    }
+
+    async fn start_graph_unboxed(
         &self,
         workflow_name: &str,
         version: i16,
@@ -796,7 +860,17 @@ impl GraphTestHarness {
             .await
     }
 
-    pub(crate) async fn start_graph_with_codec(
+    pub(crate) fn start_graph_with_codec<'a>(
+        &'a self,
+        workflow_name: &'a str,
+        version: i16,
+        plain_input: &'a [u8],
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = Uuid> + 'a>> {
+        Box::pin(self.start_graph_with_codec_unboxed(workflow_name, version, plain_input, codec))
+    }
+
+    async fn start_graph_with_codec_unboxed(
         &self,
         workflow_name: &str,
         version: i16,
@@ -833,7 +907,14 @@ impl GraphTestHarness {
     }
 
     /// Claims, begins, and executes at most one pending graph wake-up.
-    pub(crate) async fn pump_one_wake_up(
+    pub(crate) fn pump_one_wake_up<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = Option<(Uuid, GraphWakeUpOutcome)>> + 'a>> {
+        Box::pin(self.pump_one_wake_up_unboxed(codec))
+    }
+
+    async fn pump_one_wake_up_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
     ) -> Option<(Uuid, GraphWakeUpOutcome)> {
@@ -842,7 +923,14 @@ impl GraphTestHarness {
 
     /// Claims and begins the next due wake-up of a run of `workflow` (any of
     /// its versions); panics when none is due or the begin runs no wake-up.
-    pub(crate) async fn begin_next_wake_up_of(&self, workflow: &str) -> BegunWakeUp {
+    pub(crate) fn begin_next_wake_up_of<'a>(
+        &'a self,
+        workflow: &'a str,
+    ) -> Pin<Box<impl Future<Output = BegunWakeUp> + 'a>> {
+        Box::pin(self.begin_next_wake_up_of_unboxed(workflow))
+    }
+
+    async fn begin_next_wake_up_of_unboxed(&self, workflow: &str) -> BegunWakeUp {
         let versions: Vec<i32> = self
             .ids
             .workflow_versions
@@ -909,9 +997,43 @@ impl GraphTestHarness {
         .expect("durable wake-up")
     }
 
+    /// Runs the wake-up `begun` of a durable function until its code recorded
+    /// two values, and drops it there, as the death of its process does: the
+    /// two steps are committed, and nothing writes the end of the wake-up.
+    pub(crate) async fn record_two_values_and_die(&self, begun: &BegunWakeUp) {
+        let (recorded, both) = tokio::sync::oneshot::channel::<()>();
+        let options = DurableRunOptions::for_test_url(self.db.url());
+        let turn = run_durable_wake_up(
+            Arc::clone(&self.pool),
+            StatementLog::Off,
+            begun,
+            &options,
+            move |ctx| {
+                Box::pin(async move {
+                    let _one = ctx.record(|| b"1".to_vec()).await?;
+                    let _two = ctx.record(|| b"2".to_vec()).await?;
+                    recorded.send(()).expect("the harness waits for the values");
+                    std::future::pending::<()>().await;
+                    Ok(DurableBodyResult::Yield)
+                })
+            },
+        );
+        tokio::select! {
+            ended = turn => panic!("the code waits for ever, and the wake-up ended: {ended:?}"),
+            seen = both => seen.expect("the code recorded two values"),
+        }
+    }
+
     /// Claims the one due wake-up and begins it under `crash_limit`; `None`
     /// when no wake-up is due.
-    pub(crate) async fn claim_and_begin_wake_up(
+    pub(crate) fn claim_and_begin_wake_up<'a>(
+        &'a self,
+        crash_limit: Option<i16>,
+    ) -> Pin<Box<impl Future<Output = Option<BeginWakeUpOutcome>> + 'a>> {
+        Box::pin(self.claim_and_begin_wake_up_unboxed(crash_limit))
+    }
+
+    async fn claim_and_begin_wake_up_unboxed(
         &self,
         crash_limit: Option<i16>,
     ) -> Option<BeginWakeUpOutcome> {
@@ -941,7 +1063,15 @@ impl GraphTestHarness {
     }
 
     /// As [`Self::pump_one_wake_up`], with the begin under `crash_limit`.
-    pub(crate) async fn pump_one_wake_up_under(
+    pub(crate) fn pump_one_wake_up_under<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+        crash_limit: Option<i16>,
+    ) -> Pin<Box<impl Future<Output = Option<(Uuid, GraphWakeUpOutcome)>> + 'a>> {
+        Box::pin(self.pump_one_wake_up_under_unboxed(codec, crash_limit))
+    }
+
+    async fn pump_one_wake_up_under_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
         crash_limit: Option<i16>,
@@ -988,7 +1118,13 @@ impl GraphTestHarness {
     }
 
     /// Claims and begins one task attempt without finishing it yet.
-    pub(crate) async fn claim_and_begin_one_task(&self) -> Option<RunningTestAttempt> {
+    pub(crate) fn claim_and_begin_one_task<'a>(
+        &'a self,
+    ) -> Pin<Box<impl Future<Output = Option<RunningTestAttempt>> + 'a>> {
+        Box::pin(self.claim_and_begin_one_task_unboxed())
+    }
+
+    async fn claim_and_begin_one_task_unboxed(&self) -> Option<RunningTestAttempt> {
         let req = ClaimAttemptsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_attempt_routes(),
@@ -1044,7 +1180,16 @@ impl GraphTestHarness {
     }
 
     /// Finishes an already-begun running attempt through `end_task_run_batch`.
-    pub(crate) async fn finish_running_attempt(
+    pub(crate) fn finish_running_attempt<'a>(
+        &'a self,
+        running: &'a RunningTestAttempt,
+        outcome: TaskHandlerOutcome,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+        Box::pin(self.finish_running_attempt_unboxed(running, outcome, codec))
+    }
+
+    async fn finish_running_attempt_unboxed(
         &self,
         running: &RunningTestAttempt,
         outcome: TaskHandlerOutcome,
@@ -1102,7 +1247,15 @@ impl GraphTestHarness {
     }
 
     /// Alternates wake-ups and task executions until neither has work ready.
-    pub(crate) async fn drive_until_quiescent(
+    pub(crate) fn drive_until_quiescent<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+        max_iterations: usize,
+    ) -> Pin<Box<impl Future<Output = DriveReport> + 'a>> {
+        Box::pin(self.drive_until_quiescent_unboxed(codec, max_iterations))
+    }
+
+    async fn drive_until_quiescent_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
         max_iterations: usize,
@@ -1148,7 +1301,15 @@ impl GraphTestHarness {
         report
     }
 
-    pub(crate) async fn read_run(
+    pub(crate) fn read_run<'a>(
+        &'a self,
+        run_id: Uuid,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = WorkflowRunDetail> + 'a>> {
+        Box::pin(self.read_run_unboxed(run_id, codec))
+    }
+
+    async fn read_run_unboxed(
         &self,
         run_id: Uuid,
         codec: Option<&dyn ValueCodec>,
@@ -1168,7 +1329,16 @@ impl GraphTestHarness {
         }
     }
 
-    pub(crate) async fn read_step(
+    pub(crate) fn read_step<'a>(
+        &'a self,
+        run_id: Uuid,
+        selector: &'a StepSelector,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = WorkflowStepReadOutcome> + 'a>> {
+        Box::pin(self.read_step_unboxed(run_id, selector, codec))
+    }
+
+    async fn read_step_unboxed(
         &self,
         run_id: Uuid,
         selector: &StepSelector,
@@ -1213,7 +1383,14 @@ impl GraphTestHarness {
         .expect("read_graph_shape")
     }
 
-    pub(crate) async fn read_events(&self, run_id: Uuid) -> Vec<WorkflowRunEventRecord> {
+    pub(crate) fn read_events<'a>(
+        &'a self,
+        run_id: Uuid,
+    ) -> Pin<Box<impl Future<Output = Vec<WorkflowRunEventRecord>> + 'a>> {
+        Box::pin(self.read_events_unboxed(run_id))
+    }
+
+    async fn read_events_unboxed(&self, run_id: Uuid) -> Vec<WorkflowRunEventRecord> {
         match read_workflow_run_events(
             &self.pool,
             StatementLog::Off,
@@ -1230,7 +1407,15 @@ impl GraphTestHarness {
 
     /// Runs one operator command on a run of the workflow class, with a fresh
     /// command id.
-    pub(crate) async fn command(
+    pub(crate) fn command<'a>(
+        &'a self,
+        run_id: Uuid,
+        action: WorkflowRunCommandAction,
+    ) -> Pin<Box<impl Future<Output = Result<CommandAnswer, CommandError>> + 'a>> {
+        Box::pin(self.command_unboxed(run_id, action))
+    }
+
+    async fn command_unboxed(
         &self,
         run_id: Uuid,
         action: WorkflowRunCommandAction,
@@ -1258,8 +1443,16 @@ impl GraphTestHarness {
     }
 
     /// Runs one operator command that must apply.
-    pub(crate) async fn command_applies(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
-        match Box::pin(self.command(run_id, action)).await {
+    pub(crate) fn command_applies<'a>(
+        &'a self,
+        run_id: Uuid,
+        action: WorkflowRunCommandAction,
+    ) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+        Box::pin(self.command_applies_unboxed(run_id, action))
+    }
+
+    async fn command_applies_unboxed(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
+        match self.command(run_id, action).await {
             Ok(CommandAnswer::Applied { .. }) => {}
             other => panic!("command {action:?} on run {run_id}: expected Applied, got {other:?}"),
         }

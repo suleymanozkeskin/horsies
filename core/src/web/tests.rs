@@ -76,6 +76,10 @@ fn a_read_route_needs_the_view_verdict_and_the_page_needs_none() {
         "/api/schedules",
         "/api/queues",
         "/api/workers",
+        "/api/workers/7/history",
+        "/api/names",
+        "/api/workers/incidents",
+        "/api/schedules/nightly/fires",
     ] {
         let access = route_access(Actions::Enabled, &Method::GET, path);
         assert_eq!(access.need, AccessNeed::View, "{path}");
@@ -187,7 +191,7 @@ async fn the_meta_route_answers_a_failed_connect_with_its_own_code() {
 /// so the answer is 503 `DATABASE_UNAVAILABLE` on a list, a detail, a health, a run listing, a worker listing, the
 /// meta route, the fleet metrics and each action. A route kind that answered 500 here would tell a caller that the
 /// failure stays.
-const DATABASE_READ_ROUTES: [&str; 13] = [
+const DATABASE_READ_ROUTES: [&str; 17] = [
     "/api/tasks",
     "/api/tasks/0190a3c0-0000-7000-8000-000000000001",
     "/api/workflows",
@@ -200,6 +204,10 @@ const DATABASE_READ_ROUTES: [&str; 13] = [
     "/api/health",
     "/api/runs?list=TASK_RUNS",
     "/api/workers",
+    "/api/workers/7/history",
+    "/api/names?kind=TASK",
+    "/api/workers/incidents",
+    "/api/schedules/nightly/fires?since=2026-01-01T00:00:00Z",
     "/api/meta",
 ];
 

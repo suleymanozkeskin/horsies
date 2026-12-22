@@ -1,0 +1,178 @@
+"""The transactions that each call makes on a live worker, counted exactly on the wire.
+
+Each case names one kind of transaction of one call, and the least number that the promises of horsies need for it. The
+count is the difference between a run with 11 units and a run with 1 unit, divided by 10, so the start and the end of
+the run are not in it. No case uses a time.
+
+A case with a `gap` is a known cost above its budget: a strict expected failure. The change that removes the cost makes
+the case pass, the strict mark then fails the run, and the change removes the mark.
+
+The transactions that a clock starts (the notice drains, the feed order of a busy worker) have no exact count for each
+unit, so no case names them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import pathlib
+from collections.abc import Iterator
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Final
+
+import pytest
+from _pytest.mark.structures import ParameterSet
+
+from tests.e2e.statement_costs.measure import SHORT, main
+
+FEW: Final = 1
+MANY: Final = 11
+
+
+class Kind(Enum):
+    """A kind of transaction, recognised by its process and its statements."""
+
+    CLAIM_ROUND = 'a claim statement of the worker'
+    ATTEMPT_BEGIN = 'the begin of an attempt'
+    ATTEMPT_END = 'the end of an attempt'
+    WAKE_UP_BEGIN = 'the begin of a wake-up'
+    ENGINE_COMMIT = 'a transaction of the engine that commits'
+    STOP_CHECK = 'a transaction of the engine that rolls back'
+    SIGNAL_READ = 'a read of one received signal'
+    SINGLE_READ = 'another read of the engine in a transaction of its own'
+    FEED_ORDER = 'a transaction that puts the feed in order'
+
+    def matches(self, process: str, statements: list[str]) -> bool:
+        first, last = statements[0], statements[-1]
+        text = ' '.join(statements)
+        engine = process == 'child'
+        alone = engine and len(statements) == 1
+        match self:
+            case Kind.CLAIM_ROUND:
+                return process == 'parent' and first.startswith('WITH w AS MATERIALIZED ( SELECT worker_id')
+            case Kind.ATTEMPT_BEGIN:
+                return process == 'parent' and 'UPDATE horsies.horsies_attempt_queue e SET state = 3' in text
+            case Kind.ATTEMPT_END:
+                return process == 'parent' and 'FROM horsies.horsies_end_task_run_batch' in text
+            case Kind.WAKE_UP_BEGIN:
+                return process == 'parent' and first.startswith('SELECT begin_status, began_at, run_state')
+            case Kind.ENGINE_COMMIT:
+                return engine and last == 'COMMIT'
+            case Kind.STOP_CHECK:
+                return engine and last == 'ROLLBACK'
+            case Kind.SIGNAL_READ:
+                return alone and first.startswith('SELECT s.payload, s.match_key_text')
+            case Kind.SINGLE_READ:
+                return alone and 'horsies_send_owed_notices' not in first and not Kind.SIGNAL_READ.matches(process, statements)
+            case Kind.FEED_ORDER:
+                return process == 'parent' and 'horsies.horsies_feed_sequence(' in text
+
+
+@dataclass(frozen=True)
+class Case:
+    """At most what one unit of `operation` needs: `budget` transactions of `kind`, because `reason`."""
+
+    operation: str
+    kind: Kind
+    budget: int
+    reason: str
+    gap: str | None = None
+
+    @property
+    def name(self) -> str:
+        return f'{self.operation}-{self.kind.name.lower()}'
+
+
+CLAIM_GAP: Final = (
+    'one turn of the claim loop sends a claim for each kind and each seat budget, and the loop turns again after each '
+    'claim and at each freed seat, also when free seats were left'
+)
+CHECK_GAP: Final = 'the check that the run may start work is a transaction of its own, and the start makes the same check again'
+READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
+
+CASES: Final = (
+    Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once', CLAIM_GAP),
+    Case('tasks', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
+    Case('tasks', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
+    Case('queued_steps', Kind.CLAIM_ROUND, 1, 'the step becomes due once, and its run keeps its claim', CLAIM_GAP),
+    Case('queued_steps', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
+    Case('queued_steps', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
+    Case(
+        'queued_steps', Kind.ENGINE_COMMIT, 1, 'the record of an end and the start of the next step commit together',
+        'the engine records the end of a step and starts the next step in two transactions',
+    ),
+    Case('queued_steps', Kind.STOP_CHECK, 0, 'the start of a step checks the run under its lock', CHECK_GAP),
+    Case('queued_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
+    Case('inline_steps', Kind.ENGINE_COMMIT, 2, 'the begin commits before the body, the end after it'),
+    Case('inline_steps', Kind.STOP_CHECK, 0, 'the begin of a step checks the run under its lock', CHECK_GAP),
+    Case('inline_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
+    Case('database_steps', Kind.ENGINE_COMMIT, 1, 'the work of the body and its record commit together'),
+    Case('database_steps', Kind.STOP_CHECK, 0, 'the transaction of the step checks the run under its lock', CHECK_GAP),
+    Case('database_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
+    Case('records', Kind.ENGINE_COMMIT, 1, 'a value is recorded once'),
+    Case('records', Kind.STOP_CHECK, 0, 'the record of the value checks the run under its lock'),
+    Case('records', Kind.SINGLE_READ, 0, 'the transaction of the value can read what it needs', READ_GAP),
+    Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once', CLAIM_GAP),
+    Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
+    Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
+    Case('children', Kind.CLAIM_ROUND, 2, 'the child becomes due once, and its end makes its parent due once', CLAIM_GAP),
+    Case('children', Kind.WAKE_UP_BEGIN, 2, 'a parent suspends while it waits for its child: one wake-up for each'),
+    Case('children', Kind.STOP_CHECK, 0, 'the start of a child checks the run under its lock', CHECK_GAP),
+    Case('children', Kind.SINGLE_READ, 0, 'the transactions of the two runs can read what they need', READ_GAP),
+    Case('chain', Kind.CLAIM_ROUND, 2, 'the task of a node becomes due once, and its end makes the graph due once', CLAIM_GAP),
+    Case('chain', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
+    Case('chain', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
+    Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
+    Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
+    Case(
+        'signals', Kind.SIGNAL_READ, 0, 'the load of the record can read every received signal of the segment',
+        'a replay reads each received signal of the segment in a transaction of its own, so the count grows',
+    ),
+)
+OPERATIONS: Final = frozenset(case.operation for case in CASES) | {'idle'}
+
+
+@pytest.fixture(scope='module')
+def reports(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
+    """One live worker measures every operation once; the cases read its reports."""
+    folder = tmp_path_factory.mktemp('statement-costs') / 'reports'
+    try:
+        asyncio.run(main(folder, 0, set(OPERATIONS), SHORT))
+    except AssertionError as failed:
+        # No AssertionError: a marked case must not take a failed measurement for its known gap.
+        raise RuntimeError(f'the measurement did not end: {failed}') from failed
+    yield folder
+
+
+def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) -> int:
+    """How many transactions of `kind` the worker made in one window."""
+    # SAFETY: the report is the JSON object that `Measure.window` wrote
+    report: dict[str, Any] = json.loads((reports / f'{operation}-{units}.json').read_text(encoding='utf-8'))
+    return sum(
+        shape['count'] for shape in report['worker']['shapes'] if kind.matches(shape['process'], shape['statements'])
+    )
+
+
+def _marked(case: Case) -> ParameterSet:
+    marks = () if case.gap is None else (pytest.mark.xfail(strict=True, raises=AssertionError, reason=case.gap),)
+    return pytest.param(case, id=case.name, marks=marks)
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize('case', [_marked(case) for case in CASES])
+def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathlib.Path, case: Case) -> None:
+    few = transactions(reports, case.operation, FEW, case.kind)
+    many = transactions(reports, case.operation, MANY, case.kind)
+    if case.budget > 0 and many == 0:
+        # No AssertionError: a marked case must not take a changed statement text for its known gap.
+        pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
+    assert many - few == case.budget * (MANY - FEW), (
+        f'{case.kind.value}: {(many - few) / (MANY - FEW)} for each unit of {case.operation}; '
+        f'the budget is {case.budget}, because {case.reason}'
+    )
+
+
+@pytest.mark.e2e
+def test_an_idle_worker_does_not_order_an_empty_feed(reports: pathlib.Path) -> None:
+    assert transactions(reports, 'idle', FEW, Kind.FEED_ORDER) == 0

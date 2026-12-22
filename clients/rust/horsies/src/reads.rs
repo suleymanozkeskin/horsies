@@ -1,16 +1,16 @@
 //! The reads and the waits of the shared: state, input, published values, the waits, attempts, steps, end hooks,
 //! history and the run of a key. Each call builds its request, runs it through the [`Link`](crate::link::Link) and
-//! maps the answer and the refusal to the v10 types. A read of a run takes `(shared, id, name, ..)`: the id of the
-//! run and the name of its definition (empty for a ref made by `of_id`). No call here raises: a value that does not
-//! read as its type is a defect of the stored data, and a refusal that a reason set does not list is a defect of the
-//! core.
+//! maps the answer and the refusal to the v10 types. A read of a task run takes `(shared, id, name, ..)`: the id of the
+//! run and the name of its definition (empty for a ref made by `of_id`). A read of a workflow run takes what its ref
+//! names ([`NamedWorkflow`]) in place of the name. A value that does not read as its type is the reason `DeployError`
+//! with `RUN_VALUE_UNREADABLE`; a refusal that a reason set does not list is a defect of the core.
 
 use std::time::Duration;
 
 use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::reads::{
-    ExpectedDefinition, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep,
-    ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
+    ExpectedDefinition, ExpectedForm, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks,
+    ReadStep, ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
     ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState, StateChangeAnswer,
     TaskPublishedWaitAnswer, TaskWaitAnswer, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
     WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
@@ -23,12 +23,13 @@ use crate::client::{ClientShared, PageRequest};
 use crate::code_sets::*;
 use crate::definitions::{DefinitionRef, NoError, PublishedValue, Value};
 use crate::error_codec::EndReasonWire;
+use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::*;
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any, refusal_of};
 use crate::run_ops::{
-    IntoStepAddress, StepAddress, StepReadFailure, StoredError, read_stored_value,
+    IntoStepAddress, NamedWorkflow, StepAddress, StepReadFailure, StoredError, StoredErrorUnread,
 };
 use crate::runs::*;
 use crate::state_map::*;
@@ -48,16 +49,34 @@ pub(crate) fn expected_for(call: CallName, name: &str) -> Result<ExpectedDefinit
     }
 }
 
-/// Reads stored bytes as the type `V`. A stored value that does not read as its type is a defect: the types of a ref
-/// come from the definition that wrote the value.
-fn decoded<V: DeserializeOwned>(call: CallName, bytes: &[u8]) -> V {
-    match read_stored_value::<V>(bytes) {
-        Ok(value) => value,
-        Err(cause) => crate::link::defect(
-            format!("{call:?}"),
-            format!("a stored value does not read as its type: {cause}"),
-        ),
-    }
+/// The stored value of `run` as the type `V`.
+///
+/// Errors: `DeployError` with `RUN_VALUE_UNREADABLE` when the stored value does not read as `V`: another version of
+/// the definition wrote it. Pure.
+pub(crate) fn decoded<V: DeserializeOwned, N: FromAnyRefusal>(
+    call: CallName,
+    run: RunId,
+    bytes: &[u8],
+) -> Result<V, N> {
+    value_of_json::<V>(bytes).map_err(|cause| {
+        value_unreadable(
+            call,
+            run,
+            format!("the stored value does not read as its type: {cause}"),
+        )
+    })
+}
+
+/// The reason `DeployError` with `RUN_VALUE_UNREADABLE` for a stored value of `run`.
+fn value_unreadable<N: FromAnyRefusal>(call: CallName, run: RunId, detail: String) -> N {
+    from_any(AnyRefusal::DeployError(DeployError {
+        code: DeployCode::RunValueUnreadable,
+        subject: ReasonSubject {
+            call,
+            target: Some(ReasonTarget::Run(run)),
+        },
+        detail,
+    }))
 }
 
 fn value_erased(call: CallName, run: RunId, detail: &str) -> ValueErased {
@@ -106,13 +125,7 @@ pub(crate) fn page_asked_of(
                 refused.to_string(),
             )
         })?;
-    let after = match page.after_cursor() {
-        None => None,
-        Some(cursor) => Some(
-            horsies_core::text_forms::PageCursorText::parse(cursor.as_text())
-                .map_err(|err| crate::link::invalid_text(&err))?,
-        ),
-    };
+    let after = page.after_cursor().map(|cursor| cursor.to_text_form());
     Ok(horsies_core::operations::reads::PageAsked { size, after })
 }
 
@@ -173,16 +186,38 @@ fn wait_error_of<E, N>(refusal: horsies_core::refusal::Refusal) -> WaitError<E, 
     WaitError::NotRead(refusal_of::<WaitReadReason>(refusal))
 }
 
+/// The reason of a wait whose stored end does not read as the types of the ref.
+fn unread_end<E, N>(
+    call: CallName,
+    run: RunId,
+    code: WaitRunDeploy,
+    detail: String,
+) -> WaitError<E, N> {
+    WaitError::NotRead(WaitReadReason::DeployError(DeployError {
+        code,
+        subject: ReasonSubject {
+            call,
+            target: Some(ReasonTarget::Run(run)),
+        },
+        detail,
+    }))
+}
+
+/// The detail of `RUN_ERROR_CODE_UNKNOWN`: it names the stored code.
+fn error_code_unknown(code: &str) -> String {
+    format!("the error type does not declare the stored error code `{code}`")
+}
+
 fn end_to_answer<T, E, N: EndReasonWire, S>(
     call: CallName,
     run: RunId,
     end: EndRead,
-    read_error: fn(&str, &str) -> Result<E, String>,
+    read_error: fn(&str, &str) -> Result<E, StoredErrorUnread>,
 ) -> Result<WaitAnswer<T, S>, WaitError<E, N>>
 where
     T: DeserializeOwned,
 {
-    match end_result_of::<T, E, N>("wait", end, read_stored_value::<T>, read_error) {
+    match end_result_of::<T, E, N>(call, end, value_of_json::<T>, read_error) {
         EndResult::Outcome(Ok(value)) => Ok(WaitAnswer::Completed(value)),
         EndResult::Outcome(Err(StepError::Failed(error))) => Err(WaitError::Failed(error)),
         EndResult::Outcome(Err(StepError::NotCompleted(not_completed))) => {
@@ -191,16 +226,19 @@ where
         EndResult::Erased => Err(WaitError::NotRead(WaitReadReason::ValueErased(
             value_erased(call, run, KEY_DESTROYED),
         ))),
-        EndResult::Unreadable(detail) => Err(WaitError::NotRead(WaitReadReason::DeployError(
-            DeployError {
-                code: WaitRunDeploy::RunValueUnreadable,
-                subject: ReasonSubject {
-                    call,
-                    target: Some(ReasonTarget::Run(run)),
-                },
-                detail,
-            },
-        ))),
+        EndResult::Unreadable(detail) => Err(unread_end(
+            call,
+            run,
+            WaitRunDeploy::RunValueUnreadable,
+            detail,
+        )),
+        EndResult::UnknownErrorCode(code) => Err(unread_end(
+            call,
+            run,
+            WaitRunDeploy::RunErrorCodeUnknown,
+            error_code_unknown(&code),
+        )),
+        EndResult::OutsideReasons(cause) => crate::link::defect("wait".to_owned(), cause),
     }
 }
 
@@ -242,19 +280,20 @@ pub(crate) async fn wait_task<T: DeserializeOwned, E: StoredError>(
 pub(crate) async fn wait_workflow<T: DeserializeOwned, E: StoredError, N: EndReasonWire>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     max_wait: Duration,
 ) -> Result<WaitAnswer<T, WorkflowRunStateCode>, WaitError<E, N>> {
     let call = CallName::Wait;
     let invalid =
         |invalid: InvalidCall| WaitError::NotRead(reason_of_invalid::<WaitReadReason>(invalid));
-    let expected = expected_for(call, name).map_err(invalid)?;
+    let expected = expected_for(call, named.name).map_err(invalid)?;
     let max_wait = wire::max_wait(call, max_wait).map_err(invalid)?;
     match shared
         .link
         .run::<WaitWorkflowRun>(WaitWorkflowRun {
             run: id.to_core(),
             expected,
+            form: named.form,
             max_wait,
         })
         .await
@@ -305,13 +344,14 @@ pub(crate) async fn state_task(
 pub(crate) async fn state_workflow(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
 ) -> Result<WorkflowRunState, ReadReason> {
-    let expected = checked!(expected_for(CallName::State, name), ReadReason);
+    let expected = checked!(expected_for(CallName::State, named.name), ReadReason);
     match runner
         .run::<ReadWorkflowState>(ReadWorkflowState {
             run: id.to_core(),
             expected,
+            form: named.form,
         })
         .await
     {
@@ -335,7 +375,7 @@ pub(crate) async fn input_task<In: DeserializeOwned>(
         })
         .await
     {
-        Ok(value) => Ok(decoded(CallName::Input, value.as_bytes())),
+        Ok(value) => decoded(CallName::Input, RunId::Task(id.clone()), value.as_bytes()),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -344,18 +384,23 @@ pub(crate) async fn input_task<In: DeserializeOwned>(
 pub(crate) async fn input_workflow<In: DeserializeOwned>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
 ) -> Result<In, ValueReadReason> {
-    let expected = checked!(expected_for(CallName::Input, name), ValueReadReason);
+    let expected = checked!(expected_for(CallName::Input, named.name), ValueReadReason);
     match shared
         .link
         .run::<ReadWorkflowInput>(ReadWorkflowInput {
             run: id.to_core(),
             expected,
+            form: named.form,
         })
         .await
     {
-        Ok(value) => Ok(decoded(CallName::Input, value.as_bytes())),
+        Ok(value) => decoded(
+            CallName::Input,
+            RunId::Workflow(id.clone()),
+            value.as_bytes(),
+        ),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -364,12 +409,15 @@ pub(crate) async fn input_workflow<In: DeserializeOwned>(
 // published values
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn published_answer<V: Value>(read: PublishedRead) -> PublishedAnswer<V> {
+fn published_answer<V: Value>(
+    run: RunId,
+    read: PublishedRead,
+) -> Result<PublishedAnswer<V>, PublishedReadReason> {
     match read {
         PublishedRead::Published(fact) => {
-            PublishedAnswer::Published(decoded(CallName::Published, fact.value.as_bytes()))
+            decoded(CallName::Published, run, fact.value.as_bytes()).map(PublishedAnswer::Published)
         }
-        PublishedRead::NotPublishedYet => PublishedAnswer::NotPublishedYet,
+        PublishedRead::NotPublishedYet => Ok(PublishedAnswer::NotPublishedYet),
     }
 }
 
@@ -394,7 +442,7 @@ pub(crate) async fn published_task<V: Value>(
         })
         .await
     {
-        Ok(read) => Ok(published_answer(read)),
+        Ok(read) => published_answer(RunId::Task(id.clone()), read),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -403,11 +451,11 @@ pub(crate) async fn published_task<V: Value>(
 pub(crate) async fn published_workflow<V: Value>(
     runner: &CallRunner,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     value: PublishedValue<V>,
 ) -> Result<PublishedAnswer<V>, PublishedReadReason> {
     let call = CallName::Published;
-    let expected = checked!(expected_for(call, name), PublishedReadReason);
+    let expected = checked!(expected_for(call, named.name), PublishedReadReason);
     let value_name = checked!(
         wire::registered_name(call, "value", value.name()),
         PublishedReadReason
@@ -416,23 +464,26 @@ pub(crate) async fn published_workflow<V: Value>(
         .run::<ReadWorkflowPublished>(ReadWorkflowPublished {
             run: id.to_core(),
             expected,
+            form: named.form,
             value: value_name,
         })
         .await
     {
-        Ok(read) => Ok(published_answer(read)),
+        Ok(read) => published_answer(RunId::Workflow(id.clone()), read),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
 
-fn seen_value<V: Value>(
+fn seen_value<V: Value, S, N: FromAnyRefusal>(
+    run: RunId,
     seen: horsies_core::operations::reads::Seen<horsies_core::operations::reads::PlainValue>,
-) -> Seen<V> {
-    Seen {
-        value: decoded(CallName::WaitPublished, seen.value.as_bytes()),
+) -> Result<PublishedWaitAnswer<V, S>, N> {
+    let value = decoded::<V, N>(CallName::WaitPublished, run, seen.value.as_bytes())?;
+    Ok(PublishedWaitAnswer::Seen(Seen {
+        value,
         token: change_token_of(seen.token),
         skipped: seen.skipped,
-    }
+    }))
 }
 
 /// `Client::wait_published` of a task run.
@@ -460,9 +511,7 @@ pub(crate) async fn wait_published_task<V: Value>(
         })
         .await
     {
-        Ok(TaskPublishedWaitAnswer::Published(seen)) => {
-            Ok(PublishedWaitAnswer::Seen(seen_value(seen)))
-        }
+        Ok(TaskPublishedWaitAnswer::Published(seen)) => seen_value(RunId::Task(id.clone()), seen),
         Ok(TaskPublishedWaitAnswer::TimedOut { last_state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
                 state: crate::mirror::task_run_state_code_of_core(last_state),
@@ -500,9 +549,7 @@ pub(crate) async fn wait_published_task_after<V: Value>(
         })
         .await
     {
-        Ok(TaskPublishedWaitAnswer::Published(seen)) => {
-            Ok(PublishedWaitAnswer::Seen(seen_value(seen)))
-        }
+        Ok(TaskPublishedWaitAnswer::Published(seen)) => seen_value(RunId::Task(id.clone()), seen),
         Ok(TaskPublishedWaitAnswer::TimedOut { last_state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
                 state: crate::mirror::task_run_state_code_of_core(last_state),
@@ -516,12 +563,12 @@ pub(crate) async fn wait_published_task_after<V: Value>(
 pub(crate) async fn wait_published_workflow<V: Value>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     value: PublishedValue<V>,
     max_wait: Duration,
 ) -> Result<PublishedWaitAnswer<V, WorkflowRunStateCode>, PublishedWaitReason> {
     let call = CallName::WaitPublished;
-    let expected = checked!(expected_for(call, name), PublishedWaitReason);
+    let expected = checked!(expected_for(call, named.name), PublishedWaitReason);
     let value_name = checked!(
         wire::registered_name(call, "value", value.name()),
         PublishedWaitReason
@@ -532,13 +579,14 @@ pub(crate) async fn wait_published_workflow<V: Value>(
         .run::<WaitWorkflowPublished>(WaitWorkflowPublished {
             run: id.to_core(),
             expected,
+            form: named.form,
             value: value_name,
             max_wait,
         })
         .await
     {
         Ok(WorkflowPublishedWaitAnswer::Published(seen)) => {
-            Ok(PublishedWaitAnswer::Seen(seen_value(seen)))
+            seen_value(RunId::Workflow(id.clone()), seen)
         }
         Ok(WorkflowPublishedWaitAnswer::TimedOut { state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
@@ -553,13 +601,13 @@ pub(crate) async fn wait_published_workflow<V: Value>(
 pub(crate) async fn wait_published_workflow_after<V: Value>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     value: PublishedValue<V>,
     after: &ChangeToken,
     max_wait: Duration,
 ) -> Result<PublishedWaitAnswer<V, WorkflowRunStateCode>, PublishedWaitAfterReason> {
     let call = CallName::WaitPublished;
-    let expected = checked!(expected_for(call, name), PublishedWaitAfterReason);
+    let expected = checked!(expected_for(call, named.name), PublishedWaitAfterReason);
     let value_name = checked!(
         wire::registered_name(call, "value", value.name()),
         PublishedWaitAfterReason
@@ -571,6 +619,7 @@ pub(crate) async fn wait_published_workflow_after<V: Value>(
         .run::<WaitWorkflowPublishedAfter>(WaitWorkflowPublishedAfter {
             run: id.to_core(),
             expected,
+            form: named.form,
             value: value_name,
             after: token,
             max_wait,
@@ -578,7 +627,7 @@ pub(crate) async fn wait_published_workflow_after<V: Value>(
         .await
     {
         Ok(WorkflowPublishedWaitAnswer::Published(seen)) => {
-            Ok(PublishedWaitAnswer::Seen(seen_value(seen)))
+            seen_value(RunId::Workflow(id.clone()), seen)
         }
         Ok(WorkflowPublishedWaitAnswer::TimedOut { state }) => {
             Ok(PublishedWaitAnswer::NoNewValueYet {
@@ -609,17 +658,18 @@ fn state_seen(
 pub(crate) async fn wait_change(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     max_wait: Duration,
 ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitReason> {
     let call = CallName::WaitChange;
-    let expected = checked!(expected_for(call, name), StateWaitReason);
+    let expected = checked!(expected_for(call, named.name), StateWaitReason);
     let max_wait = checked!(wire::max_wait(call, max_wait), StateWaitReason);
     match shared
         .link
         .run::<WaitChange>(WaitChange {
             run: id.to_core(),
             expected,
+            form: named.form,
             max_wait,
         })
         .await
@@ -636,12 +686,12 @@ pub(crate) async fn wait_change(
 pub(crate) async fn wait_change_after(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     after: &ChangeToken,
     max_wait: Duration,
 ) -> Result<StateWaitAnswer<WorkflowRunState>, StateWaitAfterReason> {
     let call = CallName::WaitChange;
-    let expected = checked!(expected_for(call, name), StateWaitAfterReason);
+    let expected = checked!(expected_for(call, named.name), StateWaitAfterReason);
     let token = checked!(core_change_token(call, after), StateWaitAfterReason);
     let max_wait = checked!(wire::max_wait(call, max_wait), StateWaitAfterReason);
     match shared
@@ -649,6 +699,7 @@ pub(crate) async fn wait_change_after(
         .run::<WaitChangeAfter>(WaitChangeAfter {
             run: id.to_core(),
             expected,
+            form: named.form,
             after: token,
             max_wait,
         })
@@ -680,7 +731,8 @@ pub(crate) async fn wait_reply<R: Value>(
         .await
     {
         Ok(ReplyAnswer::Replied(plain)) => {
-            Ok(ReplyWaitAnswer::Replied(decoded(call, plain.as_bytes())))
+            let receiver = RunId::Workflow(signaled.run.clone());
+            decoded(call, receiver, plain.as_bytes()).map(ReplyWaitAnswer::Replied)
         }
         Ok(ReplyAnswer::NotComing {
             cause,
@@ -807,7 +859,12 @@ pub(crate) async fn attempts(
         })
         .await
     {
-        Ok(read) => Ok(read.attempts.iter().map(attempt_facts_of).collect()),
+        Ok(read) => read
+            .attempts
+            .iter()
+            .map(attempt_facts_of)
+            .collect::<Result<_, _>>()
+            .map_err(|cause| value_unreadable(CallName::Attempts, RunId::Task(id.clone()), cause)),
         Err(refusal) => Err(refusal_of(refusal)),
     }
 }
@@ -816,17 +873,18 @@ pub(crate) async fn attempts(
 pub(crate) async fn steps<N: FromAnyRefusal>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     page: PageRequest,
 ) -> Result<Page<StepFacts>, N> {
     let call = CallName::Steps;
-    let expected = checked!(expected_for(call, name), N);
+    let expected = checked!(expected_for(call, named.name), N);
     let page = checked!(page_asked_of(call, &page), N);
     match shared
         .link
         .run::<ReadSteps>(ReadSteps {
             run: id.to_core(),
             expected,
+            form: named.form,
             page,
         })
         .await
@@ -842,7 +900,7 @@ pub(crate) async fn steps<N: FromAnyRefusal>(
 fn step_outcome_of<T, E, N: EndReasonWire>(
     step: &PublicWorkflowStep,
     read_value: fn(&[u8]) -> Result<T, String>,
-    read_error: fn(&str, &str) -> Result<E, String>,
+    read_error: fn(&str, &str) -> Result<E, StoredErrorUnread>,
 ) -> Result<Option<Result<T, StepError<E, N>>>, StepReadFailure> {
     let Some(outcome) = step.outcome.as_ref() else {
         return Ok(None);
@@ -856,15 +914,13 @@ fn step_outcome_of<T, E, N: EndReasonWire>(
             ),
         )
     });
-    match end_result_of::<T, E, N>(
-        "step",
-        step_end_read(outcome, ended_at),
-        read_value,
-        read_error,
-    ) {
+    let end = step_end_read(outcome, ended_at);
+    match end_result_of::<T, E, N>(CallName::Step, end, read_value, read_error) {
         EndResult::Outcome(outcome) => Ok(Some(outcome)),
         EndResult::Erased => Err(StepReadFailure::Erased),
         EndResult::Unreadable(detail) => Err(StepReadFailure::Unreadable(detail)),
+        EndResult::UnknownErrorCode(code) => Err(StepReadFailure::UnknownErrorCode(code)),
+        EndResult::OutsideReasons(detail) => Err(StepReadFailure::OfAnotherDefinition(detail)),
     }
 }
 
@@ -872,14 +928,14 @@ fn step_outcome_of<T, E, N: EndReasonWire>(
 pub(crate) fn task_step_outcome<T: DeserializeOwned, E: StoredError>(
     step: &PublicWorkflowStep,
 ) -> Result<Option<Result<T, StepError<E, NodeEndReason>>>, StepReadFailure> {
-    step_outcome_of(step, read_stored_value::<T>, E::read_stored)
+    step_outcome_of(step, value_of_json::<T>, E::read_stored)
 }
 
 /// The outcome of a step that ran a durable function as a child.
 pub(crate) fn durable_step_outcome<T: DeserializeOwned, E: StoredError>(
     step: &PublicWorkflowStep,
 ) -> Result<Option<Result<T, StepError<E, ChildStepEndReason>>>, StepReadFailure> {
-    step_outcome_of(step, read_stored_value::<T>, E::read_stored)
+    step_outcome_of(step, value_of_json::<T>, E::read_stored)
 }
 
 /// The outcome of a step that ran a graph as a child.
@@ -888,7 +944,7 @@ pub(crate) fn graph_step_outcome<T: DeserializeOwned>(
 ) -> Result<Option<Result<T, StepError<NoError, GraphChildStepEndReason>>>, StepReadFailure> {
     step_outcome_of(
         step,
-        read_stored_value::<T>,
+        value_of_json::<T>,
         <NoError as StoredError>::read_stored,
     )
 }
@@ -902,8 +958,8 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
 ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
     use horsies_core::operations::wire::families::reads::StepDefinition;
     let call = CallName::Step;
-    let name = run.definition_name();
-    let expected = checked!(expected_for(call, name), W::StepReadReason);
+    let named = run.named_workflow();
+    let expected = checked!(expected_for(call, named.name), W::StepReadReason);
     let step_address = checked!(step_address_of(call, address), W::StepReadReason);
     let definition_name = checked!(
         wire::registered_name(call, "definition", definition.name()),
@@ -916,12 +972,23 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
     let request = ReadStep {
         run: run.id().to_core(),
         expected,
+        form: named.form,
         step: step_address,
         definition: step_definition,
     };
     match shared.link.run::<ReadStep>(request).await {
         Ok(public_step) => {
             let facts = step_facts_of(&public_step);
+            let unread = |code: DeployCode, detail: String| -> W::StepReadReason {
+                from_any(AnyRefusal::DeployError(DeployError {
+                    code,
+                    subject: ReasonSubject {
+                        call,
+                        target: Some(ReasonTarget::Run(RunId::Workflow(run.id().clone()))),
+                    },
+                    detail,
+                }))
+            };
             match R::step_outcome(&public_step) {
                 Ok(outcome) => Ok(StepState { facts, outcome }),
                 Err(StepReadFailure::Erased) => {
@@ -930,15 +997,19 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
                     Err(from_any(AnyRefusal::ValueErased(erased)))
                 }
                 Err(StepReadFailure::Unreadable(detail)) => {
-                    let subject = ReasonSubject {
+                    Err(unread(DeployCode::RunValueUnreadable, detail))
+                }
+                Err(StepReadFailure::UnknownErrorCode(code)) => Err(unread(
+                    DeployCode::RunErrorCodeUnknown,
+                    error_code_unknown(&code),
+                )),
+                Err(StepReadFailure::OfAnotherDefinition(detail)) => {
+                    Err(reason_of_invalid(wire::invalid_call(
                         call,
-                        target: Some(ReasonTarget::Run(RunId::Workflow(run.id().clone()))),
-                    };
-                    Err(from_any(AnyRefusal::DeployError(DeployError {
-                        code: DeployCode::RunValueUnreadable,
-                        subject,
+                        InvalidCallCode::StepOfAnotherDefinition,
+                        "step",
                         detail,
-                    })))
+                    )))
                 }
             }
         }
@@ -965,14 +1036,15 @@ fn end_hooks_of(answer: horsies_core::operations::reads::EndHooksAnswer) -> EndH
 pub(crate) async fn end_hooks(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
 ) -> Result<EndHooksAnswer, ReadReason> {
-    let expected = checked!(expected_for(CallName::EndHooks, name), ReadReason);
+    let expected = checked!(expected_for(CallName::EndHooks, named.name), ReadReason);
     match shared
         .link
         .run::<ReadRunEndHooks>(ReadRunEndHooks {
             run: id.to_core(),
             expected,
+            form: named.form,
         })
         .await
     {
@@ -985,17 +1057,18 @@ pub(crate) async fn end_hooks(
 pub(crate) async fn step_end_hooks<N: FromAnyRefusal>(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     address: StepAddress,
 ) -> Result<EndHooksAnswer, N> {
     let call = CallName::EndHooks;
-    let expected = checked!(expected_for(call, name), N);
+    let expected = checked!(expected_for(call, named.name), N);
     let step_address = checked!(step_address_of(call, address), N);
     match shared
         .link
         .run::<ReadStepEndHooks>(ReadStepEndHooks {
             run: id.to_core(),
             expected,
+            form: named.form,
             step: step_address,
         })
         .await
@@ -1009,17 +1082,18 @@ pub(crate) async fn step_end_hooks<N: FromAnyRefusal>(
 pub(crate) async fn history(
     shared: &ClientShared,
     id: &WorkflowRunId,
-    name: &str,
+    named: NamedWorkflow<'_>,
     page: PageRequest,
 ) -> Result<Page<HistoryRow>, PageReadReason> {
     let call = CallName::History;
-    let expected = checked!(expected_for(call, name), PageReadReason);
+    let expected = checked!(expected_for(call, named.name), PageReadReason);
     let page = checked!(page_asked_of(call, &page), PageReadReason);
     match shared
         .link
         .run::<ReadHistory>(ReadHistory {
             run: id.to_core(),
             expected,
+            form: named.form,
             page,
         })
         .await
@@ -1051,6 +1125,7 @@ pub(crate) async fn workflow_run(
     let request = ReadWorkflowState {
         run: id.to_core(),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     };
     match runner.run::<ReadWorkflowState>(request).await {
         Ok(state) => {

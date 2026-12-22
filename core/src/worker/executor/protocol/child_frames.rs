@@ -510,7 +510,7 @@ pub struct WakeUpEndedFrame {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
     pub claim_generation: i64,
-    /// Database `SeatEndCode` value (`1..=18`, `21`, `24`, `25`).
+    /// Database `SeatEndCode` value (`1..=18`, `21`, `24..=26`).
     pub ended_how: i16,
     pub steps_recorded: i32,
     pub phase_at_end: WakeUpPhase,
@@ -536,7 +536,7 @@ pub struct WakeUpEndNotWrittenFrame {
     pub detail: FailureDetail,
 }
 
-/// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
+/// A workflow wake-up turn did not stop within cancel grace after its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
     pub dispatch: Option<DispatchNumber>,
@@ -579,6 +579,9 @@ pub enum ChildFrame {
     HandlerStats(HandlerStatsFrame),
     /// The feed events that the child committed, for the handlers of the app.
     NoticeEvents(NoticeBatch),
+    /// A wake-up of the child committed since its last such frame, so feed
+    /// events of the child may wait for their order.
+    FeedWritten,
     /// A workflow wake-up turn ended on a child seat.
     WakeUpEnded(WakeUpEndedFrame),
     /// A workflow wake-up turn ended and its last transaction was not
@@ -717,6 +720,7 @@ enum ChildWire<'a> {
         handlers: Vec<HandlerCountsWire<'a>>,
         rss_mb: Option<f64>,
     },
+    FeedWritten,
     NoticeEvents {
         count: u16,
     },
@@ -1129,6 +1133,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::FeedWritten => pack(&ChildWire::FeedWritten, NO_BODY),
         ChildFrame::NoticeEvents(batch) => pack(
             &ChildWire::NoticeEvents {
                 count: batch.event_count() as u16,
@@ -1221,6 +1226,11 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         "notice_events" => ChildFrame::NoticeEvents(decode_notice_events(&fields, body)?),
+        "feed_written" => {
+            fields.only(&["kind"])?;
+            no_body("feed_written", &body)?;
+            ChildFrame::FeedWritten
+        }
         "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
         "wake_up_end_not_written" => {
             ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)

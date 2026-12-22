@@ -476,8 +476,8 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
 async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and_its_event_data() {
     use crate::catalog::SeatEndCode;
     use crate::workflow_engine::wake_up::{
-        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
-        WakeUpReleaseOutcome,
+        record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
+        WakeUpFailureKind, WakeUpReleaseOutcome,
     };
 
     let h = harness().await;
@@ -516,7 +516,7 @@ async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and
         failure: WakeUpFailureKind::BlamedCrash {
             ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },

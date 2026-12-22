@@ -211,6 +211,18 @@ impl notice_route::NoticeSink for KeepingSink {
     }
 }
 
+/// A bell that counts its rings.
+#[derive(Default)]
+struct CountingBell {
+    rings: std::sync::atomic::AtomicUsize,
+}
+
+impl notice_route::FeedBell for CountingBell {
+    fn ring(&self) {
+        let _before = self.rings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn printf_of(frames: &[ChildFrame]) -> String {
     frames
         .iter()
@@ -239,9 +251,15 @@ fn ready_frame() -> ChildFrame {
 async fn a_notice_events_frame_goes_to_the_route_and_never_to_the_inbox() {
     let script = format!(
         r#"printf '{}' >&"$0"; exit 0"#,
-        printf_of(&[notice_frame(), ready_frame(), notice_frame()])
+        printf_of(&[
+            notice_frame(),
+            ChildFrame::FeedWritten,
+            ready_frame(),
+            notice_frame()
+        ])
     );
     let sink = std::sync::Arc::new(KeepingSink::default());
+    let bell = std::sync::Arc::new(CountingBell::default());
     let spawner = Spawner::start().unwrap();
     let spawned = spawner.handle().spawn(shell(&script)).await.unwrap();
     let mut channel = ChildChannel::attach_routing(
@@ -250,8 +268,9 @@ async fn a_notice_events_frame_goes_to_the_route_and_never_to_the_inbox() {
         MailboxBound::for_seats(NonZeroUsize::MIN),
         CHILD_KILL_WAIT,
         (
-            notice_route::NoticeRoute::To(
-                std::sync::Arc::clone(&sink) as std::sync::Arc<dyn notice_route::NoticeSink>
+            notice_route::NoticeRoute::SinkAndBell(
+                std::sync::Arc::clone(&sink) as std::sync::Arc<dyn notice_route::NoticeSink>,
+                std::sync::Arc::clone(&bell) as std::sync::Arc<dyn notice_route::FeedBell>,
             ),
             super::AttemptRoute::NotServed,
         ),
@@ -267,6 +286,8 @@ async fn a_notice_events_frame_goes_to_the_route_and_never_to_the_inbox() {
     let kept = sink.batches.lock().unwrap().clone();
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[0].packed(), &[7, 8, 9]);
+    let rings = bell.rings.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(rings, 1, "the feed_written frame rings the bell once");
     let _ = channel.dispose().await;
     assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
 }

@@ -44,6 +44,8 @@ One setting of the server matters for the queue tables: `autovacuum_naptime`. It
 
 ```text
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
+  --> no source: a setting of the database server
+  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
 
 Set it in `postgresql.conf` (or in the parameter group of a managed service) to `1s`. A managed service may restrict the range of the setting. The finding does not stop a worker.

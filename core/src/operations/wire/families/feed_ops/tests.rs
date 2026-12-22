@@ -30,7 +30,7 @@ use crate::client::{
     CallForm, ClientConfig, ClientConfigData, ClientCore, ConnectInputs, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::AppDatabases;
 use crate::events::{decode_event, AnyEvent};
 use crate::feed::sequencer::{sequence_once, SequenceBatch};
 use crate::operations::wire::test_support::{answered, refused, WireFixture};
@@ -462,8 +462,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -483,7 +482,12 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
     definitions.cluster_settings = cluster;
     ClientCore::create(CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
+        ClientConfig::of_checked(
+            data,
+            connect,
+            AppDatabases::none().manifest(),
+            CheckedWorker::NoWorker,
+        ),
         definitions,
         app_code(),
     ))

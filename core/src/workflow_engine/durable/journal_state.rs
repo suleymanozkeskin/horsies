@@ -202,6 +202,11 @@ pub(crate) enum StoredRecordedRead {
         stored_value: Vec<u8>,
     },
     NotPublished,
+    /// The definition that the caller's ref names registers no published value
+    /// of this name: the refusal that the body got as an invalid call.
+    ValueNotDeclared {
+        value_name: String,
+    },
     Refused(RecordedReadRefusal),
 }
 
@@ -520,6 +525,9 @@ impl StoredChangeAnswer {
 
 impl StoredRecordedRead {
     /// Decodes any embedded state with `codec`.
+    ///
+    /// Errors: the text of a value that does not decode; a refused value name,
+    /// which has no answer (the body gets an invalid call for it).
     pub(crate) fn decode_public(
         &self,
         codec: Option<&dyn ValueCodec>,
@@ -548,6 +556,11 @@ impl StoredRecordedRead {
                 stored_value: stored_value.clone(),
             },
             Self::NotPublished => RecordedRead::NotPublished,
+            Self::ValueNotDeclared { value_name } => {
+                return Err(format!(
+                    "the read of the published value {value_name:?} was refused: it has no answer"
+                ))
+            }
             Self::Refused(refusal) => RecordedRead::Refused(refusal.clone()),
         })
     }
@@ -826,6 +839,9 @@ enum RecordedReadMeta {
         value_slot: u8,
     },
     NotPublished,
+    ValueNotDeclared {
+        value_name: String,
+    },
     Refused {
         refusal: RecordedReadRefusal,
     },
@@ -1489,6 +1505,9 @@ impl StoredRecordedRead {
                 )?,
             },
             Self::NotPublished => RecordedReadMeta::NotPublished,
+            Self::ValueNotDeclared { value_name } => RecordedReadMeta::ValueNotDeclared {
+                value_name: value_name.clone(),
+            },
             Self::Refused(refusal) => RecordedReadMeta::Refused {
                 refusal: refusal.clone(),
             },
@@ -1537,6 +1556,9 @@ impl StoredRecordedRead {
                 )?,
             },
             RecordedReadMeta::NotPublished => Self::NotPublished,
+            RecordedReadMeta::ValueNotDeclared { value_name } => {
+                Self::ValueNotDeclared { value_name }
+            }
             RecordedReadMeta::Refused { refusal } => Self::Refused(refusal),
         })
     }
@@ -1925,6 +1947,16 @@ mod pure_tests {
         });
         let bytes = refused.encode().expect("encode");
         assert_eq!(StoredRecordedRead::decode(&bytes).expect("decode"), refused);
+    }
+
+    #[test]
+    fn a_refused_value_name_is_the_same_after_the_journal_and_has_no_answer() {
+        let refused = StoredRecordedRead::ValueNotDeclared {
+            value_name: "status".to_owned(),
+        };
+        let bytes = refused.encode().expect("encode");
+        assert_eq!(StoredRecordedRead::decode(&bytes).expect("decode"), refused);
+        assert!(refused.decode_public(None).is_err());
     }
 
     #[test]

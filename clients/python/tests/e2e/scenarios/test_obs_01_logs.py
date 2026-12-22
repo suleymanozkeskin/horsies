@@ -1,9 +1,8 @@
-"""Scenario OBS-01: JSON log lines of a live worker name the task run and the worker in the API text form."""
+"""Scenario OBS-01: JSON log lines of a live worker name the task run, its step, the wake-up and the worker."""
 
 from __future__ import annotations
 
 import json
-from datetime import timedelta
 from typing import Final
 
 import pytest
@@ -13,13 +12,23 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_h import wait_quarantined
+from tests.e2e.scenarios.mix import start_run
 from tests.e2e.scenarios.programs import observed_logs
 from tests.json_support import JsonObject, json_object
 from tests.ss_support import uuid_of
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_shared_async'
+HELD_LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_logs:app_isolated'
 LABEL: Final = 'e13p'
 CLEAN_EXIT: Final = 0
+WORKER_LOGGER: Final = 'horsies.worker'
+BOOT_LINE_START: Final = 'worker boot: '
+BOOT_STEPS: Final = (
+    'memory_fit', 'database_start', 'connection_fit', 'registration', 'beat_runtime', 'partition_coverage',
+    'app_outbox_relays', 'notices', 'children', 'serving',
+)
+"""The steps of a worker boot, in their order. The worker logs one line for each step."""
 
 
 def json_lines_of(worker: WorkerProcess) -> list[JsonObject]:
@@ -79,13 +88,43 @@ async def test_obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api
         # guarantee: E13p
         assert timeout_lines[0]['task_run_id'] == task_text and timeout_lines[0]['attempt'] == 1, timeout_lines[0]
         # guarantee: E13p
+        assert timeout_lines[0]['workflow_run_id'] == started.run.id.to_text(), timeout_lines[0]
+        # guarantee: E13p
+        assert timeout_lines[0]['step_seq'] == task_step.number, timeout_lines[0]
+        # guarantee: E13p
         assert worker_lines, [line for line in lines if line.get('worker_id') is not None]
         drain_lines = [line for line in worker_lines if 'drain' in str(line.get('message', ''))]
         assert drain_lines, worker_lines
         # guarantee: E13p
         assert drain_lines[0]['worker_id'] == worker_text, drain_lines[0]
 
+        boot_lines = [line for line in lines if str(line.get('message', '')).startswith(BOOT_LINE_START)]
+        assert [line['message'] for line in boot_lines] == [f'{BOOT_LINE_START}{step}' for step in BOOT_STEPS], boot_lines
+        assert all(line['logger'] == WORKER_LOGGER for line in boot_lines), boot_lines
+
         assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation(scenario: Scenario) -> None:
+    prog = observed_logs.held_program()
+    worker = scenario.workers.start(HELD_LOCATOR, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        run = await start_run(app, prog.held, observed_logs.LogIn(label=LABEL))
+        quarantine = await wait_quarantined(app, run, what='the run whose wake-up did not stop to be quarantined')
+        wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        assert len(wake_ups) == 1, (quarantine, wake_ups)
+        assert wake_ups[0].ended_how is horsies.WakeUpEndCode.STUCK_CHILD_KILLED, wake_ups
+
+        run_lines = lines_with(json_lines_of(worker), 'workflow_run_id', run.id.to_text())
+        stuck_lines = [line for line in run_lines if 'did not stop within its cancel grace' in str(line.get('message', ''))]
+        # guarantee: E13p
+        assert len(stuck_lines) == 1, run_lines
+        # guarantee: E13p
+        assert stuck_lines[0]['wake_up_generation'] == wake_ups[0].generation, (stuck_lines[0], wake_ups[0])
+        assert stuck_lines[0]['step_seq'] is None and stuck_lines[0]['task_run_id'] is None, stuck_lines[0]
 
 
 async def _poll_or_none(worker: WorkerProcess) -> bool | None:

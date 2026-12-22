@@ -8,7 +8,7 @@ tags: [rust, overview, crate]
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `horsies` crate is the Rust client of the horsies core. The Python package and the crate run on one core, `horsies-core`, so a Rust app has the behaviour and the guarantees that the shared pages state. This section states the API of the crate.
+The `horsies` crate is the Rust client of the horsies core. The Python package, the TypeScript package and the crate run on one core, `horsies-core`, so a Rust app has the behaviour and the guarantees that the shared pages state. This section states the API of the crate.
 
 A database belongs to one client: the core refuses a database that another client family installed (Python or TypeScript).
 
@@ -33,6 +33,7 @@ A database belongs to one client: the core refuses a database that another clien
   <LinkCard title="Async Frameworks" href="/horsies/rust/guides/async-frameworks/" description="Sends and reads from an axum or other tokio service" />
   <LinkCard title="Testing" href="/horsies/rust/operations/testing/" description="TestRuntime, TestSettings, clock, faults and horsies::check" />
   <LinkCard title="CLI Reference" href="/horsies/rust/cli/" description="horsies::cli::run(client): worker and check from the app's binary" />
+  <LinkCard title="Migrating to 0.9.0" href="/horsies/migrations/migration-to-0-9-0/" description="From 0.8.2: the new names, the settings and codes that changed, and the database" />
   <LinkCard title="Switching to 0.8.0" href="/horsies/rust/migrations/switching-to-0-8-0/" description="From horsies-rust 0.1.0-alpha: a new database and the API changes" />
 </CardGrid>
 

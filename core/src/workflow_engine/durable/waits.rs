@@ -52,10 +52,10 @@ use crate::workflow_engine::signals::{
     EndRequested, ReplyNotComingCause, SentSignalRef, SignalMatchKey,
 };
 
+pub(super) use crate::workflow_engine::signals::matching::WaitInboxItem;
 pub(super) use answers::delete_member_answers_in_tx;
 pub(super) use phase1::{
     lock_open_wait_targets_in_phase1, settle_open_wait_in_phase1, Phase1Counters, Phase1Wait,
-    WaitInboxItem,
 };
 
 const STORED_MEMBERS_MAGIC: &[u8; 4] = b"HWM1";

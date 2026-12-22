@@ -91,6 +91,7 @@ pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
         replies: leaves.replies_leaf.clone(),
         events: leaves.events_leaf.clone(),
         published: leaves.published_leaf.clone(),
+        wake_ups: leaves.wake_ups_leaf.clone(),
     }
 }
 
@@ -649,55 +650,6 @@ async fn consume_signal(
     Ok(())
 }
 
-/// The facts of one signal row that a wait's matching needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SignalRowFacts {
-    pub signal_name_id: i32,
-    pub match_key_digest: Option<Uuid>,
-    pub arrived_at: DateTime<Utc>,
-    pub consumed: bool,
-}
-
-/// Reads one signal row of the run. `None`: no row.
-pub(super) async fn read_signal_facts_in_tx(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    leaves: &LeafNames,
-    run: WorkflowRunLocation,
-    signal_seq: i64,
-    deadline: WorkDeadline,
-) -> Result<Option<SignalRowFacts>, BrokerError> {
-    let sql = format!(
-        "SELECT signal_name_id, match_key_digest, arrived_at, consumed_by_step_seq IS NOT NULL AS consumed \
-         FROM horsies.{} WHERE workflow_run_id = $1 AND signal_seq = $2 AND retention_class_id = $3",
-        leaves.signals_leaf
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        "durable_waits_read_signal_facts",
-        &sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int8,
-            ParameterType::Int2,
-        ],
-        &[&run.workflow_run_id, &signal_seq, &run.retention_class_id],
-        deadline,
-    )
-    .await?;
-    let Some(row) = first_row(rows) else {
-        return Ok(None);
-    };
-    let name = "durable_waits_read_signal_facts";
-    Ok(Some(SignalRowFacts {
-        signal_name_id: row_value(&row, name, "signal_name_id")?,
-        match_key_digest: row_value(&row, name, "match_key_digest")?,
-        arrived_at: row_value(&row, name, "arrived_at")?,
-        consumed: row_value(&row, name, "consumed")?,
-    }))
-}
-
 const OPEN_SIGNAL_WAIT_STATEMENT: &str = "durable_open_signal_wait";
 
 /// The open wait of a plan as the matching sees it.
@@ -834,7 +786,7 @@ fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use chrono::{DateTime, Utc};
@@ -856,7 +808,8 @@ mod tests {
     static TEST_CHECKOUT: TypedStatement =
         TypedStatement::new("history_signal_order_test_checkout", "SELECT 1", &[]);
 
-    fn leaves_of(
+    /// The leaf tables of the run `run`, whose class has the facts `meta`.
+    pub(in crate::workflow_engine::durable::waits) fn leaves_of(
         run: Uuid,
         class_id: i16,
         meta: crate::broker::claims::RetentionClassMeta,

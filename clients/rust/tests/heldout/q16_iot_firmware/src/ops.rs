@@ -87,6 +87,7 @@ fn classify_builtin_code(code: BuiltInCode) -> (CrashCauseCategory, &'static str
         | BuiltInCode::UnhandledMaybeOutcome
         | BuiltInCode::TaskException
         | BuiltInCode::DatabaseError
+        | BuiltInCode::InlineStepStoppedByDatabaseFailure
         | BuiltInCode::WorkerResolutionError
         | BuiltInCode::WorkerSerializationError
         | BuiltInCode::ResultDeserializationError

@@ -13,7 +13,7 @@ export type EventWireValue =
   | { readonly [key: string]: EventWireValue };
 
 /** The version of the event contract that this module reads. */
-export const EVENT_CONTRACT_VERSION = 24;
+export const EVENT_CONTRACT_VERSION = 25;
 
 export type SignalDeliveryNotice =
   | "DELIVERED"
@@ -130,6 +130,19 @@ export interface OptionalReasonPresent {
 export type OptionalReason =
   | OptionalReasonAbsent
   | OptionalReasonPresent;
+
+export interface EndRequestReasonNoticeGiven {
+  readonly tag: "Given";
+  readonly value: string;
+}
+
+export interface EndRequestReasonNoticeErased {
+  readonly tag: "Erased";
+}
+
+export type EndRequestReasonNotice =
+  | EndRequestReasonNoticeGiven
+  | EndRequestReasonNoticeErased;
 
 export interface RunRefNoticeTask {
   readonly tag: "Task";
@@ -377,7 +390,7 @@ export interface WorkflowRunNoticeEndRequested {
   readonly tag: "EndRequested";
   readonly run: string;
   readonly windowEndsAt: bigint;
-  readonly reason: string;
+  readonly reason: EndRequestReasonNotice;
 }
 
 export interface WorkflowRunNoticeSignalConsumed {
@@ -869,6 +882,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "TASK_TIMEOUT",
   "TASK_STUCK",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
@@ -1006,6 +1020,8 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "STORED_INPUT_UNREADABLE",
   "SEAT_OCCUPANT_LEASE_EXPIRED",
   "SEAT_DEFECT",
+  "DATABASE_CALL_FAILED",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1034,6 +1050,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
   "SEAT_OCCUPANT_LEASE_EXPIRED",
   "SEAT_DEFECT",
+  "DATABASE_CALL_FAILED",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {
@@ -1510,6 +1527,52 @@ function readOptionalReason(value: EventWireValue | undefined): FieldResult<Opti
       return within("Present", readOptionalReasonPresent(fields));
     default:
       return refuse(`OptionalReason has no value ${JSON.stringify(cutName(tag))}`);
+  }
+}
+
+function readEndRequestReasonNoticeGiven(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeGiven> {
+  if (fields.length !== 1) {
+    return refuse(`expected 1 items, found ${fields.length}`);
+  }
+
+  const decodedValue = readText(fields[0], 1024);
+
+  if (!decodedValue.ok) {
+    return refuseInside("value", decodedValue);
+  }
+
+  return accept(
+    Object.freeze({
+      tag: "Given",
+      value: decodedValue.value,
+    }),
+  );
+}
+
+function readEndRequestReasonNoticeErased(fields: ReadonlyArray<EventWireValue>): FieldResult<EndRequestReasonNoticeErased> {
+  if (fields.length !== 0) {
+    return refuse(`expected 0 items, found ${fields.length}`);
+  }
+
+  return accept(Object.freeze({ tag: "Erased" }));
+}
+
+function readEndRequestReasonNotice(value: EventWireValue | undefined): FieldResult<EndRequestReasonNotice> {
+  const variant = readVariant(value, "EndRequestReasonNotice");
+
+  if (!variant.ok) {
+    return variant;
+  }
+
+  const { tag, fields } = variant.value;
+
+  switch (tag) {
+    case "Given":
+      return within("Given", readEndRequestReasonNoticeGiven(fields));
+    case "Erased":
+      return within("Erased", readEndRequestReasonNoticeErased(fields));
+    default:
+      return refuse(`EndRequestReasonNotice has no value ${JSON.stringify(cutName(tag))}`);
   }
 }
 
@@ -2391,7 +2454,7 @@ function readWorkflowRunNoticeEndRequested(fields: ReadonlyArray<EventWireValue>
     return refuseInside("window_ends_at", decodedWindowEndsAt);
   }
 
-  const decodedReason = readText(fields[2], 1024);
+  const decodedReason = readEndRequestReasonNotice(fields[2]);
 
   if (!decodedReason.ok) {
     return refuseInside("reason", decodedReason);

@@ -229,29 +229,33 @@ The type checker knows this list from the ref. A task with no declared error has
 
 ## State
 
-`app.state(run)` reads the state of a run once. `Found(TaskRunState)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `operation_key` and the `priority`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
+`app.state(run)` reads the state of a run once. `Found(TaskRunState)` carries `state` (open with a code, or ended with its end), the task name, the queue, the origin, the times `sent_at` and `due_at`, the `deadline`, the `idempotency_key`, the `operation_key`, the `priority`, the `limit_place` and the `trace_id`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
 ## Published Values
 
 A task declares a `PublishedValue(name, type)` in `published=` and writes it with `await attempt.publish(value_declaration, value)`. A reader sees the latest value.
 
 - `app.published(run, declaration)` gives `Published(value)`, or `NotPublishedYet` when the run has not written one.
-- `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait`, or that the run ended with none.
+- `app.wait_published(run, declaration, after=token, max_wait=)` waits for a value newer than `token`. `Seen(value, token)` carries the value and its token. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NoNewValueYet(state)` says that no newer value came within `max_wait`, or that the run ended with none. After the end of the run the answer comes at once, with the state `ENDED`: leave the loop when you read it.
 - A token belongs to one run. A token of another run gives `NotRead(TokenOfAnotherRun)`.
 - A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect (`HorsiesDefect`).
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. Chunk numbers start at 1 in every attempt.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. Writes that a body starts at once are appended one after the other.
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk.
 
 ## Input and Attempts
 
 - `app.input(run)` gives `Found(input)`. A run that retention dropped gives `NotRead(RunDroppedByRetention)`. A value whose codec key was destroyed gives `NotRead(ValueErased)`.
-- `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767. An attempt that a drain released (`AttemptReleasedAtDrain`) keeps its number, and the next claim shows the same number again.
+- `app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order: one entry per attempt, up to 32,767.
+  - A run that a worker claimed and did not begin shows `AttemptOpen` with `began_at` `None`. When the claim goes back to the queue before the body begins, the entry goes and the attempt number does not grow.
+  - An attempt that a drain released (`AttemptReleasedAtDrain`) keeps its number, and the next claim shows the same number again.
 
 ## Run Refs Made From an Id
+
+When your code has the definition of the run, make a typed ref from the id: `greet.ref(run_id)` for a task, a durable function or a graph. `app.wait` then gives the typed value and the declared errors. `TaskRunId.parse(text)` and `WorkflowRunId.parse(text)` read an id from its text.
 
 When you only have a run id (for example from a log line or another service), build an id-only ref with `TaskRunRef.of_id`, `DurableRunRef.of_id`, or `GraphRunRef.of_id`. Because the definition was not supplied locally, the unknown metadata fields return the exported sentinel `NOT_KNOWN` (an instance of `NotKnown`), never `""` or `0`:
 
@@ -261,12 +265,16 @@ When you only have a run id (for example from a log line or another service), bu
 
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
-- **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.wait_change`, `app.wait_published`, `app.wait_output`, and the context forms `ctx.state`, `ctx.published`, `ctx.wait_first`, `ctx.wait_all`
+- **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.wait_change`, `app.wait_published`, `app.wait_output`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.request_end`, `ctx.request_end`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.move_to_version`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerun_keyed`, and caller-transaction `tx.rerun` / `tx.rerun_keyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target, so a replay stays valid even after the target's partition is purged.
+When you do not know the form of a workflow run, `await app.workflow_run(id)` reads it: `Found` with a `DurableRunRef` or a `GraphRunRef`, or `NotRead(reason)`.
+
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
+
+Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 
 ```python
 from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId

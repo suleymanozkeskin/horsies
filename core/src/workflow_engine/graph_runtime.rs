@@ -33,12 +33,15 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::WorkflowOrigin;
 pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
-use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE};
+use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+use crate::workflow_engine::args_merge::{
+    encode_static_input, static_json_object_keys, ArgsMergeError, NodeInputBinding,
+    StepInputEncoding,
+};
 pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -286,11 +289,15 @@ impl GraphTimerTarget {
     }
 
     /// Resolves this target to a concrete UTC timestamp against `now`.
+    ///
+    /// A duration has no upper cap. One whose end is past the last time of
+    /// `DateTime<Utc>` (the year 262142, inside the range of a `timestamptz`)
+    /// ends at that last time.
     pub fn resolve_due_at(self, now: DateTime<Utc>) -> DateTime<Utc> {
         match self {
-            Self::AfterDuration { duration_micros } => {
-                now + chrono::TimeDelta::microseconds(duration_micros.max(0))
-            }
+            Self::AfterDuration { duration_micros } => now
+                .checked_add_signed(chrono::TimeDelta::microseconds(duration_micros.max(0)))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC),
             Self::Until(ts) => ts,
         }
     }
@@ -303,7 +310,8 @@ pub struct GraphTaskNodeSpec {
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// Optional per-run static input bytes (1-byte codec header + payload).
-    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape).
+    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape),
+    /// encoded with the value codec by the build.
     #[serde(default, skip_serializing)]
     pub static_input: Option<Vec<u8>>,
     /// Dataflow bindings resolved from upstream steps at dispatch time.
@@ -852,8 +860,18 @@ impl GraphBuilderRegistry {
 // Graph Validation & Caller-Side `check_inputs`
 // ---------------------------------------------------------------------------
 
+/// The join of a graph that a problem is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinPlace {
+    /// The join that the node waits for: `waits_for`, or the members of a join
+    /// node.
+    Node { step_seq: i32, node_id: String },
+    /// The join that completes the graph: `g.end(completes_when=...)`.
+    End,
+}
+
 /// Descriptive validation problem returned by [`validate_graph_blueprint`] and
-/// [`check_graph_inputs`].
+/// [`check_graph_inputs`]. Its sentence for a user is in `graph_problem_text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphValidationProblem {
     /// `check_inputs` was empty (at least one sample input is required).
@@ -885,15 +903,15 @@ pub enum GraphValidationProblem {
         refusal: EndHookDeclarationRefusal,
     },
     /// Join node or end join has zero members.
-    EmptyJoin { context: String },
+    EmptyJoin { place: JoinPlace },
     /// `QuorumOf(k)` has `k = 0`: a quorum needs at least one member.
     QuorumNotAboveZero {
-        context: String,
+        place: JoinPlace,
         member_count: usize,
     },
     /// `QuorumOf(k)` has `k` above the member count.
     QuorumAboveMemberCount {
-        context: String,
+        place: JoinPlace,
         min_met: u16,
         member_count: usize,
     },
@@ -939,7 +957,7 @@ pub enum GraphValidationProblem {
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
     /// Task or child node relative deadline duration is zero or past the time range.
-    InvalidDeadline { step_seq: i32 },
+    InvalidDeadline { step_seq: i32, duration: Duration },
     /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
@@ -976,13 +994,13 @@ pub enum GraphValidationProblem {
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_DEPTH`].
     JoinTreeTooDeep {
-        context: String,
+        place: JoinPlace,
         depth: usize,
         max_depth: usize,
     },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_NODES`].
     JoinTreeTooLarge {
-        context: String,
+        place: JoinPlace,
         items: usize,
         max_items: usize,
     },
@@ -1120,6 +1138,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1137,6 +1156,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1173,7 +1193,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             GraphNodeKind::Join => {
                 if node.waits_for.is_none() {
                     problems.push(GraphValidationProblem::EmptyJoin {
-                        context: format!("join node {}", node.node_id),
+                        place: JoinPlace::Node {
+                            step_seq: node.step_seq,
+                            node_id: node.node_id.clone(),
+                        },
                     });
                 }
             }
@@ -1489,6 +1512,53 @@ pub async fn check_graph_inputs(
     } else {
         Err(all_problems)
     }
+}
+
+/// The static input of a node that has no stored form.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the static input of step {step_seq} ({node_id}) does not encode for storage: {cause}")]
+pub(crate) struct StaticInputNotEncoded {
+    pub(crate) step_seq: i32,
+    pub(crate) node_id: String,
+    pub(crate) cause: ArgsMergeError,
+}
+
+/// `blueprint` with the static input of every node in the form that its step
+/// row stores: encoded with the codec of `encoding` for the `Input` role of the
+/// run's tree. Pure but for the codec.
+///
+/// The stored value limit of the cluster is not applied: a node whose input is
+/// above it fails when it starts.
+///
+/// Errors: [`StaticInputNotEncoded`] for the first static input that the codec
+/// does not encode, or whose stored form is above [`STORED_VALUE_MAXIMUM`], the
+/// bound of the column.
+pub(crate) fn encode_static_inputs(
+    mut blueprint: GraphBlueprint,
+    encoding: StepInputEncoding<'_>,
+) -> Result<GraphBlueprint, StaticInputNotEncoded> {
+    for node in &mut blueprint.nodes {
+        let static_input = match &mut node.kind {
+            GraphNodeKind::Task(spec) => &mut spec.static_input,
+            GraphNodeKind::ChildWorkflow(spec) => &mut spec.static_input,
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
+                continue;
+            }
+        };
+        let Some(framed) = static_input.as_deref() else {
+            continue;
+        };
+        let stored =
+            encode_static_input(framed, STORED_VALUE_MAXIMUM, encoding).map_err(|cause| {
+                StaticInputNotEncoded {
+                    step_seq: node.step_seq,
+                    node_id: node.node_id.clone(),
+                    cause,
+                }
+            })?;
+        *static_input = Some(stored);
+    }
+    Ok(blueprint)
 }
 
 // ---------------------------------------------------------------------------
@@ -2182,25 +2252,17 @@ mod tests {
 
         let problems = validate_graph_blueprint(&blueprint).unwrap_err();
 
-        let empty_joins: Vec<&String> = problems
+        let empty_joins: Vec<(i32, &str)> = problems
             .iter()
             .filter_map(|problem| match problem {
-                GraphValidationProblem::EmptyJoin { context } => Some(context),
+                GraphValidationProblem::EmptyJoin {
+                    place: JoinPlace::Node { step_seq, node_id },
+                } => Some((*step_seq, node_id.as_str())),
                 _ => None,
             })
             .collect();
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_join")),
-            "{problems:?}"
-        );
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_any")),
-            "{problems:?}"
-        );
+        assert!(empty_joins.contains(&(2, "empty_join")), "{problems:?}");
+        assert!(empty_joins.contains(&(3, "empty_any")), "{problems:?}");
     }
 
     /// A static input that is no JSON, or that repeats a key, is refused at
@@ -2225,6 +2287,86 @@ mod tests {
                 "{text}: {problems:?}"
             );
         }
+    }
+
+    /// A timer has no longest duration: one whose end is past the last time of
+    /// the time type ends at that time, and every shorter one keeps its length.
+    #[test]
+    fn a_duration_past_the_last_time_ends_at_the_last_time() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+        let end_of = |days: u64| {
+            let duration = Duration::from_secs(days * 86_400);
+            GraphTimerTarget::after_duration(duration).resolve_due_at(now)
+        };
+        for days in [96_000_000, 1_000_000_000] {
+            assert_eq!(end_of(days), DateTime::<Utc>::MAX_UTC, "{days} days");
+        }
+        assert_eq!(
+            end_of(90_000_000) - now,
+            chrono::TimeDelta::days(90_000_000),
+            "an end inside the range"
+        );
+    }
+
+    /// The codec of [`encode_static_inputs`] in its test: it raises for `no`.
+    struct TaggingCodec;
+
+    impl crate::core::value_codec::ValueCodec for TaggingCodec {
+        fn encode(&self, data: &[u8], context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+            assert!(data != b"\"no\"", "the codec refuses the value");
+            let mut framed = format!("{}:", context.role.as_str()).into_bytes();
+            framed.extend_from_slice(data);
+            framed
+        }
+
+        fn decode(
+            &self,
+            _data: &[u8],
+            _context: &crate::core::value_codec::CodecContext,
+        ) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// The build stores the static input of a task and of a child through the
+    /// codec; an input that the codec refuses names its step.
+    #[test]
+    fn the_static_inputs_of_a_build_are_encoded_and_a_refused_one_names_its_step() {
+        let blueprint = |second: &str| {
+            let mut task = GraphTaskNodeSpec::new("t");
+            task.static_input = Some(encode_plain_json_bytes("1"));
+            let mut child = GraphChildNodeSpec::new("wf");
+            child.static_input = Some(encode_plain_json_bytes(second));
+            GraphBlueprint {
+                nodes: vec![
+                    GraphNodeSpec::task(1, "task", task, vec![]),
+                    GraphNodeSpec::child(2, "child", child, vec![]),
+                    GraphNodeSpec::task(3, "no_input", GraphTaskNodeSpec::new("t"), vec![]),
+                ],
+                end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            }
+        };
+        let encoding = StepInputEncoding {
+            codec: Some(&TaggingCodec),
+            tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(7)),
+        };
+        let encoded = encode_static_inputs(blueprint("2"), encoding).expect("both encode");
+        let stored: Vec<Option<&[u8]>> = encoded
+            .nodes
+            .iter()
+            .map(|node| node.kind.static_input())
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                Some(b"\x01INPUT:1".as_slice()),
+                Some(b"\x01INPUT:2".as_slice()),
+                None
+            ]
+        );
+        let refused = encode_static_inputs(blueprint("\"no\""), encoding).expect_err("a refusal");
+        assert_eq!((refused.step_seq, refused.node_id.as_str()), (2, "child"));
+        assert!(matches!(refused.cause, ArgsMergeError::Codec(_)));
     }
 
     #[test]

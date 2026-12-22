@@ -3,7 +3,9 @@
 //! `max_open` in their statements under the key lock, and each applies the
 //! grow rule first (the oldest waiters take the new places), so a raise
 //! never lets an arrival pass an older waiter, whether the arrival, the
-//! grow pass or a holder's end reaches the key first.
+//! grow pass or a holder's end reaches the key first. An arrival that read the
+//! old maximum and commits after the raise is a waiter that the grow pass
+//! still has to reach.
 
 #![deny(
     clippy::too_many_lines,
@@ -249,5 +251,56 @@ async fn a_grow_pass_that_waits_for_a_held_end_of_a_holder_keeps_the_places_at_m
     let promoted = sorted(vec![line.waiters[0], line.waiters[1]]);
     assert_eq!(holders(&observer).await, promoted, "two places, max_open 2");
     assert_eq!(waiters(&observer).await, vec![line.waiters[2]]);
+    assert_eq!(growth_rows(&observer).await, 0);
+}
+
+/// A session that lets no new entry into the task queue: a send goes on to the
+/// insert of its entry, after its arrival, and stays open there.
+async fn gate_on_new_entries(fx: &TaskSendFixture) -> Holder {
+    let gate = Holder::connect(fx.pool.url()).await;
+    gate.begin().await;
+    gate.batch("LOCK TABLE horsies.horsies_attempt_queue IN SHARE MODE")
+        .await;
+    gate
+}
+
+#[tokio::test]
+async fn an_arrival_that_read_the_old_maximum_and_commits_after_the_raise_gets_a_new_place() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let (holder, holds) = sent(&fx, &limited_item(&fx, "holder")).await;
+    assert!(
+        matches!(holds, SendLimitDisposition::HoldsPlace { .. }),
+        "got {holds:?}"
+    );
+    let raise = set_to(&fx, 2).await;
+    let arrival = limited_item(&fx, "arrival");
+    let gate = gate_on_new_entries(&fx).await;
+    let ((arrived, waits), (changed, beside)) = tokio::join!(sent(&fx, &arrival), async {
+        let _arrival_is_open =
+            wait_until_blocked_by(&observer, gate.pid(), LockWait::Relation).await;
+        let changed = set_max_open(&fx.core, StatementLog::Off, &raise).await;
+        let beside = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH).await;
+        gate.rollback().await;
+        (changed, beside)
+    });
+    let changed = changed.expect("the change");
+    assert!(raised(&changed, 1, 2), "got {changed:?}");
+    let _beside = beside.expect("a grow pass beside the open arrival");
+    assert!(
+        matches!(waits, SendLimitDisposition::WaitingForPlace { .. }),
+        "the arrival read the old maximum: {waits:?}"
+    );
+
+    let _grown = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
+        .await
+        .expect("the grow pass after the arrival");
+
+    assert_eq!(
+        holders(&observer).await,
+        sorted(vec![holder, arrived]),
+        "two places, max_open 2"
+    );
+    assert_eq!(waiters(&observer).await, Vec::<Uuid>::new());
     assert_eq!(growth_rows(&observer).await, 0);
 }

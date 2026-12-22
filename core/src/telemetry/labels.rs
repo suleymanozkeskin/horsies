@@ -59,6 +59,8 @@ pub enum LabelName {
     End,
     HookCause,
     Event,
+    SignalOutcome,
+    WaitKind,
 }
 
 impl LabelName {
@@ -96,6 +98,8 @@ impl LabelName {
             Self::End => "end",
             Self::HookCause => "cause",
             Self::Event => "event",
+            Self::SignalOutcome => "outcome",
+            Self::WaitKind => "kind",
         }
     }
 
@@ -135,6 +139,8 @@ impl LabelName {
             Self::End => "horsies.run.end",
             Self::HookCause => "horsies.workflow.hook.cause",
             Self::Event => "horsies.listener.event",
+            Self::SignalOutcome => "horsies.workflow.signal.outcome",
+            Self::WaitKind => "horsies.workflow.wait.kind",
         }
     }
 }
@@ -186,9 +192,9 @@ impl ValueGroup {
                 .map(|reason| reason.as_str())
                 .collect(),
             Self::RunEnds => RunEndKind::ALL.iter().map(|end| end.as_str()).collect(),
-            Self::HookNotStartedCauses => HOOK_NOT_STARTED_CAUSES
+            Self::HookNotStartedCauses => HookNotStartedCause::ALL
                 .iter()
-                .map(|cause| hook_cause_text(*cause))
+                .map(|cause| cause.as_str())
                 .collect(),
         }
     }
@@ -1049,7 +1055,7 @@ closed_label! {
     /// One query of the fleet collector (the `query` label of
     /// `horsies.fleet.query.duration`, `horsies.fleet.query.errors` and
     /// `horsies.fleet.query.failed`).
-    FleetQuery, 7 {
+    FleetQuery, 8 {
         /// The live task rows by queue, class and status.
         QueueTasks => "queue_tasks",
         /// The oldest due waiting row by queue and class.
@@ -1062,13 +1068,40 @@ closed_label! {
         ClassCoverage => "class_coverage",
         /// The workflow runs that have not ended.
         Workflows => "workflows",
+        /// The open waits of the workflow runs.
+        OpenWaits => "open_waits",
         /// The schedule states.
         Schedules => "schedules",
     }
 }
 
 closed_label! {
-    /// The family of a run (the `family` label of `horsies.runs.ended`).
+    /// What became of an accepted signal (the `outcome` label of
+    /// `horsies.workflow.signals`).
+    SignalOutcome, 2 {
+        /// A wait of the run took the signal.
+        Consumed => "CONSUMED",
+        /// The run ended and no wait had taken the signal.
+        NotConsumedAtEnd => "NOT_CONSUMED_AT_END",
+    }
+}
+
+closed_label! {
+    /// The kind of the step that a workflow run waits on (the `kind` label of
+    /// `horsies.workflow.open_waits`).
+    OpenWaitKind, 5 {
+        Sleep => "SLEEP",
+        /// A graph node that waits for a signal.
+        SignalWait => "SIGNAL_WAIT",
+        WaitForFirst => "WAIT_FOR_FIRST",
+        WaitForAll => "WAIT_FOR_ALL",
+        StopSteps => "STOP_STEPS",
+    }
+}
+
+closed_label! {
+    /// The family of a run (the `family` label of `horsies.runs.ended` and of
+    /// `horsies.workflow.hooks.started`).
     RunFamily, 2 {
         Task => "task",
         Workflow => "workflow",
@@ -1105,28 +1138,12 @@ impl LabelValue for QuarantineReason {
     }
 }
 
-/// Every cause that starts no end hook, in code order.
-const HOOK_NOT_STARTED_CAUSES: [HookNotStartedCause; 3] = [
-    HookNotStartedCause::DepthLimitReached,
-    HookNotStartedCause::RunLimitFull,
-    HookNotStartedCause::TargetIsNotAQueuedTask,
-];
-
-/// The label text of a cause that starts no end hook.
-const fn hook_cause_text(cause: HookNotStartedCause) -> &'static str {
-    match cause {
-        HookNotStartedCause::DepthLimitReached => "DEPTH_LIMIT_REACHED",
-        HookNotStartedCause::RunLimitFull => "RUN_LIMIT_FULL",
-        HookNotStartedCause::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
-    }
-}
-
 /// The `cause` label of `horsies.workflow.hooks.not_started`.
 impl LabelValue for HookNotStartedCause {
     const VALUES: LabelValues = LabelValues::Fixed(&[ValueGroup::HookNotStartedCauses]);
 
     fn position(self) -> u32 {
-        index_in(&HOOK_NOT_STARTED_CAUSES, self)
+        index_in(&HookNotStartedCause::ALL, self)
     }
 }
 
@@ -1174,10 +1191,12 @@ mod tests {
         assert_positions(&EventDropCause::ALL);
         assert_positions(&CallResult::ALL);
         assert_positions(&RunFamily::ALL);
+        assert_positions(&SignalOutcome::ALL);
+        assert_positions(&OpenWaitKind::ALL);
         assert_positions(&ListenerEvent::ALL);
         assert_positions(&QuarantineReason::ALL);
         assert_positions(&RunEndKind::ALL);
-        assert_positions(&HOOK_NOT_STARTED_CAUSES);
+        assert_positions(&HookNotStartedCause::ALL);
         assert_positions(&LiveTaskStatus::ALL);
         assert_positions(&LiveWorkflowStatus::ALL);
         assert_positions(&FleetWorkerState::ALL);

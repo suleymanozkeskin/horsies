@@ -64,7 +64,7 @@ pub(crate) use crash::{crash_site, current_crash_plan, is_crash_payload, with_cr
 pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
 pub use stepping::StepError;
 
-use bodies::OverridableDatabaseStep;
+use bodies::{overridable_task, OverridableDatabaseStep};
 pub use connection::ConnectionRefused;
 use connection::{plan_of, DirectConnection};
 pub use engine::WorkerBootRefused;
@@ -90,7 +90,6 @@ use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
@@ -325,8 +324,7 @@ fn client_config_of(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .unwrap_or_else(|_| panic!("no app database is a valid set")),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -360,6 +358,19 @@ fn wrap_database_steps(
         let wrapped = OverridableDatabaseStep::new(&task.name, registered, stand_ins.clone());
         parts.database_steps.insert(name, Arc::new(wrapped));
     }
+}
+
+/// Wraps the body of each task of `parts`, so that a stand-in of the test
+/// comes first where a workflow runs the task as an inline step.
+fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
+    let mut wrapped = crate::core::TaskRegistry::new();
+    for (name, registered) in parts.tasks.iter() {
+        let body = overridable_task(name, registered, stand_ins);
+        if let Err(refused) = wrapped.register(name, body) {
+            unreachable!("a registry holds each name once: {refused}");
+        }
+    }
+    parts.tasks = wrapped;
 }
 
 impl TestRuntime {
@@ -612,7 +623,7 @@ impl TestRuntime {
             stand_ins: &self.stand_ins,
             code: &code,
             shared: &self.shared,
-            attempt_app: self.app.attempt_app(),
+            app_facts: self.app.attempt_app_facts(),
         };
         let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
         match outcome {
@@ -758,6 +769,7 @@ fn checked_inputs_of(
         record_unions,
     } = inputs;
     wrap_database_steps(&mut code, &definitions, stand_ins);
+    wrap_tasks(&mut code, stand_ins);
     let kit = CodeKit::of(&code);
     let workflows = code.workflows.clone();
     let checked = check_client(ClientInputs {
@@ -938,8 +950,14 @@ mod app_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod inline_step_app_tests;
+#[cfg(test)]
+mod limit_deadline_tests;
+#[cfg(test)]
 mod lost_reply_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod start_time_tests;
 #[cfg(test)]
 mod tests;

@@ -5,16 +5,20 @@
 //!   ([`JsCallback::register`]). It is weak: a registration that lives as
 //!   long as a handle does not keep the event loop alive; an operation keeps
 //!   the loop alive through its own Promise.
-//! - A call uses the mode `NonBlocking` with a queue bound per callback
-//!   kind. A full queue, or an environment that is closing, is the transient
-//!   failure `NotRun`: the caller's step rolls back and runs again. Any other
-//!   status of Node-API is the defect `NodeApiRefused` (`call::node_api`).
+//! - A call uses the mode `NonBlocking`. The queue of a registration takes as
+//!   many calls as the table of pending calls ([`MAX_PENDING_CALLBACKS`]): a
+//!   busy JavaScript thread delays a call and does not refuse it. The seats of
+//!   a child (at most 1,000) keep the calls far below the bound, so the end
+//!   `NotRun` of a body means that its environment ended or that the bound of
+//!   the process is reached. Any other status of Node-API is the defect
+//!   `NodeApiRefused` (`call::node_api`).
 //! - A call on the JavaScript thread of its registration is refused
 //!   (`OnJavaScriptThread`): that thread must run the function, so a
 //!   blocking wait there could never end.
-//! - At the end of the environment, the cleanup hook ends every pending
-//!   call ([`end_pending_calls`]): each waiting call answers
-//!   `NotRun { envClosing }`.
+//! - At the end of an environment, its cleanup hook ends every pending call
+//!   that waits for its JavaScript thread ([`end_pending_calls`]): each one
+//!   answers `NotRun { envClosing }`. The calls of another JavaScript thread
+//!   of the process go on.
 //! - The settle form: the call passes a call id and the argument. The
 //!   package's wrapper runs the user function, sync or async, and calls
 //!   `settleCallbackReturned(callId, value)` or
@@ -32,18 +36,22 @@
 //! - The answer is read with its `FromNapiValue` on the JavaScript thread,
 //!   in the settle call. An answer that does not read is `AnswerRefused`, a
 //!   defect of the package.
-//! - The take form ([`JsCallback::start_call`]): the package's wrapper calls
-//!   `takeCallback(callId)` when the JavaScript thread takes the call, before
-//!   it runs the function. A caller can bound the wait for the JavaScript
-//!   thread with [`TakenSignal`] and wait for the answer with no bound. A
-//!   settle call, a drop of the call and the end of the environment end the
-//!   taken signal too, so it never waits past the end of the call.
+//! - The package's wrapper calls `takeCallback(callId)` when the JavaScript
+//!   thread takes a call, before it runs the function. A call that ended
+//!   before (its caller left while the thread was busy) finds `unknownCall`
+//!   there, and its function never starts.
+//! - [`JsCallback::start_call`] gives the wait for the answer ([`AnswerWait`])
+//!   to a caller that may leave the call and must then know whether the
+//!   function runs ([`AnswerWait::end_unless_taken`]).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::thread::ThreadId;
 use std::time::Duration;
 
@@ -56,7 +64,7 @@ use tokio::sync::oneshot;
 use crate::call::guard::sync_call;
 use crate::call::node_api::{call_status, CallStatus};
 use crate::call::thrown::Envelope;
-use crate::process_core::environment::environment_closing;
+use crate::process_core::environment::environment_ended;
 use crate::process_core::panic_rule::take_panic_cause;
 use crate::values::boundary::{bigint_of_u64, u64_of_bigint};
 
@@ -128,8 +136,14 @@ pub type CallbackFunction<Argument, const QUEUE: usize> = ThreadsafeFunction<
 >;
 
 /// One registration of a JavaScript function that the core calls with an
-/// `Argument` and that answers an `Answer`.
-pub struct JsCallback<Argument: ToNapiValue + 'static, Answer, const QUEUE: usize> {
+/// `Argument` and that answers an `Answer`. `QUEUE` is the most calls that
+/// wait for the JavaScript thread: the bound of the table of pending calls,
+/// unless a test names a smaller one.
+pub struct JsCallback<
+    Argument: ToNapiValue + 'static,
+    Answer,
+    const QUEUE: usize = MAX_PENDING_CALLBACKS,
+> {
     function: CallbackFunction<Argument, QUEUE>,
     /// The JavaScript thread of the registration.
     javascript_thread: ThreadId,
@@ -159,37 +173,26 @@ where
         })
     }
 
-    /// Queue the call of the function with `argument`, in the take form: the
-    /// signal that the JavaScript thread took the call, and the wait for its
-    /// settle call. On a core thread. The drop of the answer wait ends the
-    /// call: a late take or settle call finds no call.
+    /// Queue the call of the function with `argument`: the wait for its settle
+    /// call. On a core thread. The drop of the wait ends the call: a late take
+    /// or settle call finds no call.
     ///
     /// Failure exits: the `CallbackFailure` of a call that is not admitted
     /// or not queued (`NotRun`, `OnJavaScriptThread`, `NodeApiRefused`).
-    pub fn start_call(
-        &self,
-        argument: Argument,
-    ) -> Result<(TakenSignal, AnswerWait<Answer>), CallbackFailure> {
+    pub fn start_call(&self, argument: Argument) -> Result<AnswerWait<Answer>, CallbackFailure> {
         admit(self.javascript_thread, std::thread::current().id())?;
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        let pending = PendingCall::insert(call_id, settler::<Answer>(call_id, sender))?;
-        let (taken_sender, taken_receiver) = oneshot::channel();
-        let watch = TakeWatch::insert(call_id, taken_sender);
+        let pending = PendingCall::insert(
+            call_id,
+            self.javascript_thread,
+            settler::<Answer>(call_id, sender),
+        )?;
         queued(self.function.call(
             FnArgs::from((bigint_of_u64(call_id), argument)),
             ThreadsafeFunctionCallMode::NonBlocking,
         ))?;
-        Ok((
-            TakenSignal {
-                receiver: taken_receiver,
-            },
-            AnswerWait {
-                receiver,
-                pending,
-                watch,
-            },
-        ))
+        Ok(AnswerWait { receiver, pending })
     }
 
     /// Call the function with `argument` and wait for its settle call, as
@@ -206,28 +209,20 @@ where
         argument: Argument,
         wait: CallbackWait,
     ) -> Result<Answer, CallbackFailure> {
-        admit(self.javascript_thread, std::thread::current().id())?;
-        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = oneshot::channel();
-        let _pending = PendingCall::insert(call_id, settler::<Answer>(call_id, sender))?;
-        queued(self.function.call(
-            FnArgs::from((bigint_of_u64(call_id), argument)),
-            ThreadsafeFunctionCallMode::NonBlocking,
-        ))?;
+        let AnswerWait {
+            receiver,
+            pending: _pending,
+        } = self.start_call(argument)?;
         answer_within(receiver, wait).await
     }
 
     /// Blocking version of [`Self::call`] for synchronous core traits
     /// (`ValueCodec`, `StoredValueTypeCheck`) invoked from core worker threads.
     pub fn call_sync(&self, argument: Argument) -> Result<Answer, CallbackFailure> {
-        admit(self.javascript_thread, std::thread::current().id())?;
-        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let (sender, receiver) = oneshot::channel();
-        let _pending = PendingCall::insert(call_id, settler::<Answer>(call_id, sender))?;
-        queued(self.function.call(
-            FnArgs::from((bigint_of_u64(call_id), argument)),
-            ThreadsafeFunctionCallMode::NonBlocking,
-        ))?;
+        let AnswerWait {
+            receiver,
+            pending: _pending,
+        } = self.start_call(argument)?;
         let received = match tokio::runtime::Handle::try_current() {
             Ok(_) => tokio::task::block_in_place(|| receiver.blocking_recv()),
             Err(_) => receiver.blocking_recv(),
@@ -251,43 +246,60 @@ async fn answer_within<Answer>(
     }
 }
 
-/// The signal that the JavaScript thread took a call of the take form.
-pub struct TakenSignal {
-    receiver: oneshot::Receiver<()>,
+/// The wait for the answer of one call ([`JsCallback::start_call`]), with no
+/// bound of its own: it ends at the settle call or at the end of the
+/// environment. Its drop ends the call.
+pub struct AnswerWait<Answer> {
+    receiver: oneshot::Receiver<Result<Answer, CallbackFailure>>,
+    /// The entry of the call; dropped with the wait.
+    pending: PendingCall,
 }
 
-impl TakenSignal {
-    /// Wait until the JavaScript thread takes the call, or the call ends
-    /// with no take call (a settle call, the end of the environment): the
-    /// answer wait then has the answer or the failure.
-    pub async fn wait(self) {
-        let _taken_or_ended = self.receiver.await;
+impl<Answer> Future for AnswerWait<Answer> {
+    type Output = Result<Answer, CallbackFailure>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().receiver)
+            .poll(context)
+            .map(answer_of)
     }
 }
 
-/// The wait for the settle call of a call of the take form. Its drop ends
-/// the call.
-pub struct AnswerWait<Answer> {
-    receiver: oneshot::Receiver<Result<Answer, CallbackFailure>>,
-    /// The entries of the call; dropped after the answer, or with the wait.
-    pending: PendingCall,
-    watch: TakeWatch,
+/// What became of a call whose caller leaves it
+/// ([`AnswerWait::end_unless_taken`]).
+pub enum LeftCall<Answer> {
+    /// The JavaScript thread took the call: its function runs until its settle
+    /// call, which the wait still gets.
+    Runs(AnswerWait<Answer>),
+    /// The call ended: its function never starts, or it settled before.
+    Ended,
 }
 
 impl<Answer> AnswerWait<Answer> {
-    /// The answer of the call, or its failure. No bound of its own.
-    pub async fn wait(self) -> Result<Answer, CallbackFailure> {
-        let answer = answer_of(self.receiver.await);
-        drop(self.pending);
-        drop(self.watch);
-        answer
+    /// The caller leaves the call: a call that the JavaScript thread has not
+    /// taken ends here. One step against the take call: a function never
+    /// starts after its call ended.
+    pub fn end_unless_taken(self) -> LeftCall<Answer> {
+        let call_id = self.pending.call_id;
+        let ended = {
+            let mut table = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+            match table.get(&call_id).map(|waiting| waiting.place) {
+                Some(CallPlace::Taken) => return LeftCall::Runs(self),
+                Some(CallPlace::Queued) | None => table.remove(&call_id),
+            }
+        };
+        drop(ended);
+        LeftCall::Ended
     }
 }
 
 /// Whether a call on `this_thread` may run: not after the end of the
-/// environment, and not on the JavaScript thread of its registration.
+/// environment of its registration, and not on the JavaScript thread of it.
 fn admit(javascript_thread: ThreadId, this_thread: ThreadId) -> Result<(), CallbackFailure> {
-    match (environment_closing(), this_thread == javascript_thread) {
+    match (
+        environment_ended(javascript_thread),
+        this_thread == javascript_thread,
+    ) {
         (true, _) => Err(CallbackFailure::NotRun {
             cause: NotRunCause::EnvClosing,
         }),
@@ -324,25 +336,18 @@ fn answer_of<Answer>(
     }
 }
 
-/// End every pending call: drop its settler, so its caller gets
-/// `NotRun { envClosing }`. The cleanup hook of the environment calls it:
-/// Node-API drops a queued call at the end of the environment with no answer.
-/// The settlers are dropped after the lock is released.
-pub fn end_pending_calls() {
-    let ended: Vec<Settler> = PENDING
+/// End every pending call that waits for `javascript_thread`: drop its
+/// settler, so its caller gets `NotRun { envClosing }`. The cleanup hook of
+/// the environment of that thread calls it: Node-API drops a queued call at
+/// the end of the environment with no answer. The settlers are dropped after
+/// the lock is released.
+pub fn end_pending_calls(javascript_thread: ThreadId) {
+    let ended: Vec<(u64, WaitingCall)> = PENDING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .drain()
-        .map(|(_call_id, settler)| settler)
+        .extract_if(|_call_id, waiting| waiting.javascript_thread == javascript_thread)
         .collect();
     drop(ended);
-    let watches: Vec<oneshot::Sender<()>> = TAKE_WATCHES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .drain()
-        .map(|(_call_id, sender)| sender)
-        .collect();
-    drop(watches);
 }
 
 /// What the settle call of the package brings.
@@ -362,59 +367,39 @@ enum Settlement {
 /// Hands the settlement of one call to its waiting core task.
 type Settler = Box<dyn FnOnce(Settlement) + Send>;
 
-static PENDING: LazyLock<Mutex<HashMap<u64, Settler>>> =
+/// Where the function of a waiting call stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallPlace {
+    /// The call is in the queue of its JavaScript thread: the function has
+    /// not started.
+    Queued,
+    /// The JavaScript thread took the call: the function runs, or its Promise
+    /// is open.
+    Taken,
+}
+
+/// One call that waits for its settle call.
+struct WaitingCall {
+    /// The JavaScript thread that must settle it.
+    javascript_thread: ThreadId,
+    place: CallPlace,
+    settler: Settler,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<u64, WaitingCall>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
-/// JavaScript callback promises whose Rust waiter dropped before they settled.
-/// A closed child that still holds only such bodies is stopped at once.
+/// JavaScript functions that ran when their Rust waiter dropped the call, for
+/// example a start hook past its bound. A child that ends while such a
+/// function can still run does not wait for its event loop.
 static ABANDONED_CALLBACKS: AtomicU64 = AtomicU64::new(0);
 
-/// The callback promises dropped before they settled.
+/// The calls that were dropped after the JavaScript thread took them and
+/// before they settled.
 pub(crate) fn abandoned_callbacks() -> u64 {
     ABANDONED_CALLBACKS.load(Ordering::Relaxed)
-}
-
-/// The taken senders of the calls of the take form, by call id. An entry
-/// exists only next to an entry of [`PENDING`], so the bound of that table
-/// bounds this one.
-static TAKE_WATCHES: LazyLock<Mutex<HashMap<u64, oneshot::Sender<()>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// The entry of one call of the take form in [`TAKE_WATCHES`]; the drop
-/// removes it.
-struct TakeWatch {
-    call_id: u64,
-}
-
-impl TakeWatch {
-    /// Add the entry. Its call holds an entry of [`PENDING`].
-    fn insert(call_id: u64, sender: oneshot::Sender<()>) -> Self {
-        let _no_earlier_entry = TAKE_WATCHES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(call_id, sender);
-        Self { call_id }
-    }
-}
-
-impl Drop for TakeWatch {
-    fn drop(&mut self) {
-        let _taken_or_left = TAKE_WATCHES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.call_id);
-    }
-}
-
-/// The taken sender of the call `call_id`, out of the table. Pure apart
-/// from the table.
-fn take_watch(call_id: u64) -> Option<oneshot::Sender<()>> {
-    TAKE_WATCHES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&call_id)
 }
 
 /// The entry of one call in the table of pending calls; the drop removes it.
@@ -423,15 +408,25 @@ struct PendingCall {
 }
 
 impl PendingCall {
-    /// Add the entry, or refuse with `NotRun { QueueFull }` at the bound.
-    fn insert(call_id: u64, settler: Settler) -> Result<Self, CallbackFailure> {
+    /// Add the entry of a call that `javascript_thread` must settle, or
+    /// refuse with `NotRun { QueueFull }` at the bound.
+    fn insert(
+        call_id: u64,
+        javascript_thread: ThreadId,
+        settler: Settler,
+    ) -> Result<Self, CallbackFailure> {
         let mut table = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
         if table.len() >= MAX_PENDING_CALLBACKS {
             return Err(CallbackFailure::NotRun {
                 cause: NotRunCause::QueueFull,
             });
         }
-        let _no_earlier_entry = table.insert(call_id, settler);
+        let waiting = WaitingCall {
+            javascript_thread,
+            place: CallPlace::Queued,
+            settler,
+        };
+        let _no_earlier_entry = table.insert(call_id, waiting);
         Ok(Self { call_id })
     }
 }
@@ -442,8 +437,12 @@ impl Drop for PendingCall {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.call_id);
-        if left.is_some() {
-            let _counted = ABANDONED_CALLBACKS.fetch_add(1, Ordering::Relaxed);
+        match left.map(|waiting| waiting.place) {
+            Some(CallPlace::Taken) => {
+                let _counted = ABANDONED_CALLBACKS.fetch_add(1, Ordering::Relaxed);
+            }
+            // The function of a queued call never starts; a settled call has no entry.
+            Some(CallPlace::Queued) | None => {}
         }
     }
 }
@@ -508,15 +507,13 @@ fn settle(call_id: &BigInt, settlement: Settlement) -> Envelope<SettleOutcome> {
         Ok(call_id) => call_id,
         Err(refusal) => return Envelope::Thrown(refusal.into()),
     };
-    let settler = PENDING
+    let waiting = PENDING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .remove(&call_id);
-    // A settle call ends the taken signal of a call of the take form too.
-    drop(take_watch(call_id));
-    match settler {
-        Some(settler) => {
-            settler(settlement);
+    match waiting {
+        Some(waiting) => {
+            (waiting.settler)(settlement);
             Envelope::Value(SettleOutcome::Settled)
         }
         None => Envelope::Value(SettleOutcome::UnknownCall),
@@ -546,10 +543,9 @@ pub fn settle_callback_returned(call_id: BigInt, value: Unknown) -> Envelope<Set
     })
 }
 
-/// The JavaScript thread took the call `callId` of the take form, before it
-/// runs the function: `settled` when the core still waits for the call,
-/// `unknownCall` when it ended (its caller passed its bound), so the
-/// function need not run.
+/// The JavaScript thread takes the call `callId`, before it runs the
+/// function: `settled` when the core still waits for the call, `unknownCall`
+/// when the call ended (its caller left it), so the function must not run.
 #[napi(ts_return_type = "NativeEnvelope<SettleOutcome>")]
 #[allow(
     clippy::needless_pass_by_value,
@@ -564,15 +560,16 @@ pub fn take_callback(call_id: BigInt) -> Envelope<SettleOutcome> {
     })
 }
 
-/// Signal the take of the call `call_id`, if a call of the take form waits
-/// under the id.
+/// Mark the call `call_id` as taken, when it waits and no take call came
+/// before.
 fn take(call_id: u64) -> SettleOutcome {
-    match take_watch(call_id) {
-        Some(sender) => {
-            let _no_reader = sender.send(());
+    let mut table = PENDING.lock().unwrap_or_else(PoisonError::into_inner);
+    match table.get_mut(&call_id) {
+        Some(waiting) if waiting.place == CallPlace::Queued => {
+            waiting.place = CallPlace::Taken;
             SettleOutcome::Settled
         }
-        None => SettleOutcome::UnknownCall,
+        Some(_) | None => SettleOutcome::UnknownCall,
     }
 }
 
@@ -621,14 +618,6 @@ mod tests {
         assert!(stdout.contains(&format!("test {test} ... ok")), "{stdout}");
     }
 
-    #[test]
-    fn a_dropped_unsettled_call_counts_as_an_abandoned_body() {
-        let before = abandoned_callbacks();
-        let (pending, _receiver) = pending_call();
-        drop(pending);
-        assert!(abandoned_callbacks() > before, "the dropped call counts");
-    }
-
     /// A pending call of a `String` answer, with its receiver.
     fn pending_call() -> (
         PendingCall,
@@ -636,53 +625,110 @@ mod tests {
     ) {
         let (sender, receiver) = oneshot::channel();
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let pending = PendingCall::insert(call_id, settler::<String>(call_id, sender))
-            .expect("the table has room");
+        let pending = PendingCall::insert(
+            call_id,
+            std::thread::current().id(),
+            settler::<String>(call_id, sender),
+        )
+        .expect("the table has room");
         (pending, receiver)
     }
 
     #[test]
-    fn a_take_call_ends_the_taken_signal_and_a_second_take_finds_no_call() {
-        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let (sender, mut receiver) = oneshot::channel();
-        let _watch = TakeWatch::insert(call_id, sender);
-        assert_eq!(take(call_id), SettleOutcome::Settled);
-        assert_eq!(receiver.try_recv(), Ok(()));
-        assert_eq!(take(call_id), SettleOutcome::UnknownCall);
+    fn abandoned_count_child() {
+        if !in_child("call::callback::tests::abandoned_count_child") {
+            return;
+        }
+        let (queued, _receiver) = pending_call();
+        drop(queued);
+        assert_eq!(
+            abandoned_callbacks(),
+            0,
+            "the function of a queued call never starts"
+        );
+        let (taken, _receiver) = pending_call();
+        assert_eq!(take(taken.call_id), SettleOutcome::Settled);
+        drop(taken);
+        assert_eq!(
+            abandoned_callbacks(),
+            1,
+            "the function of a taken call runs on"
+        );
     }
 
     #[test]
-    fn a_settle_call_ends_the_taken_signal_of_a_call_with_no_take() {
-        let (pending, _answer) = pending_call();
+    fn only_a_dropped_call_that_was_taken_counts_as_abandoned() {
+        assert_child_passed("call::callback::tests::abandoned_count_child");
+    }
+
+    #[test]
+    fn a_second_take_and_a_take_of_an_ended_call_find_no_call() {
+        let (pending, _receiver) = pending_call();
         let call_id = pending.call_id;
-        let (sender, mut receiver) = oneshot::channel();
-        let _watch = TakeWatch::insert(call_id, sender);
-        assert!(matches!(
-            settle(
-                &bigint_of_u64(call_id),
-                Settlement::Threw {
-                    name: "Error".to_owned(),
-                    message: "boom".to_owned(),
-                }
-            ),
-            Envelope::Value(SettleOutcome::Settled)
-        ));
+        assert_eq!(take(call_id), SettleOutcome::Settled);
+        assert_eq!(take(call_id), SettleOutcome::UnknownCall);
+        drop(pending);
+        let (ended, _receiver) = pending_call();
+        let ended_id = ended.call_id;
+        drop(ended);
+        assert_eq!(take(ended_id), SettleOutcome::UnknownCall);
+    }
+
+    /// The wait of a pending call of a `String` answer, with its call id.
+    fn answer_wait() -> (AnswerWait<String>, u64) {
+        let (pending, receiver) = pending_call();
+        let call_id = pending.call_id;
+        (AnswerWait { receiver, pending }, call_id)
+    }
+
+    /// The settle call of a function that threw `message`.
+    fn settle_threw(call_id: u64, message: &str) -> Envelope<SettleOutcome> {
+        settle(
+            &bigint_of_u64(call_id),
+            Settlement::Threw {
+                name: "Error".to_owned(),
+                message: message.to_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_queued_call_that_its_caller_leaves_ends_and_its_function_never_starts() {
+        let (wait, call_id) = answer_wait();
+        assert!(matches!(wait.end_unless_taken(), LeftCall::Ended));
+        assert_eq!(take(call_id), SettleOutcome::UnknownCall);
+    }
+
+    #[tokio::test]
+    async fn a_taken_call_that_its_caller_leaves_goes_on_to_its_settle_call() {
+        let (wait, call_id) = answer_wait();
+        assert_eq!(take(call_id), SettleOutcome::Settled);
+        let LeftCall::Runs(wait) = wait.end_unless_taken() else {
+            panic!("the function of a taken call runs");
+        };
         assert_eq!(
-            receiver.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
+            settle_threw(call_id, "late"),
+            Envelope::Value(SettleOutcome::Settled)
+        );
+        assert_eq!(
+            wait.await,
+            Err(CallbackFailure::Threw {
+                call_id,
+                name: "Error".to_owned(),
+                message: "late".to_owned(),
+            })
         );
     }
 
     #[test]
-    fn the_drop_of_a_watch_ends_its_taken_signal() {
-        let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let (sender, mut receiver) = oneshot::channel();
-        drop(TakeWatch::insert(call_id, sender));
+    fn a_settled_call_that_its_caller_leaves_is_ended() {
+        let (wait, call_id) = answer_wait();
+        assert_eq!(take(call_id), SettleOutcome::Settled);
         assert_eq!(
-            receiver.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
+            settle_threw(call_id, "boom"),
+            Envelope::Value(SettleOutcome::Settled)
         );
-        assert_eq!(take(call_id), SettleOutcome::UnknownCall);
+        assert!(matches!(wait.end_unless_taken(), LeftCall::Ended));
     }
 
     const TEST_WAIT_BOUND: Duration = Duration::from_secs(30);
@@ -809,12 +855,29 @@ mod tests {
             return;
         }
         let (pending, receiver) = pending_call();
-        crate::process_core::environment::environment_closed();
-        let javascript_thread = std::thread::spawn(|| std::thread::current().id())
+        let ended_thread = std::thread::current().id();
+        let other_thread = std::thread::spawn(|| std::thread::current().id())
             .join()
             .expect("the thread ends");
+        let (other_sender, mut other_receiver) =
+            oneshot::channel::<Result<String, CallbackFailure>>();
+        let other_call = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
+        let other_pending = PendingCall::insert(
+            other_call,
+            other_thread,
+            settler::<String>(other_call, other_sender),
+        )
+        .expect("the table has room");
+        crate::process_core::environment::environment_closed(ended_thread);
+        // The call of the other JavaScript thread still waits, and a new call into it is admitted.
         assert_eq!(
-            admit(javascript_thread, std::thread::current().id()),
+            other_receiver.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(admit(other_thread, ended_thread), Ok(()));
+        drop(other_pending);
+        assert_eq!(
+            admit(ended_thread, other_thread),
             Err(CallbackFailure::NotRun {
                 cause: NotRunCause::EnvClosing
             })
@@ -836,7 +899,7 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_the_environment_ends_every_pending_call_with_env_closing() {
+    fn the_end_of_an_environment_ends_the_pending_calls_of_its_thread_only() {
         assert_child_passed("call::callback::tests::closed_environment_child");
     }
 
@@ -851,7 +914,12 @@ mod tests {
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
         let (sender, _receiver) = oneshot::channel::<Result<String, CallbackFailure>>();
         assert_eq!(
-            PendingCall::insert(call_id, settler::<String>(call_id, sender)).err(),
+            PendingCall::insert(
+                call_id,
+                std::thread::current().id(),
+                settler::<String>(call_id, sender)
+            )
+            .err(),
             Some(CallbackFailure::NotRun {
                 cause: NotRunCause::QueueFull
             })
@@ -872,8 +940,12 @@ mod tests {
     fn a_throw_reaches_the_waiting_task_with_its_call_id() {
         let (sender, mut receiver) = oneshot::channel::<Result<String, CallbackFailure>>();
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
-        let pending = PendingCall::insert(call_id, settler::<String>(call_id, sender))
-            .expect("the table has room");
+        let pending = PendingCall::insert(
+            call_id,
+            std::thread::current().id(),
+            settler::<String>(call_id, sender),
+        )
+        .expect("the table has room");
         assert_eq!(
             settle(
                 &bigint_of_u64(call_id),
@@ -899,8 +971,12 @@ mod tests {
     fn a_settle_call_of_an_ended_call_finds_no_pending_call() {
         let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
         let (sender, _receiver) = oneshot::channel::<Result<String, CallbackFailure>>();
-        let pending = PendingCall::insert(call_id, settler::<String>(call_id, sender))
-            .expect("the table has room");
+        let pending = PendingCall::insert(
+            call_id,
+            std::thread::current().id(),
+            settler::<String>(call_id, sender),
+        )
+        .expect("the table has room");
         drop(pending);
         assert_eq!(
             settle(

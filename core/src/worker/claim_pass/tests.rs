@@ -136,6 +136,7 @@ async fn claim_pass_begins_hosted_tasks_and_releases_unhosted_bodies() {
             registered_bodies: &bodies,
             codec: None,
             begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
         },
         NoticeDrain::LeaveInOutbox,
         &stop,
@@ -244,6 +245,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             registered_bodies: &bodies,
             codec: Some(&panic_codec),
             begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
         },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
@@ -281,6 +283,7 @@ async fn claim_pass_handles_codec_refusal_unstarted_and_erased_input_after_begin
             registered_bodies: &bodies,
             codec: Some(&custom_codec),
             begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
         },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
@@ -424,6 +427,7 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
             registered_bodies: &bodies,
             codec: Some(&ContextKeyedCodec),
             begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
         },
         crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
@@ -528,6 +532,7 @@ async fn an_empty_claim_pass_reports_nothing() {
             registered_bodies: &bodies,
             codec: None,
             begin_room: BeginRoom::unbounded(),
+            held_claims: &HeldClaims::default(),
         },
         NoticeDrain::LeaveInOutbox,
         &CancellationToken::new(),
@@ -575,6 +580,7 @@ fn read_of_a_claimed_attempt(task_run_id: Uuid) -> ReadAttempt {
             queue_stripe: None,
             cluster_stripe: None,
         },
+        hold: HeldClaims::default().hold(task_run_id, 1),
         options_encoded: Vec::new(),
         max_attempts: 1,
         deadline_scope: None,
@@ -600,7 +606,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
             read: read_of_a_claimed_attempt(id),
             decoded_input: Some(b"input".to_vec()),
         };
-        route_begin_answer(1, item, BeginAnswer::Answered(&answer), &mut out);
+        route_begin_outcome(1, item, &answer, &mut out);
         (id, out)
     };
 
@@ -609,7 +615,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         out.dropped_claims,
         vec![DroppedClaim {
             task_run_id: id,
-            attempt: 1,
+            log: AttemptLog::FIRST_UNTRACED,
             cause: DroppedClaimCause::SourceStateConflict
         }]
     );
@@ -621,7 +627,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         out.dropped_claims,
         vec![DroppedClaim {
             task_run_id: id,
-            attempt: 1,
+            log: AttemptLog::FIRST_UNTRACED,
             cause: DroppedClaimCause::TaskAbsent
         }]
     );
@@ -630,6 +636,118 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
     let (_, out) = route(BeginAttemptOutcome::LostClaim);
     assert!(out.dropped_claims.is_empty());
     assert_eq!(out.reconciled_without_dispatch, 1);
+}
+
+/// The runs that `out` keeps for the same begin again.
+fn begun_again(out: &ClaimPassOutcome) -> Vec<Uuid> {
+    out.begin_unanswered
+        .iter()
+        .map(|attempt| attempt.read.claimed.task_run_id)
+        .collect()
+}
+
+/// The runs whose claim `out` gives back, and when each is due again.
+fn given_back(out: &ClaimPassOutcome) -> Vec<(Uuid, ReleaseDue)> {
+    out.unbegun
+        .iter()
+        .map(|claim| (claim.claimed.task_run_id, claim.due))
+        .collect()
+}
+
+/// An attempt whose begin got no reply waits for the same begin again. One
+/// whose input was erased is released, because no child waits for it. An attempt
+/// that is not due yet is released too: its begin wrote nothing.
+#[test]
+fn an_attempt_whose_begin_got_no_reply_is_begun_again_unless_its_input_was_erased() {
+    let item = |id: Uuid, decoded_input: Option<Vec<u8>>| ReadyForBegin {
+        read: read_of_a_claimed_attempt(id),
+        decoded_input,
+    };
+    let (with_input, erased, not_due) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let input = || Some(b"input".to_vec());
+    let mut out = ClaimPassOutcome::default();
+
+    out.begin_again(item(with_input, input()));
+    out.begin_again(item(erased, None));
+    let answer = BeginAttemptOutcome::NotDue {
+        due_at: chrono::Utc::now(),
+    };
+    route_begin_outcome(1, item(not_due, input()), &answer, &mut out);
+
+    assert_eq!(begun_again(&out), vec![with_input]);
+    assert_eq!(
+        given_back(&out),
+        vec![
+            (erased, due_after_a_failure(Duration::ZERO)),
+            (not_due, ReleaseDue::AtOnce),
+        ]
+    );
+}
+
+/// A failed begin is sent again as it is only when no reply came. A lock wait
+/// that ended is a refusal whose cause may clear.
+#[tokio::test]
+async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
+    let refused_with = |code: &'static str| async move {
+        let error = crate::test_support::raised_server_error(code, "refused").await;
+        BeginFailure::of(&BrokerError::Statement(
+            StatementFailure::StatementRefused {
+                statement: "the_begin",
+                cause: crate::db::RefusalCause::Server(Box::new(error)),
+            },
+        ))
+    };
+    let not_sent = BrokerError::Statement(StatementFailure::NotSent {
+        statement: "the_begin",
+        cause: crate::db::NotSentCause::ConnectionClosed,
+    });
+    let broken_contract = BrokerError::HistoryReadContract("a row outside its CHECK".to_owned());
+
+    assert_eq!(BeginFailure::of(&not_sent), BeginFailure::NoReply);
+    for lock_wait_ended in ["55P03", "57014", "40P01"] {
+        assert_eq!(
+            refused_with(lock_wait_ended).await,
+            BeginFailure::Refused(Refusal::MayClear),
+            "{lock_wait_ended}"
+        );
+    }
+    assert_eq!(
+        refused_with("42501").await,
+        BeginFailure::Refused(Refusal::ForGood)
+    );
+    assert_eq!(
+        BeginFailure::of(&broken_contract),
+        BeginFailure::Refused(Refusal::ForGood)
+    );
+}
+
+/// Two begins wait for one lock when they are steps of one workflow run, or
+/// attempts of one limit key.
+#[test]
+fn two_begins_share_a_lock_by_their_workflow_run_or_their_limit_key() {
+    let (run, other_run) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (key, other_key) = (Uuid::from_u128(3), Uuid::from_u128(4));
+    let locks = |workflow_run: Option<Uuid>, limit_key: Option<(i32, Uuid)>| BeginLocks {
+        workflow_run,
+        limit_key,
+    };
+    let step = locks(Some(run), Some((1, key)));
+
+    assert!(step.share_one_with(locks(Some(run), None)));
+    assert!(step.share_one_with(locks(Some(other_run), Some((1, key)))));
+    assert!(!step.share_one_with(locks(Some(other_run), Some((1, other_key)))));
+    assert!(!step.share_one_with(locks(None, Some((2, key)))));
+    assert!(!locks(None, None).share_one_with(locks(None, None)));
+}
+
+/// A claim whose read or begin waited long is due again after the same time; a
+/// short failure waits for the release delay.
+#[test]
+fn a_claim_that_waited_long_is_due_again_after_the_same_time() {
+    let release_delay = ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY);
+    assert_eq!(due_after_a_failure(Duration::from_millis(3)), release_delay);
+    let lock_wait = Duration::from_secs(30);
+    assert_eq!(due_after_a_failure(lock_wait), ReleaseDue::After(lock_wait));
 }
 
 /// The two causes have two label texts, and no other outcome is a dropped

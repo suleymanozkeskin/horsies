@@ -20,6 +20,7 @@
 )]
 
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use std::cmp::Ordering;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -27,12 +28,13 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    checkout_batch, first_row, query_in, query_unnamed_in, StatementLog,
+    checkout_batch, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
+use crate::catalog::CodeEnum;
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
 use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::value_codec::{
@@ -40,6 +42,10 @@ use crate::core::value_codec::{
     CODEC_HEADER_PLAIN,
 };
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::host::call_name::ContextCallName;
+use crate::operations::sends::signals::SignalWorkflowError;
+use crate::operations::CallName;
+use crate::refusal::RefusalCode;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
@@ -52,21 +58,26 @@ use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
     DurableStepMetadata, DurableStepState,
 };
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::quarantine::{
+    CodePlace, QuarantineDetail, StepCallKind, UnreadableRecord,
+};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
 };
 use crate::workflow_engine::signals::{
-    apply_signal_locked_in_tx, classify_found_signal, prepare_signal, request_end_locked_in_tx,
-    EndRequestAnswer, EndRequestCommand, EndRequestError, EndRequestIssuer, EndRequestOutcome,
-    EndRequestRefusal, RunLockMode, SentSignalRef, SignalApplyOutcome, SignalRefusal,
-    SignalSendAnswer, SignalSendError, SignalSendRequest, SignalSender,
+    apply_signal_locked_in_tx, check_end_request_arguments, classify_found_signal, prepare_signal,
+    request_end_locked_in_tx, EndRequestAnswer, EndRequestCommand, EndRequestError,
+    EndRequestIssuer, EndRequestOutcome, EndRequestRefusal, RunLockMode, SentSignalRef,
+    SignalApplyOutcome, SignalArguments, SignalRefusal, SignalSendAnswer, SignalSendError,
+    SignalSendRequest, SignalSender,
 };
 
 mod command;
 mod read;
 mod send_start;
 mod signal_or_start;
+
+use send_start::{deployment_code_of, deployment_quarantine};
 
 pub use command::{RecordedTaskRunCancel, RecordedWorkflowCommand};
 pub use read::{
@@ -236,14 +247,15 @@ pub enum RecordedSignalRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedReply {
     Replied,
-    /// The signal had a reply already; the first reply stays.
+    /// The journal holds a failed step for a second reply to the signal. A new
+    /// second reply writes no step: [`DurableContext::reply`] refuses it.
     AlreadyReplied {
         replied_at_micros: i64,
     },
 }
 
 /// The recorded answer of an end request command from this run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedEndRequest {
     Answered(EndRequestAnswer),
     Refused(EndRequestRefusal),
@@ -255,7 +267,6 @@ pub enum RecordedEndRequest {
 enum RecordedRefusalCode {
     SignalRefused,
     SignalTargetAbsent,
-    SignalAlreadyReplied,
     EndRequestRefused,
     EndRequestTargetAbsent,
     CommandRefused,
@@ -270,6 +281,7 @@ enum RecordedRefusalCode {
     RunDroppedByRetention,
     RunOfAnotherDefinition,
     ValueNotPublished,
+    ValueNotDeclared,
 }
 
 impl RecordedRefusalCode {
@@ -277,7 +289,6 @@ impl RecordedRefusalCode {
         match self {
             Self::SignalRefused => "RECORDED_SIGNAL_REFUSED",
             Self::SignalTargetAbsent => "RECORDED_SIGNAL_TARGET_ABSENT",
-            Self::SignalAlreadyReplied => "SIGNAL_ALREADY_REPLIED",
             Self::EndRequestRefused => "RECORDED_END_REQUEST_REFUSED",
             Self::EndRequestTargetAbsent => "RECORDED_END_REQUEST_TARGET_ABSENT",
             Self::CommandRefused => "RECORDED_COMMAND_REFUSED",
@@ -292,6 +303,7 @@ impl RecordedRefusalCode {
             Self::RunDroppedByRetention => "RUN_DROPPED_BY_RETENTION",
             Self::RunOfAnotherDefinition => "RUN_OF_ANOTHER_DEFINITION",
             Self::ValueNotPublished => "VALUE_NOT_PUBLISHED",
+            Self::ValueNotDeclared => "PUBLISHED_VALUE_NOT_DECLARED",
         }
     }
 }
@@ -693,10 +705,22 @@ impl DurableContext {
 
     /// Sends a signal to a target whose retention class may be `not_known`.
     /// Checks replay before locating the target.
+    ///
+    /// Errors: [`InvalidDurableCall::SignalRefused`] for an argument that the
+    /// signal rules refuse; the call takes no step number then, so each replay
+    /// gives the same answer.
     pub async fn signal_at_target(
         &mut self,
         request: SignalTargetRequest,
     ) -> Result<RecordedSignal, DurableBodyError> {
+        SignalArguments {
+            name: &request.signal_name,
+            match_key: &request.match_key,
+            dedup: &request.dedup,
+            request_id: request.request_id,
+        }
+        .check()
+        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::SignalRefused(err)))?;
         let target = request.target;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
@@ -787,7 +811,7 @@ async fn locate_and_apply_signal(
             })?;
             let outcome = apply_signal_locked_in_tx(tx, log, Some(codec), &prepared, deadline)
                 .await
-                .map_err(signal_send_failure)?;
+                .map_err(|error| signal_send_failure(step_seq, StepCallKind::Signal, error))?;
             Ok(recorded_signal_of(outcome, &prepared, loc))
         }
     }
@@ -893,13 +917,30 @@ fn signal_digest_parts(
     ))
 }
 
-fn signal_send_failure(error: SignalSendError) -> DurableBodyError {
+/// The end of a recorded call of the kind `call` whose signal the send path
+/// did not answer: nothing of the call is recorded. A deployment cause (a
+/// value that the codec does not encode, settings that are not registered)
+/// quarantines the run, as a recorded send or start does; a failure of the
+/// database or a defect ends the wake-up.
+fn signal_send_failure(
+    step_seq: i32,
+    call: StepCallKind,
+    error: SignalSendError,
+) -> DurableBodyError {
     match error {
         SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
+        deployment @ (SignalSendError::NotEncodable(_)
+        | SignalSendError::ClusterSettingsNotRegistered) => deployment_quarantine(
+            step_seq,
+            call,
+            deployment_code_of(
+                step_seq,
+                CallName::Signal,
+                SignalWorkflowError::Send(deployment),
+            ),
+        ),
         other @ (SignalSendError::Refused(_)
         | SignalSendError::Absent(_)
-        | SignalSendError::NotEncodable(_)
-        | SignalSendError::ClusterSettingsNotRegistered
         | SignalSendError::OutcomeUnknown { .. }) => DurableBodyError::Broker(
             BrokerError::HistoryReadContract(format!("recorded signal: {other}")),
         ),
@@ -912,9 +953,35 @@ fn signal_send_failure(error: SignalSendError) -> DurableBodyError {
 
 static SIGNAL_SENDER: &str = "durable_reply_read_signal_sender";
 
+/// What the insert of a reply row met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyRow {
+    /// The signal had no reply: the row is written.
+    Written,
+    /// The signal has the reply of `replied_at`: no row is written.
+    OfAnEarlierReply { replied_at: DateTime<Utc> },
+}
+
+/// The refusal of a second reply to a signal that has the reply of
+/// `replied_at`. The type of the call has no outcome for it, so the run is
+/// quarantined as for each refused call of its kind. Pure.
+fn second_reply_refused(replied_at: DateTime<Utc>) -> DurableBodyError {
+    let cause = format!(
+        "the signal has a reply since {replied_at} ({})",
+        RefusalCode::SignalAlreadyReplied.wire_value()
+    );
+    DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+        CodePlace::DurableFunctionBody,
+        &ContextCallName::Reply.refused_text(&cause),
+    ))
+}
+
 impl DurableContext {
-    /// Replies to a received signal (step kind 10). A second reply to the same
-    /// signal is recorded failed (`SIGNAL_ALREADY_REPLIED`); the first reply stays.
+    /// Replies to a received signal (step kind 10).
+    ///
+    /// Errors: a second reply to the same signal quarantines the run
+    /// (`SIGNAL_ALREADY_REPLIED`). It writes nothing: the first reply stays,
+    /// and code that does not reply twice goes on after an unblock.
     pub async fn reply(
         &mut self,
         received: &ReceivedSignal,
@@ -962,20 +1029,20 @@ impl DurableContext {
                 &mut tx, self.log, deadline,
             )
             .await?;
-        let recorded = self
+        match self
             .insert_reply_row(&mut tx, received, step_seq, db_now, deadline)
-            .await?;
-        if let (RecordedReply::Replied, Some(requester)) = (recorded, requester) {
+            .await?
+        {
+            ReplyRow::Written => {}
+            ReplyRow::OfAnEarlierReply { replied_at } => {
+                let _rolled_back = roll_back(tx, deadline).await;
+                return Err(second_reply_refused(replied_at));
+            }
+        }
+        if let Some(requester) = requester {
             self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
                 .await?;
         }
-        let outcome = match recorded {
-            RecordedReply::Replied => RecordedOutcome::Completed(stored_value),
-            RecordedReply::AlreadyReplied { .. } => RecordedOutcome::Refused {
-                code: RecordedRefusalCode::SignalAlreadyReplied,
-                detail: encode_record(&recorded)?,
-            },
-        };
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::SignalReply,
@@ -984,10 +1051,10 @@ impl DurableContext {
             input_digest: digest,
             target_text,
             now: db_now,
-            outcome,
+            outcome: RecordedOutcome::Completed(stored_value),
         };
         self.finish_recorded_call(tx, write, deadline).await?;
-        Ok(recorded)
+        Ok(RecordedReply::Replied)
     }
 
     /// The answer of a replayed reply step. A completed step is the reply:
@@ -1071,7 +1138,7 @@ impl DurableContext {
         step_seq: i32,
         now: DateTime<Utc>,
         deadline: WorkDeadline,
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<ReplyRow, DurableBodyError> {
         let sql = format!(
             "WITH ins AS ( \
                  INSERT INTO horsies.{replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
@@ -1126,10 +1193,8 @@ impl DurableContext {
             })
         })?;
         Ok(match (inserted, earlier) {
-            (Some(_), _) => RecordedReply::Replied,
-            (None, Some(at)) => RecordedReply::AlreadyReplied {
-                replied_at_micros: at.timestamp_micros(),
-            },
+            (Some(_), _) => ReplyRow::Written,
+            (None, Some(replied_at)) => ReplyRow::OfAnEarlierReply { replied_at },
             (None, None) => {
                 return Err(BrokerError::HistoryReadContract(
                     "a reply met a conflict and no row".to_owned(),
@@ -1221,12 +1286,19 @@ impl DurableContext {
 
     /// Requests the end of a workflow run whose retention class may be `not_known`.
     /// Checks replay before locating the target.
+    ///
+    /// Errors: [`InvalidDurableCall::EndRequestRefused`] for a window or a
+    /// reason outside its bounds; the call takes no step number then, so each
+    /// replay gives the same answer.
     pub async fn request_end_at_target(
         &mut self,
         target: WorkflowRunTarget,
         window: Duration,
         reason: &str,
     ) -> Result<RecordedEndRequest, DurableBodyError> {
+        check_end_request_arguments(window, reason).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
+        })?;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
         let mut digest_input = window.as_micros().to_be_bytes().to_vec();
@@ -1298,9 +1370,6 @@ impl DurableContext {
                         step_seq,
                     },
                 };
-                crate::workflow_engine::signals::validate_end_request(&command).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::EndRequestRefused(err))
-                })?;
                 let outcome = request_end_locked_in_tx(
                     tx,
                     self.log,
@@ -1309,7 +1378,7 @@ impl DurableContext {
                     deadline,
                 )
                 .await;
-                recorded_end_request(outcome)?
+                recorded_end_request(step_seq, outcome)?
             }
         };
         Ok((db_now, recorded))
@@ -1328,37 +1397,81 @@ impl DurableContext {
         )
     }
 
-    /// The run rows of this run and of the command's target, in ascending id
-    /// order, as the first rows of the transaction; then this run's fence. A
-    /// command that names this run itself locks its row once.
-    async fn lock_run_rows_in_id_order(
+    /// The locks of a command from this run to `target`: the run rows of both
+    /// in ascending id order, as the first rows of the transaction; then lock
+    /// X of both in ascending key, with this run's fence. A frontier holds the
+    /// row of its run while it waits for a run lock of another run, so a
+    /// command holds both rows before it takes a run lock. A command that
+    /// names this run itself locks its row once.
+    async fn lock_runs_of_command(
         &self,
         tx: &mut Transaction<'_>,
         target: WorkflowRunLocation,
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
-        let own = self.own_location();
-        let mut order = vec![own, target];
-        order.sort_by_key(|location| location.workflow_run_id);
-        order.dedup();
-        for location in order {
-            if location == own {
-                self.fence_resolving_with_run_locks(tx, &[], deadline)
-                    .await?;
-            } else if let Some(leaves) =
-                workflow_run_leaves_in(tx, self.log, location, deadline).await?
-            {
-                let _facts = read_target_run_facts_in(
-                    tx,
-                    self.log,
-                    &leaves,
-                    location,
-                    RunRowLock::ForUpdate,
-                    deadline,
-                )
-                .await?;
+        let own = self.wake_up.workflow_run_id();
+        match own.cmp(&target.workflow_run_id) {
+            Ordering::Less => {
+                self.lock_own_run_row(tx, deadline).await?;
+                self.lock_target_run_row(tx, target, deadline).await?;
             }
+            Ordering::Greater => self.lock_target_run_row(tx, target, deadline).await?,
+            Ordering::Equal => {}
         }
+        let of_target = [(target.workflow_run_id, RunLockMode::Exclusive)];
+        let _run = self
+            .fence_resolving_with_run_locks(tx, &of_target, deadline)
+            .await?;
+        Ok(())
+    }
+
+    /// Locks the row of this run; the fence reads it later.
+    async fn lock_own_run_row(
+        &self,
+        tx: &mut Transaction<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let sql = format!(
+            "SELECT 1 AS locked FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+            self.leaves.run_leaf
+        );
+        let _locked = query_unnamed_in(
+            tx,
+            self.log,
+            "durable_recorded_command_lock_own_run",
+            &sql,
+            &[ParameterType::Uuid, ParameterType::Int2],
+            &[
+                &self.wake_up.workflow_run_id(),
+                &self.wake_up.retention_class_id(),
+            ],
+            deadline,
+        )
+        .await
+        .map_err(BrokerError::from)?;
+        Ok(())
+    }
+
+    /// Locks the row of a command's target, when it has one; the command's
+    /// body reads it later and answers its absence.
+    async fn lock_target_run_row(
+        &self,
+        tx: &mut Transaction<'_>,
+        target: WorkflowRunLocation,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let Some(leaves) = workflow_run_leaves_in(tx, self.log, target, deadline).await? else {
+            return Ok(());
+        };
+        let _facts = read_target_run_facts_in(
+            tx,
+            self.log,
+            &leaves,
+            target,
+            RunRowLock::ForUpdate,
+            deadline,
+        )
+        .await?;
         Ok(())
     }
 }
@@ -1378,8 +1491,10 @@ fn end_request_outcome(recorded: &RecordedEndRequest) -> Result<RecordedOutcome,
     })
 }
 
-/// The recorded form of an end request's outcome; a transient or defect error stays an error.
+/// The recorded form of an end request's outcome; a cause of the deployment
+/// quarantines the run, and a transient or defect error stays an error.
 fn recorded_end_request(
+    step_seq: i32,
     outcome: Result<EndRequestOutcome, EndRequestError>,
 ) -> Result<RecordedEndRequest, DurableBodyError> {
     let answer = match outcome {
@@ -1394,12 +1509,16 @@ fn recorded_end_request(
         Err(EndRequestError::Refused(refusal)) => Ok(RecordedEndRequest::Refused(refusal)),
         Err(EndRequestError::Absent(reason)) => Ok(RecordedEndRequest::Absent(reason)),
         Err(EndRequestError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
+        Err(EndRequestError::Signal(error)) => Err(signal_send_failure(
+            step_seq,
+            StepCallKind::RequestEnd,
+            error,
+        )),
         Err(
             other @ (EndRequestError::Invalid(_)
             | EndRequestError::CommandIdReused { .. }
             | EndRequestError::ReservedSignalNotRegistered { .. }
             | EndRequestError::SignalRefused(_)
-            | EndRequestError::Signal(_)
             | EndRequestError::OutcomeUnknown { .. }),
         ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
             format!("recorded end request: {other}"),

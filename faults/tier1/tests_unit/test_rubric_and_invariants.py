@@ -5102,7 +5102,7 @@ def test_stop_bounds_and_liveness_constants_pinned_to_core() -> None:
     assert f'"{l20_l21_mod.READYZ_STOPPING_BODY}\\n"' in probes_rs
 
     owner_gone_rs = (core_src / 'worker' / 'recovery' / 'owner_gone.rs').read_text(encoding='utf-8')
-    assert 'pub const DEFAULT_REAP_WORKERS: i64 = 16;' in owner_gone_rs
+    assert 'pub const DEFAULT_REAP_WORKERS_PER_READ: i64 = 16;' in owner_gone_rs
     assert 'SET dead_at = greatest(horsies.horsies_now(), alive_at)' in owner_gone_rs
     recovery_rs = (core_src / 'worker' / 'recovery.rs').read_text(encoding='utf-8')
     assert 'pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;' in recovery_rs

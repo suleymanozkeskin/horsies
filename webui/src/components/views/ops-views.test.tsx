@@ -2,12 +2,25 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HealthView } from '@/components/views/health-view';
-import { LimitRunsPanel, RunLimitsView } from '@/components/views/run-limits-view';
+import { LimitRuns } from '@/components/views/run-limits-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
-import { runFilters, RunsView } from '@/components/views/runs-view';
+import type { RunToOpen } from '@/components/views/run-trail';
+import { runFilters } from '@/components/views/runs-view';
 import { WorkersView } from '@/components/views/workers-view';
-import { healthChecks, limitedRuns, meta, runLimits, runSummary, workers } from '@/test/fixtures';
+import {
+  healthChecks,
+  limitedRuns,
+  meta,
+  quarantines,
+  runLimits,
+  runSummary,
+  taskEntry,
+  workers,
+  workflowEntry,
+} from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { renderPage } from '@/test/render-page';
+import { completedTask, limitRunsPage, quarantinedDurableRun } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({
   entries,
@@ -64,7 +77,7 @@ describe('the runs view', () => {
 
   it('lists the runs of a list and asks the next list when its button is pressed', async () => {
     const server = stubServer({ '/runs': page([runSummary]) });
-    renderWithQueries(<RunsView />);
+    renderPage('/runs');
 
     expect(await screen.findByText('send_invoice')).toBeTruthy();
     fireEvent.click(screen.getByText('Quarantined'));
@@ -77,8 +90,13 @@ describe('the runs view', () => {
 });
 
 describe('the run detail', () => {
-  const workflowRun = { ...runSummary, kind: 'WORKFLOW_RUN' as const, name: 'invoice_flow' };
-  const noop = () => undefined;
+  const workflowRun: RunToOpen = { kind: 'WORKFLOW_RUN', runId: quarantinedDurableRun.run.workflow_run_id, label: 'claim_flow' };
+  const taskRun: RunToOpen = { kind: 'TASK_RUN', runId: completedTask.run.task_run_id, label: 'send_invoice' };
+  const routes = {
+    '/runs': page([]),
+    [`/workflows/${workflowRun.runId}`]: quarantinedDurableRun,
+    [`/tasks/${taskRun.runId}`]: completedTask,
+  };
 
   it('names the run as `of` and a rerun list also names its kind', () => {
     const relations = {
@@ -88,49 +106,76 @@ describe('the run detail', () => {
     };
     expect(relationFilters(relations, workflowRun)).toEqual({
       list: 'RERUNS_OF',
-      of: workflowRun.run_id,
+      of: workflowRun.runId,
       of_kind: 'WORKFLOW_RUN',
       size: 100,
     });
     expect(relationFilters({ ...relations, list: 'STEPS_OF' }, workflowRun).of_kind).toBeNull();
   });
 
-  it('asks the steps, the child runs and the reruns of a workflow run', async () => {
-    const server = stubServer({ '/runs': page([]) });
-    renderWithQueries(<RunDetailView run={workflowRun} onOpen={noop} onBack={noop} />);
+  it('shows the facts of a workflow run, and asks its steps, its child runs and its reruns', async () => {
+    const server = stubServer(routes);
+    renderWithQueries(<RunDetailView run={workflowRun} trail={[workflowRun]} onTrail={() => undefined} />);
 
+    expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(await screen.findByText('This run has no task or child run step.')).toBeTruthy();
     const urls = calledUrls(server);
     for (const list of ['STEPS_OF', 'CHILDREN_OF', 'RERUNS_OF']) {
-      expect(urls.some(url => url.includes(`list=${list}`) && url.includes(`of=${workflowRun.run_id}`))).toBe(true);
+      expect(urls.some(url => url.includes(`list=${list}`) && url.includes(`of=${workflowRun.runId}`))).toBe(true);
     }
     expect(urls.some(url => url.includes('list=RERUNS_OF') && url.includes('of_kind=WORKFLOW_RUN'))).toBe(true);
   });
 
-  it('asks only the reruns of a task run, and opens a related run', async () => {
-    const child = { ...runSummary, run_id: '0190a3c0-0000-7000-8000-0000000000aa', name: 'rerun_job' };
-    const server = stubServer({ '/runs': page([child]) });
-    const opened: string[] = [];
-    renderWithQueries(
-      <RunDetailView run={runSummary} onOpen={run => opened.push(run.run_id)} onBack={noop} />
-    );
+  it('shows the facts of a task run, asks only its reruns, and opens a related run', async () => {
+    const child = { ...runSummary, run_id: 'tr_rerun-job', name: 'rerun_job' };
+    const server = stubServer({ ...routes, '/runs': page([child]) });
+    const trails: RunToOpen[][] = [];
+    renderWithQueries(<RunDetailView run={taskRun} trail={[taskRun]} onTrail={trail => trails.push(trail)} />);
 
+    expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
     fireEvent.click(await screen.findByText('Open rerun_job'));
 
-    expect(opened).toEqual([child.run_id]);
-    expect(calledUrls(server).every(url => url.includes('list=RERUNS_OF'))).toBe(true);
-    expect(calledUrls(server).some(url => url.includes('of_kind=TASK_RUN'))).toBe(true);
+    expect(trails).toEqual([[taskRun, { kind: 'TASK_RUN', runId: child.run_id, label: child.name }]]);
+    const lists = calledUrls(server).filter(url => url.includes('list='));
+    expect(lists.every(url => url.includes('list=RERUNS_OF') && url.includes('of_kind=TASK_RUN'))).toBe(true);
+  });
+
+  it.each([
+    ['the task runs', '/tasks', { '/tasks': page([taskEntry]) }, 'send_invoice'],
+    ['the workflow runs', '/workflows', { '/workflows': page([workflowEntry]) }, 'onboarding'],
+    ['the run lists', '/runs', { '/runs': page([runSummary]) }, 'send_invoice'],
+    ['the quarantines', '/quarantines', { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],
+  ])('opens a run of %s in its place, and leads back to the list with its state', async (_, path, answers, name) => {
+    stubServer({ '/runs': page([]), '/workflows/': quarantinedDurableRun, '/tasks/': completedTask, ...answers });
+    renderPage(path);
+
+    fireEvent.click(await screen.findByRole('link', { name }));
+    expect(await screen.findByRole('button', { name: 'Back to the list' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
+    expect(await screen.findByRole('link', { name })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Back to the list' })).toBeNull();
   });
 });
 
 describe('the run limit holders', () => {
   it('lists the holders and the waiters of a limit with their standing', async () => {
     stubServer({ '/run-limits/per_customer/runs': page(limitedRuns) });
-    renderWithQueries(<LimitRunsPanel name="per_customer" />);
+    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
 
     expect(await screen.findByText('place 1')).toBeTruthy();
     expect(screen.getByText('arrival 9')).toBeTruthy();
     expect(screen.getByLabelText('Key')).toBeTruthy();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+
+  // guarantee: E05p
+  it('warns next to a place that a quarantined run holds', async () => {
+    stubServer({ '/run-limits/per_customer/runs': limitRunsPage });
+    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
+
+    expect((await screen.findByRole('note')).textContent).toBe('limit place held by a quarantined run');
   });
 
   it('opens the panel of the limit that its name selects', async () => {
@@ -138,7 +183,7 @@ describe('the run limit holders', () => {
       '/run-limits': page(runLimits),
       '/run-limits/per_customer/runs': page(limitedRuns),
     });
-    renderWithQueries(<RunLimitsView />);
+    renderPage('/run-limits');
 
     fireEvent.click(await screen.findByText('per_customer'));
 

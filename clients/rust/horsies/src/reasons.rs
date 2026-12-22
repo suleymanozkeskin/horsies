@@ -214,7 +214,9 @@ pub enum DeployCode {
     WorkerStoppedDuringCheck,
     /// The PostgreSQL server is older than the minimum supported version, PostgreSQL 16.
     DatabaseServerVersionUnsupported,
+    /// The wake-up route of a registered workflow version is not registered.
     WakeUpRouteNotRegistered,
+    /// The task is registered and is not a queued task (an inline task or a database step task): it cannot be sent.
     TaskNotQueued,
 }
 
@@ -263,12 +265,19 @@ pub enum InvalidCallCode {
     TimeBeforeMinimum,
     TimeNotWholeMicroseconds,
     DurationNotWholeMicroseconds,
+    /// The name is the reserved signal name of the end request. A name of illegal length stays `NameInvalid`.
     SignalNameReserved,
+    /// The window of `fire_times` ends before it starts. An anchor whose fire times overflow stays `DurationOutOfRange`.
     WindowEndsBeforeStart,
+    /// The batch holds no item. A batch over the maximum stays `CountOutOfRange`.
     BatchEmpty,
+    /// The queue name of a rerun is not a registered-name text. A task name that is not one stays `NameInvalid`.
     QueueNameInvalid,
+    /// A deferred call whose storage is not the storage of its `call_answer` path. A call of another app database stays `CallOfAnotherDatabase`.
     CallStorageMismatch,
+    /// The input text is not strict JSON. A JSON text that is no user value stays `InputRefused`.
     InputNotJson,
+    /// The client could not mint a run id.
     IdGenerationFailed,
 }
 
@@ -821,7 +830,7 @@ macro_rules! domain_reasons {
 }
 
 domain_reasons! {
-    /// A typed ref names a run of another definition.
+    /// The ref names a run of another definition, or of the other workflow form.
     RunOfAnotherDefinition { found: NamedTarget } => AfterCallChange;
     /// (task run cancel) The task run is a step of a workflow run; command the workflow run.
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId } => AfterCallChange;
@@ -1102,7 +1111,8 @@ pub struct RepairByRepeat;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairByCallingAgain;
 
-/// The repair of a lost keyed write (a signal with a dedup key too) or feed write: the same call again.
+/// The repair of a lost keyed write (a signal or a `signal_or_start` with a dedup key too) or feed write: the same
+/// call again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RepairBySameCall;
 
@@ -1308,7 +1318,8 @@ macro_rules! coded_end_reasons {
     )*};
 }
 
-/// The step or run failed with a cause that horsies wrote. A second try of the same work never helps by itself.
+/// The step or run failed with a cause that horsies wrote. Its code is never `FAILED_OUTCOME_RETURNED`: that code
+/// is the separate reason [`FailedOutcomeReturned`]. A second try of the same work never helps by itself.
 /// `detail` is `None` when the core gave no message.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

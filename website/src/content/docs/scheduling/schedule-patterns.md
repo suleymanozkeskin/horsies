@@ -33,7 +33,7 @@ The five fields are minute, hour, day of month, month and weekday.
 | Month | 1 to 12 | The names `jan` to `dec`. |
 | Weekday | 0 to 6, 0 is Sunday | `7` for Sunday. The names `sun` to `sat`. |
 
-Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`).
+Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`). A step counts from the first value of its range or of the field: `*/2` in the weekday field is Sunday, Tuesday, Thursday and Saturday.
 
 - When both the day of month and the weekday are restricted, a time fires when it matches either of them. This is the rule of classic cron. `0 0 13 * 5` fires on every 13th and on every Friday.
 - An expression that can never fire, such as `0 0 31 2 *`, is refused with `TEXT_FORM_MALFORMED`.
@@ -51,7 +51,7 @@ A pattern fires at a local time of its time zone. The time zone is an IANA name 
 
 A schedule that must fire every day takes a local time outside the hour of the change in its zone, or the pattern `interval`. The example below shows both rows for 02:30 in `Europe/Berlin`: there is no fire time on 2027-03-28, and one fire time on 2027-10-31.
 
-An `interval` pattern counts from the moment of the registration of the schedule.
+An `interval` pattern counts from the first registration of the schedule, or from the last change of its pattern or time zone. A restart of a worker does not move the fire times. See [Change of a Definition](/horsies/scheduling/scheduler-overview/#change-of-a-definition).
 
 ## Preview Fire Times
 
@@ -61,7 +61,7 @@ An `interval` pattern counts from the moment of the registration of the schedule
 - `end` before `start` gives `WINDOW_ENDS_BEFORE_START`.
 - `limit` is 1 to 10,000. A value out of range gives `COUNT_OUT_OF_RANGE`.
 - The result is `Ok(list[datetime])` in UTC, or `Err(InvalidCall)` with a closed code. A pattern that does not parse gives `TEXT_FORM_MALFORMED`.
-- For an `interval` the preview counts from `start`. A schedule counts from its registration.
+- For an `interval` the preview counts from `start`. A schedule counts from its first registration or from the last change of its pattern.
 
 `preview.py`:
 

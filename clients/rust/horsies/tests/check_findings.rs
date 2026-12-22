@@ -16,7 +16,7 @@ impl DurableFunction for CutShortDurable {
     const NAME: &'static str = "cut_short_durable";
     const VERSION: u16 = 3;
     const BODY_FACTS: BodyFacts =
-        BodyFacts::written_by_workflow_attribute_cut_short(&[], &[], &[], 128);
+        BodyFacts::written_by_workflow_attribute_cut_short(&[], &[], &[], &[], 128);
     type Input = ();
     type Output = ();
     type Error = NoError;
@@ -58,7 +58,7 @@ impl Graph for CutShortGraph {
     const NAME: &'static str = "cut_short_graph";
     const VERSION: u16 = 1;
     const BODY_FACTS: BodyFacts =
-        BodyFacts::written_by_workflow_attribute_cut_short(&[], &[], &[], 128);
+        BodyFacts::written_by_workflow_attribute_cut_short(&[], &[], &[], &[], 128);
     type Input = ();
     type Output = ();
     fn spec() -> GraphSpec<Self> {

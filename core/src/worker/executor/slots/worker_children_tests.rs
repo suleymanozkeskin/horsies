@@ -19,7 +19,7 @@ use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildFrame, ChildLogLevel, ChildProgram, DatabaseUrl,
-    TaskInputText,
+    ReadyFrame, RssMb, RssReading, TaskInputText,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::retry::read_stored_options;
@@ -62,8 +62,12 @@ fn facts() -> PoolFacts {
             1_048_576,
         )
         .unwrap(),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
+        seat_lease_bound: SeatLeaseBound::of(
+            &crate::worker::liveness::WorkerLivenessTiming::default(),
+        ),
     }
 }
 
@@ -493,6 +497,70 @@ async fn a_run_that_needs_a_fresh_child_starts_on_a_new_process_of_the_isolated_
         PoolStopReport::Drained
     );
     ended(pids[1]).await;
+}
+
+/// The wait of a serving worker for a failure of its children ends when the
+/// first ready child of a kind that was down at the start is over the memory
+/// limit of its kind: the shared async slot is down at the start (its child is
+/// short of descriptors), and its first ready child, which boots after the
+/// start, reads 120 MiB against a limit of 100 MiB.
+#[tokio::test]
+async fn a_late_kind_over_its_memory_limit_is_a_failure_of_the_serving_children() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let started = dir.file("started");
+    let ready = |rss: RssReading| {
+        send(&[ChildFrame::Ready(ReadyFrame {
+            pid: crate::worker::executor::protocol::ProcessId::new(1).unwrap(),
+            rss,
+        })])
+    };
+    let shared_async = format!(
+        "{ticket}if [ \"$n\" -eq 1 ]; then {short}exit 75; fi; \
+         while [ ! -e '{started}' ]; do sleep 0.05; done; {ready}",
+        ticket = super::scripted::ticket(&dir),
+        short = send(&[super::scripted::short_of_descriptors()]),
+        ready = ready(RssReading::Mb(RssMb::new(120.0).unwrap())),
+    );
+    let script = format!(
+        "{init}case $meta in *'\"kind\":\"shared_async\"'*) {shared_async};; *) {idle};; esac; {next}exit 3",
+        init = read_frame(),
+        idle = ready(RssReading::Unreadable),
+        next = read_frame(),
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000,
+                         "count": 1, "seats": 2,
+                         "recycle": {"above": {"kind": "memory_limit", "bytes": 104_857_600}}}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+    let first = tokio::time::timeout(
+        STATE_WAIT,
+        children.wait_first_generation(&WorkerThreads::of_this_process()),
+    )
+    .await
+    .expect("the first generation comes within the bound")
+    .expect("the worker starts degraded");
+    match first {
+        ChildrenStart::Started { baselines } => assert_eq!(baselines.len(), 1, "{baselines:?}"),
+        ChildrenStart::Stopped => panic!("no stop was asked"),
+    }
+
+    std::fs::write(&started, "").expect("let the shared async child boot");
+    let failure = tokio::time::timeout(STATE_WAIT, children.failed_while_serving())
+        .await
+        .expect("the wait ends at the baseline over the limit");
+
+    let ChildrenServeFailed::BaselineOverLimit(over) = failure else {
+        panic!("the late kind is over its limit: {failure:?}");
+    };
+    assert_eq!(over.class, ExecutionMode::SharedAsync);
+    assert_eq!(over.baseline_bytes, 120 * 1_048_576);
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }
 
 /// A run that must start fresh starts at once on a child that ran no task.

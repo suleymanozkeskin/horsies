@@ -195,7 +195,11 @@ pub fn core_for_call(py: Python<'_>) -> Result<&'static Core, CallRefusal> {
             let started = start_core()?;
             // Read the Python levels after the start lock is released: a
             // logging call can wait on a Python lock.
-            if let Err(error) = started.log.refresh_levels(py) {
+            let ready = started
+                .log
+                .refresh_levels(py)
+                .and_then(|()| logging::drain_at_interpreter_exit(py));
+            if let Err(error) = ready {
                 error.write_unraisable(py, None);
             }
             started

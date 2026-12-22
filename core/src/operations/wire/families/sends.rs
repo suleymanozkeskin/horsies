@@ -211,9 +211,8 @@ impl WireOperation for RerunWorkflowRun {
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
-            let rerun = build::workflow_rerun(request, context, contract_of::<Self>()).await?;
-            let definition =
-                build::workflow_rerun_definition(&rerun, context, contract_of::<Self>()).await?;
+            let (rerun, definition) =
+                build::workflow_rerun(request, context, contract_of::<Self>()).await?;
             RerunWorkflowRun::new(rerun, definition).map_err(BuildFailure::Refused)
         })
     }
@@ -310,7 +309,7 @@ fn call_answer_of(
 ) -> Result<CallAnswer, Failure> {
     match call.storage {
         DeferredCallStorage::SameDbInline | DeferredCallStorage::SameDbHeld => {
-            let expected_database = expected_horsies_name(context.checked, &call);
+            let expected_database = expected_horsies_name(context.checked(), &call);
             Ok(CallAnswer {
                 call,
                 source: CallAnswerSource::Horsies { expected_database },
@@ -333,7 +332,7 @@ fn separate_source(
     let refused = |code: InvalidCallCode, field: CallField, detail: String| {
         Failure::refused(RefusalKind::InvalidCall { code, field }, &detail)
     };
-    let app_databases = context.checked.config().app_databases.app_databases();
+    let app_databases = context.checked().config().app_databases.app_databases();
     let declared = app_databases
         .declared(call.app_database.as_str())
         .map_err(|error| {
@@ -357,7 +356,7 @@ fn separate_source(
         .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
     let pool = app_outbox_relay_pool(
         separate.database_url(),
-        context.checked.config().connect().config(),
+        context.checked().config().connect().config(),
         LoopWork::NoLoops,
         &environment,
     )

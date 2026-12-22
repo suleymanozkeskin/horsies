@@ -48,7 +48,7 @@ A frozen client also holds its open transaction and its locks. Set `idle_in_tran
 
 ## The Reaper
 
-Every worker runs the reaper in a background loop. The death watch runs at every the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. The death watch runs at the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
@@ -62,12 +62,14 @@ Then the reaper settles the work of the dead worker:
 
 | State of the work | What the reaper does |
 |-------------------|----------------------|
-| Claimed, not begun | Gives it back to the queue. No attempt is used. |
+| Claimed, not begun | Gives it back to the queue. The run is `WAITING` again. This is no end and no retry, and the attempt number does not grow. |
 | Running attempt | Ends it `ATTEMPT_LOST_WITH_WORKER`. The retry policy decides whether a new attempt follows. |
 | Running attempt that was stop-requested | Ends it cancelled. No retry. |
 | A claimed workflow wake-up | Releases it. Another worker takes it. |
 
-A claim that a worker does not renew expires after `claim_lease` (default 60 s). A lease expiry pass returns such a claim to the queue.
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). A lease expiry pass returns such a claim to the queue in the same way. A worker that stops also gives back each run that it claimed and did not begin.
+
+The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 
 ## Settings
 

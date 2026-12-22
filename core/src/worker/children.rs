@@ -39,6 +39,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+use crate::client::SendsAndStarts;
 use crate::core::config::worker_profile::{
     ChildPreload, IsolatedSetting, MemoryLimitSetting, ParentCpu, PoolMinAboveMax, ResolvedPool,
     SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
@@ -56,7 +57,7 @@ use crate::worker::executor::protocol::{
     NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
     StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
 };
-use crate::worker::executor::slots::board::{DrainClockRun, DrainingChild};
+use crate::worker::executor::slots::board::{DrainClockRun, DrainingChild, SlotChildren};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 #[cfg(test)]
@@ -65,11 +66,12 @@ use crate::worker::executor::slots::ChildRss;
 use crate::worker::executor::slots::DownState;
 use crate::worker::executor::slots::SubmittedWakeUp;
 use crate::worker::executor::slots::{
-    dispatch_route, start_children, AttemptConfirmationRun, AttemptEnd, BaselineLimits,
-    BeginOnReady, ChildLayout, ChildOfRun, ChildrenStart, ChildrenStartFailed, Claimed,
-    DispatchRoute, ExecutionMode, FreeCapacity, IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan,
-    MemoryLimit, NotRunCause, PlacementWatch, PoolBoard, PoolService, PoolStopReport, SharedPool,
-    SharedPoolConfig, SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    children_failure_while_serving, dispatch_route, start_children, AttemptConfirmationRun,
+    AttemptEnd, BaselineLimits, BeginOnReady, ChildLayout, ChildOfRun, ChildrenServeFailed,
+    ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, ExecutionMode, FreeCapacity,
+    IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch,
+    PoolBoard, PoolService, PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig,
+    SharedSlotService, SlotPhase, Submitted, TaskLimit,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
@@ -330,6 +332,7 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
         child_kind,
         start_hook: launch.start_hook,
         stored_value_limit: facts.stored_value_limit,
+        sends_and_starts: facts.sends_and_starts,
         notice_forwarding: match facts.workload {
             WorkerWorkloadKind::TasksOnly => NoticeForwarding::NotForwarded,
             WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
@@ -424,10 +427,15 @@ pub struct PoolFacts {
     /// The registered stored value limit of the cluster, which every init
     /// frame carries.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the client that serves the worker runs the creating calls, which
+    /// every init frame carries.
+    pub sends_and_starts: SendsAndStarts,
     /// Where the `notice_events` frames of the children go.
     pub notices: NoticeRoute,
     /// Where the `attempt_call` frames of the children go.
     pub attempts: AttemptRoute,
+    /// How long a lost child whose exit is not seen holds its occupants.
+    pub seat_lease_bound: SeatLeaseBound,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated
@@ -547,7 +555,7 @@ impl ChildrenView {
     pub fn service(&self) -> PoolService {
         let shared = |class: ExecutionMode, seats: u32| -> Vec<SharedSlotService> {
             self.board
-                .shared_slots_of(class)
+                .slot_children_of(class)
                 .iter()
                 .map(|children| SharedSlotService {
                     service: children.phase.service(),
@@ -588,10 +596,11 @@ impl ChildrenView {
         self.board.class_of(slot)
     }
 
-    /// What the worker snapshot reads from the slots: the seats in service
-    /// and the down slots of each kind, and the child processes, each with
-    /// its occupants. A slot with no child (booting, retiring or down) has no
-    /// child fact.
+    /// What the worker snapshot reads from the slots: the seats of each kind
+    /// and those out of service, the down slots, and the child processes,
+    /// each with its occupants. A slot with no child (booting, retiring or
+    /// down) has no child fact of its own; a killed child whose exit is not
+    /// seen keeps one.
     pub fn board_facts(&self) -> BoardFacts {
         let now = SnapshotClock::now();
         let mut facts = BoardFacts::default();
@@ -601,20 +610,27 @@ impl ChildrenView {
                 ExecutionMode::SharedAsync => self.seats.shared_async,
                 ExecutionMode::SharedThread => self.seats.shared_thread,
             };
-            for slot in self.board.shared_slots_of(mode) {
+            for slot in self.board.slot_children_of(mode) {
+                facts.seats = facts.seats.plus(mode, seats_per_child);
+                if is_out_of_service(&slot) {
+                    facts.seats_down = facts.seats_down.plus(mode, seats_per_child);
+                }
                 match slot.phase {
-                    SlotPhase::Down(_) => facts.seats_down = facts.seats_down.plus(mode, 1),
-                    SlotPhase::Booting | SlotPhase::Retiring => {
-                        facts.seats = facts.seats.plus(mode, seats_per_child);
-                    }
+                    SlotPhase::Down(_) => facts.slots_down = facts.slots_down.plus(mode, 1),
+                    SlotPhase::Booting | SlotPhase::Retiring => {}
                     SlotPhase::Serving { pid, runs } => {
-                        facts.seats = facts.seats.plus(mode, seats_per_child);
                         facts.push_child(pid, mode, SnapshotChild::Serving { runs });
                     }
                     SlotPhase::Closing { pid, runs } => {
-                        facts.seats = facts.seats.plus(mode, seats_per_child);
                         facts.push_child(pid, mode, SnapshotChild::Closing { runs });
                     }
+                }
+                for child in &slot.killed {
+                    let killed = SnapshotChild::Killed {
+                        runs: child.runs,
+                        stuck: child.stuck,
+                    };
+                    facts.push_child(child.pid, mode, killed);
                 }
                 for child in &slot.draining {
                     match child {
@@ -643,13 +659,29 @@ impl ChildrenView {
     }
 }
 
+/// Whether the seats of `slot` are out of service: the slot is down, or it
+/// has no child to serve beside a child that drains or that was killed with
+/// its exit not seen. A slot between two children, or in its first boot, is in
+/// service. Pure.
+fn is_out_of_service(slot: &SlotChildren) -> bool {
+    match slot.phase {
+        SlotPhase::Down(_) => true,
+        SlotPhase::Booting | SlotPhase::Retiring => {
+            !(slot.draining.is_empty() && slot.killed.is_empty())
+        }
+        SlotPhase::Serving { .. } | SlotPhase::Closing { .. } => false,
+    }
+}
+
 /// What the worker snapshot reads from the slots ([`ChildrenView::board_facts`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BoardFacts {
-    /// The seats of the slots that are not down, by kind.
+    /// The seats that the worker declares, by kind: the seats of every slot.
     pub seats: ClassCounts,
-    /// The slots that are down, by kind.
+    /// The seats of them that are out of service, by kind.
     pub seats_down: ClassCounts,
+    /// The slots that are down, by kind.
+    pub slots_down: ClassCounts,
     /// The child processes, in slot order.
     pub children: Vec<ChildProcessFact>,
 }
@@ -670,6 +702,9 @@ enum SnapshotChild {
         stuck: u32,
         clock: ChildDrainClock,
     },
+    /// The worker killed it and its exit was not seen, with `runs` occupants
+    /// of which `stuck` were stuck.
+    Killed { runs: u32, stuck: u32 },
 }
 
 /// The monotonic clock and the wall clock, read together once for a
@@ -724,11 +759,28 @@ impl SnapshotClock {
 }
 
 impl BoardFacts {
+    /// The seats in service, by kind: the declared seats less the ones out of
+    /// service. Pure.
+    pub fn seats_in_service(&self) -> ClassCounts {
+        ExecutionMode::ALL
+            .into_iter()
+            .fold(ClassCounts::default(), |counts, mode| {
+                let down = self.seats_down.of(mode);
+                counts.plus(mode, self.seats.of(mode).saturating_sub(down))
+            })
+    }
+
     fn push_child(&mut self, pid: ProcessId, mode: ExecutionMode, child: SnapshotChild) {
         let (state, runs, stuck, drain) = match child {
             SnapshotChild::Serving { runs } => {
                 (ChildState::Serving, runs, 0, ChildDrainClock::NoDrainClock)
             }
+            SnapshotChild::Killed { runs, stuck } => (
+                ChildState::Killed,
+                runs,
+                stuck,
+                ChildDrainClock::NoDrainClock,
+            ),
             SnapshotChild::Closing { runs } => {
                 (ChildState::Closing, runs, 0, ChildDrainClock::NoDrainClock)
             }
@@ -841,7 +893,8 @@ impl WorkerChildren {
             PoolBoard::new(child_layout(profile))
                 .with_telemetry(facts.telemetry.clone())
                 .with_notice_route(facts.notices.clone())
-                .with_attempt_route(facts.attempts.clone()),
+                .with_attempt_route(facts.attempts.clone())
+                .with_seat_lease_bound(facts.seat_lease_bound),
         );
         let isolated = isolated_pool_config(profile, launch, facts).map(|config| {
             IsolatedPool::start_with_wake_ups(
@@ -896,6 +949,13 @@ impl WorkerChildren {
         threads: &WorkerThreads,
     ) -> Result<ChildrenStart, ChildrenStartFailed> {
         start_children(&self.board, &self.placement, threads, &self.limits).await
+    }
+
+    /// Waits until the children cannot serve on, and returns why
+    /// ([`children_failure_while_serving`]). It waits forever while they
+    /// serve. The pools keep running; the caller stops them.
+    pub async fn failed_while_serving(&self) -> ChildrenServeFailed {
+        children_failure_while_serving(&self.board, &self.limits).await
     }
 
     /// The CPUs of a child that the worker adds to its placement (the
@@ -989,10 +1049,13 @@ impl WorkerChildren {
         let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
             Ok(route) => route,
             Err(unserved) => {
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "{unserved}; the attempt goes back to the queue"
                 );
                 return Submitted::NotDispatched(NotRunCause::NoChildOfItsKind);

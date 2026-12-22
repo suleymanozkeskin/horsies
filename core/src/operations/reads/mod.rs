@@ -72,7 +72,8 @@ pub use published::{ReadTaskPublished, ReadWorkflowPublished};
 pub use reply::WaitReply;
 pub use state::{ReadTaskState, ReadWorkflowState};
 pub use steps::{ReadStep, ReadSteps};
-pub use target::ExpectedDefinition;
+pub(crate) use target::ExpectedWorkflow;
+pub use target::{ExpectedDefinition, ExpectedForm};
 // The value of an end, and the origin and the stop cause of a task run, as
 // the answers of the reads hold them.
 pub use crate::catalog::EndedBy;

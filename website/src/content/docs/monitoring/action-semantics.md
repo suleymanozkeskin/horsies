@@ -8,7 +8,7 @@ tags: [web ui, commands, operator, idempotency, cancel, drain]
 
 # Action Semantics
 
-A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals.
+A command changes the state of a run, a queue, a schedule or a worker. Each command route runs the same call that the client makes (in Python `app.cancel`, `app.queues.pause`, `app.schedules.pause`, `app.ops.drain_worker` and the run commands; the other clients have the same calls in their own spelling), so a command from the page and a command from code have the same effect and the same refusals. The command routes are in Python and TypeScript. The Rust handler serves no command route: see [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/).
 
 ## Request
 
@@ -30,7 +30,7 @@ A command changes the state of a run, a queue, a schedule or a worker. Each comm
 | Pause or resume a schedule | `/api/schedules/{schedule}/pause`, `/api/schedules/{schedule}/resume` | none |
 | Drain a worker | `/api/workers/{worker}/drain` | none |
 
-`{run}` is the UUID of the run. `{worker}` is the id of the worker as the page shows it. `GET /api/meta` lists the commands that this deployment serves in `commands`. It lists none when commands are off.
+`{run}` is the id of the run in the text form of the client (`tr_...` or `wr_...`, as `to_text()` gives it and as the API writes it), or its UUID. `{worker}` is the number of the worker, as the page shows it. `GET /api/meta` lists the commands that this deployment serves in `commands`. It lists none when commands are off.
 
 ## Answer
 
@@ -71,6 +71,7 @@ A refusal has one status and one closed code. Two causes never share a code.
 | 409 | `REQUEST_RECORD_LOST_TO_RETENTION` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
 | 409 | `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The schema of the database does not fit this build. |
 | 500 | `READ_FAILED` | A failure of the database that stays. |
+| 500 | `UNEXPECTED_REFUSAL` | The command was refused for a cause that has no code here. A command with no `command_id` gets it when the clock of the web host is behind the command records that retention deleted. |
 | 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. |
 | 503 | `DATABASE_UNAVAILABLE` | A transient database cause. The same request may succeed later. |
 | 503 | `RETENTION_LEAF_MISSING` | The storage for the time of the request does not exist yet. |

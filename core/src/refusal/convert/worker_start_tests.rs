@@ -16,7 +16,9 @@ use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::start::ChildrenStartFailed;
+use crate::worker::executor::slots::start::{
+    BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
+};
 use crate::worker::from_manifest::{RegistrationRefused, WorkerStartRefused};
 use crate::worker::scheduler::service::SchedulerConfigError;
 
@@ -100,6 +102,45 @@ fn a_setting_that_the_check_passes_and_the_start_refuses_is_a_defect() {
             what: ContractDefect::WorkerSettingsRefusedAfterCheck
         }
     );
+}
+
+#[test]
+fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_then() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let cases = [
+        (
+            registry(RegistrationError::InvalidDeclaration(
+                "schedule `s` invalid pattern".to_owned(),
+            )),
+            "schedule `s` invalid pattern",
+        ),
+        (
+            WorkerStartRefused::Scheduler(SchedulerConfigError::CheckIntervalOutOfRange {
+                seconds: 0,
+            }),
+            "check_interval_seconds must be within",
+        ),
+        (
+            WorkerStartRefused::BeatThreads(std::io::Error::other("no more threads")),
+            "no more threads",
+        ),
+    ];
+    let expected: Vec<&str> = cases.iter().map(|(_, text)| *text).collect();
+    for (refused, _) in cases {
+        let _defect = defect_cause_of(refused);
+    }
+    let _code = deploy_code_of(registry(RegistrationError::HostNameInvalid {
+        bytes: 0,
+        maximum: 255,
+    }));
+    let records = capture.events();
+    assert_eq!(records.len(), expected.len(), "{records:?}");
+    for (record, text) in records.iter().zip(expected) {
+        assert_eq!(record.level, tracing::Level::ERROR);
+        let cause = record.field("cause").expect("the record has the cause");
+        assert!(cause.contains(text), "{cause}");
+    }
 }
 
 /// The deploy code of a refused start.
@@ -429,6 +470,45 @@ fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
         deploy_code_of(WorkerStartRefused::ChildrenStart(over)),
         DeployCode::ChildBaselineOverLimit
     );
+}
+
+/// The children of a serving worker that cannot serve on answer the code
+/// that the same cause has at a start.
+#[test]
+fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_cause() {
+    use crate::worker::executor::supervisor::{BootFailure, BootFailureCause};
+    let last = BootFailure::new(BootFailureCause::AppLoadFailed, "no module `app`");
+    let cases = [
+        (
+            ChildrenServeFailed::Pool(PoolFailure::ChildHookFailed),
+            DeployCode::ChildStartHookFailed,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::SlotDefectsRepeated {
+                slot: 0,
+                detail: last.detail.clone(),
+            }),
+            DeployCode::ChildSlotDefectsRepeated,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::BootAttemptsExhausted { attempts: 3, last }),
+            DeployCode::ChildBootAttemptsExhausted,
+        ),
+        (
+            ChildrenServeFailed::BaselineOverLimit(BaselineOverLimit {
+                class: crate::worker::executor::slots::dispatch::ExecutionMode::SharedAsync,
+                baseline_bytes: 900 * 1_048_576,
+                limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
+            }),
+            DeployCode::ChildBaselineOverLimit,
+        ),
+    ];
+    for (cause, expected) in cases {
+        match cause.failure(&serve_site()) {
+            Failure::Refused { kind, .. } => assert_eq!(kind, RefusalKind::Deploy(expected)),
+            Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
+        }
+    }
 }
 
 #[test]

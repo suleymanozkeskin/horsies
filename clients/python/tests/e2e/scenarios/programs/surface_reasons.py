@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -49,6 +48,7 @@ from typing import Any, Final, Never, cast
 from zoneinfo import ZoneInfo
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
 from tests.e2e.scenarios.programs.common import (
@@ -183,19 +183,19 @@ async def _send_through_alias(
     task: horsies.Task[Label, Done, Never],
     value: Label,
     retention: horsies.Retention,
-) -> Any:
+) -> horsies.RecordedSendOutcome[horsies.TaskRunRef[Label, Done, Never]]:
     return await ctx_like.send(task, value, retention=retention)
 
 
 async def _run_step_with_hooks_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, task: horsies.Task[Label, Done, Never], value: Label
-) -> Any:
+) -> horsies.StepOutcome[Done, Never]:
     return await ctx_like.run_step(task, value, end_hooks=(horsies.EndHook.task(program().sr_ghost_hook),))
 
 
 def _new_segment_through_alias(
     ctx_like: horsies.AsyncWorkflowContext, workflow: horsies.DurableFunction[Label, Done, Never], value: Label
-) -> Any:
+) -> horsies.Ok[horsies.NewSegment] | horsies.Err[horsies.NewSegmentWithOpenSteps]:
     return ctx_like.new_segment(workflow, value)
 
 
@@ -293,7 +293,9 @@ def program() -> Program:
         _ = attempt
         return horsies.Ok(Done(label=value.label))
 
-    @horsies.durable_function('sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @horsies.durable_function(
+        'sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+    )
     async def sr_send_missing(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
         outcome = await _send_through_alias(
@@ -343,13 +345,15 @@ def program() -> Program:
         _ = ctx
         return horsies.Ok(Done(label=value.label))
 
-    @horsies.durable_function('sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @horsies.durable_function(
+        'sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+    )
     async def sr_segmenter_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
         decided = _new_segment_through_alias(ctx_alias, sr_segmenter_2, Label(label=f'{value.label}:seg'))
         match decided:
             case horsies.Ok(new_segment):
-                return cast('horsies.WorkflowResult[Done]', new_segment)
+                return new_segment
             case horsies.Err(refused):
                 raise AssertionError(f'ctx.new_segment answered the refusal {refused!r}')
 
@@ -364,6 +368,7 @@ def program() -> Program:
                 raise RuntimeError(f'{value.label}: no Go within the window')
         return horsies.Ok(Done(label=value.label))
 
+    # SAFETY: `answer` is the outcome of one wait member of any kind; the match reads only a `SignalReceived` of `Go` and refuses every other value.
     def _signal_seen(position: int, answer: Any) -> WaitSeen:
         match answer:
             case horsies.SignalReceived(payload=Go(note=note), match_key=match_key):
@@ -546,6 +551,7 @@ def program() -> Program:
     @horsies.durable_function('sr_return_declared', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
     async def sr_return_declared(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         _ = ctx
+        # SAFETY: the value is no `WorkflowResult` on purpose: the live test checks how horsies ends a body that returns one.
         return cast('horsies.WorkflowResult[Done]', Declined(label=value.label))
 
     @horsies.durable_function(
@@ -732,7 +738,7 @@ def _app_drain_clock() -> horsies.AsyncHorsies:
 
 
 def outbox_app_databases() -> tuple[horsies.AppDatabase, ...]:
-    url = os.environ.get(OUTBOX_URL_VARIABLE)
+    url = environment.optional_variable(OUTBOX_URL_VARIABLE)
     if not url:
         return ()
     return (
@@ -745,7 +751,7 @@ def outbox_app_databases() -> tuple[horsies.AppDatabase, ...]:
 def _app_outbox() -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         program().subset_definitions,
-        database=horsies.Database(url=os.environ['DATABASE_URL']),
+        database=horsies.Database(url=environment.app_database_url()),
         worker=_worker(),
         app_databases=outbox_app_databases(),
     )
@@ -754,14 +760,16 @@ def _app_outbox() -> horsies.AsyncHorsies:
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    if name == 'app':
-        return _app()
-    if name == 'app_crash_one':
-        return _app_crash_one()
-    if name == 'app_drain_clock':
-        return _app_drain_clock()
-    if name == 'app_subset':
-        return worker_app(program().subset_definitions, _worker())
-    if name == 'app_outbox':
-        return _app_outbox()
-    raise AttributeError(name)
+    match name:
+        case 'app':
+            return _app()
+        case 'app_crash_one':
+            return _app_crash_one()
+        case 'app_drain_clock':
+            return _app_drain_clock()
+        case 'app_subset':
+            return worker_app(program().subset_definitions, _worker())
+        case 'app_outbox':
+            return _app_outbox()
+        case _:
+            raise AttributeError(name)

@@ -1,12 +1,22 @@
 //! The feed sequencer service loop of a worker.
 //!
-//! Each worker runs this loop. Each turn moves the pending feed groups into
-//! the feed with sequencer transactions, counts what moved, and, once per
-//! [`PENDING_READ_INTERVAL`], reads the pending groups. Only the worker that
+//! Each worker runs this loop. Each turn looks at the pending feed groups
+//! with one read. When groups are pending (or the read failed), it moves them
+//! into the feed with sequencer transactions and counts what moved; when none
+//! is, it makes no transaction more. Only the worker that
 //! takes the sequencer lock of a transaction moves groups in it, so the sum
 //! of the counts over the workers counts each event once; a worker that
 //! finds the lock held counts nothing and moves nothing.
 //!
+//! - The next look comes at the next poke of the notice pump of the worker: a
+//!   write of the worker, or a turn of its claim loop, which each doorbell of
+//!   a new task or workflow run starts. It comes also when a child process
+//!   says that a wake-up committed ([`FeedBell`]). A write that nothing of
+//!   these follows (of a process outside the worker that rings no doorbell)
+//!   waits for the look that comes [`PENDING_READ_INTERVAL`] after the last
+//!   one. Two looks are at
+//!   least `FEED_SEQUENCE_INTERVAL_MS` apart, and after a turn that moved
+//!   groups or failed the next look comes at that distance.
 //! - A transaction here is the sequencer transaction of
 //!   `crate::feed::sequencer` with one more read before its commit: the last
 //!   position of the feed. The positions of the groups that the transaction
@@ -39,8 +49,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::supervision::on_own_task;
 use crate::broker::core_rows::{column, count_column, query_on, RowDecodeError, StatementLog};
+use crate::broker::owed_notices::PumpPool;
 use crate::broker::pools::OpenPools;
-use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
+use crate::core::defaults::{FEED_SEQUENCE_BATCH, FEED_SEQUENCE_INTERVAL_MS};
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -48,13 +59,16 @@ use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot,
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::telemetry::worker::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
+use crate::worker::executor::supervisor::notice_route::FeedBell;
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.
 const PASSES_PER_TURN: u32 = 32;
 
-/// The time between two reads of the pending groups. The read counts at most
-/// `PENDING_COUNT_CAP` rows of `crate::feed::health`.
+/// The longest time between two looks at the pending groups. A look counts at
+/// most `PENDING_COUNT_CAP` rows of `crate::feed::health`. Engine tuning: a
+/// longer time makes an idle worker read less, and a group that no poke
+/// follows reaches the feed later. Every group reaches it with any value.
 const PENDING_READ_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The heads of the events of the last `$2` groups that end at position
@@ -62,10 +76,11 @@ const PENDING_READ_INTERVAL: Duration = Duration::from_secs(1);
 /// fixed head of each packed event: kind (bytes 0 to 1), code (34 to 35),
 /// detail (36 to 37), the data length at byte 54, the reason length after the
 /// data, and steps over the event (58 bytes and the two lengths). It reads no
-/// payload. The code and the detail are kept for the kinds that name a fact
-/// in them (2 task run ended, 8 workflow run event); the trailer state is the
-/// last byte of the data of a workflow run event (its trailer is the last 6
-/// bytes).
+/// payload. The code is kept for the kinds that name a fact in it (1 task run
+/// sent and 4 workflow run started: the origin; 2 task run ended; 8 workflow
+/// run event), and the detail for a workflow run event. The trailer state is
+/// the last byte of the data of a workflow run event (its trailer is the last
+/// 6 bytes).
 static COUNT_HEADS: TypedStatement = TypedStatement::new(
     "feed_loop_count_heads",
     "WITH RECURSIVE g AS MATERIALIZED ( \
@@ -92,7 +107,7 @@ static COUNT_HEADS: TypedStatement = TypedStatement::new(
                      THEN get_byte(bytes, at + 55 + data_length) ELSE 0 END AS state_after \
          FROM w) \
      SELECT kind::int2 AS kind, \
-            (CASE WHEN kind IN (2, 8) THEN code ELSE 0 END)::int2 AS code, \
+            (CASE WHEN kind IN (1, 2, 4, 8) THEN code ELSE 0 END)::int2 AS code, \
             (CASE WHEN kind = 8 THEN detail ELSE 0 END)::int2 AS detail, \
             state_after::int2 AS state_after, \
             count(*)::int8 AS events \
@@ -195,6 +210,23 @@ impl StallClock {
     }
 }
 
+/// A child tells the worker that it committed: the loop looks at the pending
+/// groups soon. The child drains the notices of its writes itself.
+impl FeedBell for OpenPools {
+    fn ring(&self) {
+        self.pump().note_write_elsewhere();
+    }
+}
+
+/// What a look at the pending groups found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    NothingPending,
+    GroupsPending,
+    /// The read failed: groups may be pending.
+    Failed,
+}
+
 /// The feed sequencer loop of a worker.
 #[derive(Clone)]
 pub(super) struct FeedSequencerLoop {
@@ -207,8 +239,11 @@ pub(super) struct FeedSequencerLoop {
 /// How a turn of the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TurnEnd {
-    /// The sequencer found nothing to move, or another sequencer runs.
-    Idle,
+    /// No group was pending, another sequencer runs, or the counter row is
+    /// missing: this turn moved nothing.
+    MovedNothing,
+    /// Groups moved, and the last transaction took every group it saw.
+    MovedAll,
     /// [`PASSES_PER_TURN`] transactions ran and groups still moved.
     PassBoundReached,
     /// A transaction failed; the loop logged it.
@@ -216,9 +251,9 @@ enum TurnEnd {
 }
 
 impl FeedSequencerLoop {
-    /// Runs turns until `stop`: each turn moves and counts, and the loop
-    /// reads the pending groups once per [`PENDING_READ_INTERVAL`]. Returns
-    /// at the stop, between two turns.
+    /// Runs turns until `stop`: each turn looks at the pending groups, and
+    /// moves and counts them when there are any. Returns at the stop, between
+    /// two turns.
     pub(super) async fn run(&self, stop: &CancellationToken) {
         let looped = self.clone();
         let stop = stop.clone();
@@ -233,28 +268,40 @@ impl FeedSequencerLoop {
     /// The turns of the loop, on its own task: [`FeedSequencerLoop::run`]
     /// waits for this future from the serve chain, so the work of a turn
     /// never adds the frames of the serve chain to its stack.
-    async fn run_turns(self, stop: CancellationToken) {
+    pub(super) async fn run_turns(self, stop: CancellationToken) {
         let mut clock: Option<StallClock> = None;
-        let mut last_pending_read: Option<Instant> = None;
         while !stop.is_cancelled() {
-            let turn = self.turn().await;
-            if last_pending_read.is_none_or(|at| at.elapsed() >= PENDING_READ_INTERVAL) {
-                self.read_pending(&mut clock).await;
-                last_pending_read = Some(Instant::now());
+            let turn = match self.look(&mut clock).await {
+                Look::NothingPending => TurnEnd::MovedNothing,
+                Look::GroupsPending | Look::Failed => self.turn().await,
+            };
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = self.wait_after(turn) => {}
             }
-            match turn {
-                TurnEnd::PassBoundReached => tokio::task::yield_now().await,
-                TurnEnd::Idle | TurnEnd::Failed => {
-                    tokio::select! {
-                        () = stop.cancelled() => {}
-                        () = tokio::time::sleep(Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS)) => {}
-                    }
+        }
+    }
+
+    /// Waits until the next look is due after a turn that ended with `turn`.
+    async fn wait_after(&self, turn: TurnEnd) {
+        let shortest = Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS);
+        match turn {
+            TurnEnd::PassBoundReached => tokio::task::yield_now().await,
+            TurnEnd::MovedAll | TurnEnd::Failed => tokio::time::sleep(shortest).await,
+            TurnEnd::MovedNothing => {
+                tokio::time::sleep(shortest).await;
+                tokio::select! {
+                    () = self.pump.pump().next_poke() => {}
+                    () = tokio::time::sleep(PENDING_READ_INTERVAL.saturating_sub(shortest)) => {}
                 }
             }
         }
     }
 
-    /// Up to [`PASSES_PER_TURN`] sequencer transactions, each counted.
+    /// Up to [`PASSES_PER_TURN`] sequencer transactions, each counted. A
+    /// transaction takes at most [`FEED_SEQUENCE_BATCH`] writing
+    /// transactions, each with one group or more: one that moved fewer groups
+    /// than that took every group it saw, and the turn ends with it.
     async fn turn(&self) -> TurnEnd {
         for _ in 0..PASSES_PER_TURN {
             let pass = sequence_once(
@@ -268,16 +315,21 @@ impl FeedSequencerLoop {
                 Ok(SequencerOutcome::Moved {
                     groups,
                     last_position,
-                }) => self.count_moved(groups, last_position).await,
+                }) => {
+                    self.count_moved(groups, last_position).await;
+                    if (groups as usize) < FEED_SEQUENCE_BATCH {
+                        return TurnEnd::MovedAll;
+                    }
+                }
                 Ok(SequencerOutcome::CounterRowMissing) => {
                     tracing::warn!(
                         "the feed counter row does not exist; pending feed groups stay pending \
                          until the install seeds it"
                     );
-                    return TurnEnd::Idle;
+                    return TurnEnd::MovedNothing;
                 }
                 Ok(SequencerOutcome::NothingPending | SequencerOutcome::AnotherSequencerRuns) => {
-                    return TurnEnd::Idle
+                    return TurnEnd::MovedNothing
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -311,7 +363,7 @@ impl FeedSequencerLoop {
 
     /// Reads the pending groups and gives them, with the stall time, to the
     /// telemetry. A failed read is logged and leaves the gauges.
-    async fn read_pending(&self, clock: &mut Option<StallClock>) {
+    async fn look(&self, clock: &mut Option<StallClock>) -> Look {
         match read_pending(&self.pool, self.log).await {
             Ok(snapshot) => {
                 let now = Instant::now();
@@ -324,12 +376,19 @@ impl FeedSequencerLoop {
                 };
                 self.telemetry
                     .feed_pending_read(snapshot.groups, stalled_for);
+                match snapshot.oldest_pending_xact_id {
+                    Some(_) => Look::GroupsPending,
+                    None => Look::NothingPending,
+                }
             }
-            Err(error) => tracing::warn!(
-                %error,
-                "the pending feed groups were not read ({error}); the feed gauges keep their \
-                 last values"
-            ),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the pending feed groups were not read ({error}); the feed gauges keep their \
+                     last values"
+                );
+                Look::Failed
+            }
         }
     }
 }

@@ -5,6 +5,8 @@
 //! probe: the unordered iteration finding covers the written forms (`HashSet::from(..)`, `.collect::<HashSet<_>>()`).
 //! Not covered, by design of the floor: a call through an alias or a helper function outside the body.
 
+use std::collections::{HashMap, HashSet};
+
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 
 /// The deepest group nesting that the scan walks. The scan stops at the first group above it and says so
@@ -60,21 +62,31 @@ enum FloorList {
 }
 
 impl FloorList {
-    /// The code of a match inside the body of a durable function or the compute of `record`; a graph builder is
-    /// scanned for the clock only.
-    fn code(self, kind: ImplKind, in_record_compute: bool) -> &'static str {
-        match (self, kind, in_record_compute) {
-            (FloorList::Clock, ImplKind::Graph, _) => "GRAPH_BUILDER_READS_CLOCK",
-            (FloorList::Clock, _, _) => "DURABLE_BODY_READS_CLOCK",
-            (FloorList::Randomness, _, _) => "DURABLE_BODY_READS_RANDOMNESS",
-            (FloorList::Network, _, false) => "DURABLE_BODY_CALLS_NETWORK",
-            (FloorList::Database, _, false) => "DURABLE_BODY_CALLS_DATABASE",
-            (FloorList::File, _, false) => "DURABLE_BODY_READS_FILE",
-            (FloorList::Network | FloorList::Database | FloorList::File, _, true) => {
-                "RECORD_FUNCTION_DOES_IO"
+    /// The code of a match in the body of a durable function; a graph builder is scanned for the clock only.
+    fn code(self, kind: ImplKind) -> &'static str {
+        match (self, kind) {
+            (FloorList::Clock, ImplKind::Graph) => "GRAPH_BUILDER_READS_CLOCK",
+            (FloorList::Clock, _) => "DURABLE_BODY_READS_CLOCK",
+            (FloorList::Randomness, _) => "DURABLE_BODY_READS_RANDOMNESS",
+            (FloorList::Network, _) => "DURABLE_BODY_CALLS_NETWORK",
+            (FloorList::Database, _) => "DURABLE_BODY_CALLS_DATABASE",
+            (FloorList::File, _) => "DURABLE_BODY_READS_FILE",
+            (FloorList::Environment, _) => "DURABLE_BODY_READS_ENVIRONMENT",
+            (FloorList::Concurrency, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+        }
+    }
+
+    /// The code of a match in the compute of `record`, or `None` when a compute may do it. The compute runs one time
+    /// and the run keeps its value, so it may give another value in each run; it does no I/O.
+    fn code_in_record_compute(self) -> Option<&'static str> {
+        match self {
+            FloorList::Network | FloorList::Database | FloorList::File => {
+                Some("RECORD_FUNCTION_DOES_IO")
             }
-            (FloorList::Environment, _, _) => "DURABLE_BODY_READS_ENVIRONMENT",
-            (FloorList::Concurrency, _, _) => "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
+            FloorList::Clock
+            | FloorList::Randomness
+            | FloorList::Environment
+            | FloorList::Concurrency => None,
         }
     }
 
@@ -185,6 +197,8 @@ const FLOOR: &[FloorEntry] = &[
     call(FloorList::File, &["File", "create"]),
     call(FloorList::File, &["OpenOptions", "new"]),
     call(FloorList::Concurrency, &["tokio", "spawn"]),
+    call(FloorList::Concurrency, &["task", "spawn"]),
+    call(FloorList::Concurrency, &["spawn_local"]),
     call(FloorList::Concurrency, &["spawn_blocking"]),
     call(FloorList::Concurrency, &["thread", "spawn"]),
     call(FloorList::Concurrency, &["thread", "scope"]),
@@ -196,24 +210,36 @@ const FLOOR: &[FloorEntry] = &[
     any_under(FloorList::Concurrency, &["rayon"]),
 ];
 
-/// The methods of the context that take the call of a step or a child as their first argument.
-const STEP_METHODS: &[&str] = &[
-    "run_step",
-    "start_step",
-    "run_inline_step",
-    "run_database_step",
-    "run_child",
-    "start_child",
-    "run_step_with_end_hooks",
-    "start_step_with_end_hooks",
-    "run_inline_step_with_end_hooks",
-    "run_database_step_with_end_hooks",
-    "run_child_with_end_hooks",
-    "start_child_with_end_hooks",
+/// What the first argument of a step method names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StepTarget {
+    /// A queued task or a database step.
+    Task,
+    /// A task that runs in the seat of the wake-up.
+    InlineTask,
+    /// A child workflow.
+    Child,
+}
+
+/// The methods of the context that take the call of a step or a child as their first argument, each with what that
+/// argument names.
+const STEP_METHODS: &[(&str, StepTarget)] = &[
+    ("run_step", StepTarget::Task),
+    ("start_step", StepTarget::Task),
+    ("run_inline_step", StepTarget::InlineTask),
+    ("run_database_step", StepTarget::Task),
+    ("run_child", StepTarget::Child),
+    ("start_child", StepTarget::Child),
+    ("run_step_with_end_hooks", StepTarget::Task),
+    ("start_step_with_end_hooks", StepTarget::Task),
+    ("run_inline_step_with_end_hooks", StepTarget::InlineTask),
+    ("run_database_step_with_end_hooks", StepTarget::Task),
+    ("run_child_with_end_hooks", StepTarget::Child),
+    ("start_child_with_end_hooks", StepTarget::Child),
 ];
 
-/// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`, when the call is the whole
-/// argument or the whole right side of a `let` (a `;` or the end follows it).
+/// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
+/// (`X::call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     let (segments, end) = read_path(tokens, 0)?;
     let is_call = matches!(tokens.get(end), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis);
@@ -231,18 +257,58 @@ fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
     Some(tokens[..end - 3].iter().cloned().collect())
 }
 
-/// Whether a step method starts a child workflow.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChildMethod {
-    Yes,
-    No,
+/// The name at the start of a value that is this name or an option of the call that it holds: `name`, `name, ..`,
+/// `name;` or `name.deadline(..)`.
+fn name_of_value(value: &[TokenTree]) -> Option<String> {
+    match value {
+        [name] => ident_text(Some(name)),
+        [name, TokenTree::Punct(after), ..] if matches!(after.as_char(), ',' | ';' | '.') => {
+            ident_text(Some(name))
+        }
+        _ => None,
+    }
 }
 
-fn is_child_method(method: &str) -> ChildMethod {
-    match method.contains("child") {
-        true => ChildMethod::Yes,
-        false => ChildMethod::No,
+/// The names that the body assigns (`name = ..`) anywhere: a loop can read such a name before its assignment, so the
+/// scan does not follow what the name holds. `name = name.deadline(..)` keeps the definition of the call.
+fn assigned_names(body: &TokenStream) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut pending = vec![body.clone()];
+    while let Some(stream) = pending.pop() {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        for (at, token) in tokens.iter().enumerate() {
+            if let TokenTree::Group(group) = token {
+                pending.push(group.stream());
+            }
+            let Some(name) = ident_text(Some(token)) else {
+                continue;
+            };
+            let before = at.checked_sub(1).and_then(|index| tokens.get(index));
+            let is_new_or_member = is_punct(before, '.')
+                || ident_text(before).is_some_and(|word| word == "let" || word == "mut");
+            let keeps_its_call = is_punct(tokens.get(at + 3), '.')
+                && ident_text(tokens.get(at + 2)).as_ref() == Some(&name);
+            if is_assignment(&tokens, at + 1) && !is_new_or_member && !keeps_its_call {
+                names.insert(name);
+            }
+        }
     }
+    names
+}
+
+/// Whether the `=` of an assignment or of a `let` stands at `at`: no `==` and no `=>`.
+fn is_assignment(tokens: &[TokenTree], at: usize) -> bool {
+    is_punct(tokens.get(at), '=')
+        && !is_punct(tokens.get(at + 1), '=')
+        && !is_punct(tokens.get(at + 1), '>')
+}
+
+/// Whether the group before `after` is the end of a pattern (`Order { call } =>`, `let Order { call } = ..`,
+/// `|Order { call }|`, `for Order { call } in ..`) and not a block or a value.
+fn ends_a_pattern(after: Option<&TokenTree>) -> bool {
+    is_punct(after, '=')
+        || is_punct(after, '|')
+        || ident_text(after).is_some_and(|word| word == "in")
 }
 
 /// A match of the floor, or another finding of the scan.
@@ -268,6 +334,8 @@ pub(crate) struct BodyScan {
     pub(crate) patches: Vec<TokenStream>,
     /// The type path of each task or database step that a step method names as `X::call(..)` or `X::inline_call(..)`.
     pub(crate) task_targets: Vec<TokenStream>,
+    /// The type paths of `task_targets` that the body runs as inline steps.
+    pub(crate) inline_targets: Vec<TokenStream>,
     /// The type path of each child workflow that `run_child` or `start_child` names as `X::call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
     /// The step methods whose argument is not `X::call(..)` or a name bound to it, so no task is named.
@@ -308,8 +376,11 @@ struct Scanner<'a> {
     kind: ImplKind,
     context_name: Option<&'a str>,
     scan: BodyScan,
-    /// The names bound by `let name = X::call(..)`, with the tokens of `X`.
-    bound_calls: std::collections::HashMap<String, TokenStream>,
+    /// The names that hold a call at the token that the walk reads, with the tokens of its type path: `let name =
+    /// X::call(..)` gives `name` the call of `X`.
+    held_calls: HashMap<String, TokenStream>,
+    /// The names that the body assigns: the scan names no target by one of them.
+    assigned_names: HashSet<String>,
 }
 
 /// Scans the body of `run` or `build`. `context_name` is the name of the context parameter, when the function has one.
@@ -320,7 +391,8 @@ pub(crate) fn scan_body(body: TokenStream, kind: ImplKind, context_name: Option<
         kind,
         context_name,
         scan: BodyScan::default(),
-        bound_calls: std::collections::HashMap::new(),
+        held_calls: HashMap::new(),
+        assigned_names: assigned_names(&body),
     };
     match scanner.walk(body, Region::Body, 0) {
         Ok(()) => {}
@@ -425,11 +497,45 @@ impl Scanner<'_> {
         depth: usize,
     ) -> Result<(), ScanFailure> {
         let tokens: Vec<TokenTree> = stream.into_iter().collect();
-        let mut at = 0;
+        self.walk_from(&tokens, 0, region, depth)
+    }
+
+    /// Reads the tokens of one level from the index `start`.
+    fn walk_from(
+        &mut self,
+        tokens: &[TokenTree],
+        start: usize,
+        region: Region,
+        depth: usize,
+    ) -> Result<(), ScanFailure> {
+        let mut at = start;
         while at < tokens.len() {
-            at = self.step(&tokens, at, region, depth)?;
+            at = self.step(tokens, at, region, depth)?;
         }
         Ok(())
+    }
+
+    /// Reads the group at `at`. A block gives back the names of the code around it: what it binds ends with it.
+    fn read_group(
+        &mut self,
+        tokens: &[TokenTree],
+        at: usize,
+        region: Region,
+        depth: usize,
+    ) -> Result<usize, ScanFailure> {
+        let TokenTree::Group(group) = &tokens[at] else {
+            return Ok(at + 1);
+        };
+        if depth + 1 > NESTING_BOUND {
+            return Err(ScanFailure::NestedTooDeep);
+        }
+        let is_block = group.delimiter() == Delimiter::Brace && !ends_a_pattern(tokens.get(at + 1));
+        let held_around = is_block.then(|| self.held_calls.clone());
+        self.walk(group.stream(), region, depth + 1)?;
+        if let Some(held) = held_around {
+            self.held_calls = held;
+        }
+        Ok(at + 1)
     }
 
     /// Reads the token at `at` and answers the index to go on from.
@@ -441,21 +547,15 @@ impl Scanner<'_> {
         depth: usize,
     ) -> Result<usize, ScanFailure> {
         match &tokens[at] {
-            TokenTree::Group(group) => {
-                if depth + 1 > NESTING_BOUND {
-                    return Err(ScanFailure::NestedTooDeep);
-                }
-                self.walk(group.stream(), region, depth + 1)?;
-                Ok(at + 1)
-            }
+            TokenTree::Group(_) => self.read_group(tokens, at, region, depth),
             TokenTree::Ident(ident) if ident == "for" => {
-                self.read_for_loop(tokens, at);
+                match region {
+                    Region::Body => self.read_for_loop(tokens, at),
+                    Region::RecordCompute => {}
+                }
                 Ok(at + 1)
             }
-            TokenTree::Ident(ident) if ident == "let" => {
-                self.read_call_binding(tokens, at);
-                Ok(at + 1)
-            }
+            TokenTree::Ident(ident) if ident == "let" => Ok(self.read_let(tokens, at)),
             TokenTree::Ident(_)
                 if is_punct(at.checked_sub(1).and_then(|before| tokens.get(before)), '.') =>
             {
@@ -483,6 +583,11 @@ impl Scanner<'_> {
         if names_context && !is_punct(after, '.') {
             self.scan.context_passed_on += 1;
         }
+        // A name that is no receiver and takes no new value is moved or bound again (a pattern, a parameter of a
+        // closure): it holds its call no more.
+        if segments.len() == 1 && !is_punct(after, '.') && !is_assignment(tokens, end) {
+            self.held_calls.remove(&segments[0]);
+        }
         if region == Region::RecordCompute {
             self.read_record_compute_use(&segments, span);
         }
@@ -494,19 +599,26 @@ impl Scanner<'_> {
             };
             let listed_for_graph = self.kind != ImplKind::Graph || entry.list == FloorList::Clock;
             if written_as_wanted && listed_for_graph && entry_matches(entry, &segments) {
-                self.scan.findings.push(Finding {
-                    code: entry.list.code(self.kind, region == Region::RecordCompute),
-                    detail: format!(
-                        "the body uses `{}`; {}",
-                        path_text(&segments),
-                        entry.list.hint()
-                    ),
-                    span,
-                });
+                let code = match region {
+                    Region::Body => Some(entry.list.code(self.kind)),
+                    Region::RecordCompute => entry.list.code_in_record_compute(),
+                };
+                if let Some(code) = code {
+                    self.scan.findings.push(Finding {
+                        code,
+                        detail: format!(
+                            "the body uses `{}`; {}",
+                            path_text(&segments),
+                            entry.list.hint()
+                        ),
+                        span,
+                    });
+                }
                 break;
             }
         }
         if self.kind == ImplKind::BlockingDurableFunction
+            && region == Region::Body
             && is_call
             && segments.last().is_some_and(|last| last == "catch_unwind")
         {
@@ -564,11 +676,10 @@ impl Scanner<'_> {
         if arguments.delimiter() != Delimiter::Parenthesis {
             return Ok(at + 1);
         }
-        let self_context_call = region == Region::RecordCompute
-            && at >= 2
+        let is_context_call = at >= 2
             && ident_text(tokens.get(at - 2))
                 .is_some_and(|receiver| self.context_name == Some(receiver.as_str()));
-        if self_context_call {
+        if is_context_call && region == Region::RecordCompute {
             self.scan.findings.push(Finding {
                 code: "RECORD_FUNCTION_CALLS_HORSIES",
                 detail: format!("the compute of `record` calls `{name}` on the context; a compute does not call the context"),
@@ -579,10 +690,16 @@ impl Scanner<'_> {
         if name == "patch_applies" {
             self.read_patch_argument(&argument_tokens);
         }
-        if STEP_METHODS.contains(&name.as_str()) {
-            self.read_step_target(&name, &argument_tokens);
+        let mut first_argument_token = 0;
+        if let Some((_method, target)) = STEP_METHODS.iter().find(|(method, _)| *method == name) {
+            self.read_step_target(*target, &argument_tokens);
+            // The step takes the call that a name holds. The name keeps it: another arm can give it to its own step.
+            first_argument_token = usize::from(
+                name_of_value(&argument_tokens)
+                    .is_some_and(|name| self.held_calls.contains_key(&name)),
+            );
         }
-        let inner_region = if name == "record" {
+        let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
         } else {
             region
@@ -590,7 +707,12 @@ impl Scanner<'_> {
         if depth + 1 > NESTING_BOUND {
             return Err(ScanFailure::NestedTooDeep);
         }
-        self.walk(arguments.stream(), inner_region, depth + 1)?;
+        self.walk_from(
+            &argument_tokens,
+            first_argument_token,
+            inner_region,
+            depth + 1,
+        )?;
         Ok(open + 1)
     }
 
@@ -623,37 +745,49 @@ impl Scanner<'_> {
         }
     }
 
-    /// `let name = X::call(..)` binds `name` to the call of `X`, so a later `ctx.run_step(name)` names `X`.
-    fn read_call_binding(&mut self, tokens: &[TokenTree], at: usize) {
-        let name_at = match ident_text(tokens.get(at + 1)) {
-            Some(text) if text == "mut" => at + 2,
-            Some(_) => at + 1,
-            None => return,
-        };
+    /// `let name = X::call(..)` gives `name` the call of `X`, so a later `ctx.run_step(name)` names `X`. Any other value
+    /// takes the call from the name. Answers the index to go on from: the `=`, or the pattern of another form of `let`.
+    fn read_let(&mut self, tokens: &[TokenTree], at: usize) -> usize {
+        let is_mutable = ident_text(tokens.get(at + 1)).is_some_and(|word| word == "mut");
+        let name_at = at + 1 + usize::from(is_mutable);
         let Some(name) = ident_text(tokens.get(name_at)) else {
-            return;
+            return at + 1;
         };
-        if !is_punct(tokens.get(name_at + 1), '=') {
-            return;
+        if !is_assignment(tokens, name_at + 1) {
+            return at + 1;
         }
-        if let Some(type_path) = call_type_path(&tokens[name_at + 2..]) {
-            self.bound_calls.insert(name, type_path);
-        }
+        match self.call_type_path_of(&tokens[name_at + 2..]) {
+            Some(type_path) => self.held_calls.insert(name, type_path),
+            None => self.held_calls.remove(&name),
+        };
+        name_at + 1
     }
 
-    /// The first argument of a step method: `X::call(..)`, `X::inline_call(..)` or a name bound to one gives a fact
-    /// `X`, a task target for a step method and a child target for `run_child` and `start_child` (with or without end
-    /// hooks). Any other argument is an unresolved site of that kind.
-    fn read_step_target(&mut self, method: &str, argument: &[TokenTree]) {
-        let named = call_type_path(argument).or_else(|| match argument {
-            [TokenTree::Ident(name)] => self.bound_calls.get(&name.to_string()).cloned(),
-            _ => None,
-        });
-        match (is_child_method(method), named) {
-            (ChildMethod::Yes, Some(type_path)) => self.scan.child_targets.push(type_path),
-            (ChildMethod::No, Some(type_path)) => self.scan.task_targets.push(type_path),
-            (ChildMethod::Yes, None) => self.scan.unresolved_child_sites += 1,
-            (ChildMethod::No, None) => self.scan.unresolved_task_sites += 1,
+    /// The type path of the call that a value is: `X::call(..)`, or a name that holds one.
+    fn call_type_path_of(&self, value: &[TokenTree]) -> Option<TokenStream> {
+        call_type_path(value).or_else(|| {
+            let name = name_of_value(value)?;
+            let held = self.held_calls.get(&name)?;
+            (!self.assigned_names.contains(&name)).then(|| held.clone())
+        })
+    }
+
+    /// The first argument of a step method: `X::call(..)`, `X::inline_call(..)` or a name that holds one gives a fact
+    /// `X`: a task target for a step method (an inline step also gives an inline target), and a child target for
+    /// `run_child` and `start_child` (with or without end hooks). Any other argument is an unresolved site of that kind.
+    fn read_step_target(&mut self, target: StepTarget, argument: &[TokenTree]) {
+        let named = self.call_type_path_of(argument);
+        match (target, named) {
+            (StepTarget::Child, Some(type_path)) => self.scan.child_targets.push(type_path),
+            (StepTarget::Task, Some(type_path)) => self.scan.task_targets.push(type_path),
+            (StepTarget::InlineTask, Some(type_path)) => {
+                self.scan.inline_targets.push(type_path.clone());
+                self.scan.task_targets.push(type_path);
+            }
+            (StepTarget::Child, None) => self.scan.unresolved_child_sites += 1,
+            (StepTarget::Task | StepTarget::InlineTask, None) => {
+                self.scan.unresolved_task_sites += 1;
+            }
         }
     }
 
@@ -758,11 +892,15 @@ fn read_body_function(
         TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
             Some(group.clone())
         }
-        _ => None,
+        TokenTree::Group(_) | TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
+            None
+        }
     })?;
     let body = items[at + 2..].iter().find_map(|token| match token {
         TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => Some(group.clone()),
-        _ => None,
+        TokenTree::Group(_) | TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
+            None
+        }
     })?;
     let parameter_tokens: Vec<TokenTree> = parameters.stream().into_iter().collect();
     let context_name = parameter_tokens
@@ -883,6 +1021,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     );
     let patches = &scan.patches;
     let task_targets = &scan.task_targets;
+    let inline_targets = &scan.inline_targets;
     let child_targets = &scan.child_targets;
     let facts = match scan.end {
         ScanEnd::Finished => {
@@ -894,6 +1033,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                 const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_with(
                     &[ #(#patches),* ],
                     &[ #(#task_targets::NAME),* ],
+                    &[ #(#inline_targets::NAME),* ],
                     &[ #(#child_targets::NAME),* ],
                     #unresolved_task_sites,
                     #unresolved_child_sites,
@@ -906,6 +1046,7 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
             const BODY_FACTS: ::horsies::BodyFacts = ::horsies::BodyFacts::written_by_workflow_attribute_cut_short(
                 &[ #(#patches),* ],
                 &[ #(#task_targets::NAME),* ],
+                &[ #(#inline_targets::NAME),* ],
                 &[ #(#child_targets::NAME),* ],
                 #NESTING_BOUND,
             );
@@ -987,6 +1128,35 @@ mod tests {
     }
 
     #[test]
+    fn a_task_or_a_thread_that_the_body_starts_is_found_under_each_path_of_its_function() {
+        for start in [
+            "tokio::spawn(work)",
+            "tokio::task::spawn(work)",
+            "task::spawn(work)",
+            "tokio::task::spawn_local(work)",
+            "task::spawn_local(work)",
+            "tokio::task::spawn_blocking(work)",
+            "task::spawn_blocking(work)",
+            "std::thread::spawn(work)",
+            "thread::spawn(work)",
+        ] {
+            for kind in [ImplKind::DurableFunction, ImplKind::BlockingDurableFunction] {
+                let found = scan(kind, &format!("{{ let started = {start}; }}"));
+                assert_eq!(
+                    codes(&found),
+                    ["DURABLE_BODY_CONCURRENCY_PRIMITIVE"],
+                    "{start}"
+                );
+            }
+        }
+        let own = scan(
+            ImplKind::DurableFunction,
+            "{ let a = tasks::spawn(work); let b = pool.spawn(work); }",
+        );
+        assert!(own.findings.is_empty(), "{:?}", own.findings);
+    }
+
+    #[test]
     fn a_graph_builder_is_scanned_for_the_clock_only() {
         let found = scan(
             ImplKind::Graph,
@@ -1017,6 +1187,37 @@ mod tests {
                 "RECORD_FUNCTION_CALLS_HORSIES",
                 "RECORD_FUNCTION_CALLS_HORSIES"
             ]
+        );
+    }
+
+    #[test]
+    fn the_compute_of_a_record_may_give_another_value_in_each_run() {
+        for body in [
+            "{ ctx.record(|| SystemTime::now()).await; }",
+            "{ ctx.record(|| rand::random::<u64>()).await; }",
+            "{ ctx.record(|| std::env::var(name)).await; }",
+            "{ ctx.record(|| thread::spawn(sum).join()).await; }",
+            "{ ctx.record(|| { let mut all = 0; for a in HashSet::from([1, 2]) { all += a; } all }).await; }",
+        ] {
+            let found = scan(ImplKind::DurableFunction, body);
+            assert!(codes(&found).is_empty(), "{body}: {:?}", codes(&found));
+        }
+        let blocking = scan(
+            ImplKind::BlockingDurableFunction,
+            "{ ctx.record(|| std::panic::catch_unwind(parse).is_ok()) }",
+        );
+        assert!(codes(&blocking).is_empty(), "{:?}", codes(&blocking));
+    }
+
+    #[test]
+    fn a_record_method_of_another_value_is_read_as_the_body() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ histogram.record(Instant::now()); ctx.record(|| 1).await; Instant::now(); }",
+        );
+        assert_eq!(
+            codes(&found),
+            ["DURABLE_BODY_READS_CLOCK", "DURABLE_BODY_READS_CLOCK"]
         );
     }
 
@@ -1074,6 +1275,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inline_step_is_a_task_target_and_an_inline_target() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.run_step(Charge::call(i)).await; ctx.run_inline_step(Quote::inline_call(i)).await; let fee = Fee::inline_call(i); ctx.run_inline_step(fee).await; ctx.run_inline_step_with_end_hooks(Tax::inline_call(i), []).await; ctx.run_inline_step(pick(i)).await; }",
+        );
+        let text = |targets: &[TokenStream]| -> Vec<String> {
+            targets.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(text(&found.task_targets), ["Charge", "Quote", "Fee", "Tax"]);
+        assert_eq!(text(&found.inline_targets), ["Quote", "Fee", "Tax"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+    }
+
+    #[test]
     fn a_name_bound_to_a_call_names_its_target_and_another_argument_is_an_unresolved_site() {
         let found = scan(
             ImplKind::DurableFunction,
@@ -1089,6 +1304,87 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 1);
+    }
+
+    #[test]
+    fn a_name_bound_to_a_call_names_its_target_beside_end_hooks_too() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ let first = Charge::call(i); let second = Settle::call(i); ctx.run_step_with_end_hooks(first, [hook]).await; ctx.start_child_with_end_hooks(second, hooks).await; ctx.run_step_with_end_hooks(pick.call, hooks).await; }",
+        );
+        let tasks: Vec<String> = found.task_targets.iter().map(ToString::to_string).collect();
+        let children: Vec<String> = found
+            .child_targets
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(tasks, ["Charge"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(found.unresolved_task_sites, 1);
+        assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    /// The task targets, the child targets and the count of the unresolved sites of a durable body.
+    fn targets(body: &str) -> (Vec<String>, Vec<String>, usize) {
+        let found = scan(ImplKind::DurableFunction, body);
+        let text = |targets: &[TokenStream]| -> Vec<String> {
+            targets.iter().map(ToString::to_string).collect()
+        };
+        (
+            text(&found.task_targets),
+            text(&found.child_targets),
+            found.unresolved_task_sites + found.unresolved_child_sites,
+        )
+    }
+
+    #[test]
+    fn a_name_that_can_hold_another_call_is_an_unresolved_site() {
+        for body in [
+            "{ let call = Charge::call(i); let call = pick(i); ctx.run_step(call).await; }",
+            "{ let call = Charge::call(i); let (call, rest) = pair; ctx.run_step(call).await; }",
+            "{ let call = Charge::call(i); let call: AnyCall = pick(i); ctx.run_step(call).await; }",
+            "{ let mut call = Charge::call(i); if b { call = Refund::call(i); } ctx.run_step(call).await; }",
+            "{ let mut call = Charge::call(i); loop { ctx.run_step(call).await; call = Refund::call(i); } }",
+            "{ let call = Charge::call(i); for call in calls { ctx.run_step(call).await; } }",
+            "{ let call = Charge::call(i); for (call, at) in calls { ctx.run_step(call).await; } }",
+            "{ let call = Charge::call(i); if let Some(call) = next { ctx.run_step(call).await; } }",
+            "{ let call = Charge::call(i); match next { Some(call) => ctx.run_step(call).await, None => none } }",
+            "{ let call = Charge::call(i); match next { Next { call, .. } => ctx.run_step(call).await } }",
+            "{ let call = Charge::call(i); pick(|call| ctx.run_step(call)).await; }",
+        ] {
+            let (tasks, children, unresolved) = targets(body);
+            assert!(tasks.is_empty() && children.is_empty(), "{body}: {tasks:?}");
+            assert_eq!(unresolved, 1, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_bound_again_to_a_call_names_the_call_that_it_holds_at_the_step() {
+        let (tasks, _children, unresolved) = targets(
+            "{ let call = Charge::call(i); ctx.run_step(call).await; let call = Refund::call(i); ctx.run_step(call).await; }",
+        );
+        assert_eq!(tasks, ["Charge", "Refund"]);
+        assert_eq!(unresolved, 0);
+        let (tasks, _children, unresolved) = targets(
+            "{ let call = Charge::call(i); if b { let call = Refund::call(i); ctx.run_step(call).await; } ctx.run_step(call).await; }",
+        );
+        assert_eq!(tasks, ["Refund", "Charge"]);
+        assert_eq!(unresolved, 0);
+        let (tasks, _children, unresolved) = targets(
+            "{ let call = Charge::call(i); match kind { Kind::A => ctx.run_step(call).await, Kind::B => ctx.start_step(call).await } }",
+        );
+        assert_eq!(tasks, ["Charge", "Charge"]);
+        assert_eq!(unresolved, 0);
+    }
+
+    #[test]
+    fn the_options_of_a_call_keep_its_target() {
+        let (tasks, children, unresolved) = targets(
+            "{ let call = Charge::call(i).delay(d); let call = call.deadline(d); ctx.run_step(call).await; let mut child = Settle::call(i); if b { child = child.deadline(d); } ctx.run_child(child.retention(r)).await; let other = child; }",
+        );
+        assert_eq!(tasks, ["Charge"]);
+        assert_eq!(children, ["Settle"]);
+        assert_eq!(unresolved, 0);
     }
 
     #[test]

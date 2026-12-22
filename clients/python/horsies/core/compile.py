@@ -8,12 +8,13 @@ import dataclasses
 import inspect
 import json
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
+from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
     BodyEndClean,
@@ -27,12 +28,14 @@ from horsies._outcome_support import (
 )
 from horsies._reasons import BuiltInCode, CallName, CheckProblemCode, HorsiesDefect
 from horsies._outcomes import Err, Ok, StopRequested
-from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection
+from horsies.core.caller_tx import AsyncStepConnection, BlockingStepConnection, StepWork
+from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
-from horsies.core.client_checks.graph_check import GraphBlueprint
+from horsies.core.client_checks.graph_check import GraphBlueprint, first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
+from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
@@ -44,8 +47,9 @@ from horsies.core.codec import (
 )
 from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
+from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
-from horsies.core.settings import app_locator_from_environment
+from horsies.core.settings import app_locator_of_this_process
 from horsies.core.durable import (
     _declared_signal_name,
     type_text,
@@ -250,10 +254,11 @@ def compile_app_definitions(
         Retention,
         RunLimit,
         Task,
-        resolved_retention,
+        default_retention_of,
         retention_of,
     )
 
+    default_retention = default_retention_of(definitions)
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
@@ -317,7 +322,7 @@ def compile_app_definitions(
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_task = cast('Task[Any, Any, Any]', t)
-            _add_ret('TASK', retention_of(typed_task))
+            _add_ret('TASK', retention_of(typed_task, default_retention))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             _add_error_codes(t._err_type)
@@ -374,7 +379,7 @@ def compile_app_definitions(
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
-        _add_ret('WORKFLOW', retention_of(wf_impl))
+        _add_ret('WORKFLOW', retention_of(wf_impl, default_retention))
         _add_run_limit(wf_impl._run_limit)
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
@@ -412,7 +417,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret, resolved_retention(definitions._default_retention))
+        code_schedule = _compile_code_schedule(sched, _add_ret, default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -516,7 +521,7 @@ def _compile_code_schedule(
     elif isinstance(target, DatabaseStepTask):
         ret = default_retention
     else:
-        ret = retention_of(target)
+        ret = retention_of(target, default_retention)
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: BridgeDict = {
@@ -569,8 +574,8 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
-                return _encode_task_end(res, ledger, ok_tp)
-            except (Exception, KeyboardInterrupt) as exc:
+                return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -584,8 +589,8 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             if isinstance(decoded_in, Err):
                 return _stored_input_unreadable_end(decoded_in.error)
             res = fn(Attempt(core_attempt), decoded_in.value)
-            return _encode_task_end(res, ledger, ok_tp)
-        except (Exception, KeyboardInterrupt) as exc:
+            return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -614,10 +619,14 @@ def wrap_database_step_body(
                 decoded_in = decode_bytes(raw_input, in_tp)
                 if isinstance(decoded_in, Err):
                     return _stored_input_unreadable_end(decoded_in.error)
-                tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(core_tx), core_tx)
-                res = await fn(tx, decoded_in.value)
+                work = StepWork(core_tx)
+                tx = AsyncCallerTransaction._for_database_step(AsyncStepConnection(work), work)
+                try:
+                    res = await fn(tx, decoded_in.value)
+                finally:
+                    await work.end()
                 return _encode_task_end(res, ledger, ok_tp)
-            except (Exception, KeyboardInterrupt) as exc:
+            except (Exception, KeyboardInterrupt, SystemExit) as exc:
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -633,7 +642,7 @@ def wrap_database_step_body(
             tx = CallerTransaction._for_database_step(BlockingStepConnection(core_tx), core_tx)
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
-        except (Exception, KeyboardInterrupt) as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -651,6 +660,20 @@ def _stored_input_unreadable_end(failure: DecodeFailure) -> BridgeDict:
     return _built_in_failure_end(
         BuiltInCode.STORED_INPUT_UNREADABLE, f'the stored input does not read as the input type: {failure.message}'
     )
+
+
+# SAFETY: `res` is what a user body returned, of any type; the isinstance check below and `_encode_task_end` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
+def _end_of_returned_body(core_attempt: _core.CoreAttempt, res: object, ledger: LookedAtLedger, ok_tp: object) -> BridgeDict:
+    """The end of the attempt whose body returned `res`.
+
+    The return fixes the end, so the core learns of it before the encode: a deadline that passes while the value is
+    encoded does not end the attempt. When the deadline or a stop came before the return, the core drops what the body
+    returned, and nothing is encoded. `StopRequested` answers a stop request that the run holds; to announce it as a
+    return would close that request.
+    """
+    if not isinstance(res, StopRequested) and core_attempt.enter_end_path() == 'ALREADY_STOPPED':
+        return {'kind': 'STOP_REQUESTED'}
+    return _encode_task_end(res, ledger, ok_tp)
 
 
 # SAFETY: `res` is what a user body returned, of any type; `judge_body_end` and the isinstance checks of `_encode_task_result` test it before use, and `ok_tp` is a type form that only `decode_bytes` reads.
@@ -718,13 +741,16 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
     )
 
 
-def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], BridgeDict]:
-    """The runner of a graph builder for `bridge/src/app_code.rs`. It answers the blueprint text (`BLUEPRINT`), or
-    `INPUT_UNREADABLE` for a stored input that does not decode into the input type; then no builder code runs. An
-    exception of the builder code goes through."""
+def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, BridgeDict, BridgeDict], BridgeDict]:
+    """The runner of a graph builder for `bridge/src/app_code.rs`: it takes the stored input and the two origins of the
+    run. It answers the blueprint text (`BLUEPRINT`), or `INPUT_UNREADABLE` for a stored input that does not decode into
+    the input type; then no builder code runs. An exception of the builder code goes through. A node input that does not
+    fit the declared input type is a defect of the builder, and nothing of the graph is stored."""
     from horsies._context import GraphBuilder
 
-    def _run_builder(_name: str, _version: int, raw_input: bytes) -> BridgeDict:
+    def _run_builder(
+        _name: str, _version: int, raw_input: bytes, origin: BridgeDict, root_origin: BridgeDict
+    ) -> BridgeDict:
         decoded_in = decode_bytes(raw_input, wf._input_type)
         if isinstance(decoded_in, Err):
             return {
@@ -732,8 +758,11 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes], Brid
                 'declared_type': type_text(wf._input_type),
                 'cause': decoded_in.error.message,
             }
-        state = GraphBuildState()
+        state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
         end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        misfit = first_misfit_of_a_node_input(state.node_targets)
+        if misfit is not None:
+            raise HorsiesDefect('GraphBuilder', misfit)
         return {'kind': 'BLUEPRINT', 'text': state.to_blueprint_json(end_obj)}
 
     return _run_builder
@@ -748,6 +777,21 @@ def _make_value_checker(tp: object) -> Callable[[bytes], str | None]:
         return None
 
     return _check
+
+
+def _wait_on_child_loop(awaitable: Awaitable[None], event_loop: asyncio.AbstractEventLoop | None) -> None:
+    """Run what a `def` start hook returned on the event loop of the task bodies, and wait for its end on this thread.
+
+    What the hook makes for its loop (a client, a lock) then belongs to the loop of the bodies. Raises what the awaitable
+    raises. It has no bound of its own: the core ends the child when the hook passes its `max_duration`.
+    """
+    if event_loop is None:
+        raise HorsiesDefect('worker.child_process_start', 'a start hook ran in a process that has no event loop for task bodies')
+
+    async def _awaited() -> None:
+        await awaitable
+
+    asyncio.run_coroutine_threadsafe(_awaited(), event_loop).result()
 
 
 def compile_app_code(
@@ -771,7 +815,9 @@ def compile_app_code(
     durable_list: list[BridgeDict] = []
     graph_list: list[BridgeDict] = []
     value_types: list[BridgeDict] = []
+    # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
+    stored_value_limit = CLUSTER_STORED_VALUE_LIMIT_BYTES if worker is None else worker._cluster._stored_value_limit_bytes
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -812,14 +858,13 @@ def compile_app_code(
         if isinstance(wf, DurableFunction):
             # SAFETY: the isinstance above narrows to `DurableFunction` with unknown type arguments; `Any` names them, and this code reads no type argument.
             df_impl = cast('DurableFunction[Any, Any, Any]', wf)
+            wrap_body = wrap_async_durable_body if df_impl._is_async else wrap_blocking_durable_body
             durable_list.append(
                 {
                     'workflow_name': wf.name,
                     'version': wf.version,
                     'is_blocking': not df_impl._is_async,
-                    'body': wrap_async_durable_body(df_impl, value_codec=value_codec)
-                    if df_impl._is_async
-                    else wrap_blocking_durable_body(df_impl, value_codec=value_codec),
+                    'body': wrap_body(df_impl, stored_value_limit=stored_value_limit, value_codec=value_codec),
                 }
             )
             scan, _scan_problems = scan_durable_body(df_impl)
@@ -860,17 +905,18 @@ def compile_app_code(
 
             async def _async_hook(_kind: str) -> None:
                 await hook_fn()
+                if event_loop is not None:
+                    wrap_those_of_the_start_hook(event_loop)
 
             child_start.append({'name': 'child_process_start', 'is_blocking': False, 'hook': _async_hook})
         else:
 
             def _sync_hook(_kind: str) -> None:
-                res = hook_fn()
-                if inspect.isawaitable(res):
-                    async def _await_res() -> None:
-                        await res
-
-                    asyncio.run(_await_res())
+                returned = hook_fn()
+                if inspect.isawaitable(returned):
+                    _wait_on_child_loop(returned, event_loop)
+                if event_loop is not None:
+                    wrap_those_of_the_start_hook(event_loop)
 
             child_start.append({'name': 'child_process_start', 'is_blocking': True, 'hook': _sync_hook})
 
@@ -898,10 +944,10 @@ def compile_database_config(db: Database) -> BridgeDict:
 
 
 def _default_child_launch() -> BridgeDict:
-    """A worker started by `horsies worker <app>` (it sets the locator) starts children of the locator. Any other
+    """A worker started by `horsies worker <app>` (it keeps the locator) starts children of the locator. Any other
     worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
     locator program here; `serve()` refuses that entry before any child starts."""
-    app_locator = app_locator_from_environment()
+    app_locator = app_locator_of_this_process()
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
@@ -926,7 +972,7 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> BridgeDict:
-    from horsies._app import LogFormat
+    from horsies._app import LogFormat, ParentCpu
 
     app_dbs: dict[str, BridgeDict] = {}
     for adb in app_databases:
@@ -948,6 +994,8 @@ def compile_client_config(
 
     worker_dict: BridgeDict | None = None
     if worker is not None:
+        # SAFETY: `_parent_cpu` is typed `ParentCpu`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
+        parent_cpu = cast('object', worker._parent_cpu)
         worker_dict = {
             'name': worker._name,
             'launch': _default_child_launch(),
@@ -995,7 +1043,7 @@ def compile_client_config(
             'self_stop_after_us': td_us(worker._self_stop_after),
             'liveness_margin_us': td_us(worker._liveness_margin),
             'shutdown_wait_limit_us': td_us(worker._shutdown_wait_limit),
-            'parent_cpu': worker._parent_cpu.value,
+            'parent_cpu': parent_cpu.value if isinstance(parent_cpu, ParentCpu) else parent_cpu,
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
@@ -1256,7 +1304,7 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     return tuple(
         ConfigProblem(
             # SAFETY: the core answer gives a code text listed by the check catalog.
-            code=CheckProblemCode(cast('str', p['code'])),
+            code=check_problem_code_of(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
             # SAFETY: the core answer gives the subject text of the problem.
             subject=CheckSubject(text=cast('str', p['subject'])),
@@ -1294,7 +1342,7 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
     parsed: list[ConfigProblem] = [
         ConfigProblem(
             # SAFETY: the core answer gives a code text listed by the check catalog.
-            code=CheckProblemCode(cast('str', p['code'])),
+            code=check_problem_code_of(cast('str', p['code'])),
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
             # SAFETY: the core answer gives the subject text of the problem.
             subject=CheckSubject(text=cast('str', p['subject'])),
@@ -1434,12 +1482,7 @@ def client_settings_of(
 def host_findings(host_problems: object) -> list[ConfigProblem]:
     """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
     `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
-    from horsies._app import (
-        CheckSubject as PublicCheckSubject,
-        ConfigProblem as PublicConfigProblem,
-        NoSourceCause,
-        NoSourceLocation,
-    )
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
 
     # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
     items = cast('list[HostProblem]', host_problems)
@@ -1449,7 +1492,7 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
             severity='FINDING',
             subject=PublicCheckSubject(text=str(HostSubject.of_wire(item['subject']))),
             detail=item['detail'],
-            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+            location=_public_problem_location(item['site']),
         )
         for item in items
         if item['code'] in HOST_FINDING_CODES

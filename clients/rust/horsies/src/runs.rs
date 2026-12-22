@@ -2,9 +2,9 @@
 //!
 //! A run is named by a ref. A ref holds no client and does no I/O. A task run, a durable-function run and a graph run
 //! have three ref types, so a call that only one kind takes (`request_end`, `wait_output`) refuses the others at build
-//! time. `of_id` makes a ref from the id alone: no definition check, values left encoded. A closed family of facts
-//! with different data per member is one enum with a variant per member (an origin, an attempt end, a fire, a run
-//! event).
+//! time. `of_id` makes a ref from the id alone: it names no definition, and its values are left encoded. A closed
+//! family of facts with different data per member is one enum with a variant per member (an origin, an attempt end, a
+//! fire, a run event).
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -228,11 +228,12 @@ impl<'de> serde::Deserialize<'de> for EncodedValue {
     }
 }
 
-/// The declared error's data existed and was erased by retention.
+/// The declared error's data existed and was erased: its codec key was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorDataErased;
 
-/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+/// The data of a declared error left encoded: no data, encoded data, or data erased because its codec key was
+/// destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodedErrorData {
     NoData,
@@ -462,6 +463,7 @@ pub trait RunRef:
 /// state waits and the step reads take both.
 pub trait WorkflowRef:
     RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+    + crate::run_ops::WorkflowOps
 {
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
     type StepsReadReason: Reason + crate::refusal_map::FromAnyRefusal;
@@ -911,7 +913,8 @@ impl<In, T> GraphRunRef<In, T> {
 // A ref by id names the form it expects; a call through a ref of the wrong form answers
 // `RunOfAnotherDefinition` (its `found` names the workflow).
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-    /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
+    /// A ref from the id alone, for a durable-function run: it names no workflow, and its values are left encoded. A
+    /// read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
         DurableRunRef {
             id,
@@ -923,7 +926,8 @@ impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
-    /// A ref from the id alone, for a graph run: no definition check, values left encoded.
+    /// A ref from the id alone, for a graph run: it names no workflow, and its values are left encoded. A read, a wait
+    /// or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
         GraphRunRef {
             id,
@@ -1555,7 +1559,7 @@ impl fmt::Display for AttemptEndCode {
     }
 }
 
-/// One attempt of a task run: open, released at a drain, or ended. An attempt that is not ended has no end and no exit
+/// One attempt of a task run: open, released at a drain, or ended. An open or released attempt has no end and no exit
 /// facts; they exist only in an ended attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttemptFacts {
@@ -1719,8 +1723,8 @@ pub enum StepFacts {
 }
 
 impl fmt::Display for StepFacts {
-    /// The text form: `OPEN <state>`, `ENDED <state> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`, `ENDED SUCCEEDED
-    /// COMPLETED`).
+    /// The text form: `OPEN <state>`, `ENDED <state word of the end> <end>`, `SKIPPED` or `RELEASED` (`OPEN STARTED`,
+    /// `ENDED SUCCEEDED COMPLETED`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Open(open) => write!(f, "OPEN {}", screaming(&format!("{:?}", open.state))),
@@ -1767,7 +1771,9 @@ impl StepFacts {
         }
     }
 
-    /// Where the step is in its life: the code of every variant (`Skipped` and `Released` carry no field for it).
+    /// Where the step is in its life, as a state word: the field of an open step, the one state of a skipped or released
+    /// step, and for an ended step the word of its end (`Completed` is `Succeeded`, `Cancelled` is `Cancelled`, every
+    /// other end is `Failed`).
     pub fn state(&self) -> StepStateCode {
         match self {
             Self::Open(step) => step.state.into(),
@@ -1787,7 +1793,7 @@ impl StepFacts {
         }
     }
 
-    /// When the step ended; `None` while it is open, was skipped or was released.
+    /// When the step ended; `None` for a step that has not ended (open, skipped or released).
     pub fn ended_at(&self) -> Option<Timestamp> {
         match self {
             Self::Ended(step) => Some(step.ended_at),
@@ -1806,8 +1812,8 @@ fn step_state_of_end(end: RunEndKind) -> StepStateCode {
     }
 }
 
-/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, the
-/// statement that its kind has no run, or the statement that it has not made its run yet.
+/// A step that has not ended. `number` is 1-based; `node`: its node id (graph); `run`: the run that it made, or the
+/// statement that it has none or has not made it yet.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StepOpen {
@@ -2479,7 +2485,7 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (21 codes).
+/// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
     Suspended,
@@ -2503,6 +2509,20 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody
+    /// is blamed.
+    DatabaseCallFailed,
+}
+
+/// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndRequestReasonErased;
+
+/// The reason of an end request: the text that the request gave, or erased. Only `history` can give an erased reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndRequestReason {
+    Given(String),
+    Erased(EndRequestReasonErased),
 }
 
 /// An event of a workflow run (its history; the feed holds the same events).
@@ -2567,7 +2587,7 @@ pub enum WorkflowRunEvent {
     EndRequested {
         run: WorkflowRunId,
         window_ends_at: Timestamp,
-        reason: String,
+        reason: EndRequestReason,
     },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
     EndHookNotStarted {

@@ -17,7 +17,7 @@ The docs site is at https://suleymanozkeskin.github.io/horsies/. Run `horsies ge
 | `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
 | `horsies skills install --target <dir> [--force]` | Copies the packaged agent skill files to `<dir>/horsies/`. `--force` replaces a copy that differs. |
-| `horsies get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.horsies-docs`). `--ref main` downloads the main branch. |
+| `horsies get-docs [--output <dir>] [--ref main]` | Downloads the docs of the installed version to `<dir>` (default `.horsies-docs`). `--ref main` downloads the main branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 
 `skills install` and `get-docs` exit with 0, or with 1 for every failure.
 
@@ -29,7 +29,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, writes the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
 
 ## `horsies worker`
 
@@ -37,7 +37,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 horsies worker app:app
 ```
 
-The command sets the variable `HORSIES_APP_LOCATOR` to the locator. The child processes of the worker read it and import the same app. Then it runs `app.serve()`:
+The command gives the locator to each child process of the worker on its command line, and the child imports the same app. Then it runs `app.serve()`:
 
 1. The worker installs the schema if the database has none, and registers the definitions and the schedules.
 2. It starts its child processes and the scheduler, if the app has one.
@@ -56,7 +56,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. The line above is on stdout. |
 | 1 | `CONFIG_INVALID` | The settings are invalid, or the object of the locator is not an app. `worker refused (<CODE>): <detail>` or the reason is on stderr. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no `Worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, or a stored schema that serves only newer builds at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
+| 3 | `DEPLOYMENT_PROBLEM` | The deployment refused the worker, for example a code schedule that conflicts with a data schedule, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs. `worker refused (<CODE>): <detail>` is on stderr. |
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve. The same command again can succeed. `worker transient error (<CODE>): <detail>` is on stderr. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
@@ -68,7 +68,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. Read the exit code: 1, 2, 3 and 6 need a change of the program or the deployment first. See the Deployment Topology page of the docs.
+Run `horsies worker` under a supervisor that starts it again after the exit codes 4 and 5. The codes 1, 2, 3, 6 and 64 need a change of the program or the deployment first. See the Worker Architecture page of the docs.
 
 ### Exit Codes of a Child Process
 
@@ -103,10 +103,22 @@ The static check validates the definitions with no database connection. It runs 
 |--------|--------|
 | `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
 | `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
-| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
-| `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
+| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, the first line of each problem |
+| `[FINDING] <CODE> (<subject>): <detail>` | stderr, the first line of each finding |
+| `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, the second line of each problem and finding: the place where you change the code |
+| `  = fix: <text>` | stderr, the third line of each problem and finding: the suggested fix of the code |
 
-A definition uses a default when the option is not set. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s). A definition that uses no default has no line.
+A task `charge` that retries on an error that it does not declare gives:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.py:11:1
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+`<file>` is relative to the current directory when the file is inside it. Lines and columns count from 1. A problem with no place in the code names its cause, for example `a setting of the database server`.
+
+A definition uses a default when the option is not set. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`). A definition that uses no default has no line.
 
 ```text
 check passed: 2 definitions, 0 builders
@@ -118,13 +130,22 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retention (workflow order version 1): 7 days
 ```
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings and prints `installation id: <id>` and `live check passed`, or `installation id: <id>` and the problems and findings of the database. A problem blocks. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it reads the database and its server settings. It prints the findings of the static check, no `check passed:` line and no `[DEFAULT]` line. Then it prints `installation id: <id>` and `live check passed`, or `installation id: <id>` and the problems and findings of the database. A problem needs a change before you deploy. A finding is advice.
 
 ```text
+installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
 [FINDING] SYNCHRONOUS_REPLICATION_OFF (server): synchronous_standby_names names no standby: no commit waits for one
+  --> no source: a setting of the database server
+  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.
 [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): idle_in_transaction_session_timeout is 0: a frozen client holds its locks
+  --> no source: a setting of the database server
+  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
+  --> no source: a setting of the database server
+  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
+
+A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 3, or `deploy error (<CODE>): <detail>` with the exit code 2.
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -135,7 +156,7 @@ check passed: 2 definitions, 0 builders
 | 5 | The import of the app failed. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 
-The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
+Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
 
 ## `horsies installation reset`
 
@@ -161,7 +182,7 @@ SELECT installation_id FROM horsies.horsies_installation;
 | The database belongs to another client family or its schema is refused | `installation reset refused (<code>): <cause>` on stderr (for example `DATABASE_OF_OTHER_CLIENT_FAMILY`) | 2 |
 | The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
 | Any other failure | `installation reset failed: <cause>` on stderr | 3 |
-| `--current` is not a UUID | `invalid installation UUID` on stderr | 64 |
+| `--current` is not a UUID | `invalid installation UUID: <text>` on stderr | 64 |
 
 After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
 

@@ -1,4 +1,5 @@
-//! The serialized form of the times and durations of the web views.
+//! The serialized form of the times, the durations and the run ids of the web
+//! views.
 //!
 //! - An instant is pydantic's JSON text of an aware UTC `datetime`, which
 //!   the Python monitoring web app wrote (`2026-11-17T13:59:14.500000Z`).
@@ -50,6 +51,22 @@ pub(crate) fn optional_workflow_run<S: Serializer>(
     }
 }
 
+/// A run id that serializes to its API text form, by the kind of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunIdView {
+    Task(Uuid),
+    Workflow(Uuid),
+}
+
+impl Serialize for RunIdView {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Task(id) => task_run(id, serializer),
+            Self::Workflow(id) => workflow_run(id, serializer),
+        }
+    }
+}
+
 /// The API text form of a task run id. Reads no state. Pure.
 pub(crate) fn task_run_text(id: Uuid) -> Result<String, crate::text_forms::TextFormError> {
     crate::text_forms::TaskRunIdText(id).to_text()
@@ -78,6 +95,14 @@ pub(crate) fn optional_utc<S: Serializer>(
         Some(time) => serializer.serialize_some(&PydanticTime(*time)),
         None => serializer.serialize_none(),
     }
+}
+
+/// Serialize each time as [`utc`] writes it.
+pub(crate) fn utc_list<S: Serializer>(
+    times: &[DateTime<Utc>],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(times.iter().map(|time| PydanticTime(*time)))
 }
 
 /// A time that serializes as [`utc`] writes it.

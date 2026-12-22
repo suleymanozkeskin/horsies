@@ -436,8 +436,7 @@ def test_logging_configure_levels_and_refresh(level_arg: int | str, expected_lev
         pytest.param(NotSent(TransientError(code=TransientCode.DATABASE_UNREACHABLE, subject=ReasonSubject(call=CallName.SEND, target=None), detail='t')), 'TRANSIENT_ERROR', id='label_transient_error'),
     ],
 )
-# SAFETY: the parameter list holds outcomes of every class plus one foreign `object()`, to pin the fallback label
-def test_telemetry_result_label_mapping(outcome: object, expected_label: str) -> None:
+def test_telemetry_result_label_mapping(outcome: horsies.KeyedSendOutcome[Any], expected_label: str) -> None:
     """`_result_label` maps every outcome class to the exact metric catalog label."""
     # SAFETY: the test pins the private `_result_label`; no public name reaches it
     assert tel_mod._result_label(outcome) == expected_label  # pyright: ignore[reportPrivateUsage]
@@ -658,6 +657,8 @@ def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
         pytest.param(lambda: type('PgConnErr', (Exception,), {'pgcode': '08006'})(), '08006', True, id='pgcode_connection_failure'),
         pytest.param(lambda: type('Wrapper', (Exception,), {'orig': type('Inner', (Exception,), {'sqlstate': '40001'})()})(), '40001', False, id='wrapped_orig_serialization'),
         pytest.param(lambda: type('OperationalError', (Exception,), {})(), None, True, id='operational_error_name_hint'),
+        pytest.param(lambda: TimeoutError(), None, True, id='statement_past_the_command_timeout_of_asyncpg'),
+        pytest.param(lambda: ConnectionAbortedError(), None, True, id='error_of_the_socket'),
         pytest.param(lambda: ValueError('plain'), None, False, id='plain_value_error'),
     ],
 )

@@ -54,7 +54,7 @@ A declared error of the task comes back as itself in `WaitError::Failed`, not wr
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, operation key and limit place. A workflow run adds `allowed_commands`. |
+| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, idempotency key, operation key, limit place and trace id. A workflow run adds `allowed_commands`. |
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. A task run has no history read. |
@@ -85,7 +85,7 @@ That are not the end of a run:
 | Call | Waits for |
 |---|---|
 | `app.wait_change(&run, max_wait)` and `app.wait_change_after(&run, &token, max_wait)` | A change of the state of a workflow run. |
-| `app.wait_published(&run, VALUE, max_wait)` and `app.wait_published_after(..)` | A newer published value of the run. |
+| `app.wait_published(&run, VALUE, max_wait)` and `app.wait_published_after(..)` | A newer published value of the run. After the end of the run, `NoNewValueYet` comes at once with the state `Ended`: leave the loop when you read it. |
 | `app.wait_reply(&signaled, max_wait)` | The reply of a signal that has a reply type. Gives `ReplyWaitAnswer::Replied(value)` or a wait answer. |
 | `app.wait_output(&run, after, max_wait)` | Live output chunks of a task after the given chunk pointer. |
 
@@ -99,7 +99,9 @@ A read of a run that is not held gives a reason whose code is `RUN_NOT_FOUND`. A
 
 ## Run Refs Made From an Id
 
-When you only have a run id, build an id-only ref with `TaskRunRef::of_id`, `DurableRunRef::of_id`, or `GraphRunRef::of_id`. Metadata getters return `RefFact<T>` (`RefFact::Known(value)` or `RefFact::NotKnown`), never `""` or `0`:
+When your code has the definition of the run, make a typed ref from the id: `ChargeCard::ref_of(run_id)` for a task, a durable function or a graph. `app.wait` then gives the typed value and the declared error. `text.parse::<TaskRunId>()` and `text.parse::<WorkflowRunId>()` read an id from its text.
+
+When you only have a run id, build an id-only ref with `TaskRunRef::of_id`, `DurableRunRef::of_id`, or `GraphRunRef::of_id`. Metadata getters return `RefFact<T>`: `RefFact::Known(value)` or `RefFact::NotKnown`:
 
 - `TaskRunRef::of_id(id).task_name()` returns `RefFact::NotKnown`
 - `DurableRunRef::of_id(id).workflow_name()` and `workflow_version()` return `RefFact::NotKnown`
@@ -112,7 +114,9 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
 - **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-Inside a durable body, a call on an id-only ref lets the core resolve the real retention class of the run. Replays of recorded reads check the journal before locating the target.
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
+
+Inside a durable body, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 
 ```rust
 use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};

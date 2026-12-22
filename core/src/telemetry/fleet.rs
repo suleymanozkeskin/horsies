@@ -5,14 +5,15 @@
 //! task, the live workers, the classes that no worker serves. The web
 //! handler reads them; no exporter process exists.
 //!
-//! - One read ([`read_fleet`]) runs each of the six database queries of
-//!   [`FleetQuery`] once, with its own time limit, and times it. The seventh
+//! - One read ([`read_fleet`]) runs each of the seven database queries of
+//!   [`FleetQuery`] once, with its own time limit, and times it. The eighth
 //!   value, `class_coverage`, is no query: the render derives it from
 //!   `queue_tasks`, `wake_up_backlog` and `workers`. A query that fails or
 //!   passes its limit fails alone: its gauges are not set,
 //!   `horsies.fleet.query.failed{query}` is 1, and the other queries answer.
 //! - An answered `workers` query writes a series for every worker state and
-//!   every execution class: a state or a class with no live worker is 0.
+//!   every execution class: a state or a class with no live worker is 0. An
+//!   answered `open_waits` query writes a series for every kind of wait.
 //! - The labels `queue` and `schedule` take the names that code declared
 //!   (the rows of `horsies_queues` and the code-owned schedules). A schedule
 //!   that data owns counts under `(data_schedule)`.
@@ -44,6 +45,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::ops::worker_facts::{
     read_worker_facts, WorkerFactsError, WorkerFactsRead, WorkerStateOfRow,
 };
+use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{TaskRunStateCode, WorkflowRunState};
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, TypedStatement};
@@ -53,7 +55,7 @@ use crate::telemetry::declared::{
 };
 use crate::telemetry::exposition::render;
 use crate::telemetry::labels::{
-    FleetQuery, FleetWorkerState, LabelValue, LiveTaskStatus, LiveWorkflowStatus,
+    FleetQuery, FleetWorkerState, LabelValue, LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind,
 };
 use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
@@ -152,6 +154,8 @@ pub struct FleetReading {
     pub wake_up_backlog: QueryOutcome<WakeUpBacklogRead>,
     pub workers: QueryOutcome<WorkerFactsRead>,
     pub workflows: QueryOutcome<Vec<(LiveWorkflowStatus, u64)>>,
+    /// The open waits of each kind that has one.
+    pub open_waits: QueryOutcome<Vec<(OpenWaitKind, u64)>>,
     pub schedules: QueryOutcome<Vec<ScheduleRun>>,
 }
 
@@ -172,6 +176,7 @@ pub fn failed_queries(reading: &FleetReading) -> Vec<(FleetQuery, String)> {
         ),
         (FleetQuery::Workers, cause_of(&reading.workers)),
         (FleetQuery::Workflows, cause_of(&reading.workflows)),
+        (FleetQuery::OpenWaits, cause_of(&reading.open_waits)),
         (FleetQuery::Schedules, cause_of(&reading.schedules)),
     ];
     causes
@@ -297,6 +302,15 @@ static READ_OPEN_WORKFLOWS: TypedStatement = TypedStatement::new(
     "fleet_read_open_workflows",
     "SELECT state, count(*)::int8 AS counted FROM horsies.horsies_workflow_runs \
      WHERE ended_at IS NULL GROUP BY state",
+    &[],
+);
+
+/// The open waits by step kind. The table holds one narrow row for each open
+/// wait and no other row, so the count reads the table.
+static READ_OPEN_WAITS: TypedStatement = TypedStatement::new(
+    "fleet_read_open_waits",
+    "SELECT kind, count(*)::int8 AS counted FROM horsies.horsies_workflow_run_open_waits \
+     GROUP BY kind",
     &[],
 );
 
@@ -550,6 +564,50 @@ async fn read_open_workflows(
     Ok(counts)
 }
 
+/// The wait kind of a stored step kind. `None`: no step of the kind waits.
+/// Pure.
+fn open_wait_kind_of(kind: WorkflowStepKind) -> Option<OpenWaitKind> {
+    match kind {
+        WorkflowStepKind::Sleep => Some(OpenWaitKind::Sleep),
+        WorkflowStepKind::SignalWait => Some(OpenWaitKind::SignalWait),
+        WorkflowStepKind::WaitForFirst => Some(OpenWaitKind::WaitForFirst),
+        WorkflowStepKind::WaitForAll => Some(OpenWaitKind::WaitForAll),
+        WorkflowStepKind::StopSteps => Some(OpenWaitKind::StopSteps),
+        WorkflowStepKind::QueuedTask
+        | WorkflowStepKind::InlineTask
+        | WorkflowStepKind::DatabaseTask
+        | WorkflowStepKind::ChildWorkflow
+        | WorkflowStepKind::RecordedCommand
+        | WorkflowStepKind::PublishedValue
+        | WorkflowStepKind::RecordedValue
+        | WorkflowStepKind::SignalReply
+        | WorkflowStepKind::RecordedRead
+        | WorkflowStepKind::SignalOrStart
+        | WorkflowStepKind::Signal
+        | WorkflowStepKind::Join
+        | WorkflowStepKind::Send
+        | WorkflowStepKind::Start => None,
+    }
+}
+
+async fn read_open_waits(pool: &CorePool) -> Result<Vec<(OpenWaitKind, u64)>, QueryFailed> {
+    let statement = &READ_OPEN_WAITS;
+    let rows = rows_of(pool, statement, None).await?;
+    let mut counts = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let code: i16 = column(row, statement, "kind")?;
+        let counted: i64 = column(row, statement, "counted")?;
+        let kind = WorkflowStepKind::from_db_code(code)
+            .and_then(open_wait_kind_of)
+            .ok_or_else(|| QueryFailed::Stored {
+                statement: statement.name(),
+                reason: format!("the open wait kind {code} is no step kind that waits"),
+            })?;
+        counts.push((kind, count_of(statement.name(), counted)?));
+    }
+    Ok(counts)
+}
+
 async fn read_schedule_runs(pool: &CorePool) -> Result<Vec<ScheduleRun>, QueryFailed> {
     let statement = &READ_SCHEDULE_RUNS;
     let rows = rows_of(pool, statement, None).await?;
@@ -599,6 +657,7 @@ pub async fn read_fleet(pool: &CorePool) -> FleetReading {
         wake_up_backlog: timed(read_wake_up_backlog(pool)).await,
         workers: timed(async { Ok(read_worker_facts(pool, LOG).await?) }).await,
         workflows: timed(read_open_workflows(pool)).await,
+        open_waits: timed(read_open_waits(pool)).await,
         schedules: timed(read_schedule_runs(pool)).await,
     }
 }
@@ -619,6 +678,7 @@ fn all_failed(cause: &str, took: Duration) -> FleetReading {
         wake_up_backlog: failed(cause, took),
         workers: failed(cause, took),
         workflows: failed(cause, took),
+        open_waits: failed(cause, took),
         schedules: failed(cause, took),
     }
 }
@@ -643,6 +703,7 @@ struct FleetHandles {
     seats_in_use: Gauge<(ExecutionMode,)>,
     unserved: Gauge<(QueueLabel, ExecutionMode)>,
     workflows: Gauge<(LiveWorkflowStatus,)>,
+    open_waits: Gauge<(OpenWaitKind,)>,
     schedule_age: Gauge<(ScheduleLabel,)>,
     query_duration: Histogram<(FleetQuery,)>,
     query_errors: Counter<(FleetQuery,)>,
@@ -663,6 +724,7 @@ impl FleetHandles {
             seats_in_use: registry.gauge(MetricId::FleetSeatsInUse)?,
             unserved: registry.gauge(MetricId::FleetUnservedClasses)?,
             workflows: registry.gauge(MetricId::Workflows)?,
+            open_waits: registry.gauge(MetricId::WorkflowOpenWaits)?,
             schedule_age: registry.gauge(MetricId::ScheduleLastRunAge)?,
             query_duration: registry.histogram(MetricId::FleetQueryDuration)?,
             query_errors: registry.counter(MetricId::FleetQueryErrors)?,
@@ -734,6 +796,11 @@ fn record_queries(handles: &FleetHandles, reading: &FleetReading, errors: &Fleet
             FleetQuery::Workflows,
             reading.workflows.took(),
             reading.workflows.answered().is_some(),
+        ),
+        (
+            FleetQuery::OpenWaits,
+            reading.open_waits.took(),
+            reading.open_waits.answered().is_some(),
         ),
         (
             FleetQuery::Schedules,
@@ -1056,6 +1123,15 @@ fn record_workflows_and_schedules(
             let _set = handles.workflows.set((*status,), *counted as f64);
         }
     }
+    if let Some(counts) = reading.open_waits.answered() {
+        for kind in OpenWaitKind::ALL {
+            let open = counts
+                .iter()
+                .find(|(counted, _)| *counted == kind)
+                .map_or(0, |(_, open)| *open);
+            let _set = handles.open_waits.set((kind,), open as f64);
+        }
+    }
     if let Some(runs) = reading.schedules.answered() {
         let schedules = &registry.labels().schedules;
         let entries = runs.iter().map(|run| match run {
@@ -1177,6 +1253,10 @@ mod tests {
                 (LiveWorkflowStatus::Active, 3),
                 (LiveWorkflowStatus::QuarantinedWhilePaused, 1),
             ]),
+            open_waits: answered(vec![
+                (OpenWaitKind::WaitForFirst, 4),
+                (OpenWaitKind::Sleep, 2),
+            ]),
             schedules: answered(vec![
                 ScheduleRun::OwnedByCode {
                     name: "nightly".to_owned(),
@@ -1273,6 +1353,32 @@ mod tests {
         );
     }
 
+    /// An answered open waits query writes every kind, so an alert on a kind
+    /// has a series before its first wait. A failed query writes none.
+    #[test]
+    fn every_kind_of_wait_is_written_and_a_kind_with_no_open_wait_is_zero() {
+        let text = text_of(&reading());
+        let mut failed = reading();
+        failed.open_waits = QueryOutcome::Failed {
+            cause: "time limit".to_owned(),
+            took: Duration::from_secs(1),
+        };
+
+        for (kind, open) in [
+            ("SLEEP", 2),
+            ("SIGNAL_WAIT", 0),
+            ("WAIT_FOR_FIRST", 4),
+            ("WAIT_FOR_ALL", 0),
+            ("STOP_STEPS", 0),
+        ] {
+            let line = format!("horsies_workflow_open_waits{{kind=\"{kind}\"}} {open}\n");
+            assert!(text.contains(&line), "{line}{text}");
+        }
+        let failed_text = text_of(&failed);
+        assert!(!failed_text.contains("horsies_workflow_open_waits{"));
+        assert!(failed_text.contains("horsies_fleet_query_failed{query=\"open_waits\"} 1\n"));
+    }
+
     #[test]
     fn a_class_with_waiting_tasks_and_no_worker_that_serves_it_is_unserved() {
         let text = text_of(&reading());
@@ -1338,6 +1444,7 @@ mod tests {
             "queue_tasks",
             "workers",
             "workflows",
+            "open_waits",
             "schedules",
             "class_coverage",
         ] {
