@@ -335,6 +335,8 @@ When you only have a run id (for example from a log line or another service), bu
 - `DurableRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
 - `GraphRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
 
+The JSON text of a run ref is its id. So `JSON.stringify` of an answer writes `"run":"tr_..."` or `"run":"wr_..."`, and the id text makes a ref again.
+
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
 - **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
