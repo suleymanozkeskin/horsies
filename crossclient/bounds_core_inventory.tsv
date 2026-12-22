@@ -585,8 +585,8 @@ core/src/test_runtime/engine.rs	69	MAX_CLAIM_RENEW_AGE	Duration	Duration::from_s
 core/src/test_runtime/engine.rs	74	OWNER_DEATH_SPAN	Duration	Duration::from_secs(30)	no
 core/src/test_runtime/engine.rs	78	SELF_STOP_AFTER	Duration	Duration::from_secs(120)	no
 core/src/test_runtime/engine.rs	84	END_BATCH_QUEUE	usize	256	no
-core/src/test_runtime/stepping.rs	75	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
-core/src/test_runtime/stepping.rs	89	CHILD_EXIT_SIGNAL	i32	9	no
+core/src/test_runtime/stepping.rs	76	WAKE_UP_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
+core/src/test_runtime/stepping.rs	93	CHILD_EXIT_SIGNAL	i32	9	no
 core/src/test_support/allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	24	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	54	MAX_PREFIX_BYTES	usize	24	no
@@ -639,25 +639,26 @@ core/src/worker/executor/child_host/in_process.rs	23	IN_PROCESS_PID	i32	4242	no
 core/src/worker/executor/child_host/rss.rs	9	BYTES_PER_MIB	f64	1024.0 * 1024.0	no
 core/src/worker/executor/child_host/run_lease.rs	45	LEASE_WATCH_TICK	Duration	Duration::from_millis(100)	no
 core/src/worker/executor/child_host/run_lease.rs	48	LEASE_END_LOG_BOUND	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_work.rs	88	MAX_RUN_WORK	usize	10_000	no
-core/src/worker/executor/child_host/run_work.rs	92	EXTRA_CANCEL_ROUNDS	u32	2	no
-core/src/worker/executor/child_host/run_work.rs	96	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
-core/src/worker/executor/child_host/run_work.rs	632	SIGNAL_NOT_FIRED	u64	0	no
-core/src/worker/executor/child_host/run_work.rs	634	STATE_BITS	u32	8	no
-core/src/worker/executor/child_host/run_work.rs	636	STATE_MASK	u64	0xFF	no
-core/src/worker/executor/child_host/run_work.rs	638	SIGNAL_DEADLINE	u64	1	no
-core/src/worker/executor/child_host/run_work.rs	640	SIGNAL_OPERATOR	u64	2	no
-core/src/worker/executor/child_host/run_work.rs	642	SIGNAL_CLAIM_LOST	u64	3	no
-core/src/worker/executor/child_host/run_work.rs	645	SIGNAL_END_PATH	u64	4	no
-core/src/worker/executor/child_host/run_work.rs	647	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
-core/src/worker/executor/child_host/run_work.rs	649	SIGNAL_WORKER_DRAINING	u64	6	no
-core/src/worker/executor/child_host/run_work.rs	651	SIGNAL_WORKFLOW_ENDING	u64	7	no
-core/src/worker/executor/child_host/run_work.rs	653	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
-core/src/worker/executor/child_host/run_work.rs	655	SIGNAL_RUN_CANCEL	u64	9	no
-core/src/worker/executor/child_host/run_work.rs	1171	NO_POLL_IN_PROGRESS	u64	0	no
-core/src/worker/executor/child_host/seats.rs	139	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
-core/src/worker/executor/child_host/seats.rs	154	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/child_host/wake_up_seat.rs	102	WAKE_UP_CONTROL_SIGNALS	usize	8	no
+core/src/worker/executor/child_host/run_work.rs	95	MAX_RUN_WORK	usize	10_000	no
+core/src/worker/executor/child_host/run_work.rs	99	EXTRA_CANCEL_ROUNDS	u32	2	no
+core/src/worker/executor/child_host/run_work.rs	103	CANCEL_ROUND_INTERVAL	Duration	Duration::from_millis(100)	no
+core/src/worker/executor/child_host/run_work.rs	649	SIGNAL_NOT_FIRED	u64	0	no
+core/src/worker/executor/child_host/run_work.rs	651	STATE_BITS	u32	8	no
+core/src/worker/executor/child_host/run_work.rs	653	STATE_MASK	u64	0xFF	no
+core/src/worker/executor/child_host/run_work.rs	655	SIGNAL_DEADLINE	u64	1	no
+core/src/worker/executor/child_host/run_work.rs	657	SIGNAL_OPERATOR	u64	2	no
+core/src/worker/executor/child_host/run_work.rs	659	SIGNAL_CLAIM_LOST	u64	3	no
+core/src/worker/executor/child_host/run_work.rs	662	SIGNAL_END_PATH	u64	4	no
+core/src/worker/executor/child_host/run_work.rs	664	SIGNAL_WAKE_UP_TIME_LIMIT	u64	5	no
+core/src/worker/executor/child_host/run_work.rs	666	SIGNAL_WORKER_DRAINING	u64	6	no
+core/src/worker/executor/child_host/run_work.rs	668	SIGNAL_WORKFLOW_ENDING	u64	7	no
+core/src/worker/executor/child_host/run_work.rs	670	SIGNAL_WORKFLOW_STOP_STEPS	u64	8	no
+core/src/worker/executor/child_host/run_work.rs	672	SIGNAL_RUN_CANCEL	u64	9	no
+core/src/worker/executor/child_host/run_work.rs	1194	NO_POLL_IN_PROGRESS	u64	0	no
+core/src/worker/executor/child_host/seats.rs	140	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
+core/src/worker/executor/child_host/seats.rs	155	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
+core/src/worker/executor/child_host/wake_up_body_scope.rs	57	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
+core/src/worker/executor/child_host/wake_up_seat.rs	108	WAKE_UP_CONTROL_SIGNALS	usize	8	no
 core/src/worker/executor/handler_child/forward.rs	56	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/handler_child/spans.rs	33	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/placement.rs	35	MAX_CPU_ID	u32	65_535	no
@@ -823,11 +824,10 @@ core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	69	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1192	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/workflow_engine/durable/frontier/dry_replay.rs	60	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
-core/src/workflow_engine/durable/linger.rs	87	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
+core/src/workflow_engine/durable/database_step.rs	1196	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/frontier/dry_replay.rs	61	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
-core/src/workflow_engine/durable/recorded_calls.rs	88	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/durable/recorded_calls.rs	94	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	46	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
@@ -880,7 +880,7 @@ core/src/workflow_engine/start_statement/resolve.rs	353	FOREVER_KIND	i16	2	no
 core/src/workflow_engine/steps/step_flush.rs	555	TASK_STEP_KIND	i16	1	no
 core/src/workflow_engine/stored_input.rs	37	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
-clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
+clients/rust/horsies/src/child.rs	23	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	48	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
 clients/rust/horsies/src/compile.rs	53	DAY_FRACTION_DIGITS	u32	14	no
@@ -902,7 +902,7 @@ clients/rust/horsies/src/definitions.rs	2379	DEFAULT_CANCEL_GRACE	Duration	Durat
 clients/rust/horsies/src/definitions.rs	2382	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
-clients/rust/horsies/src/graph_build.rs	44	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
+clients/rust/horsies/src/graph_build.rs	46	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	13	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/step_connection.rs	26	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	30	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no
@@ -938,7 +938,7 @@ clients/python/bridge/src/test_allocator.rs	23	PEAK_BYTES	Cell<isize>	const { Ce
 clients/python/bridge/src/test_allocator.rs	25	ALLOCATIONS	Cell<usize>	const { Cell::new(0) }	no
 clients/typescript/bridge/src/call/callback.rs	73	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	392	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
-clients/typescript/bridge/src/call/callback.rs	396	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
+clients/typescript/bridge/src/call/callback.rs	397	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback_probe.rs	19	PROBE_QUEUE_BOUND	usize	1	no
 clients/typescript/bridge/src/call/operation.rs	38	MAX_CALLS_IN_FLIGHT	u32	65_536	no
 clients/typescript/bridge/src/call/operation.rs	41	CALLS_IN_FLIGHT	AtomicU32	AtomicU32::new(0)	no
@@ -971,6 +971,6 @@ clients/typescript/bridge/src/process_core/environment.rs	56	ENVIRONMENT_LOG_DRA
 clients/typescript/bridge/src/process_core/panic_rule.rs	55	ABORT_LOG_DRAIN_BOUND	Duration	Duration::from_secs(2)	no
 clients/typescript/bridge/src/process_core/runtime.rs	56	RUNTIME_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 clients/typescript/bridge/src/process_core/runtime.rs	63	RUNTIME_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
-clients/typescript/bridge/src/run_work.rs	72	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
+clients/typescript/bridge/src/run_work.rs	74	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/values/boundary.rs	33	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
 clients/typescript/bridge/src/values/boundary.rs	36	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
