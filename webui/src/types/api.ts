@@ -500,6 +500,8 @@ export interface Worker {
 export interface WorkerFactsRead {
   workers: Worker[];
   database_time: Instant;
+  /** How long the web server waited for the database. */
+  database_round_trip_ms: number;
 }
 
 /** The load of a worker in one bucket of a window: the most of each number
@@ -512,8 +514,6 @@ export interface LoadPoint {
   seats_busy_mean: number;
   /** The attempts that the worker held and that had not begun. */
   attempts_claimed: number;
-  /** How long the web server waited for the database. */
-  database_round_trip_ms: number;
   /** `null`: no snapshot of the bucket has the value. */
   cpu_millicores: number | null;
   memory_bytes: number | null;
