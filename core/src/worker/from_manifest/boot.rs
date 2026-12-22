@@ -797,6 +797,11 @@ pub(super) async fn boot_worker(
         .map_err(WorkerStartRefused::DatabaseStart)?;
     let connection = match connected {
         DatabaseStart::Connected(connection) => connection,
+        DatabaseStart::StoppedDuringAttempt => {
+            return Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::DatabaseConnect,
+            )));
+        }
         DatabaseStart::StoppedDuringWait { last } => {
             return Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::DatabaseStart { last },
