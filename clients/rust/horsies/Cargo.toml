@@ -33,6 +33,8 @@ opentelemetry = { version = "=0.33.1", default-features = false, features = ["tr
 tracing = "0.1"
 # Databases of the e2e tests on the test server (a path crate of this repository; never published).
 horsies-test-support = { path = "../tests/support" }
+# The list of cases of `body_ends_live`.
+toml = "1"
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["metrics", "internal-logs", "testing"] }
 
 [lints]
@@ -48,6 +50,13 @@ required-features = ["tokio-postgres"]
 name = "attempt_live_worker"
 path = "tests/attempt_live_worker.rs"
 harness = false
+
+# Not one of `cargo test --tests`: its cases wait for time limits. `cargo test --test body_ends_live` runs it.
+[[test]]
+name = "body_ends_live"
+path = "tests/body_ends_live.rs"
+harness = false
+test = false
 
 [[test]]
 name = "inline_step_app_calls_live"

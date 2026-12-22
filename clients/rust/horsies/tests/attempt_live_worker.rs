@@ -16,6 +16,7 @@ use horsies::{
     SendOutcome, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StopRequestAnswer,
     Task, TaskCall, TaskRunRef, TaskSpec, Value, Worker, blocking,
 };
+use horsies_test_support::checks::Checks;
 use horsies_test_support::database::TestDatabase;
 
 /// The database of the worker process and of its children. Not set: this process runs the tests.
@@ -333,45 +334,13 @@ fn main() {
                     || runtime().block_on(encodes_past_the_timeout()),
                 ),
             ];
-            let words = filter_words();
-            let mut failed = 0;
+            let mut asked = Checks::of_command_line();
             for (name, check) in checks {
-                if !words.is_empty() && !words.iter().any(|word| name.contains(word.as_str())) {
-                    continue;
-                }
-                match check() {
-                    Ok(()) => println!("test {name} ... ok"),
-                    Err(cause) => {
-                        println!("test {name} ... FAILED: {cause}");
-                        failed += 1;
-                    }
-                }
+                asked.run(name, check);
             }
-            assert!(failed == 0, "{failed} live tests failed");
+            asked.finish();
         }
     }
-}
-
-/// The words of the command line that are neither an option nor the value of one: the test harness runs the tests whose
-/// name holds one of them, and so does this program.
-fn filter_words() -> Vec<String> {
-    const OPTIONS_WITH_A_VALUE: [&str; 5] = [
-        "--test-threads",
-        "--skip",
-        "--format",
-        "--color",
-        "--logfile",
-    ];
-    let mut words = Vec::new();
-    let mut arguments = std::env::args().skip(1);
-    while let Some(argument) = arguments.next() {
-        if OPTIONS_WITH_A_VALUE.contains(&argument.as_str()) {
-            let _value = arguments.next();
-        } else if !argument.starts_with('-') {
-            words.push(argument);
-        }
-    }
-    words
 }
 
 /// The worker process of a test; it ends with the guard.
