@@ -383,6 +383,7 @@ pub(super) fn withdraw_version_of(dispatch: &WakeUpDispatch, wake_up: &PreparedB
     {
         VersionWithdrawn::Now => tracing::error!(
             workflow_run_id = %wake_up.workflow_run_id,
+            wake_up_generation = wake_up.claim_generation,
             workflow = %wake_up.workflow_name,
             version = wake_up.workflow_version,
             "a child process of this worker has no code of workflow '{}' version {}, which this \

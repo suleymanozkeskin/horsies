@@ -66,6 +66,7 @@ pub(super) async fn end_wake_up_of_deferred_call(
         DeferredCallCause::ValueCodecRefused => {
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
                 delay_seconds = CALL_AGAIN_DELAY.as_secs(),
                 "the value codec of this worker failed on a value of a durable run; the worker \
                  releases the run, which is due again after {} s; check the value_codec setting \

@@ -1249,12 +1249,14 @@ impl WorkerCoordinator {
             match given {
                 Ok(answer) => tracing::warn!(
                     workflow_run_id = %run,
+                    wake_up_generation = generation,
                     ?answer,
                     "another session holds workflow run {run}, so its wake-up did not begin; it \
                      is due again in {delay:?}"
                 ),
                 Err(error) => tracing::warn!(
                     workflow_run_id = %run,
+                    wake_up_generation = generation,
                     %error,
                     "another session holds workflow run {run}, and the claim of its wake-up was \
                      not given back ({error}); it waits for the end of the claim lease"

@@ -5676,6 +5676,7 @@ where
         DurableRunInput::CodecFailed(cause) => {
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
                 error = %cause,
                 "the input of a durable run did not decode ({cause})"
             );

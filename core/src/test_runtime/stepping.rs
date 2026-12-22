@@ -371,6 +371,7 @@ impl Stepper<'_> {
     /// written is logged by the settlement, and the next step releases the wake-up.
     async fn settle_dead_child_of(&self, wake_up: PreparedBegunWakeUp) {
         let run = wake_up.workflow_run_id;
+        let generation = wake_up.claim_generation;
         let lost = child_ended_by_signal();
         let exit = ChildExitReport::new(
             wake_up.execution_mode,
@@ -389,7 +390,7 @@ impl Stepper<'_> {
         let share = ChildExitReport::wake_up_share_of(&exit, run);
         let settlement =
             settle_wake_up_exit_share(&self.worker.coordinator, &dispatched, &share).await;
-        tracing::debug!(workflow_run_id = %run, ?settlement, "the child of a wake-up died");
+        tracing::debug!(workflow_run_id = %run, wake_up_generation = generation, ?settlement, "the child of a wake-up died");
     }
 
     /// Runs the graph engine for the wake-up `begun`, which writes its end.
