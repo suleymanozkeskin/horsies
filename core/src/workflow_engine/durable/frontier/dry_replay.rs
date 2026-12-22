@@ -198,7 +198,7 @@ async fn load_context(
             "the run or its version has no record",
         )));
     };
-    let origin = row.run_origin();
+    let origin = row.run_origin()?;
     let root_origin = match row.root_workflow_run_id == row.id {
         true => origin.clone(),
         false => {

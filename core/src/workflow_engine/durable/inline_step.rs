@@ -51,6 +51,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -2141,7 +2142,7 @@ async fn recover_lost_inline_step(
     else {
         return Ok(StepRecovery::EndNotRecorded);
     };
-    let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation) else {
+    let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation)? else {
         return Ok(StepRecovery::EndNotRecorded);
     };
     let Some(task) = read_lost_task_run(tx, log, run, lost.task_run_id, deadline).await? else {
@@ -2194,34 +2195,46 @@ struct LostAttemptEnd {
 /// with the exit facts of the record. `None` when the record names no end.
 /// Pure.
 ///
-/// # Panics
-///
-/// When the record ends with a seat end that follows a child exit and holds
-/// no exit facts, which its CHECK requires (a defect of the store).
+/// Errors: a record of a wake-up that leaves no attempt in flight; a seat end
+/// that follows a child exit, with no exit facts.
 fn lost_attempt_end(
     record: &LostWakeUpRecord,
     workflow_run_id: Uuid,
     generation: i64,
-) -> Option<LostAttemptEnd> {
+) -> Result<Option<LostAttemptEnd>, ContractBreach> {
+    let subject = || wake_up_record_text(workflow_run_id, generation);
     let (seat_end, code) = match lost_inline_end(record.ended_how) {
-        LostInlineEnd::EndNotRecorded => return None,
+        LostInlineEnd::EndNotRecorded => return Ok(None),
         LostInlineEnd::Recorded { seat_end, code } => (seat_end, code),
+        LostInlineEnd::LeavesNoAttempt => {
+            return Err(ContractBreach::impossible(
+                subject(),
+                format!(
+                    "it ended with {:?} and left an inline attempt in flight",
+                    record.ended_how
+                ),
+            ))
+        }
     };
-    let exit_facts = match seat_end.requires_exit_facts() {
-        true => Some(record.exit_facts.unwrap_or_else(|| {
-            panic!(
-                "the wake-up record of workflow run {workflow_run_id} generation {generation} \
-                 ends with {:?} and holds no exit facts, which its CHECK requires",
-                record.ended_how
-            )
-        })),
-        false => None,
+    let exit_facts = match (seat_end.requires_exit_facts(), record.exit_facts) {
+        (true, Some(facts)) => Some(facts),
+        (true, None) => {
+            let fact = format!("exit facts for its end {:?}", record.ended_how);
+            return Err(ContractBreach::fact_missing(subject(), fact));
+        }
+        (false, _) => None,
     };
-    Some(LostAttemptEnd {
+    Ok(Some(LostAttemptEnd {
         seat_end,
         code,
         exit_facts,
-    })
+    }))
+}
+
+/// The record of the wake-up `generation` of `workflow_run_id` as the subject
+/// of a breach. Pure.
+fn wake_up_record_text(workflow_run_id: Uuid, generation: i64) -> String {
+    format!("the record of wake-up {generation} of workflow run {workflow_run_id}")
 }
 
 /// The facts of a lost attempt's task run that its end needs.
@@ -2389,7 +2402,10 @@ async fn read_lost_wake_up_record(
         Err(err) if is_undefined_table(&err) => Vec::new(),
         Err(err) => return Err(BrokerError::from(err)),
     };
-    rows.first().map(lost_wake_up_record).transpose()
+    let subject = wake_up_record_text(run.workflow_run_id, generation);
+    rows.first()
+        .map(|row| lost_wake_up_record(row, &subject))
+        .transpose()
 }
 
 /// The task run `task_run_id` of a lost attempt: its task name, its
@@ -2693,33 +2709,32 @@ struct LostWakeUpRecord {
     exit_facts: Option<ExitFacts>,
 }
 
-/// The record of the row `row` of `durable_inline_recover_read_wake_up`.
+/// The record `subject` of the row `row` of
+/// `durable_inline_recover_read_wake_up`. Pure.
 ///
-/// Errors: a column that does not decode ([`BrokerError`]).
-///
-/// # Panics
-///
-/// When the row holds a seat end or an exit outside the CHECKs of the
-/// wake-up records: a defect of the store.
-fn lost_wake_up_record(row: &crate::db::Row) -> Result<LostWakeUpRecord, BrokerError> {
+/// Errors: a column that does not decode; a seat end or an exit outside the
+/// CHECKs of the wake-up records ([`BrokerError::ReadContract`]).
+fn lost_wake_up_record(
+    row: &crate::db::Row,
+    subject: &str,
+) -> Result<LostWakeUpRecord, BrokerError> {
     const STATEMENT: &str = "durable_inline_recover_read_wake_up";
     let worker_id: i32 = get_col(row, STATEMENT, "worker_id")?;
     let ended_how: i16 = get_col(row, STATEMENT, "ended_how")?;
     let exit_kind: Option<i16> = get_col(row, STATEMENT, "exit_kind")?;
     let exit_value: Option<i32> = get_col(row, STATEMENT, "exit_value")?;
-    let Some(seat_end) = SeatEndCode::from_db_code(ended_how) else {
-        panic!(
-            "a wake-up record of worker {worker_id} holds ended_how {ended_how}, outside its CHECK"
-        );
+    let seat_end = SeatEndCode::from_db_code(ended_how)
+        .ok_or_else(|| ContractBreach::outside_its_set(subject, "seat end", ended_how))?;
+    let exit_facts = match exit_kind {
+        None => None,
+        Some(code) => {
+            let kind = ChildProcessExitKind::from_db_code(code)
+                .ok_or_else(|| ContractBreach::outside_its_set(subject, "exit kind", code))?;
+            let facts = ExitFacts::new(kind, exit_value)
+                .map_err(|refused| ContractBreach::does_not_decode(subject, refused))?;
+            Some(facts)
+        }
     };
-    let exit_facts = exit_kind.map(|code| {
-        let kind = ChildProcessExitKind::from_db_code(code).unwrap_or_else(|| {
-            panic!("a wake-up record of worker {worker_id} holds exit_kind {code}, outside its CHECK")
-        });
-        ExitFacts::new(kind, exit_value).unwrap_or_else(|refused| {
-            panic!("a wake-up record of worker {worker_id} holds exit facts that its CHECK refuses: {refused}")
-        })
-    });
     Ok(LostWakeUpRecord {
         worker_id,
         ended_how: seat_end,
@@ -2738,18 +2753,17 @@ enum LostInlineEnd {
     /// The record names no end (a defect): the workflow run is quarantined
     /// with `WAKE_UP_END_NOT_RECORDED`.
     EndNotRecorded,
+    /// The record breaks its contract. It is of a clean end (codes 1 to 6): a
+    /// wake-up writes such an end only after each inline attempt that it began
+    /// wrote its row. Or it holds an attempt code that no wake-up record holds
+    /// (19, 20, 22, 23, 27).
+    LeavesNoAttempt,
 }
 
 /// The end of an inline attempt lost in a wake-up whose record ends with
 /// `record` (design 2.3 item 5): a loss or a kill keeps the code of the
 /// record and its error code; a time limit of the wake-up is code 22, and a
 /// failed database call of the wake-up is code 27. Pure.
-///
-/// # Panics
-///
-/// For a clean end of a wake-up (codes 1 to 6: a wake-up writes its end
-/// only after each inline attempt that it began wrote its row) and for an
-/// attempt code that no wake-up record holds (19, 20, 22, 23, 27): a defect.
 fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
     let same = |code: BuiltInCode| LostInlineEnd::Recorded {
         seat_end: record,
@@ -2784,22 +2798,17 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
         SeatEndCode::EndNotRecorded => LostInlineEnd::EndNotRecorded,
-        clean @ (SeatEndCode::Suspended
+        SeatEndCode::Suspended
         | SeatEndCode::ReArmed
         | SeatEndCode::Yielded
         | SeatEndCode::WorkflowRunEnded
         | SeatEndCode::QuarantinedWorkflowRun
-        | SeatEndCode::NewSegment) => panic!(
-            "a wake-up that ended cleanly ({clean:?}) left an inline attempt in flight: a \
-             wake-up writes its end only after each inline attempt that it began wrote its row"
-        ),
-        attempt_only @ (SeatEndCode::BodyEnded
+        | SeatEndCode::NewSegment
+        | SeatEndCode::BodyEnded
         | SeatEndCode::StoppedAtStopRequest
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::InlineStepStoppedByDatabaseFailure
-        | SeatEndCode::StoredInputUnreadable) => panic!(
-            "a wake-up record holds the attempt code {attempt_only:?}, which its CHECK refuses"
-        ),
+        | SeatEndCode::StoredInputUnreadable => LostInlineEnd::LeavesNoAttempt,
     }
 }
 
@@ -2951,12 +2960,34 @@ mod lost_attempt_tests {
         );
     }
 
-    /// A wake-up that ended cleanly cannot leave an inline attempt in
-    /// flight: such a record is a defect, and it fails loud.
+    /// A wake-up that ended cleanly leaves no inline attempt in flight, and a
+    /// killed one has the exit facts of its child: a record that says otherwise
+    /// is refused, and the refusal names the run and the wake-up.
     #[test]
-    #[should_panic(expected = "ended cleanly")]
-    fn a_lost_inline_attempt_of_a_cleanly_ended_wake_up_is_a_defect() {
-        let _end = lost_inline_end(SeatEndCode::Suspended);
+    fn a_record_that_cannot_leave_a_lost_attempt_is_refused_with_its_run_and_wake_up() {
+        let run = Uuid::from_u128(9);
+        for (ended_how, what) in [
+            (
+                SeatEndCode::Suspended,
+                "breaks its contract: it ended with Suspended and left an inline attempt in \
+                 flight",
+            ),
+            (
+                SeatEndCode::LostInReusedChildProcess,
+                "has no exit facts for its end LostInReusedChildProcess",
+            ),
+        ] {
+            let record = LostWakeUpRecord {
+                worker_id: 3,
+                ended_how,
+                exit_facts: None,
+            };
+            let refused = lost_attempt_end(&record, run, 17).expect_err("a broken record");
+            assert_eq!(
+                refused.to_string(),
+                format!("the record of wake-up 17 of workflow run {run} {what}")
+            );
+        }
     }
 
     /// The count of a lost attempt `attempt` of `max_attempts`.

@@ -261,6 +261,7 @@ impl BrokerError {
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
+            | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::RowDecode(_) => FailureCause::ContractViolation,

@@ -40,6 +40,7 @@ use super::{
     insert_version_move_event_in, read_signal_not_accepted_in, BufferedSignals, MoveDifference,
     VersionMoveEvent,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_in, roll_back};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -440,7 +441,8 @@ enum Swap {
 
 /// Reads the facts of the version that the run moved to.
 ///
-/// Panics (a defect): no row of a version that the run's row names.
+/// Errors: a failed statement; no row of a version that the run's row names
+/// ([`BrokerError::ReadContract`]).
 async fn read_version_meta_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -451,9 +453,10 @@ async fn read_version_meta_in(
         .bind()
         .value(&workflow_version_id)
         .finish();
-    let row = first_row(query_in(tx, log, &statement, deadline).await?).unwrap_or_else(|| {
-        panic!("workflow version {workflow_version_id} that a run moved to has no registry row")
-    });
+    let row = first_row(query_in(tx, log, &statement, deadline).await?).ok_or_else(|| {
+        let subject = format!("workflow version {workflow_version_id}, which a run moved to,");
+        ContractBreach::row_missing(subject, "horsies_workflow_versions")
+    })?;
     Ok(VersionMeta {
         workflow_id: column(&row, &READ_VERSION_META, "workflow_id")?,
         workflow_version_id,

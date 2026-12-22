@@ -359,7 +359,7 @@ async fn read_step_hooks_in(
         depth: steps.run.depth,
         wake_up_priority: version.wake_up_priority,
     };
-    let lists = graph_step_hook_lists(ctx.start.shape, not_ended);
+    let lists = graph_step_hook_lists(ctx.start.shape, not_ended)?;
     StepHookPlan::read_in(tx, ctx.start.log, owner, lists, ctx.start.deadline).await
 }
 

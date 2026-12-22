@@ -1690,6 +1690,16 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     assert_eq!(polled[&(missing_id, 42)], AttemptStopState::ClaimLost);
 }
 
+/// The replaced attempts of `attempt` of the task run 1, whose stored rows are
+/// whole.
+fn replaced(
+    attempt: i16,
+    (attempts, seat_ends): (Option<Vec<i16>>, Option<Vec<i16>>),
+) -> ReplacedAttempt {
+    ReplacedAttempt::of_probe(Uuid::from_u128(1), attempt, attempts, seat_ends)
+        .expect("whole superseded rows")
+}
+
 /// The probe rows of the attempts `attempt - 1` down, newest first, with
 /// the seat ends `codes`.
 fn rows_before(attempt: i16, codes: &[i16]) -> (Option<Vec<i16>>, Option<Vec<i16>>) {
@@ -1701,13 +1711,8 @@ fn rows_before(attempt: i16, codes: &[i16]) -> (Option<Vec<i16>>, Option<Vec<i16
 
 #[test]
 fn a_replaced_attempt_is_the_first_seat_end_before_it_that_is_not_a_worker_loss() {
-    let id = Uuid::from_u128(1);
-    assert_eq!(
-        ReplacedAttempt::of_probe(id, 1, None, None),
-        ReplacedAttempt::FirstAttempt
-    );
-    let (attempts, ends) = rows_before(2, &[16]);
-    let reused = ReplacedAttempt::of_probe(id, 2, attempts, ends);
+    assert_eq!(replaced(1, (None, None)), ReplacedAttempt::FirstAttempt);
+    let reused = replaced(2, rows_before(2, &[16]));
     assert_eq!(
         reused,
         ReplacedAttempt::Ended {
@@ -1715,55 +1720,74 @@ fn a_replaced_attempt_is_the_first_seat_end_before_it_that_is_not_a_worker_loss(
         }
     );
     assert!(reused.needs_fresh_process_confirmation());
-    let (attempts, ends) = rows_before(4, &[10, 10, 16]);
-    let behind_losses = ReplacedAttempt::of_probe(id, 4, attempts, ends);
+    let behind_losses = replaced(4, rows_before(4, &[10, 10, 16]));
     assert_eq!(behind_losses, reused, "the walk passes the worker losses");
-    let (attempts, ends) = rows_before(4, &[10, 8, 16]);
     assert_eq!(
-        ReplacedAttempt::of_probe(id, 4, attempts, ends),
+        replaced(4, rows_before(4, &[10, 8, 16])),
         ReplacedAttempt::Ended {
             seat_end: SeatEndCode::CrashedAloneInFreshChildProcess
         },
         "a crash in the fresh child settled the confirmation"
     );
-    let (attempts, ends) = rows_before(3, &[19, 19]);
-    assert!(!ReplacedAttempt::of_probe(id, 3, attempts, ends).needs_fresh_process_confirmation());
+    assert!(!replaced(3, rows_before(3, &[19, 19])).needs_fresh_process_confirmation());
     assert!(!ReplacedAttempt::FirstAttempt.needs_fresh_process_confirmation());
 }
 
 #[test]
 fn worker_losses_back_to_the_first_attempt_give_no_verdict_and_past_the_bound_fail_closed() {
-    let id = Uuid::from_u128(1);
     let depth = usize::try_from(FRESH_RULE_PROBE_DEPTH).expect("a small bound");
     let losses = vec![10; depth];
-    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 1, &losses);
-    let to_the_first = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 1, attempts, ends);
+    let (last_in_reach, past) = (FRESH_RULE_PROBE_DEPTH + 1, FRESH_RULE_PROBE_DEPTH + 2);
+    let to_the_first = replaced(last_in_reach, rows_before(last_in_reach, &losses));
     assert_eq!(to_the_first, ReplacedAttempt::OnlyWorkerLosses);
     assert!(!to_the_first.needs_fresh_process_confirmation());
-    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 2, &losses);
-    let past_the_bound = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 2, attempts, ends);
+    let past_the_bound = replaced(past, rows_before(past, &losses));
     assert_eq!(past_the_bound, ReplacedAttempt::ProbeBoundReached);
     assert!(past_the_bound.needs_fresh_process_confirmation());
 }
 
+/// Superseded rows that do not fit the claimed attempt, or that hold a seat end
+/// that no build wrote, are refused with the attempt and what is wrong.
 #[test]
-#[should_panic(expected = "reads superseded attempt rows of attempts [], not [1]")]
-fn a_retry_with_no_row_of_the_attempt_before_fails_loud() {
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, None, None);
-}
-
-#[test]
-#[should_panic(expected = "reads superseded attempt rows of attempts [3, 1], not [3, 2, 1]")]
-fn a_walk_with_a_missing_row_between_fails_loud() {
-    let rows = (Some(vec![3, 1]), Some(vec![10, 16]));
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 4, rows.0, rows.1);
-}
-
-#[test]
-#[should_panic(expected = "has seat end 99, outside its CHECK")]
-fn a_replaced_attempt_with_a_seat_end_outside_its_check_fails_loud() {
-    let (attempts, ends) = rows_before(2, &[99]);
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, attempts, ends);
+fn broken_superseded_rows_are_refused_with_their_attempt() {
+    let run = Uuid::from_u128(1);
+    for (attempt, (attempts, seat_ends), refusal) in [
+        (
+            2,
+            (None, None),
+            format!(
+                "attempt 2 of task run {run} breaks its contract: it reads superseded attempt \
+                 rows of attempts [], not [1]"
+            ),
+        ),
+        (
+            4,
+            (Some(vec![3, 1]), Some(vec![10, 16])),
+            format!(
+                "attempt 4 of task run {run} breaks its contract: it reads superseded attempt \
+                 rows of attempts [3, 1], not [3, 2, 1]"
+            ),
+        ),
+        (
+            2,
+            rows_before(2, &[99]),
+            format!(
+                "superseded attempt 1 of task run {run} has the seat end 99, outside its CHECK"
+            ),
+        ),
+        (
+            1,
+            (Some(vec![1]), Some(vec![16])),
+            format!(
+                "attempt 1 of task run {run} breaks its contract: it is the first and reads the \
+                 superseded attempt rows [(1, 16)]"
+            ),
+        ),
+    ] {
+        let refused = ReplacedAttempt::of_probe(run, attempt, attempts, seat_ends)
+            .expect_err("broken superseded rows");
+        assert_eq!(refused.to_string(), refusal);
+    }
 }
 
 /// A registration of one queue with the given name and one task that runs

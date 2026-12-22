@@ -59,7 +59,8 @@ use crate::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
@@ -610,9 +611,13 @@ async fn source_plain_input(
         segment: source.segment,
         schedule_name: source.schedule_name.as_deref(),
     };
-    match owner.input_form() {
+    match owner.input_form().map_err(BrokerError::from)? {
         StoredInputForm::SubjectReference => {
-            match resolve_end_hook_input_text(pool, log, &source.stored_input, codec).await? {
+            let stored = StoredHookInput {
+                hook_run: HookRun::Workflow(source_run),
+                reference: &source.stored_input,
+            };
+            match resolve_end_hook_input_text(pool, log, stored, codec).await? {
                 Ok(text) => Ok(text),
                 Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(
                     WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceInputErased(erased)),

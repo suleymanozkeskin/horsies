@@ -21,6 +21,7 @@ use crate::broker::client_family::{
     ClientFamily, FamilyCheckFailure, FamilyMismatch, RecordedFamily,
 };
 use crate::broker::connect::{ConnectionSettingsSource, ProcessConnectError};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::InstallLockFailure;
 use crate::broker::installation::InstallationQueryFailure;
@@ -719,6 +720,10 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
         ),
         (
             BrokerError::HistoryReadContract("x".to_owned()),
+            defect_of(ContractDefect::HistoryReadContract),
+        ),
+        (
+            ContractBreach::fact_missing("task run 7", "end time").into(),
             defect_of(ContractDefect::HistoryReadContract),
         ),
         (

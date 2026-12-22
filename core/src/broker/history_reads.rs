@@ -24,6 +24,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_on, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -71,7 +72,8 @@ use crate::feed::decode::end_cause_of;
 use crate::feed::event::TaskRunEndCause;
 use crate::workflow_engine::hooks::end_cause::cancel_cause_of_stopper;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 
 static HISTORY_READS_CHECKOUT_TAG: TypedStatement =
@@ -651,11 +653,11 @@ fn decode_col<'a, T: tokio_postgres::types::FromSql<'a>>(
 async fn hook_input_in(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
-    stored_reference: &[u8],
+    stored: StoredHookInput<'_>,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<DecodedValue, TaskReadError> {
-    let text = resolve_end_hook_input_text_in(tx, log, stored_reference, codec, deadline).await?;
+    let text = resolve_end_hook_input_text_in(tx, log, stored, codec, deadline).await?;
     match text {
         Ok(text) => Ok(DecodedValue::Decoded(text)),
         Err(EndHookInputTextError::ValueErased { erased, .. }) => Ok(DecodedValue::Erased(erased)),
@@ -1884,7 +1886,9 @@ pub async fn read_task_run_input(
                     let raw_input: Vec<u8> =
                         decode_col(row, "history_reads_task_run_input_by_id", "input")?;
                     let Some(origin) = TaskRunOrigin::from_db_code(origin_raw) else {
-                        panic!("task run {task_run_id} has origin {origin_raw}, outside its CHECK")
+                        let run = format!("task run {task_run_id}");
+                        let breach = ContractBreach::outside_its_set(run, "origin", origin_raw);
+                        return Err(BrokerError::from(breach).into());
                     };
                     let owner = StoredTaskInputOwner {
                         task_run_id,
@@ -1892,7 +1896,8 @@ pub async fn read_task_run_input(
                         tree_root,
                         schedule_name: schedule_name.as_deref(),
                     };
-                    let (input, codec_root) = match owner.input_form() {
+                    let form = owner.input_form().map_err(BrokerError::from)?;
+                    let (input, codec_root) = match form {
                         StoredInputForm::Value(context) => {
                             let root = codec_root_override.unwrap_or(context.root);
                             let input =
@@ -1900,8 +1905,12 @@ pub async fn read_task_run_input(
                             (input, root)
                         }
                         StoredInputForm::SubjectReference => {
+                            let stored = StoredHookInput {
+                                hook_run: HookRun::Task(task_run_id),
+                                reference: &raw_input,
+                            };
                             let input =
-                                hook_input_in(&mut tx, log, &raw_input, codec, deadline).await?;
+                                hook_input_in(&mut tx, log, stored, codec, deadline).await?;
                             (input, codec_root_override.unwrap_or(owner.tree_root))
                         }
                     };

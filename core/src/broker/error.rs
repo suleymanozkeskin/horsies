@@ -4,6 +4,7 @@
 /// timeout, not-found, cancelled) are represented via `TaskResult<T>`.
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::pools::PoolSettingsError;
 use crate::core::codec::JsonReadError;
@@ -184,6 +185,12 @@ pub enum BrokerError {
     #[error("task-history read contract violation: {0}")]
     HistoryReadContract(String),
 
+    /// A stored row, or an answer of the database, breaks the contract of its
+    /// reader: the breach names the row and what is wrong with it. Not
+    /// retryable: the same read meets it again.
+    #[error("{0}")]
+    ReadContract(#[from] ContractBreach),
+
     /// A row of the claim, the start, the release, the settle of claimed
     /// workflow tasks, the stale claim requeue or the node read of a task
     /// breaks its function's row contract (`broker::claims`,
@@ -266,6 +273,7 @@ impl BrokerError {
             | Self::ListenerClosed
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
+            | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)
@@ -299,6 +307,7 @@ impl BrokerError {
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
             | Self::HistoryReadContract(_)
+            | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::PoolSettings(_)

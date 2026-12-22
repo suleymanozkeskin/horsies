@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 
-use super::engine::form_of;
+use super::engine::{broken_run_deadline, form_of};
 use super::insert::{insert_statements, owe_notices_statement, started_of, StartNotices};
 use super::resolve::{
     closed_range_refusal, period_entries, range_assignments, refuse_unopened_classes,
@@ -34,6 +34,7 @@ use super::{
     ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, READ_CLOCK_AND_SETTINGS,
     RESOLVE_PERIOD_RANGES,
 };
+use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowRunDeadline;
 use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
@@ -279,9 +280,10 @@ fn version_row(
     let micros: Option<i64> = read_opt(row, statement, "run_deadline_micros")?;
     let run_limit_name: Option<String> = read_opt(row, statement, "run_limit_name")?;
     let run_limit_key_field: Option<String> = read_opt(row, statement, "run_limit_key_field")?;
-    let run_deadline = WorkflowRunDeadline::from_stored(kind, micros).unwrap_or_else(|cause| {
-        panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
-    });
+    let run_deadline = WorkflowRunDeadline::from_stored(kind, micros).map_err(|cause| {
+        let broken = broken_run_deadline(workflow_version_id, cause);
+        StartWorkflowError::Broker(BrokerError::from(broken))
+    })?;
     Ok(VersionRow {
         workflow_name: read(row, statement, "workflow_name")?,
         meta: RegisteredVersionMeta {

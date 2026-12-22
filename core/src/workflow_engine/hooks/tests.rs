@@ -21,8 +21,9 @@ use super::resolve::{
 use super::start::{start_end_hooks_in, HookStartInput};
 use super::targets::read_hook_targets_in;
 use crate::broker::claims::{claim_wake_ups, ClaimWakeUpsRequest};
-use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
 use crate::broker::registries::{EndHookDeadline, WorkflowRunDeadline};
 use crate::broker::registries::{
@@ -504,6 +505,18 @@ async fn start_once(
     subject: HookSubject,
     list: &EndHookList,
 ) -> Vec<HookStart> {
+    try_start_once(h, owner, subject, list)
+        .await
+        .expect("start")
+}
+
+/// As [`start_once`]; a refused start leaves nothing written.
+pub(super) async fn try_start_once(
+    h: &GraphTestHarness,
+    owner: &HookOwnerRun,
+    subject: HookSubject,
+    list: &EndHookList,
+) -> Result<Vec<HookStart>, BrokerError> {
     let deadline = h.pool.caller_work_deadline();
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
         .await
@@ -526,11 +539,16 @@ async fn start_once(
         targets: &targets,
         now: chrono::Utc::now(),
     };
-    let report = start_end_hooks_in(&mut tx, StatementLog::Off, input, deadline)
-        .await
-        .expect("start");
-    tx.commit(deadline).await.expect("commit");
-    report.starts
+    match start_end_hooks_in(&mut tx, StatementLog::Off, input, deadline).await {
+        Ok(report) => {
+            tx.commit(deadline).await.expect("commit");
+            Ok(report.starts)
+        }
+        Err(refused) => {
+            roll_back(tx, deadline).await.expect("roll back");
+            Err(refused)
+        }
+    }
 }
 
 pub(super) fn owner_of(h: &GraphTestHarness, run: Uuid, depth: i16) -> HookOwnerRun {

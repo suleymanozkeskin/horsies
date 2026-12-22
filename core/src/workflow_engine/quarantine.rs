@@ -43,6 +43,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -283,10 +284,11 @@ pub enum QuarantineWrite {
 /// its ending in the same transaction
 /// ([`enter_ending_by_waiting_cancel_in`]); the answer is the quarantine.
 ///
-/// Errors: a failed statement or an undecodable row ([`BrokerError`]).
+/// Errors: a failed statement or an undecodable row ([`BrokerError`]); an
+/// answer outside the function's contract ([`BrokerError::ReadContract`]).
 ///
-/// Panics (defects, with the run and the cause): a detail whose stored form
-/// is outside the column bound; an answer outside the function's contract.
+/// Panics (a defect, with the run and the cause): a detail whose stored form
+/// is outside the column bound.
 pub(crate) async fn quarantine_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -321,7 +323,7 @@ pub(crate) async fn quarantine_run_in(
         event_seq: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantine_event_seq")?,
         quarantined_at: column(&row, &QUARANTINE_WORKFLOW_RUN, "quarantined_at")?,
     };
-    let written = decode_quarantine_answer(request, &answer);
+    let written = decode_quarantine_answer(request, &answer)?;
     match written {
         QuarantineWrite::Quarantined(_) => {
             Box::pin(enter_ending_by_waiting_cancel_in(
@@ -352,68 +354,72 @@ pub(crate) struct QuarantineAnswerRow {
 
 /// Decodes the answer of the quarantine function. Pure.
 ///
-/// Panics (defects, with the run and the answer): an unknown status or state
-/// code; a quarantine with no id; a stopped state that the reason cannot
-/// enter; a reason that the run's state does not admit.
+/// Errors, with the run and the answer: an unknown status or state code; a
+/// quarantine with no id; a stopped state that the reason cannot enter; a
+/// reason that the run's state does not admit.
 pub(crate) fn decode_quarantine_answer(
     request: &QuarantineRequest<'_>,
     answer: &QuarantineAnswerRow,
-) -> QuarantineWrite {
-    let run_id = request.run.workflow_run_id;
-    let state = || {
-        let code = answer.run_state.unwrap_or_else(|| {
-            panic!("quarantine of workflow run {run_id}: answer {answer:?} has no run state")
-        });
-        WorkflowRunState::from_db_code(code).unwrap_or_else(|| {
-            panic!(
-                "quarantine of workflow run {run_id}: answer {answer:?} names unknown state {code}"
-            )
-        })
+) -> Result<QuarantineWrite, ContractBreach> {
+    let reason = request.detail.reason();
+    let broken = |what: String| {
+        let run_id = request.run.workflow_run_id;
+        ContractBreach::impossible(format!("the quarantine of workflow run {run_id}"), what)
     };
-    let current = |state: WorkflowRunState| {
+    let state = || -> Result<WorkflowRunState, ContractBreach> {
+        let code = answer
+            .run_state
+            .ok_or_else(|| broken(format!("the answer {answer:?} has no run state")))?;
+        WorkflowRunState::from_db_code(code)
+            .ok_or_else(|| broken(format!("the answer {answer:?} names an unknown state")))
+    };
+    let current = |state: WorkflowRunState| -> Result<CurrentQuarantine, ContractBreach> {
         let QuarantineStanding::Quarantined(quarantined) = QuarantineStanding::of(state) else {
-            panic!("quarantine of workflow run {run_id}: answer {answer:?} names a state that is not quarantined")
+            let what = format!("the answer {answer:?} names a state that is not quarantined");
+            return Err(broken(what));
         };
         let (Some(event_seq), Some(quarantined_at)) = (answer.event_seq, answer.quarantined_at)
         else {
-            panic!("quarantine of workflow run {run_id}: answer {answer:?} has no quarantine id")
+            return Err(broken(format!(
+                "the answer {answer:?} has no quarantine id"
+            )));
         };
-        CurrentQuarantine {
+        Ok(CurrentQuarantine {
             state: quarantined,
             quarantine: QuarantineId::from_event_seq(event_seq),
             quarantined_at,
-        }
+        })
     };
     match answer.status.as_str() {
         "QUARANTINED" => {
-            let written = current(state());
-            assert!(
-                written.state == QuarantinedState::Quarantined
-                    || reach_of(request.detail.reason()) == QuarantineReach::AnyRunThatRunsWakeUps,
-                "quarantine of workflow run {run_id}: reason {:?} entered {:?}, which only the crash limit, \
-                 an unreadable record or a wake-up end not recorded enter",
-                request.detail.reason(),
-                written.state,
-            );
-            QuarantineWrite::Quarantined(written)
+            let written = current(state()?)?;
+            match written.state == QuarantinedState::Quarantined
+                || reach_of(reason) == QuarantineReach::AnyRunThatRunsWakeUps
+            {
+                true => Ok(QuarantineWrite::Quarantined(written)),
+                false => Err(broken(format!(
+                    "the reason {reason:?}, which stops only an active run, entered {:?}",
+                    written.state
+                ))),
+            }
         }
-        "ALREADY_QUARANTINED" => QuarantineWrite::AlreadyQuarantined(current(state())),
-        "ALREADY_ENDED" => QuarantineWrite::AlreadyEnded(state()),
-        "LOST_CLAIM" => QuarantineWrite::LostClaim,
-        "RUN_ABSENT" => QuarantineWrite::RunAbsent,
+        "ALREADY_QUARANTINED" => Ok(QuarantineWrite::AlreadyQuarantined(current(state()?)?)),
+        "ALREADY_ENDED" => Ok(QuarantineWrite::AlreadyEnded(state()?)),
+        "LOST_CLAIM" => Ok(QuarantineWrite::LostClaim),
+        "RUN_ABSENT" => Ok(QuarantineWrite::RunAbsent),
         "REASON_NOT_ALLOWED_IN_STATE" => {
-            let kept = state();
-            assert!(
-                matches!(kept, WorkflowRunState::Paused | WorkflowRunState::Ending),
-                "quarantine of workflow run {run_id}: the function refused reason {:?} in state {kept:?}; \
-                 only a paused or an ending run refuses a reason of an active run",
-                request.detail.reason(),
-            );
-            QuarantineWrite::StateKept(kept)
+            let kept = state()?;
+            match matches!(kept, WorkflowRunState::Paused | WorkflowRunState::Ending) {
+                true => Ok(QuarantineWrite::StateKept(kept)),
+                false => Err(broken(format!(
+                    "the reason {reason:?} was refused in the state {kept:?}, and only a paused \
+                     or an ending run refuses one"
+                ))),
+            }
         }
-        other => panic!(
-            "quarantine of workflow run {run_id}: unknown answer status {other:?} of horsies_quarantine_workflow_run"
-        ),
+        other => Err(broken(format!(
+            "horsies_quarantine_workflow_run answered the unknown status {other:?}"
+        ))),
     }
 }
 

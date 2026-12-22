@@ -35,6 +35,7 @@ mod replay;
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -286,6 +287,9 @@ fn signal_column<'row, T: tokio_postgres::types::FromSql<'row>>(
 }
 
 /// Reads the registry row of `version` of the run's workflow.
+///
+/// Errors: a failed statement; a row with only one of its run limit and its
+/// scope ([`BrokerError::ReadContract`]).
 async fn read_target_version_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -309,10 +313,13 @@ async fn read_target_version_in(
             run_limit_id,
             scope,
         },
-        (Some(_), None) | (None, Some(_)) => panic!(
-            "version {version} of workflow {workflow_id}: run limit {limit_id:?} and scope \
-             {scope:?} break the run limit shape CHECK"
-        ),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ContractBreach::impossible(
+                format!("version {version} of workflow {workflow_id}"),
+                format!("it has the run limit {limit_id:?} with the scope {scope:?}"),
+            )
+            .into())
+        }
     };
     Ok(TargetVersion::Registered {
         workflow_version_id: column(&row, &READ_TARGET_VERSION, "workflow_version_id")?,
@@ -366,8 +373,9 @@ async fn apply_version_move_in(
 /// The compare-and-swap of a run's pending version on its locked row: the
 /// state and the pending move that the decision read.
 ///
-/// Panics (a defect): the swap changed no row, although the decision read the
-/// row under its row lock.
+/// Errors: a failed statement; the swap changed no row, although the decision
+/// read the row under its row lock ([`BrokerError::ReadContract`]). The caller
+/// rolls back.
 async fn swap_pending_version_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -413,12 +421,12 @@ async fn swap_pending_version_in(
         deadline,
     )
     .await?;
-    let row = first_row(rows).unwrap_or_else(|| {
-        panic!(
-            "workflow run {}: the version move swap changed no row under the run row lock",
-            command.target.workflow_run_id
+    let row = first_row(rows).ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("workflow run {}", command.target.workflow_run_id),
+            "the swap of its pending version changed no row under its row lock",
         )
-    });
+    })?;
     Ok(Swapped {
         applied_at,
         event_seq: swap_value(&row, "event_seq")?,

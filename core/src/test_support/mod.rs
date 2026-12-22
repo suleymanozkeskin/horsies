@@ -1,5 +1,6 @@
 //! Test support of the library's tests: the test databases
-//! ([`database`]), the statements of the tests ([`sql`]), the core handle on
+//! ([`database`]), the statements of the tests ([`sql`]), the stored rows that
+//! break their contract ([`broken_rows`]), the core handle on
 //! one of them, the terminal writes of seeds ([`terminal_writes`]), the
 //! drains of the owed notices ([`owed_notices`]), the
 //! capture of the `tracing` events of a test ([`log_capture`]), and the
@@ -8,6 +9,7 @@
 //! thread.
 
 pub(crate) mod allocator;
+pub(crate) mod broken_rows;
 pub(crate) mod commit_waits;
 mod database;
 mod log_capture;

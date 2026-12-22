@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::broker::claims::{
     is_undefined_table, load_classes_in, retention_leaf_name, RetentionClassMeta,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, one_row, query_in, query_on, query_unnamed_in,
     required_column, roll_back, RowDecodeError, StatementLog,
@@ -65,11 +66,11 @@ use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::model::HookSubject;
+use crate::workflow_engine::hooks::model::{HookRun, HookSubject};
 use crate::workflow_engine::hooks::reference::EndHookReference;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
 use crate::workflow_engine::hooks::resolve::{
-    resolve_end_hook_input_in, ResolveEndHookInputError, ResolvedEndHookInput,
+    resolve_end_hook_input_in, resolve_end_hook_input_text_in, ResolveEndHookInputError,
+    ResolvedEndHookInput, StoredHookInput,
 };
 use crate::workflow_engine::quarantine::list::ListedQuarantine;
 use crate::workflow_engine::quarantine::{QuarantineDetail, QuarantineId};
@@ -1677,7 +1678,9 @@ async fn run_input_in(
     let workflow_run_id: Uuid = row_col(row, STATEMENT, "id")?;
     let origin_code: i16 = row_col(row, STATEMENT, "origin")?;
     let Some(origin) = WorkflowOrigin::from_db_code(origin_code) else {
-        panic!("workflow run {workflow_run_id} has origin {origin_code}, outside its CHECK");
+        let run = format!("workflow run {workflow_run_id}");
+        let breach = ContractBreach::outside_its_set(run, "origin", origin_code);
+        return Err(BrokerError::from(breach).into());
     };
     let schedule_name: Option<String> = row_col(row, STATEMENT, "schedule_name")?;
     let owner = StoredInputOwner {
@@ -1688,10 +1691,14 @@ async fn run_input_in(
         schedule_name: schedule_name.as_deref(),
     };
     let stored: Vec<u8> = row_col(row, STATEMENT, "input")?;
-    match owner.input_form() {
+    match owner.input_form().map_err(BrokerError::from)? {
         StoredInputForm::Value(context) => decode_value_with_erasure(codec, &stored, &context),
         StoredInputForm::SubjectReference => {
-            match resolve_end_hook_input_text_in(tx, log, &stored, codec, deadline).await? {
+            let input = StoredHookInput {
+                hook_run: HookRun::Workflow(workflow_run_id),
+                reference: &stored,
+            };
+            match resolve_end_hook_input_text_in(tx, log, input, codec, deadline).await? {
                 Ok(text) => Ok(DecodedValue::Decoded(text)),
                 Err(EndHookInputTextError::ValueErased { erased, .. }) => {
                     Ok(DecodedValue::Erased(erased))
@@ -2724,7 +2731,8 @@ async fn read_run_extras_in(
         Some(end) => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            Some(run_end_cause(location.workflow_run_id, end, event))
+            let cause = run_end_cause(location.workflow_run_id, end, event);
+            Some(cause.map_err(BrokerError::from)?)
         }
     };
     Ok(RunExtras {

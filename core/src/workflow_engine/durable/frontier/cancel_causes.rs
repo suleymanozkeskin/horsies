@@ -312,7 +312,7 @@ impl CauseRead<'_> {
         let mut causes = BTreeMap::new();
         for (child, step_seq) in step_of {
             let event = events.remove(child).unwrap_or(RunEndingEvent::DirectEnd);
-            let cause = match run_end_cause(*child, RunEndKind::Cancelled, event) {
+            let cause = match run_end_cause(*child, RunEndKind::Cancelled, event)? {
                 ResolvedEndCause::Cancel(cause) => cause,
                 ResolvedEndCause::NoCause
                 | ResolvedEndCause::StoredError

@@ -118,7 +118,7 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
             &req,
             &answer("QUARANTINED", Some(6), Some(40), Some(quarantine_time()))
         ),
-        QuarantineWrite::Quarantined(current)
+        Ok(QuarantineWrite::Quarantined(current))
     );
     assert_eq!(
         decode_quarantine_answer(
@@ -130,19 +130,19 @@ fn the_quarantine_answer_decodes_each_status_of_the_function() {
                 Some(quarantine_time())
             )
         ),
-        QuarantineWrite::AlreadyQuarantined(current)
+        Ok(QuarantineWrite::AlreadyQuarantined(current))
     );
     assert_eq!(
         decode_quarantine_answer(&req, &answer("ALREADY_ENDED", Some(9), None, None)),
-        QuarantineWrite::AlreadyEnded(WorkflowRunState::Cancelled)
+        Ok(QuarantineWrite::AlreadyEnded(WorkflowRunState::Cancelled))
     );
     assert_eq!(
         decode_quarantine_answer(&req, &answer("LOST_CLAIM", None, None, None)),
-        QuarantineWrite::LostClaim
+        Ok(QuarantineWrite::LostClaim)
     );
     assert_eq!(
         decode_quarantine_answer(&req, &answer("RUN_ABSENT", None, None, None)),
-        QuarantineWrite::RunAbsent
+        Ok(QuarantineWrite::RunAbsent)
     );
 }
 
@@ -155,34 +155,40 @@ fn a_reason_of_an_active_run_that_meets_a_paused_or_ending_run_keeps_the_state()
                 &req,
                 &answer("REASON_NOT_ALLOWED_IN_STATE", Some(state_code), None, None),
             ),
-            QuarantineWrite::StateKept(state)
+            Ok(QuarantineWrite::StateKept(state))
         );
     }
 }
 
+/// An answer that `horsies_quarantine_workflow_run` never gives is refused with
+/// its run and what is wrong with it.
 #[test]
-#[should_panic(expected = "only a paused or an ending run refuses a reason of an active run")]
-fn a_reason_not_allowed_in_an_active_run_fails_loud() {
-    let req = request(QuarantineReason::JournalMismatch);
-    let _write = decode_quarantine_answer(
-        &req,
-        &answer("REASON_NOT_ALLOWED_IN_STATE", Some(1), None, None),
-    );
-}
-
-#[test]
-#[should_panic(expected = "which only the crash limit")]
-fn a_reason_of_an_active_run_written_into_quarantined_while_ending_fails_loud() {
-    let req = request(QuarantineReason::SegmentFull);
-    let _write = decode_quarantine_answer(
-        &req,
-        &answer("QUARANTINED", Some(5), Some(1), Some(quarantine_time())),
-    );
-}
-
-#[test]
-#[should_panic(expected = "unknown answer status")]
-fn an_unknown_status_of_the_quarantine_function_fails_loud() {
-    let req = request(QuarantineReason::SegmentFull);
-    let _write = decode_quarantine_answer(&req, &answer("QUARANTINED_SOMEHOW", None, None, None));
+fn an_answer_outside_the_contract_of_the_quarantine_function_is_refused_with_its_run() {
+    let run = Uuid::from_u128(11);
+    for (reason, broken, what) in [
+        (
+            QuarantineReason::JournalMismatch,
+            answer("REASON_NOT_ALLOWED_IN_STATE", Some(1), None, None),
+            "the reason JournalMismatch was refused in the state Active, and only a paused or an \
+             ending run refuses one",
+        ),
+        (
+            QuarantineReason::SegmentFull,
+            answer("QUARANTINED", Some(5), Some(1), Some(quarantine_time())),
+            "the reason SegmentFull, which stops only an active run, entered \
+             QuarantinedWhileEnding",
+        ),
+        (
+            QuarantineReason::SegmentFull,
+            answer("QUARANTINED_SOMEHOW", None, None, None),
+            "horsies_quarantine_workflow_run answered the unknown status \"QUARANTINED_SOMEHOW\"",
+        ),
+    ] {
+        let refused = decode_quarantine_answer(&request(reason), &broken)
+            .expect_err("an answer outside the contract");
+        assert_eq!(
+            refused.to_string(),
+            format!("the quarantine of workflow run {run} breaks its contract: {what}")
+        );
+    }
 }

@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
@@ -411,10 +412,10 @@ pub(crate) async fn start_end_hooks_in(
 /// in the order of the ends. See the module text for the preconditions and the
 /// effects.
 ///
-/// Errors: a statement failed; the transaction is aborted then.
-///
-/// Panics (defects, with the run): a hook run that exists with another owner, or
-/// that another transaction wrote after the probe of this one.
+/// Errors: a statement failed; the transaction is aborted then. A hook run that
+/// exists with another owner, or that another transaction wrote after the probe
+/// of this one, or an arrival that gives no answer
+/// ([`BrokerError::ReadContract`]): the caller rolls back.
 pub(crate) async fn start_hooks_of_ends_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -630,8 +631,9 @@ struct HookOwnerFacts {
 /// an earlier end of the same subject: it is noted in `results` and stays as it
 /// is.
 ///
-/// Panics: a run that exists with other owner facts than this end's. An
-/// engine-made id names one hook only.
+/// Errors: a failed statement; a run that exists with other owner facts than
+/// this end's ([`BrokerError::ReadContract`]). An engine-made id names one hook
+/// only.
 async fn hooks_with_no_run_in<'a>(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -687,12 +689,13 @@ async fn hooks_with_no_run_in<'a>(
             step_seq: hook.subject.stored_step_seq(),
             hook_index: Some(hook.index.get()),
         };
-        assert!(
-            *found == expected,
-            "end hook run {} exists with {found:?}; this end expected {expected:?}: an \
-             engine-made id names one hook only",
-            hook.id
-        );
+        if *found != expected {
+            return Err(ContractBreach::impossible(
+                format!("end hook run {}", hook.id),
+                format!("it exists with {found:?}, and this end starts it with {expected:?}"),
+            )
+            .into());
+        }
         let (index, run) = (hook.index, hook.hook_run());
         results.note(hook.end, index, HookStart::AlreadyStarted { index, run });
     }
@@ -767,12 +770,10 @@ async fn arrive_at_limits_in<'a>(
         let limit_key = hook.limit_key(owner_run_id);
         let arrival = match limit_key {
             None => LimitArrival::Placed(EntryPlace::Waiting { due_at: batch.now }),
-            Some(_) => arrivals.get(&hook.id).copied().unwrap_or_else(|| {
-                panic!(
-                    "end hook run {}: its arrival at the run limit gave no answer",
-                    hook.id
-                )
-            }),
+            Some(_) => arrivals.get(&hook.id).copied().ok_or_else(|| {
+                let arrival = format!("the arrival of end hook run {} at its run limit", hook.id);
+                ContractBreach::fact_missing(arrival, "answer")
+            })?,
         };
         let index = hook.index;
         match arrival {
@@ -842,10 +843,13 @@ async fn read_arrivals_in(
             ("HELD", _) => LimitArrival::Placed(EntryPlace::Waiting {
                 due_at: due_at.map_or(batch.now, |due| due.max(batch.now)),
             }),
-            (other, found_seq) => panic!(
-                "end hook limit arrival of {subject}: horsies_run_limit_arrive_locked answered \
-                 status {other:?} with wait seq {found_seq:?}, outside its answers"
-            ),
+            (other, found_seq) => {
+                return Err(ContractBreach::impossible(
+                    format!("the arrival of end hook run {subject} at its run limit"),
+                    format!("it answered {other:?} with the wait number {found_seq:?}"),
+                )
+                .into())
+            }
         };
         let _none_before = arrivals.insert(subject, arrival);
     }
@@ -955,8 +959,8 @@ pub(crate) async fn insert_route_pairs_in(
 /// Checks that the insert `statement` wrote every one of the `expected` runs of
 /// `owner`.
 ///
-/// Panics: fewer runs. The probe found none of them, and the locks of the ends
-/// let one transaction write them.
+/// Errors: fewer runs ([`BrokerError::ReadContract`]). The probe found none of
+/// them, and the locks of the ends let one transaction write them.
 fn expect_every_run_inserted(
     rows: Vec<crate::db::Row>,
     statement: &TypedStatement,
@@ -965,15 +969,17 @@ fn expect_every_run_inserted(
 ) -> Result<(), BrokerError> {
     let row = one_row(rows, statement)?;
     let inserted: i64 = column(&row, statement, "inserted")?;
-    assert!(
-        usize::try_from(inserted).is_ok_and(|inserted| inserted == expected),
-        "{}: {inserted} of {expected} end hook runs of run {} are new; another transaction wrote \
-         one after this transaction's probe, and the locks of the ends let one transaction write \
-         them",
-        statement.name(),
-        owner.run.workflow_run_id
-    );
-    Ok(())
+    match usize::try_from(inserted).is_ok_and(|inserted| inserted == expected) {
+        true => Ok(()),
+        false => Err(ContractBreach::impossible(
+            format!(
+                "the insert of the end hook runs of workflow run {}",
+                owner.run.workflow_run_id
+            ),
+            format!("{inserted} of {expected} are new, and the probe before it found none"),
+        )
+        .into()),
+    }
 }
 
 /// Inserts the task runs of `hooks` with one feed group.

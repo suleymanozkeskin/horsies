@@ -19,8 +19,9 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, first_row, query_unnamed_in, roll_back, StatementLog,
+    checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::ops::list_runs::RunForm;
@@ -37,7 +38,7 @@ use crate::workflow_engine::hooks::end_cause::{
     ResolvedStepEndCause,
 };
 use crate::workflow_engine::hooks::input_text::{end_hook_input_text, EndHookInputTextError};
-use crate::workflow_engine::hooks::model::HookSubject;
+use crate::workflow_engine::hooks::model::{HookRun, HookSubject};
 use crate::workflow_engine::hooks::reference::EndHookReference;
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
@@ -258,9 +259,10 @@ pub async fn resolve_end_hook_input(
 /// Resolves `reference` in `tx`, with the input of a subject that is itself
 /// a hook run resolved from its own reference (see the module documentation).
 ///
-/// Panics (a defect) on a chain of hook run subjects longer than
-/// [`HOOK_SUBJECT_CHAIN_MAXIMUM`]: the depth rule of the hook start stops a
-/// hook run past the tree depth bound.
+/// Errors: a failed statement; a row that breaks its contract, or a chain of
+/// hook run subjects longer than [`HOOK_SUBJECT_CHAIN_MAXIMUM`], which the
+/// depth rule of the hook start never lets grow
+/// ([`BrokerError::ReadContract`]); a reference that names no ended subject.
 pub(crate) async fn resolve_end_hook_input_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -281,12 +283,9 @@ pub(crate) async fn resolve_end_hook_input_in(
                 break ResolvedEndHookInput::Run(end.with_input(input));
             }
             StoredRunInput::Reference(inner) => {
-                assert!(
-                    hook_subjects.len() < HOOK_SUBJECT_CHAIN_MAXIMUM,
-                    "end hook reference {reference:?}: the chain of run end subjects that \
-                         are hook runs passes {HOOK_SUBJECT_CHAIN_MAXIMUM} levels at {inner:?}, \
-                         deeper than the tree depth bound that the hook start enforces"
-                );
+                if hook_subjects.len() >= HOOK_SUBJECT_CHAIN_MAXIMUM {
+                    return Err(BrokerError::from(chain_too_long(reference, inner)).into());
+                }
                 next = inner;
                 hook_subjects.push(end);
             }
@@ -299,6 +298,26 @@ pub(crate) async fn resolve_end_hook_input_in(
             let input = ResolvedRunInput::EndHookInput(Box::new(inner));
             ResolvedEndHookInput::Run(end.with_input(input))
         }))
+}
+
+/// The breach of the chain of `reference`, which `inner` takes past its bound.
+/// Pure.
+fn chain_too_long(reference: EndHookReference, inner: EndHookReference) -> ContractBreach {
+    ContractBreach::impossible(
+        reference_text(reference),
+        format!(
+            "its chain of ended hook runs passes {HOOK_SUBJECT_CHAIN_MAXIMUM} levels at {}",
+            reference_text(inner)
+        ),
+    )
+}
+
+/// `reference` in the text of a breach. Pure.
+fn reference_text(reference: EndHookReference) -> String {
+    format!(
+        "the reference to {} of workflow run {}",
+        reference.subject, reference.owner.workflow_run_id
+    )
 }
 
 /// One end that a reference names, its run input as stored.
@@ -336,12 +355,40 @@ async fn resolve_one_end_in(
     }
 }
 
-/// The input text of a hook run whose stored input is `stored_reference`, in
-/// one snapshot of its own (see [`resolve_end_hook_input_text_in`]).
+/// The stored input of a hook run (origin 5 or 6): the reference to the end of
+/// its subject.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoredHookInput<'a> {
+    pub hook_run: HookRun,
+    pub reference: &'a [u8],
+}
+
+impl StoredHookInput<'_> {
+    /// The hook run in the text of a breach. Pure.
+    fn hook_run_text(&self) -> String {
+        match self.hook_run {
+            HookRun::Task(id) => format!("hook task run {id}"),
+            HookRun::Workflow(id) => format!("hook workflow run {id}"),
+        }
+    }
+
+    /// The reference. The engine writes it. Pure.
+    ///
+    /// Errors: bytes that are no end hook reference.
+    fn decode(&self) -> Result<EndHookReference, ContractBreach> {
+        EndHookReference::decode(self.reference).map_err(|cause| {
+            let subject = format!("the stored input of {}", self.hook_run_text());
+            ContractBreach::does_not_decode(subject, cause)
+        })
+    }
+}
+
+/// The input text of the hook run of `stored`, in one snapshot of its own (see
+/// [`resolve_end_hook_input_text_in`]).
 pub(crate) async fn resolve_end_hook_input_text(
     pool: &CorePool,
     log: StatementLog,
-    stored_reference: &[u8],
+    stored: StoredHookInput<'_>,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<Result<Vec<u8>, EndHookInputTextError>, BrokerError> {
     let deadline = pool.caller_work_deadline();
@@ -350,61 +397,90 @@ pub(crate) async fn resolve_end_hook_input_text(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let text =
-        resolve_end_hook_input_text_in(&mut tx, log, stored_reference, codec, deadline).await;
+    let text = resolve_end_hook_input_text_in(&mut tx, log, stored, codec, deadline).await;
     roll_back(tx, deadline).await?;
     text
 }
 
-/// The input text of a hook run (origin 5 or 6) whose stored input is
-/// `stored_reference`, read in `tx`. Reads only.
+/// The input text of the hook run of `stored`, read in `tx`. Reads only.
 ///
 /// The engine writes the reference, and a live hook run keeps its tree's
-/// range open, so the subject's rows are there: a reference that does not
-/// decode or does not resolve fails loud. A rerun source reads its own row in
-/// the same range, so the same holds for it. Errors: a failed statement
-/// (outer); a value that the codec cannot decode or erased (inner).
+/// range open, so the subject's rows are there. A rerun source reads its own
+/// row in the same range, so the same holds for it.
+///
+/// Errors: a failed statement, or a reference or a row of the subject that
+/// breaks its contract ([`BrokerError::ReadContract`]) (outer); a value that
+/// the codec cannot decode or erased (inner).
 pub(crate) async fn resolve_end_hook_input_text_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    stored_reference: &[u8],
+    stored: StoredHookInput<'_>,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<Result<Vec<u8>, EndHookInputTextError>, BrokerError> {
-    let reference = EndHookReference::decode(stored_reference).unwrap_or_else(|cause| {
-        panic!("the stored input of a hook run is no end hook reference: {cause}")
-    });
-    match resolve_end_hook_input_in(tx, log, reference, deadline).await {
-        Ok(resolved) => Ok(end_hook_input_text(&resolved, codec)),
+    match resolve_end_hook_input_in(tx, log, stored.decode()?, deadline).await {
+        Ok(resolved) => Ok(end_hook_input_text(&resolved, codec)?),
         Err(ResolveEndHookInputError::Database(cause)) => Err(cause),
-        Err(unresolved @ ResolveEndHookInputError::SubjectNotResolvable { .. }) => {
-            panic!("a live hook run's subject does not resolve: {unresolved}")
+        Err(ResolveEndHookInputError::SubjectNotResolvable { reference, cause }) => {
+            Err(ContractBreach::impossible(
+                stored.hook_run_text(),
+                format!("{} does not resolve: {cause}", reference_text(reference)),
+            )
+            .into())
         }
     }
 }
 
-/// One column of a row of the resolve: each statement names its type.
-fn get<'row, T: tokio_postgres::types::FromSql<'row>>(row: &'row Row, name: &'static str) -> T {
-    row.try_get(name)
-        .unwrap_or_else(|cause| panic!("end hook resolve: column {name}: {cause}"))
+/// The names of the two reads in logs and decode errors.
+const RUN_END_STATEMENT: &str = "end_hooks_resolve_run_end";
+const STEP_END_STATEMENT: &str = "end_hooks_resolve_step_end";
+
+/// One column of the run end row: the statement names its type.
+fn run_end_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: RUN_END_STATEMENT,
+        column,
+        cause,
+    })
 }
 
-/// The form of the workflow run `run` from its stored form code. A code
-/// outside the form list breaks the table's CHECK.
-fn run_form(run: Uuid, stored: i16) -> RunForm {
-    match WorkflowForm::from_i16(stored) {
-        Ok(form) => RunForm::of_workflow(form),
-        Err(cause) => panic!("end hook resolve: run {run}: {cause}"),
-    }
+/// One column of the step end row: the statement names its type.
+fn step_end_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: STEP_END_STATEMENT,
+        column,
+        cause,
+    })
+}
+
+/// The workflow run `run` as the subject of a breach. Pure.
+fn workflow_run(run: Uuid) -> String {
+    format!("workflow run {run}")
+}
+
+/// The form of the workflow run `run` from its stored form code. Pure.
+///
+/// Errors: a code outside the form list.
+fn run_form(run: Uuid, stored: i16) -> Result<RunForm, ContractBreach> {
+    WorkflowForm::from_i16(stored)
+        .map(RunForm::of_workflow)
+        .map_err(|_outside| ContractBreach::outside_its_set(workflow_run(run), "form", stored))
 }
 
 /// The end kind of a run in the stored state `stored`: `None` while the run
-/// has not ended. A code outside the state list breaks the table's CHECK.
-fn run_end_kind(run: Uuid, stored: i16) -> Option<RunEndKind> {
-    let state = WorkflowRunState::from_db_code(stored).unwrap_or_else(|| {
-        panic!("end hook resolve: run {run} has the state code {stored}, outside its CHECK")
-    });
-    match state {
+/// has not ended. Pure.
+///
+/// Errors: a code outside the state list.
+fn run_end_kind(run: Uuid, stored: i16) -> Result<Option<RunEndKind>, ContractBreach> {
+    let state = WorkflowRunState::from_db_code(stored)
+        .ok_or_else(|| ContractBreach::outside_its_set(workflow_run(run), "state", stored))?;
+    Ok(match state {
         WorkflowRunState::Completed => Some(RunEndKind::Completed),
         WorkflowRunState::Failed => Some(RunEndKind::Failed),
         WorkflowRunState::Cancelled => Some(RunEndKind::Cancelled),
@@ -415,7 +491,7 @@ fn run_end_kind(run: Uuid, stored: i16) -> Option<RunEndKind> {
         | WorkflowRunState::Ending
         | WorkflowRunState::QuarantinedWhileEnding
         | WorkflowRunState::QuarantinedWhilePaused => None,
-    }
+    })
 }
 
 async fn read_run_end_in(
@@ -440,7 +516,7 @@ async fn read_run_end_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "end_hooks_resolve_run_end",
+        RUN_END_STATEMENT,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&run.workflow_run_id, &run.retention_class_id],
@@ -450,28 +526,29 @@ async fn read_run_end_in(
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
-    let Some(end) = run_end_kind(run.workflow_run_id, get(&row, "state")) else {
-        panic!(
-            "end hook resolve: run {} has ended_at set in a state that is no end, outside its \
-             CHECK",
-            run.workflow_run_id
-        );
+    let run_id = run.workflow_run_id;
+    let Some(end) = run_end_kind(run_id, run_end_column(&row, "state")?)? else {
+        return Err(ContractBreach::impossible(
+            workflow_run(run_id),
+            "it has an end time in a state that is no end",
+        )
+        .into());
     };
     let event = read_run_ending_event_in(tx, log, &leaves.events, run, deadline).await?;
-    let window: Option<DateTime<Utc>> = get(&row, "end_window_ends_at");
-    let root_workflow_run_id: Uuid = get(&row, "root_workflow_run_id");
+    let window: Option<DateTime<Utc>> = run_end_column(&row, "end_window_ends_at")?;
+    let root_workflow_run_id: Uuid = run_end_column(&row, "root_workflow_run_id")?;
     Ok(Some(ResolvedRunEnd {
         run,
         root_workflow_run_id,
-        input: stored_run_input(run.workflow_run_id, root_workflow_run_id, &row),
-        workflow_version_id: get(&row, "workflow_version_id"),
-        workflow_name: get(&row, "workflow_name"),
-        workflow_version: get(&row, "workflow_version"),
-        form: run_form(run.workflow_run_id, get(&row, "form")),
+        input: stored_run_input(run_id, root_workflow_run_id, &row)?,
+        workflow_version_id: run_end_column(&row, "workflow_version_id")?,
+        workflow_name: run_end_column(&row, "workflow_name")?,
+        workflow_version: run_end_column(&row, "workflow_version")?,
+        form: run_form(run_id, run_end_column(&row, "form")?)?,
         end,
-        end_cause: run_end_cause(run.workflow_run_id, end, event),
-        stored_result_or_error: get(&row, "result_or_error"),
-        ended_at: get(&row, "ended_at"),
+        end_cause: run_end_cause(run_id, end, event)?,
+        stored_result_or_error: run_end_column(&row, "result_or_error")?,
+        ended_at: run_end_column(&row, "ended_at")?,
         end_request: window.map_or(
             ResolvedEndRequest::NotRequested,
             ResolvedEndRequest::WindowEndsAt,
@@ -482,32 +559,34 @@ async fn read_run_end_in(
 /// The stored input of the ended run of `row`: a value with its codec
 /// context, or the reference of a hook run to its own subject. Pure.
 ///
-/// Panics on an origin outside the run table's CHECK, and on a hook run's
-/// input that is no end hook reference (the engine writes it).
-fn stored_run_input(run: Uuid, root_workflow_run_id: Uuid, row: &Row) -> StoredRunInput {
-    let origin_code: i16 = get(row, "origin");
-    let origin = WorkflowOrigin::from_db_code(origin_code).unwrap_or_else(|| {
-        panic!("end hook resolve: run {run} has origin {origin_code}, outside its CHECK")
-    });
-    let schedule_name: Option<String> = get(row, "schedule_name");
+/// Errors: a column that does not decode; an origin outside the run table's
+/// CHECK, a scheduled run with no schedule name, a hook run whose input is no
+/// end hook reference.
+fn stored_run_input(
+    run: Uuid,
+    root_workflow_run_id: Uuid,
+    row: &Row,
+) -> Result<StoredRunInput, BrokerError> {
+    let origin_code: i16 = run_end_column(row, "origin")?;
+    let origin = WorkflowOrigin::from_db_code(origin_code)
+        .ok_or_else(|| ContractBreach::outside_its_set(workflow_run(run), "origin", origin_code))?;
+    let schedule_name: Option<String> = run_end_column(row, "schedule_name")?;
     let owner = StoredInputOwner {
         workflow_run_id: run,
         root_workflow_run_id,
         origin,
-        segment: get(row, "segment"),
+        segment: run_end_column(row, "segment")?,
         schedule_name: schedule_name.as_deref(),
     };
-    let stored: Vec<u8> = get(row, "input");
-    match owner.input_form() {
-        StoredInputForm::Value(context) => StoredRunInput::Value { stored, context },
+    let stored: Vec<u8> = run_end_column(row, "input")?;
+    match owner.input_form()? {
+        StoredInputForm::Value(context) => Ok(StoredRunInput::Value { stored, context }),
         StoredInputForm::SubjectReference => {
-            let reference = EndHookReference::decode(&stored).unwrap_or_else(|cause| {
-                panic!(
-                    "end hook resolve: the stored input of hook run {run} is no end hook \
-                     reference: {cause}"
-                )
-            });
-            StoredRunInput::Reference(reference)
+            let input = StoredHookInput {
+                hook_run: HookRun::Workflow(run),
+                reference: &stored,
+            };
+            Ok(StoredRunInput::Reference(input.decode()?))
         }
     }
 }
@@ -568,21 +647,22 @@ async fn read_step_end_in(
             "the step has no ended row with work",
         ));
     };
-    let Some(work) = decode_step_work(&row) else {
+    let Some(work) = decode_step_work(&row)? else {
         return Ok(StepEndRead::NotResolvable(
             "the step names no task run and no child run, or both",
         ));
     };
-    let Some(stored_input) = get::<Option<Vec<u8>>>(&row, "work_input") else {
+    let work_input: Option<Vec<u8>> = step_end_column(&row, "work_input")?;
+    let Some(stored_input) = work_input else {
         return Ok(StepEndRead::NotResolvable("the step's work has no row"));
     };
-    let Some(root_workflow_run_id) = get::<Option<Uuid>>(&row, "root_workflow_run_id") else {
-        panic!(
-            "end hook resolve: step {step_seq} of run {} has a step row and no run row",
-            run.workflow_run_id
-        );
-    };
-    let step_state = decode_step_state(get(&row, "state"));
+    let step = || format!("step {step_seq} of workflow run {}", run.workflow_run_id);
+    let root: Option<Uuid> = step_end_column(&row, "root_workflow_run_id")?;
+    let root_workflow_run_id = root.ok_or_else(|| {
+        let place = format!("{}, which holds the step of a hook", leaves.run);
+        ContractBreach::row_missing(workflow_run(run.workflow_run_id), place)
+    })?;
+    let step_state = decode_step_state(step(), step_end_column(&row, "state")?)?;
     let end_cause =
         match step_end_cause_in(tx, log, leaves, run, step_state, &work, deadline).await? {
             Ok(cause) => cause,
@@ -596,8 +676,8 @@ async fn read_step_end_in(
         end_cause,
         work: work.resolved(),
         stored_input,
-        outcome: decode_outcome(&row),
-        ended_at: get(&row, "ended_at"),
+        outcome: decode_outcome(step(), &row)?,
+        ended_at: step_end_column(&row, "ended_at")?,
     }))
 }
 
@@ -641,7 +721,7 @@ async fn read_step_end_row_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "end_hooks_resolve_step_end",
+        STEP_END_STATEMENT,
         &sql,
         &[
             ParameterType::Uuid,
@@ -656,70 +736,78 @@ async fn read_step_end_row_in(
 }
 
 /// The work of the step row and its end; `None` when the row names no work
-/// or both kinds.
-fn decode_step_work(row: &Row) -> Option<StepWorkRow> {
-    let task_run: Option<Uuid> = get(row, "task_run_id");
-    let child_run: Option<Uuid> = get(row, "child_workflow_run_id");
+/// or both kinds. Pure.
+///
+/// Errors: a column that does not decode; a broken end of the work.
+fn decode_step_work(row: &Row) -> Result<Option<StepWorkRow>, BrokerError> {
+    let task_run: Option<Uuid> = step_end_column(row, "task_run_id")?;
+    let child_run: Option<Uuid> = step_end_column(row, "child_workflow_run_id")?;
     match (task_run, child_run) {
-        (Some(id), None) => Some(StepWorkRow::TaskRun {
-            id,
-            superseded_attempts: superseded_attempts(id, get(row, "superseded_attempts")),
-            end: decode_task_run_end(id, row),
-        }),
-        (None, Some(id)) => {
-            let state: Option<i16> = get(row, "child_state");
-            Some(StepWorkRow::ChildRun {
+        (Some(id), None) => {
+            let counted: i64 = step_end_column(row, "superseded_attempts")?;
+            Ok(Some(StepWorkRow::TaskRun {
                 id,
-                end: state.and_then(|stored| run_end_kind(id, stored)),
-            })
+                superseded_attempts: superseded_attempts(id, counted)?,
+                end: decode_task_run_end(id, row)?,
+            }))
         }
-        (None, None) | (Some(_), Some(_)) => None,
+        (None, Some(id)) => {
+            let state: Option<i16> = step_end_column(row, "child_state")?;
+            let end = match state {
+                Some(stored) => run_end_kind(id, stored)?,
+                None => None,
+            };
+            Ok(Some(StepWorkRow::ChildRun { id, end }))
+        }
+        (None, None) | (Some(_), Some(_)) => Ok(None),
     }
 }
 
-/// The superseded attempt count of `task_run`: its CHECK keeps the attempt
-/// numbers of the rows at 32,766 or below.
-fn superseded_attempts(task_run: Uuid, counted: i64) -> u16 {
-    u16::try_from(counted).unwrap_or_else(|_| {
-        panic!(
-            "end hook resolve: task run {task_run} has {counted} superseded attempts, outside \
-             the CHECK of their attempt numbers"
+/// The superseded attempt count of `task_run`. Pure.
+///
+/// Errors: a count that no attempt number holds.
+fn superseded_attempts(task_run: Uuid, counted: i64) -> Result<u16, ContractBreach> {
+    u16::try_from(counted).map_err(|_above| {
+        ContractBreach::impossible(
+            format!("task run {task_run}"),
+            format!("it has {counted} superseded attempts, more than an attempt number holds"),
         )
     })
 }
 
-/// The task run end of a task step's row; `None` when it has no end row.
-fn decode_task_run_end(task_run: Uuid, row: &Row) -> Option<TaskRunEndFacts> {
-    let outcome: Option<i16> = get(row, "task_end_outcome");
-    let ended_by: Option<i16> = get(row, "task_ended_by");
+/// The task run end of a task step's row; `None` when it has no end row. Pure.
+///
+/// Errors: a column that does not decode; an end with only one of its outcome
+/// and its ender, or with a code outside its CHECK.
+fn decode_task_run_end(task_run: Uuid, row: &Row) -> Result<Option<TaskRunEndFacts>, BrokerError> {
+    let outcome: Option<i16> = step_end_column(row, "task_end_outcome")?;
+    let ended_by: Option<i16> = step_end_column(row, "task_ended_by")?;
+    let end_of = || format!("the end of task run {task_run}");
     let (outcome, ended_by) = match (outcome, ended_by) {
         (Some(outcome), Some(ended_by)) => (outcome, ended_by),
-        (None, None) => return None,
-        (found_outcome, found_by) => panic!(
-            "end hook resolve: the end of task run {task_run} has outcome {found_outcome:?} and \
-             ended_by {found_by:?}, outside its NOT NULL columns"
-        ),
+        (None, None) => return Ok(None),
+        (found_outcome, found_by) => {
+            return Err(ContractBreach::impossible(
+                end_of(),
+                format!("it has the outcome {found_outcome:?} and the ender {found_by:?}"),
+            )
+            .into())
+        }
     };
-    Some(TaskRunEndFacts {
+    Ok(Some(TaskRunEndFacts {
         outcome: RunEndKind::from_db_code(outcome)
-            .unwrap_or_else(|| task_end_outside_check(task_run, "outcome", outcome)),
+            .ok_or_else(|| ContractBreach::outside_its_set(end_of(), "outcome", outcome))?,
         ended_by: AttemptEndedBy::from_db_code(ended_by)
-            .unwrap_or_else(|| task_end_outside_check(task_run, "ended_by", ended_by)),
-        error_code: get(row, "task_error_code"),
-    })
-}
-
-/// A task run end column whose stored code its CHECK does not admit.
-fn task_end_outside_check(task_run: Uuid, column: &str, stored: i16) -> ! {
-    panic!(
-        "end hook resolve: the end of task run {task_run} has the {column} {stored}, outside its \
-         CHECK"
-    )
+            .ok_or_else(|| ContractBreach::outside_its_set(end_of(), "ender", ended_by))?,
+        error_code: step_end_column(row, "task_error_code")?,
+    }))
 }
 
 /// Why the ended step `step_state` ended: its task run end, or the ending
-/// event of its child run (read here), or its release. The outer error is a
-/// failed statement; the inner one says why the reference does not resolve.
+/// event of its child run (read here), or its release.
+///
+/// Errors (outer): a failed statement; a broken end of the work. The inner one
+/// says why the reference does not resolve.
 async fn step_end_cause_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -736,18 +824,17 @@ async fn step_end_cause_in(
         }
     };
     match work {
+        StepWorkRow::TaskRun { id, .. } if released => Err(ContractBreach::impossible(
+            format!("task run {id} of workflow run {}", run.workflow_run_id),
+            "its step is released, which only the step of a child run can be",
+        )
+        .into()),
         StepWorkRow::TaskRun { id, end, .. } => {
-            assert!(
-                !released,
-                "end hook resolve: task step of run {} with task run {id} is released, outside \
-                 its CHECK",
-                run.workflow_run_id
-            );
             let Some(facts) = end else {
                 return Ok(Err("the step's task run has no task run end"));
             };
             let error_code = facts.error_code.as_deref();
-            let cause = task_run_end_cause(*id, facts.outcome, facts.ended_by, error_code);
+            let cause = task_run_end_cause(*id, facts.outcome, facts.ended_by, error_code)?;
             Ok(Ok(ResolvedStepEndCause::WorkEnded(cause)))
         }
         StepWorkRow::ChildRun { .. } if released => Ok(Ok(ResolvedStepEndCause::ChildReleased)),
@@ -760,38 +847,45 @@ async fn step_end_cause_in(
                 retention_class_id: run.retention_class_id,
             };
             let event = read_run_ending_event_in(tx, log, &leaves.events, child, deadline).await?;
-            let cause = run_end_cause(*id, *end, event);
+            let cause = run_end_cause(*id, *end, event)?;
             Ok(Ok(ResolvedStepEndCause::WorkEnded(cause)))
         }
     }
 }
 
-/// The end state of a step row that the read selected by its ended states.
-fn decode_step_state(stored: i16) -> ResolvedStepState {
+/// The end state of the row of `step`, which the read selected by its ended
+/// states. Pure.
+///
+/// Errors: another state.
+fn decode_step_state(step: String, stored: i16) -> Result<ResolvedStepState, ContractBreach> {
     match stored {
-        4 => ResolvedStepState::Succeeded,
-        5 => ResolvedStepState::Failed,
-        7 => ResolvedStepState::Cancelled,
-        8 => ResolvedStepState::Released,
-        other => panic!("end hook resolve: step state {other}, which the read does not select"),
+        4 => Ok(ResolvedStepState::Succeeded),
+        5 => Ok(ResolvedStepState::Failed),
+        7 => Ok(ResolvedStepState::Cancelled),
+        8 => Ok(ResolvedStepState::Released),
+        other => Err(ContractBreach::outside_its_set(step, "ended state", other)),
     }
 }
 
-/// The outcome row of a step: its CHECK ties the error code to a failed kind.
-fn decode_outcome(row: &Row) -> ResolvedStepOutcome {
-    let kind: Option<i16> = get(row, "outcome_kind");
-    let code: Option<i32> = get(row, "error_code_id");
-    let stored_envelope: Option<Vec<u8>> = get(row, "envelope");
+/// The outcome row of `step`: its CHECK ties the error code to a failed kind.
+/// Pure.
+///
+/// Errors: a column that does not decode; another pair of kind and code.
+fn decode_outcome(step: String, row: &Row) -> Result<ResolvedStepOutcome, BrokerError> {
+    let kind: Option<i16> = step_end_column(row, "outcome_kind")?;
+    let code: Option<i32> = step_end_column(row, "error_code_id")?;
+    let stored_envelope: Option<Vec<u8>> = step_end_column(row, "envelope")?;
     match (kind, code) {
-        (None, None) => ResolvedStepOutcome::NoOutcomeRow,
-        (Some(1), None) => ResolvedStepOutcome::Succeeded { stored_envelope },
-        (Some(2), Some(error_code_id)) => ResolvedStepOutcome::Failed {
+        (None, None) => Ok(ResolvedStepOutcome::NoOutcomeRow),
+        (Some(1), None) => Ok(ResolvedStepOutcome::Succeeded { stored_envelope }),
+        (Some(2), Some(error_code_id)) => Ok(ResolvedStepOutcome::Failed {
             error_code_id,
             stored_envelope,
-        },
-        (found_kind, found_code) => panic!(
-            "end hook resolve: outcome kind {found_kind:?} with error code {found_code:?}, outside \
-             its CHECK"
-        ),
+        }),
+        (found_kind, found_code) => Err(ContractBreach::impossible(
+            step,
+            format!("its outcome has the kind {found_kind:?} and the error code {found_code:?}"),
+        )
+        .into()),
     }
 }

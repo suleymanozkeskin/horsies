@@ -547,7 +547,7 @@ async fn read_workflow_end_causes_in(
         WorkflowRunState::Cancelled => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            match run_end_cause(location.workflow_run_id, RunEndKind::Cancelled, event) {
+            match run_end_cause(location.workflow_run_id, RunEndKind::Cancelled, event)? {
                 ResolvedEndCause::Cancel(cause) => Ok((Some(cause), None)),
                 other @ (ResolvedEndCause::NoCause
                 | ResolvedEndCause::StoredError
@@ -562,7 +562,7 @@ async fn read_workflow_end_causes_in(
         WorkflowRunState::Expired => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            match run_end_cause(location.workflow_run_id, RunEndKind::DeadlinePassed, event) {
+            match run_end_cause(location.workflow_run_id, RunEndKind::DeadlinePassed, event)? {
                 ResolvedEndCause::Deadline(cause) => Ok((None, Some(cause))),
                 other @ (ResolvedEndCause::NoCause
                 | ResolvedEndCause::StoredError

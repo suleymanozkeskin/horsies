@@ -35,6 +35,8 @@
     clippy::unused_result_ok
 )]
 
+#[cfg(test)]
+mod broken_row_tests;
 pub mod cycle;
 pub mod end_cause;
 #[cfg(test)]

@@ -513,7 +513,7 @@ fn root_origin_of_row(
         parent_workflow_run_id: column(row, &PENDING_CHILD_RUNS, "root_parent_workflow_run_id")?,
         lineage: root_lineage,
     }
-    .origin())
+    .origin()?)
 }
 
 /// Whether the builder of this build gives another shape than the stored one
@@ -539,7 +539,7 @@ async fn run_shape_changed(
         segment: None,
         schedule_name: schedule.as_deref(),
     };
-    let StoredInputForm::Value(context) = owner.input_form() else {
+    let StoredInputForm::Value(context) = owner.input_form()? else {
         return Ok(None);
     };
     let stored_input: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "input")?;
@@ -556,7 +556,7 @@ async fn run_shape_changed(
         parent_workflow_run_id,
         lineage,
     }
-    .origin();
+    .origin()?;
     let root_origin = root_origin_of_row(row, root, run_id, &typed_origin)?;
     let build_context = GraphBuildContext {
         workflow_run_id: run_id,

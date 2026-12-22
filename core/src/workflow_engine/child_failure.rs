@@ -78,7 +78,7 @@ pub(crate) async fn child_run_failure_in(
         ));
     };
     let event = read_run_ending_event_in(tx, log, &leaves.events, child.run, deadline).await?;
-    let (code, message) = match run_end_cause(child_id, end, event) {
+    let (code, message) = match run_end_cause(child_id, end, event)? {
         ResolvedEndCause::Cancel(cause) => (cause.as_str().to_owned(), None),
         ResolvedEndCause::Deadline(cause) => (cause.as_str().to_owned(), None),
         ResolvedEndCause::FailedByCommand { issuer, reason } => {

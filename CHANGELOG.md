@@ -193,8 +193,8 @@ deployment.
   are removed. Migration: set a grace in microseconds.
 - **Graph workflow step numbers start at 1.** Migration: a reader that
   expects the first step number to be 0 must start at 1.
-- **Worker-child protocol version 22.** The worker-child protocol is version
-  22. A worker and a child of different versions refuse each other.
+- **Worker-child protocol version 21.** The worker-child protocol is version
+  21. A worker and a child of different versions refuse each other.
   Migration: run the same version in the worker and its children.
 - **Event contract version 24.** The event contract is version 24. Each feed
   event has its own position. Incidents carry suspect groups. Step change

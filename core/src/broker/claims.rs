@@ -39,6 +39,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     query_unnamed_on, roll_back, RowDecodeError, StatementLog,
@@ -597,98 +598,93 @@ impl ReplacedAttempt {
     /// The replaced attempts of the claimed attempt `attempt` of
     /// `task_run_id`, from the rows that the probe of its superseded
     /// attempt rows read, newest first: their attempts and their seat ends
-    /// (`None`: no row).
+    /// (`None`: no row). Pure.
     ///
-    /// # Panics
-    ///
-    /// When the stored facts break their invariants, a defect: an attempt
-    /// after the first with a missing superseded row of an attempt before it
-    /// (every retry writes that row in the end that wrote the retry), a row
-    /// for attempt 1, or a seat end outside its CHECK.
+    /// Errors: an attempt after the first with a missing superseded row of an
+    /// attempt before it (every retry writes that row in the end that wrote
+    /// the retry), a row for attempt 1, or a seat end outside its CHECK.
     fn of_probe(
         task_run_id: Uuid,
         attempt: i16,
         attempts: Option<Vec<i16>>,
         seat_ends: Option<Vec<i16>>,
-    ) -> Self {
-        let rows = probed_rows(task_run_id, attempts, seat_ends);
+    ) -> Result<Self, ContractBreach> {
+        let rows = probed_rows(task_run_id, attempts, seat_ends)?;
         match (attempt, rows) {
-            (1, None) => Self::FirstAttempt,
-            (1, Some(rows)) => panic!(
-                "attempt 1 of task run {task_run_id} reads superseded attempt rows {rows:?}, \
-                 which no attempt before it can have"
-            ),
+            (1, None) => Ok(Self::FirstAttempt),
+            (1, Some(rows)) => Err(ContractBreach::impossible(
+                attempt_of(task_run_id, attempt),
+                format!("it is the first and reads the superseded attempt rows {rows:?}"),
+            )),
             (_, rows) => {
                 let seat_ends =
-                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default());
+                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default())?;
                 let older = match attempt - 1 > FRESH_RULE_PROBE_DEPTH {
                     true => OlderRows::MayRemain,
                     false => OlderRows::NoneLeft,
                 };
-                match walk_back(&seat_ends, older) {
+                Ok(match walk_back(&seat_ends, older) {
                     FreshRuleWalk::Decided { seat_end } => Self::Ended { seat_end },
                     FreshRuleWalk::OnlyWorkerLosses => Self::OnlyWorkerLosses,
                     FreshRuleWalk::BoundReached => Self::ProbeBoundReached,
-                }
+                })
             }
         }
     }
 }
 
+/// The attempt `attempt` of `task_run_id` as the subject of a breach. Pure.
+fn attempt_of(task_run_id: Uuid, attempt: i16) -> String {
+    format!("attempt {attempt} of task run {task_run_id}")
+}
+
 /// The rows of the probe of `task_run_id`: each attempt with its stored
-/// seat end, newest first (`None`: no row).
+/// seat end, newest first (`None`: no row). Pure.
 ///
-/// # Panics
-///
-/// When the two aggregates of one probe disagree, a defect of the probe
-/// statement: both come from the same rows.
+/// Errors: the two aggregates of one probe disagree, and both come from the
+/// same rows.
 fn probed_rows(
     task_run_id: Uuid,
     attempts: Option<Vec<i16>>,
     seat_ends: Option<Vec<i16>>,
-) -> Option<Vec<(i16, i16)>> {
+) -> Result<Option<Vec<(i16, i16)>>, ContractBreach> {
     match (attempts, seat_ends) {
-        (None, None) => None,
+        (None, None) => Ok(None),
         (Some(attempts), Some(seat_ends)) if attempts.len() == seat_ends.len() => {
-            Some(attempts.into_iter().zip(seat_ends).collect())
+            Ok(Some(attempts.into_iter().zip(seat_ends).collect()))
         }
-        (attempts, seat_ends) => panic!(
-            "the probe of the superseded attempts of task run {task_run_id} gave attempts \
-             {attempts:?} and seat ends {seat_ends:?}, which come from the same rows"
-        ),
+        (attempts, seat_ends) => Err(ContractBreach::impossible(
+            format!("the probe of the superseded attempts of task run {task_run_id}"),
+            format!("it answered the attempts {attempts:?} with the seat ends {seat_ends:?}"),
+        )),
     }
 }
 
 /// The seat ends of `rows`, the superseded attempts before the claimed
-/// attempt `attempt` of `task_run_id`, newest first.
+/// attempt `attempt` of `task_run_id`, newest first. Pure.
 ///
-/// # Panics
-///
-/// When `rows` are not exactly the attempts `attempt − 1` down to the
-/// bound of the probe (a missing row), or a seat end is outside its CHECK:
-/// defects of the stored facts.
+/// Errors: `rows` are not exactly the attempts `attempt − 1` down to the
+/// bound of the probe (a missing row), or a seat end is outside its CHECK.
 fn contiguous_seat_ends(
     task_run_id: Uuid,
     attempt: i16,
     rows: Vec<(i16, i16)>,
-) -> Vec<SeatEndCode> {
+) -> Result<Vec<SeatEndCode>, ContractBreach> {
     let reach = (attempt - 1).min(FRESH_RULE_PROBE_DEPTH);
     let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
     let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
     if read != expected {
-        panic!(
-            "attempt {attempt} of task run {task_run_id} reads superseded attempt rows of \
-             attempts {read:?}, not {expected:?}: the end that wrote each retry wrote the row of \
-             the attempt before it"
-        );
+        return Err(ContractBreach::impossible(
+            attempt_of(task_run_id, attempt),
+            format!("it reads superseded attempt rows of attempts {read:?}, not {expected:?}"),
+        ));
     }
     rows.into_iter()
-        .map(|(before, code)| match SeatEndCode::from_db_code(code) {
-            Some(seat_end) => seat_end,
-            None => panic!(
-                "the superseded attempt {before} of task run {task_run_id} has seat end {code}, \
-                 outside its CHECK"
-            ),
+        .map(|(before, code)| {
+            SeatEndCode::from_db_code(code).ok_or_else(|| {
+                let superseded = format!("superseded {}", attempt_of(task_run_id, before));
+                ContractBreach::outside_its_set(superseded, "seat end", code)
+            })
         })
         .collect()
 }
@@ -1528,12 +1524,10 @@ fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], lea
     }
 }
 
-/// One row of the pre-begin read.
+/// One row of the pre-begin read. Pure.
 ///
-/// # Panics
-///
-/// As [`ReplacedAttempt`] when the probed superseded attempt rows break
-/// their invariants (a defect).
+/// Errors: a column that does not decode; a row or probed superseded attempt
+/// rows that break their contract ([`BrokerError::ReadContract`]).
 fn decode_task_run_input_row(
     row: &crate::db::Row,
 ) -> Result<(TaskRunInputRow, lineage::PendingRoot), BrokerError> {
@@ -1570,7 +1564,7 @@ fn decode_task_run_input_row(
             attempt,
             replaced_attempts,
             replaced_seat_ends,
-        ),
+        )?,
         retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
         input: decode_unnamed_col(row, "input")?,
         options_id: decode_unnamed_col(row, "options_id")?,

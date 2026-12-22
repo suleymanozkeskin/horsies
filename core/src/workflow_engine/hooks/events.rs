@@ -8,6 +8,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -62,10 +63,10 @@ fn not_started_events_sql(events_leaf: &str) -> String {
 /// [`FEED_GROUP_EVENTS_MAXIMUM`] events with one feed group. Writes nothing for
 /// no hook.
 ///
-/// Errors: a statement failed; the transaction is aborted then.
-///
-/// Panics (defects): the owner run has no leaf while the transaction writes one
-/// of its ends, or the insert answers another count of events.
+/// Errors: a statement failed; the transaction is aborted then. The owner run
+/// has no leaf while the transaction writes one of its ends, or the insert
+/// answers another count of events ([`BrokerError::ReadContract`]): the caller
+/// rolls back.
 pub(crate) async fn write_hooks_not_started_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -77,11 +78,11 @@ pub(crate) async fn write_hooks_not_started_in(
         return Ok(());
     }
     let Some(leaves) = workflow_run_leaves_in(tx, log, owner, deadline).await? else {
-        panic!(
-            "end hook not started: workflow run {} has no leaf while this transaction writes its \
-             end",
-            owner.workflow_run_id
-        );
+        return Err(ContractBreach::fact_missing(
+            format!("workflow run {}", owner.workflow_run_id),
+            "partition while this transaction writes its end",
+        )
+        .into());
     };
     let sql = not_started_events_sql(&leaves.events);
     let kind = WorkflowEventKind::EndHookNotStarted.to_db_code();
@@ -118,13 +119,16 @@ pub(crate) async fn write_hooks_not_started_in(
             deadline,
         )
         .await?;
-        assert!(
-            rows.len() == chunk.len(),
-            "end hook not started: the event insert of run {} wrote {} of {} events",
-            owner.workflow_run_id,
-            rows.len(),
-            chunk.len()
-        );
+        if rows.len() != chunk.len() {
+            return Err(ContractBreach::impossible(
+                format!(
+                    "the insert of the events 'end hook not started' of workflow run {}",
+                    owner.workflow_run_id
+                ),
+                format!("it answered {} of {} events", rows.len(), chunk.len()),
+            )
+            .into());
+        }
     }
     Ok(())
 }

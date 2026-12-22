@@ -185,7 +185,7 @@ fn owner_root_of(
         },
     };
     Ok(PendingRoot::Known(RootOrigin::Known(attempt_origin_of(
-        facts.origin(),
+        facts.origin()?,
     ))))
 }
 
@@ -415,7 +415,7 @@ async fn workflow_root_origin(
             hook_of_step_seq: decode_named(&row, READ_WORKFLOW_ROOT, "hook_of_step_seq")?,
         },
     };
-    Ok(RootOrigin::Known(attempt_origin_of(facts.origin())))
+    Ok(RootOrigin::Known(attempt_origin_of(facts.origin()?)))
 }
 
 fn decode_named<'a, T: tokio_postgres::types::FromSql<'a>>(

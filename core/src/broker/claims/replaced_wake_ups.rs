@@ -13,10 +13,11 @@
 //! child can end it.
 //!
 //! - Inputs: the claimed wake-ups (their runs and retention classes).
-//! - Outcome: per run whose row it read, its [`ReplacedWakeUp`].
+//! - Outcome: per run whose row it read, its [`ReplacedWakeUp`], or the breach
+//!   of its records: one broken record is a fact about its own run only.
 //! - Effects: reads only (one retention class read, one statement per pair
-//!   of leaves, two when a run of the pair would need a fresh process); it
-//!   takes no lock and writes nothing.
+//!   of leaves, two when a run of the pair would need a fresh process or has a
+//!   broken record); it takes no lock and writes nothing.
 
 #![deny(
     clippy::too_many_lines,
@@ -36,6 +37,7 @@ use super::{
     is_undefined_table, load_retention_classes_on, retention_leaf_name, RetentionClassMeta,
     LOAD_RETENTION_CLASSES,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
@@ -90,97 +92,96 @@ impl ReplacedWakeUp {
     /// The replaced wake-ups of `workflow_run_id`, from the generation of
     /// its last begun wake-up and the records that the probe read at or
     /// below it, newest first: their generations and their seat ends
-    /// (`None`: no record).
+    /// (`None`: no record). Pure.
     ///
-    /// # Panics
-    ///
-    /// When the stored facts break their invariants, a defect: a record
-    /// with no begun wake-up, more records than the bound, an empty
-    /// aggregate, or a seat end outside the CHECK of the wake-up records.
+    /// Errors: a record with no begun wake-up, more records than the bound, an
+    /// empty aggregate, or a seat end outside the CHECK of the wake-up records.
     fn of_probe(
         workflow_run_id: Uuid,
         last_generation: Option<i64>,
         generations: Option<Vec<i64>>,
         seat_ends: Option<Vec<i16>>,
-    ) -> Self {
-        let records = probed_records(workflow_run_id, generations, seat_ends);
+    ) -> Result<Self, ContractBreach> {
+        let records = probed_records(workflow_run_id, generations, seat_ends)?;
         match (last_generation, records) {
-            (None, None) => Self::FirstWakeUp,
-            (None, Some(records)) => panic!(
-                "workflow run {workflow_run_id} has no begun wake-up and wake-up records \
-                 {records:?}"
-            ),
-            (Some(_), None) => Self::NoRecord,
+            (None, None) => Ok(Self::FirstWakeUp),
+            (None, Some(records)) => Err(ContractBreach::impossible(
+                format!("workflow run {workflow_run_id}"),
+                format!("it has no begun wake-up and the wake-up records {records:?}"),
+            )),
+            (Some(_), None) => Ok(Self::NoRecord),
             (Some(last), Some(records)) => match records.first() {
                 Some((newest, _)) if *newest == last => Self::walked(workflow_run_id, &records),
-                Some(_) => Self::NoRecord,
-                None => panic!(
-                    "the probe of the wake-up records of workflow run {workflow_run_id} gave an \
-                     empty aggregate, which no row gives"
-                ),
+                Some(_) => Ok(Self::NoRecord),
+                None => Err(ContractBreach::impossible(
+                    probe_of(workflow_run_id),
+                    "it answered an empty list, which no record gives",
+                )),
             },
         }
     }
 
     /// The walk back over `records` of `workflow_run_id`, newest first,
-    /// whose newest is the record of its last begun wake-up.
+    /// whose newest is the record of its last begun wake-up. Pure.
     ///
-    /// # Panics
-    ///
-    /// As [`Self::of_probe`].
-    fn walked(workflow_run_id: Uuid, records: &[(i64, i16)]) -> Self {
+    /// Errors: more records than the bound; a seat end outside its CHECK.
+    fn walked(workflow_run_id: Uuid, records: &[(i64, i16)]) -> Result<Self, ContractBreach> {
         let depth = usize::try_from(FRESH_RULE_PROBE_DEPTH).unwrap_or(usize::MAX);
         let older = match records.len().cmp(&depth) {
             std::cmp::Ordering::Less => OlderRows::NoneLeft,
             std::cmp::Ordering::Equal => OlderRows::MayRemain,
-            std::cmp::Ordering::Greater => panic!(
-                "the probe of workflow run {workflow_run_id} read {} wake-up records, over its \
-                 bound {FRESH_RULE_PROBE_DEPTH}",
-                records.len()
-            ),
+            std::cmp::Ordering::Greater => {
+                let found = records.len();
+                return Err(ContractBreach::impossible(
+                    probe_of(workflow_run_id),
+                    format!("it answered {found} records, over its bound {FRESH_RULE_PROBE_DEPTH}"),
+                ));
+            }
         };
-        let seat_ends: Vec<SeatEndCode> = records
+        let seat_ends = records
             .iter()
-            .map(
-                |(generation, code)| match SeatEndCode::from_db_code(*code) {
-                    Some(seat_end) => seat_end,
-                    None => panic!(
-                        "the wake-up record of generation {generation} of workflow run \
-                     {workflow_run_id} has seat end {code}, outside its CHECK"
-                    ),
-                },
-            )
-            .collect();
-        match walk_back(&seat_ends, older) {
+            .map(|(generation, code)| {
+                SeatEndCode::from_db_code(*code).ok_or_else(|| {
+                    let record = format!(
+                        "the record of wake-up {generation} of workflow run {workflow_run_id}"
+                    );
+                    ContractBreach::outside_its_set(record, "seat end", *code)
+                })
+            })
+            .collect::<Result<Vec<SeatEndCode>, ContractBreach>>()?;
+        Ok(match walk_back(&seat_ends, older) {
             FreshRuleWalk::Decided { seat_end } => Self::Ended { seat_end },
             FreshRuleWalk::OnlyWorkerLosses => Self::OnlyWorkerLosses,
             FreshRuleWalk::BoundReached => Self::ProbeBoundReached,
-        }
+        })
     }
 }
 
+/// The probe of the wake-up records of `workflow_run_id` as the subject of a
+/// breach. Pure.
+fn probe_of(workflow_run_id: Uuid) -> String {
+    format!("the probe of the wake-up records of workflow run {workflow_run_id}")
+}
+
 /// The records of the probe of `workflow_run_id`: each generation with its
-/// stored seat end, newest first (`None`: no record).
+/// stored seat end, newest first (`None`: no record). Pure.
 ///
-/// # Panics
-///
-/// When the two aggregates of one probe disagree, a defect of the probe
-/// statement: both come from the same rows.
+/// Errors: the two aggregates of one probe disagree, and both come from the
+/// same rows.
 fn probed_records(
     workflow_run_id: Uuid,
     generations: Option<Vec<i64>>,
     seat_ends: Option<Vec<i16>>,
-) -> Option<Vec<(i64, i16)>> {
+) -> Result<Option<Vec<(i64, i16)>>, ContractBreach> {
     match (generations, seat_ends) {
-        (None, None) => None,
+        (None, None) => Ok(None),
         (Some(generations), Some(seat_ends)) if generations.len() == seat_ends.len() => {
-            Some(generations.into_iter().zip(seat_ends).collect())
+            Ok(Some(generations.into_iter().zip(seat_ends).collect()))
         }
-        (generations, seat_ends) => panic!(
-            "the probe of the wake-up records of workflow run {workflow_run_id} gave \
-             generations {generations:?} and seat ends {seat_ends:?}, which come from the same \
-             rows"
-        ),
+        (generations, seat_ends) => Err(ContractBreach::impossible(
+            probe_of(workflow_run_id),
+            format!("it answered the wake-ups {generations:?} with the seat ends {seat_ends:?}"),
+        )),
     }
 }
 
@@ -198,6 +199,10 @@ pub struct ReplacedWakeUpRead {
     /// missing leaf (`42P01`) or with no row has no entry: its begin finds
     /// no run and answers so.
     pub found: HashMap<Uuid, ReplacedWakeUp>,
+    /// The runs whose stored wake-up records break their contract, each with
+    /// its breach: whether the next wake-up needs a fresh process is not known.
+    /// A run that is about to end is in `found`: it needs none.
+    pub broken: HashMap<Uuid, ContractBreach>,
 }
 
 /// The two leaves that the probe of one retention class and period names.
@@ -212,16 +217,13 @@ struct ProbeLeaf {
 /// begun wake-ups: one statement per pair of leaves (the workflow runs leaf
 /// by `id = ANY`, the wake-up records leaf by a backward range of its
 /// primary key, at most [`FRESH_RULE_PROBE_DEPTH`] records, once per run,
-/// with no sort), and one more for the runs that would need a fresh process:
-/// which of them are about to end. Reads only; takes no lock.
+/// with no sort), and one more for the runs that would need a fresh process
+/// or have a broken record: which of them are about to end. Reads only; takes
+/// no lock. A broken record is in [`ReplacedWakeUpRead::broken`], not an error.
 ///
 /// Errors: the checkout, the retention class read or a probe statement
 /// failed ([`BrokerError`]); nothing was written. A retention class that is
 /// not registered is a [`BrokerError::HistoryReadContract`].
-///
-/// # Panics
-///
-/// As [`ReplacedWakeUp`] when a stored record breaks its invariants.
 pub async fn read_replaced_wake_ups(
     pool: &CorePool,
     log: StatementLog,
@@ -321,15 +323,22 @@ async fn probe_leaf(
         let last_generation: Option<i64> = decoded(row, PROBE_STATEMENT, "wake_up_generation")?;
         let generations: Option<Vec<i64>> = decoded(row, PROBE_STATEMENT, "generations")?;
         let seat_ends: Option<Vec<i16>> = decoded(row, PROBE_STATEMENT, "seat_ends")?;
-        let replaced = ReplacedWakeUp::of_probe(run, last_generation, generations, seat_ends);
-        let _earlier = read.found.insert(run, replaced);
+        match ReplacedWakeUp::of_probe(run, last_generation, generations, seat_ends) {
+            Ok(replaced) => {
+                let _earlier = read.found.insert(run, replaced);
+            }
+            Err(breach) => {
+                let _earlier = read.broken.insert(run, breach);
+            }
+        }
     }
     note_ending_runs(conn, log, leaf, runs, deadline, read).await
 }
 
-/// Notes as [`ReplacedWakeUp::RunIsEnding`] each run of `runs` in `leaf` that
-/// `read` gives a fresh process and that is about to end. Sends no statement
-/// when `read` gives none of them a fresh process, as for nearly every claim.
+/// Notes as [`ReplacedWakeUp::RunIsEnding`] each run of `runs` in `leaf` that is
+/// about to end and that `read` gives a fresh process or a broken record: such
+/// a run runs no code, so a cancel ends it whatever its records say. Sends no
+/// statement when `read` has no such run, as for nearly every claim.
 async fn note_ending_runs(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -338,16 +347,18 @@ async fn note_ending_runs(
     deadline: WorkDeadline,
     read: &mut ReplacedWakeUpRead,
 ) -> Result<(), BrokerError> {
-    let given_a_fresh_process: Vec<Uuid> = runs
+    let not_begun_as_usual: Vec<Uuid> = runs
         .iter()
         .copied()
         .filter(|run| {
-            read.found
-                .get(run)
-                .is_some_and(|replaced| replaced.needs_fresh_process_confirmation())
+            read.broken.contains_key(run)
+                || read
+                    .found
+                    .get(run)
+                    .is_some_and(|replaced| replaced.needs_fresh_process_confirmation())
         })
         .collect();
-    if given_a_fresh_process.is_empty() {
+    if not_begun_as_usual.is_empty() {
         return Ok(());
     }
     let sql = format!(
@@ -363,7 +374,7 @@ async fn note_ending_runs(
         ENDING_RUNS_STATEMENT,
         &sql,
         &[ParameterType::UuidArray, ParameterType::Int2],
-        &[&given_a_fresh_process, &leaf.retention_class_id],
+        &[&not_begun_as_usual, &leaf.retention_class_id],
         deadline,
     )
     .await;
@@ -375,6 +386,7 @@ async fn note_ending_runs(
     for row in &rows {
         let run: Uuid = decoded(row, ENDING_RUNS_STATEMENT, "id")?;
         let _no_longer_needed = read.found.insert(run, ReplacedWakeUp::RunIsEnding);
+        let _no_longer_asked = read.broken.remove(&run);
     }
     Ok(())
 }
@@ -407,6 +419,10 @@ mod tests {
     const RUN: Uuid = Uuid::from_u128(7);
 
     fn probe(last: Option<i64>, records: &[(i64, i16)]) -> ReplacedWakeUp {
+        probed(last, records).expect("whole records")
+    }
+
+    fn probed(last: Option<i64>, records: &[(i64, i16)]) -> Result<ReplacedWakeUp, ContractBreach> {
         let (generations, seat_ends) = match records.is_empty() {
             true => (None, None),
             false => (
@@ -456,15 +472,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "has no begun wake-up and wake-up records")]
-    fn a_record_with_no_begun_wake_up_fails_loud() {
-        let _replaced = probe(None, &[(30, 1)]);
-    }
-
-    #[test]
-    #[should_panic(expected = "has seat end 99, outside its CHECK")]
-    fn a_record_with_a_seat_end_outside_its_check_fails_loud() {
-        let _replaced = probe(Some(30), &[(30, 99)]);
+    fn broken_records_are_refused_with_their_run() {
+        for (last, records, refusal) in [
+            (
+                None,
+                [(30, 1)],
+                format!(
+                    "workflow run {RUN} breaks its contract: it has no begun wake-up and the \
+                     wake-up records [(30, 1)]"
+                ),
+            ),
+            (
+                Some(30),
+                [(30, 99)],
+                format!(
+                    "the record of wake-up 30 of workflow run {RUN} has the seat end 99, outside \
+                     its CHECK"
+                ),
+            ),
+        ] {
+            let refused = probed(last, &records).expect_err("broken records");
+            assert_eq!(refused.to_string(), refusal);
+        }
     }
 
     /// A run whose last begun wake-up was lost in a reused child process.
