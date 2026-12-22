@@ -219,7 +219,9 @@ export function program(mode: Mode): Program {
       hold: false,
     });
 
-    ignore(await ctx.waitAllList([first]));
+    for (const outcome of await ctx.waitAllList([first])) {
+      ignore(outcome);
+    }
 
     return ok(codeOf(second));
   });
