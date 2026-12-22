@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import { ExitWatch } from "./exit_watch.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
@@ -16,6 +17,7 @@ import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
 import type { Mode } from "./programs/common.ts";
 import { holdGate, program } from "./programs/worker_lifecycle.ts";
+import { microsToDate } from "./time.ts";
 
 const MODE_PARAMS: readonly Mode[] = ["shared_async", "isolated"];
 const FAULTS = ["kill_worker_step", "sigterm_drain"] as const;
@@ -97,9 +99,27 @@ async function runMode(scenario: harness.Scenario, mode: Mode): Promise<void> {
         await mix.waitBodyStarts(url, "hold", key, 1);
         const holdRun = await mix.taskStepRun(app, root, 1, prog.hold);
         let firstAttemptCode: H.BuiltInCode;
+        let second: harness.WorkerProcess;
+        let newId: H.WorkerId;
+        let children: ExitWatch | undefined;
 
         if (fault === "kill_worker_step") {
-          await first.killTree();
+          // The peer runs before the kill, so it can retry the held step as soon as the engine lets it.
+          second = workers.start(locator, { name: `${key}-w2`, entry });
+          newId = await helpersH.liveWorkerId(app, second.pid);
+          children = await ExitWatch.start(url, first.descendants());
+          let running: number[];
+
+          try {
+            await first.killParent();
+            await mix.waitBodyStarts(url, "hold", key, 2);
+            running = children.stillRunning();
+          } finally {
+            await children.stop();
+          }
+
+          // guarantee: RR5
+          assert.deepEqual(running, [], `${key}: children of the killed worker ran beside the retry`);
           assert.deepEqual(await first.leakedChildren(), [], `${key}: a child survived the kill`);
           firstAttemptCode = "ATTEMPT_LOST_WITH_WORKER";
         } else {
@@ -108,10 +128,9 @@ async function runMode(scenario: harness.Scenario, mode: Mode): Promise<void> {
           assert.equal(exitCode, 0, `${key}: worker exit code ${String(exitCode)}: ${first.logTail()}`);
           assert.deepEqual(await first.leakedChildren(), [], `${key}: a child survived the stop`);
           firstAttemptCode = "ATTEMPT_LOST_AT_WORKER_SHUTDOWN";
+          second = workers.start(locator, { name: `${key}-w2`, entry });
+          newId = await helpersH.liveWorkerId(app, second.pid);
         }
-
-        const second = workers.start(locator, { name: `${key}-w2`, entry });
-        const newId = await helpersH.liveWorkerId(app, second.pid);
 
         await ledger.openGate(url, holdGate(key));
         const end = await helpers.waitForEnd(app, root, { bound: harness.RECOVERY_BOUND });
@@ -129,6 +148,16 @@ async function runMode(scenario: harness.Scenario, mode: Mode): Promise<void> {
 
         assert.equal(secondAttempt.end.kind, "ATTEMPT_COMPLETED", `${key}: ${JSON.stringify(secondAttempt)}`);
         assert.ok(invariants.isSameId(secondAttempt.worker, newId), `${key}: ${JSON.stringify(secondAttempt)}`);
+
+        if (children !== undefined) {
+          const goneBy = microsToDate(children.allGoneBy());
+
+          // guarantee: RR5
+          assert.ok(
+            secondAttempt.claimedAt.getTime() >= goneBy.getTime(),
+            `${key}: the retry was claimed at ${secondAttempt.claimedAt.toISOString()}, the last child was gone at ${goneBy.toISOString()}`,
+          );
+        }
 
         const stepId = await invariants.stepRunId(app, root, 2, prog.step);
 

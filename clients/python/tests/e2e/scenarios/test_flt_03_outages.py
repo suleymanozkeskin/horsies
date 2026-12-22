@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any, Final, overload
 
 import pytest
@@ -15,8 +15,17 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end
-from tests.e2e.scenarios.helpers_i import RECOVERED_WORK_BOUND, DatabaseOutage, attempt_interval
+from tests.e2e.scenarios.helpers_a import (
+    STEP_BOUND,
+    check_attempts_match_ledger,
+    check_fresh_app_reads,
+    describe_run,
+    last_wake_up_suspended,
+    state_at_next_beat,
+    wait_for_end,
+    worker_facts,
+)
+from tests.e2e.scenarios.helpers_i import DEATH_WATCH_BOUND, RECOVERED_WORK_BOUND, DatabaseOutage, attempt_interval
 from tests.e2e.scenarios.mix import start_run, wait_body_starts
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.region_sync import (
@@ -35,12 +44,17 @@ from tests.e2e.scenarios.programs.region_sync import (
     Synced,
     program,
 )
+from tests.e2e.scenarios.worker_outage import WorkerOutage
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 REGION: Final = 'region-1'
 
 SHORT_OUTAGE: Final = timedelta(seconds=1.5)
 """The short outage (the catalog): below `self_stop_after` (3 s), so the liveness of a worker survives it."""
+OUTAGE_AFTER_BEAT: Final = timedelta(milliseconds=300)
+"""The short outage begins this long after the scenario saw a beat of W1, so between two beats. The next beat and its
+retries after 250 ms and 750 ms (`BEAT_RETRY_FIRST_DELAY` of core/src/worker/runner_beats.rs, doubled each time) then meet
+the outage, and the retry after 1.75 s lands: W1 is silent for 2.75 s in every run, below its self-stop (3 s)."""
 LONG_OUTAGE: Final = timedelta(seconds=8)
 """The long outage (the catalog): above `self_stop_after` + `liveness_margin` (4 s), so the worker stops itself."""
 SELF_STOPPED_BY_LIVENESS_EXIT: Final = 5
@@ -52,21 +66,6 @@ EXPECTED_REGION: Final = RegionDone(
     region_id=REGION, keys=(REGION_A_KEY, DURABLE_LEAF_KEY, GRAPH_IN_DURABLE_KEY, REGION_B_KEY)
 )
 EXPECTED_BODY_STARTS: Final = {('sync', key): 2 for key in FIRST_WAVE_KEYS} | {('sync', REGION_B_KEY): 1}
-
-
-async def wait_for_beat_after(app: horsies.AsyncHorsies, pid: int, moment: datetime) -> None:
-    """Wait until `ops.health()` shows a beat of the worker `pid` after `moment`."""
-
-    async def read() -> bool | None:
-        health = await app.ops.health()
-        if not isinstance(health, horsies.Found):
-            return None
-        for facts in health.value.workers:
-            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid and facts.last_beat_at > moment:
-                return True
-        return None
-
-    await wait_until(read, bound=STEP_BOUND, what=f'a beat of worker {pid} after the outage')
 
 
 async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.AnyWorkflowRunRef) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -91,7 +90,6 @@ async def region_runs(app: horsies.AsyncHorsies, prog: Program, root: horsies.An
     facts = await wait_until(region_steps, bound=STEP_BOUND, what='the task step and the two child steps of the region')
     tasks = [s for s in facts if s.kind is horsies.StepKind.TASK]
     children = [s for s in facts if s.kind is horsies.StepKind.CHILD]
-    # guarantee: L4
     assert len(tasks) == 1 and len(children) == 2, f'region steps: {facts}'
     runs[REGION_A_KEY] = prog.sync.ref(inv.task_run_id_of_step(tasks[0]))
     runs['d_leaf'] = prog.leaf_durable.ref(inv.workflow_run_id_of_step(children[0]))
@@ -137,8 +135,9 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
     prog: Program = program(mode)
     locator = f'tests.e2e.scenarios.programs.region_sync:app_{mode.value}'
     outage = DatabaseOutage.create(scenario.url)
+    short_outage = WorkerOutage(scenario.url)
     try:
-        first = scenario.workers.start(locator, name='w1')
+        first = scenario.workers.start(locator, name='w1', env={'DATABASE_URL': short_outage.url})
         async with open_app(prog.definitions, scenario.url) as app:
             killed = await live_worker_id(app, first.pid)
             root = await start_run(app, prog.region_sync, RegionIn(region_id=REGION))
@@ -147,23 +146,47 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
             runs = await region_runs(app, prog, root)
             first_wave = {key: runs[key] for key in FIRST_WAVE_KEYS}
 
-            # Step 1: a short outage. The worker keeps its process and every attempt stays open.
-            outage.begin()
+            # Step 1: a short outage of W1 alone. A peer keeps its connections and watches the beats of W1. W1 keeps its
+            # process, the peer does not recover it, and every attempt stays open on W1.
+            peer = scenario.workers.start(locator, name='peer')
+            await live_worker_id(app, peer.pid)
+            workflows = [root, runs['g_child'], runs['d_child'], runs['d_leaf'], runs['g_in_d']]
+
+            async def every_run_waits() -> bool | None:
+                return True if all([await last_wake_up_suspended(app, run) for run in workflows]) else None
+
+            await wait_until(every_run_waits, bound=STEP_BOUND, what='no wake-up of the region runs')
+            await state_at_next_beat(app, killed, (await worker_facts(app, killed)).last_beat_at)
+            await asyncio.sleep(OUTAGE_AFTER_BEAT.total_seconds())
+            short_outage.begin()
+            last_beat = (await worker_facts(app, killed)).last_beat_at
             await asyncio.sleep(SHORT_OUTAGE.total_seconds())  # the fault's duration, not a wait for a state
-            outage.end()
-            await wait_for_beat_after(app, first.pid, datetime.now(UTC))
+            assert (await worker_facts(app, killed)).last_beat_at == last_beat, 'W1 reached the database in its outage'
+            short_outage.end()
+            state_after = await state_at_next_beat(app, killed, last_beat)
+            # guarantee: L4
+            assert state_after is horsies.WorkerStateCode.LIVE, f'a peer read {state_after} of W1 after {SHORT_OUTAGE}'
+            # A peer that counted the outage as the start of a death span would act by the end of this wait.
+            await asyncio.sleep(DEATH_WATCH_BOUND.total_seconds())
+            state_after = (await worker_facts(app, killed)).state
+            # guarantee: L4
+            assert state_after is horsies.WorkerStateCode.LIVE, f'a peer read {state_after} of W1 after its death span'
             # guarantee: L5
             assert first.alive(), f'the worker stopped in an outage of {SHORT_OUTAGE}: {first.log_tail()}'
             for key, run in first_wave.items():
                 facts = await inv.attempts(app, run)
                 # guarantee: RR5
                 assert len(facts) == 1 and isinstance(facts[0], horsies.AttemptOpen), f'{key} after the short outage: {facts}'
+                # guarantee: L4
+                assert facts[0].worker == killed, f'{key} after the short outage: {facts}'
                 state = await app.state(run)
                 # guarantee: W8
                 assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.TaskRunOpen), (
                     f'{key} after the short outage: {state}'
                 )
             inv.check_body_starts(scenario.url, {('sync', key): 1 for key in FIRST_WAVE_KEYS})
+            peer_exit = peer.terminate()
+            assert peer_exit == 0, f'the peer: exit code {peer_exit}: {peer.log_tail()}'
 
             # Step 2: a long outage. The worker stops itself; its child processes go with it.
             began = time.monotonic()
@@ -229,4 +252,5 @@ async def test_flt_03_outages_a_short_one_loses_nothing_and_a_long_one_stops_eve
                 prog.definitions, scenario.url, [(root, end)] + [(run, outcome) for run, outcome in children.values()]
             )
     finally:
+        short_outage.close()
         outage.close()

@@ -12,6 +12,17 @@ import { describe, test } from "bun:test";
 
 import * as H from "../../../horsies/src/index.ts";
 
+import {
+  attemptClaim,
+  endAttempt,
+  endInlineAttempt,
+  endWakeUp,
+  inlineAttempt,
+  wakeUpClaim,
+  type AttemptClaim,
+  type WriteAnswer,
+} from "./claim_writes.ts";
+import { ExitWatch } from "./exit_watch.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
@@ -30,6 +41,7 @@ import {
   type Imported,
 } from "./programs/batch_import.ts";
 import * as lp from "./programs/ledger_posting.ts";
+import { microsText } from "./time.ts";
 
 const REAPER_PASS_INTERVAL_MS = harness.REAPER_PASS_INTERVAL_MS;
 
@@ -185,6 +197,23 @@ async function taskSnapshot(
   return snapshot;
 }
 
+/** The task runs of the six import steps of `root`, by the key of their item, once each step made its run. */
+async function importStepRuns(
+  app: H.Horsies,
+  prog: ReturnType<typeof program>,
+  root: invariants.AnyWorkflowRunRef,
+): Promise<Map<string, H.TaskRunRef<ImportIn, Imported, never>>> {
+  const stepRuns = new Map<string, H.TaskRunRef<ImportIn, Imported, never>>();
+
+  for (const [index, key] of KEYS.entries()) {
+    const run = await mix.taskStepRun(app, root, index + 1, prog.importItem);
+
+    stepRuns.set(key, run as H.TaskRunRef<ImportIn, Imported, never>);
+  }
+
+  return stepRuns;
+}
+
 async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<void> {
   const prog = program(mode);
   const locator = `batch_import:${mode}`;
@@ -216,6 +245,13 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     const w2Id = await helpersH.liveWorkerId(app, w2.pid);
     const w2Pids = workerTreePids(w2);
 
+    const stepRuns = await importStepRuns(app, prog, root);
+    const claimsOfW1: AttemptClaim[] = [];
+
+    for (const run of stepRuns.values()) {
+      claimsOfW1.push(await attemptClaim(scenario.url, run));
+    }
+
     const stoppedAt = performance.now();
 
     w1.stopSignal("SIGSTOP");
@@ -240,20 +276,40 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
       JSON.stringify(startsBoth),
     );
 
+    // The end write of each frozen attempt of W1, while W2 holds the claim of the retry at its gate: the row is there and
+    // it is begun, so only the claim fence of horsies can refuse the write.
+    const attemptsAtGate = await taskSnapshot(app, stepRuns);
+    const historyAtGate = plainAttempts(await invariants.history(app, root));
+    const answers: WriteAnswer[] = [];
+
+    for (const claim of claimsOfW1) {
+      answers.push(await endAttempt(scenario.url, claim));
+    }
+
+    // guarantee: C20
+    // guarantee: E1
+    // guarantee: RR5
+    assert.deepEqual(
+      answers,
+      KEYS.map(() => "LOST_CLAIM"),
+      `the end write of a frozen attempt was not refused: ${JSON.stringify(answers)}`,
+    );
+    // guarantee: C20
+    // guarantee: E1
+    // guarantee: RR5
+    assert.deepEqual(await taskSnapshot(app, stepRuns), attemptsAtGate, "the refused end write changed an attempt");
+    assert.deepEqual(
+      plainAttempts(await invariants.history(app, root)),
+      historyAtGate,
+      "the refused end write changed the history of the run",
+    );
+
     await ledger.openGate(scenario.url, IMPORT_GATE);
     const end = await helpersH.waitForEnd(app, root, { bound: RECOVERY_BOUND });
 
     assert.deepEqual(end, { kind: "COMPLETED", value: { count: KEYS.length } }, JSON.stringify(end));
     await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
     await helpers.checkFreshAppReads(prog.definitions, scenario.url, [[root, end]]);
-
-    const stepRuns = new Map<string, H.TaskRunRef<ImportIn, Imported, never>>();
-
-    for (const [index, key] of KEYS.entries()) {
-      const run = await mix.taskStepRun(app, root, index + 1, prog.importItem);
-
-      stepRuns.set(key, run as H.TaskRunRef<ImportIn, Imported, never>);
-    }
 
     await checkStepAttempts(app, stepRuns, { w1: w1Id, w2: w2Id });
     await invariants.checkEffectsOnce(scenario.url, { import: new Set(KEYS) });
@@ -476,6 +532,8 @@ describe("FLT-04 frozen inline and database steps", () => {
 
         // guarantee: D09p
         assert.ok(first[0] !== undefined && first[0].attempt === 1 && workerTreePids(w1).has(first[0].pid));
+        const wakeUpOfW1 = await wakeUpClaim(url, run);
+        const stampOfW1 = await inlineAttempt(url, wakeUpOfW1, first[0].attempt);
 
         const stoppedAt = performance.now();
         const w1Pids = workerTreePids(w1);
@@ -496,6 +554,27 @@ describe("FLT-04 frozen inline and database steps", () => {
 
         assert.ok(performance.now() - stoppedAt >= DEATH_SPAN_MS, "W1 was declared dead before its death span");
         assert.ok(processStopped(w1.pid), "W1 was not frozen at the recovery");
+        // The late writes of the frozen wake-up, while W2 holds the wake-up claim inside the retried step: the end of its
+        // inline attempt, then the end of the wake-up itself.
+        const historyAtGate = plainAttempts(await invariants.history(app, run));
+        const claimOfW2 = await wakeUpClaim(url, run);
+        const attemptAnswer = await endInlineAttempt(url, stampOfW1);
+
+        // guarantee: C20
+        // guarantee: RR5
+        assert.equal(attemptAnswer, "LOST_CLAIM", `the end of the lost inline attempt was not refused: ${attemptAnswer}`);
+        const wakeUpAnswer = await endWakeUp(url, wakeUpOfW1);
+
+        // guarantee: E1
+        // guarantee: RR5
+        assert.equal(wakeUpAnswer, "LOST_CLAIM", `the end of the lost wake-up was not refused: ${wakeUpAnswer}`);
+        // guarantee: E1
+        assert.deepEqual(await wakeUpClaim(url, run), claimOfW2, "the refused wake-up end changed the claim of W2");
+        assert.deepEqual(
+          plainAttempts(await invariants.history(app, run)),
+          historyAtGate,
+          "a refused late write changed the history of the run",
+        );
         // guarantee: D10p
         assert.equal(second.operationKey, first[0]?.operationKey);
         const w2Id = await harness.liveWorkerId(app, w2.pid);
@@ -737,4 +816,84 @@ describe("FLT-04 frozen inline and database steps", () => {
       });
     });
   }, 360_000);
+
+  test("flt_04_the_task_children_of_a_frozen_worker_stop_before_a_peer_retries_their_work", async () => {
+    await harness.withScenario("flt04_frozen_parent", async (scenario) => {
+      // SIGSTOP the worker process alone. Its task children run on with no word from it, so each must stop by itself.
+      const prog = program("isolated");
+      const locator = "batch_import:isolated";
+      const w1 = scenario.workers.start(locator, { name: "w1" });
+
+      await harness.openApp(prog.definitions, scenario.url, async (app) => {
+        const w1Id = await helpersH.liveWorkerId(app, w1.pid);
+        const started = await harness.whenRangeOpen(() => app.start(prog.batchImport, { batchId: BATCH_ID, items: ITEMS }));
+
+        assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+        if (started.kind !== "STARTED") {
+          return;
+        }
+
+        const root = started.run;
+
+        const startsW1 = await waitStarts(scenario.url, {
+          prior: 0,
+          pids: workerTreePids(w1),
+          what: "six import bodies of W1 at the gate",
+        });
+
+        const taskChildren = new Set(startsW1.map((start) => start.pid));
+
+        assert.equal(taskChildren.size, KEYS.length, JSON.stringify(startsW1));
+        assert.ok(!taskChildren.has(w1.pid), JSON.stringify(startsW1));
+        const w2 = scenario.workers.start(locator, { name: "w2" });
+        const w2Id = await helpersH.liveWorkerId(app, w2.pid);
+        const children = await ExitWatch.start(scenario.url, taskChildren);
+        let starts: ledger.BodyStart[];
+        let running: number[];
+
+        try {
+          process.kill(w1.pid, "SIGSTOP");
+          starts = await waitStarts(scenario.url, {
+            prior: KEYS.length,
+            pids: workerTreePids(w2),
+            what: "six retried import bodies of W2 at the gate",
+          });
+          running = children.stillRunning();
+        } finally {
+          await children.stop();
+        }
+
+        assert.ok(processStopped(w1.pid), "W1 was not frozen at the retry");
+        // guarantee: L3
+        assert.deepEqual(running, [], "task children of the frozen W1 ran beside the retry of their work");
+        const firstRetryAt = Math.min(...starts.slice(KEYS.length).map((start) => start.startedAt));
+
+        // guarantee: L3
+        assert.ok(
+          children.allGoneBy() <= firstRetryAt,
+          `the last child was gone at ${microsText(children.allGoneBy())}, the first retry began at ${microsText(firstRetryAt)}`,
+        );
+
+        await ledger.openGate(scenario.url, IMPORT_GATE);
+        const end = await helpersH.waitForEnd(app, root, { bound: RECOVERY_BOUND });
+
+        assert.deepEqual(end, { kind: "COMPLETED", value: { count: KEYS.length } }, JSON.stringify(end));
+        await checkStepAttempts(app, await importStepRuns(app, prog, root), { w1: w1Id, w2: w2Id });
+        await invariants.checkEffectsOnce(scenario.url, { import: new Set(KEYS) });
+        await invariants.checkBodyStarts(
+          scenario.url,
+          Object.fromEntries(KEYS.map((key) => [invariants.pairKey("import", key), 2])),
+        );
+        assert.deepEqual(await ledger.refusals(scenario.url), [], "a child of W1 applied an effect after the gate opened");
+
+        w1.stopSignal("SIGCONT");
+        const exitCode = await w1.waitForExit(harness.durationMs(harness.WORKER_STOP_BOUND));
+
+        assert.equal(exitCode, SELF_STOPPED_BY_LIVENESS_EXIT, `${String(exitCode)}: ${w1.logTail()}`);
+        assert.deepEqual(await w1.leakedChildren(), [], "W1 left child processes");
+        assert.equal(await w2.terminate(), STOPPED_EXIT, w2.logTail());
+      });
+    });
+  }, 240_000);
 });

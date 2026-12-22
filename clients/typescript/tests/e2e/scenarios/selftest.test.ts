@@ -1,9 +1,12 @@
 // Tests of the harness: one check of each module must fail on a planted bad value.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, test } from "bun:test";
 
-import { Duration, type WorkerId } from "../../../horsies/src/index.ts";
+import { Duration, type BuiltInCode, type WorkerId } from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -200,6 +203,59 @@ describe("scenario harness checks fail on planted bad values", () => {
     );
   });
 
+  test("invariants: the end code of a lost attempt decides whether its worker may run the next attempt", () => {
+    const worker = (text: string): WorkerId => ({ toText: () => text }) as WorkerId;
+
+    /** An attempt on worker A that recovery ended with `code`, and the next one on `nextWorker`. */
+    const checkNextOn = (code: BuiltInCode, nextWorker: string): void => {
+      invariants.checkAttemptSequence(
+        [
+          {
+            kind: "ENDED",
+            number: 1,
+            worker: worker("worker A"),
+            claims: 1,
+            claimedAt: new Date(1_000),
+            beganAt: new Date(1_000),
+            end: { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: "RECOVERY", endedAt: new Date(2_000) },
+            text: `ENDED BY_HORSIES ${code}`,
+          },
+          {
+            kind: "ENDED",
+            number: 2,
+            worker: worker(nextWorker),
+            claims: 1,
+            claimedAt: new Date(3_000),
+            beganAt: new Date(3_000),
+            end: { kind: "ATTEMPT_COMPLETED", endedAt: new Date(4_000) },
+            text: "ENDED COMPLETED",
+          },
+        ],
+        { subject: "planted" },
+      );
+    };
+
+    for (const code of invariants.LOSS_ATTEMPT_CODES) {
+      checkNextOn(code as BuiltInCode, "worker B");
+
+      if (invariants.WORKER_LIVED_ON_CODES.has(code)) {
+        checkNextOn(code as BuiltInCode, "worker A");
+      } else {
+        assert.throws(
+          () => {
+            checkNextOn(code as BuiltInCode, "worker A");
+          },
+          /the worker of the lost attempt 1 was not gone/u,
+        );
+      }
+    }
+
+    assert.deepEqual(
+      [...invariants.LOSS_ATTEMPT_CODES].filter((code) => !invariants.WORKER_LIVED_ON_CODES.has(code)),
+      ["ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"],
+    );
+  });
+
   test("ledger: a stale write is refused and checkRefusals fails on a missing refusal", async () => {
     await harness.withScenario("selftest_refusals", async ({ url }) => {
       const later = { operationKey: "planted-op", attempt: 2, fencingToken: 2 };
@@ -218,4 +274,41 @@ describe("scenario harness checks fail on planted bad values", () => {
       );
     });
   });
+
+  test("harness: a child that outlives its worker is a leak when no read of the tree saw it", async () => {
+    // The worker starts one child in a session of its own, as the core starts a task child, and then ends at once.
+    const program = [
+      'const { spawn } = require("node:child_process");',
+      'const { writeFileSync } = require("node:fs");',
+      'const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });',
+      "writeFileSync(process.env.CHILD_FILE, String(child.pid));",
+      "process.exit(0);",
+    ].join("\n");
+
+    const folder = mkdtempSync(path.join(tmpdir(), "horsies-leak-check-"));
+    const childFile = path.join(folder, "child");
+    const workers = new harness.Workers("postgresql://no-database", folder);
+
+    try {
+      const worker = workers.startCommand("leaves-a-child", {
+        program: process.execPath,
+        arguments: ["-e", program],
+        environment: { ...process.env, CHILD_FILE: childFile },
+      });
+
+      assert.equal(await worker.waitForExit(), 0, worker.logTail());
+      const child = Number.parseInt(readFileSync(childFile, "utf8"), 10);
+
+      try {
+        assert.equal(worker.childrenSeen.size, 0, "a read of the tree saw the child: the test shows nothing");
+        assert.deepEqual(await worker.leakedChildren(0), [child], "the leak check did not see the child that the worker left");
+      } finally {
+        process.kill(child, "SIGKILL");
+      }
+
+      assert.deepEqual(await worker.leakedChildren(), []);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
