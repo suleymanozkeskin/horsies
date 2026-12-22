@@ -1,10 +1,11 @@
 //! Reads the stored text of a lost write back into its `Maybe…` (`parse_lost_send`, `parse_lost_start`,
 //! `parse_lost_call`). The text is the core's text of the lost call; the run ids come from the core's record of it.
 
+use horsies_core::catalog::InvalidCallCode as CoreInvalidCallCode;
 use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::caller::RunDefinition;
 use horsies_core::operations::repeat::{LostCallUnreadable, Repeat, RepeatedCall};
-use horsies_core::text_forms::{LostCallRuns, TextFormError, runs_of_text};
+use horsies_core::text_forms::{LostCallRuns, runs_of_text};
 
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
@@ -13,23 +14,23 @@ use crate::outcomes::{
     MaybeSignaled, MaybeStarted,
 };
 use crate::reasons::RunId;
-use crate::reasons::{CallName, InvalidCall, LostReply, ReasonSubject, RetryCondition};
+use crate::reasons::{
+    CallName, CodeSet, InvalidCall, InvalidCallCode, LostReply, ReasonSubject, RetryCondition,
+};
 use crate::runs::{DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
 
-fn code_of(error: &LostCallUnreadable) -> ParseLostInvalid {
-    match error {
-        // The code set of the parse calls has no size code: a text above the bound is not a text of ours.
-        LostCallUnreadable::TextForm(TextFormError::TooLarge { .. })
-        | LostCallUnreadable::TextForm(TextFormError::Malformed { .. })
-        | LostCallUnreadable::CommandRecord(_)
-        | LostCallUnreadable::RequestNotBuilt { .. } => ParseLostInvalid::TextFormMalformed,
-        LostCallUnreadable::TextForm(TextFormError::WrongKind { .. }) => {
-            ParseLostInvalid::TextOfAnotherKind
+/// The `InvalidCall` of a text that is no lost call that `repeat` can run, in the code set `C` of its parse call.
+fn unreadable<C>(error: &LostCallUnreadable) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    let code = match error {
+        LostCallUnreadable::TextForm(refused) => refused.invalid_call_code(),
+        LostCallUnreadable::CommandRecord(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
+            CoreInvalidCallCode::TextFormMalformed
         }
-        LostCallUnreadable::TextForm(TextFormError::NewerFormat { .. }) => {
-            ParseLostInvalid::TextFromNewerFormat
-        }
-    }
+    };
+    crate::link::refused_parse(code, error.to_string())
 }
 
 fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInvalid> {
@@ -45,7 +46,7 @@ fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInval
 }
 
 fn read(text: &str) -> Result<Repeat, InvalidCall<ParseLostInvalid>> {
-    Repeat::of_text(text).map_err(|error| invalid(code_of(&error), error.to_string()))
+    Repeat::of_text(text).map_err(|error| unreadable(&error))
 }
 
 fn new_runs(repeat: &Repeat) -> Vec<RunId> {
@@ -293,26 +294,7 @@ pub(crate) fn parse_lost_graph_start<In: Value, T: Value>(
 
 /// Reads the text of any lost call that `repeat` takes, with its values encoded.
 pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    let repeat = Repeat::of_text(text).map_err(|error| {
-        let code = match code_of(&error) {
-            ParseLostInvalid::TextFormMalformed => ParseInvalid::TextFormMalformed,
-            ParseLostInvalid::TextOfAnotherKind => ParseInvalid::TextOfAnotherKind,
-            ParseLostInvalid::TextFromNewerFormat => ParseInvalid::TextFromNewerFormat,
-            ParseLostInvalid::TextOfAnotherDefinition => crate::link::defect(
-                "parse_lost_call".to_owned(),
-                "an unreadable text has no definition".to_owned(),
-            ),
-        };
-        InvalidCall {
-            code,
-            field: "text".to_owned(),
-            subject: ReasonSubject {
-                call: CallName::Parse,
-                target: None,
-            },
-            detail: error.to_string(),
-        }
-    })?;
+    let repeat = Repeat::of_text(text).map_err(|error| unreadable::<ParseInvalid>(&error))?;
     let found = runs_of_text(text).map_err(|error| InvalidCall {
         code: ParseInvalid::TextFormMalformed,
         field: "text".to_owned(),

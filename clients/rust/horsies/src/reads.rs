@@ -125,13 +125,7 @@ pub(crate) fn page_asked_of(
                 refused.to_string(),
             )
         })?;
-    let after = match page.after_cursor() {
-        None => None,
-        Some(cursor) => Some(
-            horsies_core::text_forms::PageCursorText::parse(cursor.as_text())
-                .map_err(|err| crate::link::invalid_text(&err))?,
-        ),
-    };
+    let after = page.after_cursor().map(|cursor| cursor.to_text_form());
     Ok(horsies_core::operations::reads::PageAsked { size, after })
 }
 

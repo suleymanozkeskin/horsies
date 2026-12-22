@@ -776,21 +776,8 @@ impl DeferredCall {
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         use crate::held_apply::HeldVerb;
-        let record = match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
-            Ok(record) => record,
-            Err(error) => {
-                return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
-                    Ok(narrow) => Err(narrow),
-                    Err(other) => crate::link::defect(
-                        "parse".to_owned(),
-                        format!(
-                            "the core refused a held call text with the code {:?}, which parse does not list",
-                            other.code
-                        ),
-                    ),
-                };
-            }
-        };
+        let record = horsies_core::operations::caller::DeferredCallRecord::parse(text)
+            .map_err(|error| crate::link::invalid_parse_text::<ParseDeferredInvalid>(&error))?;
         let held = text.to_owned();
         Ok(match crate::held_apply::held_record_of(&record).verb {
             HeldVerb::TaskSend => DeferredCall::Send(DeferredSend::of_text(held, None)),
