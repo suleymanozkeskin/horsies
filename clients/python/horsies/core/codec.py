@@ -570,6 +570,18 @@ def undeclared_member(value: object) -> str | None:
     return None
 
 
+def _workflow_run_ref_to_json(
+    ref: DurableRunRef[object, object, object] | GraphRunRef[object, object],
+) -> dict[str, str | int | None]:
+    """The stored JSON object of a workflow run ref. `form` tells a reader which of the two refs it is."""
+    return {
+        'id': ref.id.to_text(),
+        'form': ref._form.value,
+        'workflow_name': ref._workflow_name,
+        'workflow_version': ref._workflow_version,
+    }
+
+
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
@@ -580,16 +592,12 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
         # SAFETY: `isinstance(value, TaskRunRef)` above; the type arguments only exist at run time and the code reads only `id` and `task_name`.
         ref = cast('TaskRunRef[object, object, object]', value)
         return Ok({'id': ref.id.to_text(), 'task_name': ref._task_name})
-    if isinstance(value, (DurableRunRef, GraphRunRef)):
-        # SAFETY: `isinstance(value, (DurableRunRef, GraphRunRef))` above; the type arguments only exist at run time and the code reads only `id`, `workflow_name` and `workflow_version`.
-        wf_ref = cast('DurableRunRef[object, object, object]', value)
-        return Ok(
-            {
-                'id': wf_ref.id.to_text(),
-                'workflow_name': wf_ref._workflow_name,
-                'workflow_version': wf_ref._workflow_version,
-            }
-        )
+    if isinstance(value, DurableRunRef):
+        # SAFETY: `isinstance(value, DurableRunRef)` above; the type arguments only exist at run time and the code reads no value of them.
+        return Ok(_workflow_run_ref_to_json(cast('DurableRunRef[object, object, object]', value)))
+    if isinstance(value, GraphRunRef):
+        # SAFETY: `isinstance(value, GraphRunRef)` above; the type arguments only exist at run time and the code reads no value of them.
+        return Ok(_workflow_run_ref_to_json(cast('GraphRunRef[object, object]', value)))
     if isinstance(value, (list, tuple)):
         # SAFETY: `isinstance(value, (list, tuple))` above; the elements go to `to_json_native`, which accepts any object.
         return _native_items(cast('Sequence[object]', value), depth=depth)
@@ -2097,6 +2105,11 @@ def _decode_workflow_run_ref(
     parsed = WorkflowRunId.parse(raw_id)
     if not isinstance(parsed, Ok):
         return Err(ValueRefused(ref_type.__name__, f'the id of a {ref_type.__name__} is not the text form of a run id'))
+    if 'form' not in d:
+        return Err(MemberMissing(ref_type.__name__, 'form'))
+    form = ref_type._form.value
+    if d['form'] != form:
+        return Err(ValueRefused(ref_type.__name__, f'the form of a {ref_type.__name__} is {form}'))
     name = d.get('workflow_name')
     version = d.get('workflow_version')
     if 'workflow_name' not in d:

@@ -31,6 +31,7 @@ from horsies import (
     Err,
     GraphBuilder,
     GraphEnd,
+    GraphRunRef,
     HorsiesDefect,
     InvalidCallCode,
     NodeOutcome,
@@ -52,6 +53,7 @@ from horsies import (
     DurableRunRef,
 )
 from horsies.core import codec as codec_module
+from horsies.core.client_checks.union_forms import shared_json_forms
 from horsies.core.codec import (
     MAX_STORED_JSON_DEPTH,
     encode_failed_outcome_error_data,
@@ -345,6 +347,41 @@ def test_codec_task_and_workflow_run_refs_round_trip() -> None:
     assert _dec(_enc(wref), DurableRunRef[int, str, Never]) == wref
 
 
+def test_the_json_form_of_a_run_ref_names_the_form_of_its_workflow() -> None:
+    """The texts are stored: a change of one makes the stored inputs of an app unreadable."""
+    run = _SAMPLE_WID.to_text()
+    assert _enc(TaskRunRef[object, object, object](_SAMPLE_TID, 'pay')) == b'{"id":"%s","task_name":"pay"}' % _SAMPLE_TID.to_text().encode()
+    for ref, form in (
+        (DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2), 'DURABLE_FUNCTION'),
+        (GraphRunRef[object, object](_SAMPLE_WID, 'order', 2), 'GRAPH'),
+    ):
+        written = f'{{"id":"{run}","form":"{form}","workflow_name":"order","workflow_version":2}}'
+        assert _enc(ref) == written.encode()
+
+
+@pytest.mark.parametrize(
+    'ref',
+    [
+        TaskRunRef[object, object, object](_SAMPLE_TID, 'pay'),
+        DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2),
+        GraphRunRef[object, object](_SAMPLE_WID, 'order', 2),
+        DurableRunRef.of_id(_SAMPLE_WID),
+        GraphRunRef.of_id(_SAMPLE_WID),
+    ],
+    ids=['task', 'durable', 'graph', 'durable_of_an_id', 'graph_of_an_id'],
+)
+def test_any_run_ref_reads_back_as_the_ref_that_was_written(ref: horsies.AnyRunRef) -> None:
+    assert _dec(_enc(ref), horsies.AnyRunRef) == ref
+    assert shared_json_forms(horsies.AnyRunRef, subject='input') == []
+
+
+def test_a_run_ref_of_the_other_form_is_refused() -> None:
+    graph = decode_bytes(_enc(GraphRunRef[object, object](_SAMPLE_WID, 'order', 2)), DurableRunRef[int, str, Never])
+    assert isinstance(graph, Err) and graph.error == ValueRefused('DurableRunRef', 'the form of a DurableRunRef is DURABLE_FUNCTION')
+    durable = decode_bytes(_enc(DurableRunRef[object, object, object](_SAMPLE_WID, 'order', 2)), GraphRunRef[int, str])
+    assert isinstance(durable, Err) and durable.error == ValueRefused('GraphRunRef', 'the form of a GraphRunRef is GRAPH')
+
+
 def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empty_name() -> None:
     """A stored ref that names no task name, workflow name or workflow version is a refused read naming the missing
     member (`MemberMissing`): no empty fallback."""
@@ -353,13 +390,19 @@ def test_a_run_ref_value_without_its_definition_is_refused_not_read_with_an_empt
     cases: list[tuple[bytes, object, str, str]] = [
         (b'{"id": "%s"}' % task_id, TaskRunRef[int, str, Never], 'TaskRunRef', 'task_name'),
         (
-            b'{"id": "%s", "workflow_version": 2}' % workflow_id,
+            b'{"id": "%s", "workflow_name": "order", "workflow_version": 2}' % workflow_id,
+            DurableRunRef[int, str, Never],
+            'DurableRunRef',
+            'form',
+        ),
+        (
+            b'{"id": "%s", "form": "DURABLE_FUNCTION", "workflow_version": 2}' % workflow_id,
             DurableRunRef[int, str, Never],
             'DurableRunRef',
             'workflow_name',
         ),
         (
-            b'{"id": "%s", "workflow_name": "order"}' % workflow_id,
+            b'{"id": "%s", "form": "DURABLE_FUNCTION", "workflow_name": "order"}' % workflow_id,
             DurableRunRef[int, str, Never],
             'DurableRunRef',
             'workflow_version',
