@@ -31,7 +31,7 @@ DEFINITIONS = Definitions(tasks=(ping,), default_retention=Retention.days(7))
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
 - A definition that another definition uses must be listed. The refusals by case: `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waits_on`),
-  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
+  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `SENT_RUN_NOT_IN_DEFINITIONS` (a `ctx.send` or a `ctx.start`), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
 - Two versions of one workflow are two entries with the same name and different `version`.
 
 ## Create the app

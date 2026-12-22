@@ -416,7 +416,7 @@ pub enum CheckProblemCode {
     /// The check problem `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
     #[code_catalog(remedy = "List the observed task or workflow in `Definitions`.")]
     ObservedRunNotInDefinitions,
-    /// The check problem `SENT_RUN_NOT_IN_DEFINITIONS`.
+    /// The body of a durable function sends or starts a run of a definition that is not listed.
     #[code_catalog(remedy = "List the sent task or the started workflow in `Definitions`.")]
     SentRunNotInDefinitions,
     /// The check problem `END_HOOK_CYCLE`.

@@ -2965,6 +2965,45 @@ impl DurableFunction for RunsHighQueueTask {
     }
 }
 
+/// A durable function that sends a task and starts another function.
+struct SendsHighQueueTask;
+#[horsies::workflow]
+impl DurableFunction for SendsHighQueueTask {
+    const NAME: &'static str = "sends_high_queue_task";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        ctx.send(HighQueueTask::call(())).await?;
+        ctx.start(RunsHighQueueTask::call(())).await?;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_send_and_a_start_of_an_unlisted_definition_are_refused_and_of_a_listed_one_are_not() {
+    let err = horsies::check(&Definitions::new().durable_function::<SendsHighQueueTask>())
+        .expect_err("the sent task and the started function are not listed");
+    for name in ["high_queue_task", "runs_high_queue_task"] {
+        assert!(
+            codes_that_name(&err, &format!("`{name}`"))
+                == vec![CheckProblemCode::SentRunNotInDefinitions],
+            "{name}: {err:?}"
+        );
+    }
+    let _passed = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .durable_function::<RunsHighQueueTask>()
+            .durable_function::<SendsHighQueueTask>(),
+    )
+    .expect("each target is listed");
+}
+
 /// The codes of the problems that name `text` in their detail.
 fn codes_that_name(err: &InvalidConfig, text: &str) -> Vec<CheckProblemCode> {
     err.problems

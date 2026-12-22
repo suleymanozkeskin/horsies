@@ -628,6 +628,19 @@ fn durable_step_targets(entry: &WorkflowEntry, registry: &Registry) -> Vec<WaitT
     targets
 }
 
+/// The listed tasks and workflows of the runs that the body starts outside itself, once each. A target that the
+/// definitions do not list is left out: the scan of the body holds its call, and the core refuses it there
+/// (`SENT_RUN_NOT_IN_DEFINITIONS`).
+fn listed_sent_targets(spec: &DurableFunctionSpecData, registry: &Registry) -> Vec<WaitTarget> {
+    let mut targets: Vec<WaitTarget> = Vec::new();
+    for target in spec.body_sent_targets.iter().copied().map(wait_target_of) {
+        if is_listed(registry, &target) {
+            push_unique_wait_target(&mut targets, target);
+        }
+    }
+    targets
+}
+
 /// `WAIT_TARGETS_NOT_DECLARED` for a durable function whose body has an unnameable step or child call, a cut-short
 /// scan, or passes its context on, without declaring any target in `waits_on`.
 fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
@@ -690,7 +703,7 @@ fn patch_not_declared_problems(
 }
 
 /// The scan of the body of a durable function version, for the rules of the core about the calls of a body: each step
-/// and child call that the body names, and the ones of these that run inline.
+/// and child call that the body names, the ones of these that run inline, and each send and start.
 fn body_scan_of(
     entry: &WorkflowEntry,
     spec: &DurableFunctionSpecData,
@@ -717,7 +730,12 @@ fn body_scan_of(
         body_kind,
         step_calls,
         observed_calls: Vec::new(),
-        sent_calls: Vec::new(),
+        sent_calls: spec
+            .body_sent_targets
+            .iter()
+            .copied()
+            .map(|target| ScannedCall::new(wait_target_of(target), entry.site.clone()))
+            .collect(),
         inline_step_tasks,
     }
 }
@@ -1061,7 +1079,7 @@ fn version_body(
                     .copied()
                     .map(wait_target_of)
                     .collect(),
-                sent_definitions: Vec::new(),
+                sent_definitions: listed_sent_targets(spec, out.registry),
             };
             out.client_problems
                 .extend(wait_targets_not_declared_problem(entry));

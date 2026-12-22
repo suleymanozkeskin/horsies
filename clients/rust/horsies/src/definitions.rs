@@ -1003,6 +1003,10 @@ pub struct BodyFacts {
     /// The names of `task_targets` that the body runs as inline steps.
     inline_targets: &'static [&'static str],
     child_targets: &'static [&'static str],
+    /// The names of the tasks that the body sends.
+    sent_tasks: &'static [&'static str],
+    /// The names of the workflows that the body starts with no wait for them.
+    started_workflows: &'static [&'static str],
     unresolved_task_sites: usize,
     unresolved_child_sites: usize,
     context_passed_on: usize,
@@ -1018,6 +1022,8 @@ impl BodyFacts {
             task_targets: &[],
             inline_targets: &[],
             child_targets: &[],
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
@@ -1044,6 +1050,8 @@ impl BodyFacts {
             task_targets,
             inline_targets,
             child_targets,
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites,
             unresolved_child_sites,
             context_passed_on,
@@ -1067,10 +1075,40 @@ impl BodyFacts {
             task_targets,
             inline_targets,
             child_targets,
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
         }
+    }
+
+    /// These facts with the runs that the body starts outside itself: the `NAME` of each task that `send` or
+    /// `send_keyed` of the context names as `X::call(..)`, and the `NAME` of each workflow that `start`, `start_keyed` or
+    /// `signal_or_start` names so.
+    #[doc(hidden)]
+    pub const fn with_sent_targets(
+        self,
+        sent_tasks: &'static [&'static str],
+        started_workflows: &'static [&'static str],
+    ) -> BodyFacts {
+        BodyFacts {
+            sent_tasks,
+            started_workflows,
+            ..self
+        }
+    }
+
+    /// The tasks and workflows of the runs that the body starts outside itself, for the check
+    /// `SENT_RUN_NOT_IN_DEFINITIONS`.
+    pub(crate) fn sent_targets(&self) -> Vec<WaitTargetData> {
+        let tasks = self.sent_tasks.iter().copied().map(WaitTargetData::Task);
+        let workflows = self
+            .started_workflows
+            .iter()
+            .copied()
+            .map(WaitTargetData::Workflow);
+        tasks.chain(workflows).collect()
     }
 
     /// How far the scan read the body.
@@ -2612,6 +2650,7 @@ impl DurableDraft {
                 body_patches: Vec::new(),
                 body_targets: Vec::new(),
                 body_inline_tasks: Vec::new(),
+                body_sent_targets: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
                 body_read: BodyRead::Finished,

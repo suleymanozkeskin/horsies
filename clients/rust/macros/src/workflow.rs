@@ -238,6 +238,25 @@ const STEP_METHODS: &[(&str, StepTarget)] = &[
     ("start_child_with_end_hooks", StepTarget::Child),
 ];
 
+/// What the first argument of a send method names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SentTarget {
+    /// A task run that the body sends.
+    Task,
+    /// A workflow run that the body starts and does not wait for as a child.
+    Workflow,
+}
+
+/// The methods of the context that take the call of a task or a workflow as their first argument and start a run that
+/// is no step and no child. Their names are common words, so only a call on the context counts.
+const SEND_METHODS: &[(&str, SentTarget)] = &[
+    ("send", SentTarget::Task),
+    ("send_keyed", SentTarget::Task),
+    ("start", SentTarget::Workflow),
+    ("start_keyed", SentTarget::Workflow),
+    ("signal_or_start", SentTarget::Workflow),
+];
+
 /// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
 /// (`X::call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
@@ -338,6 +357,11 @@ pub(crate) struct BodyScan {
     pub(crate) inline_targets: Vec<TokenStream>,
     /// The type path of each child workflow that `run_child` or `start_child` names as `X::call(..)`.
     pub(crate) child_targets: Vec<TokenStream>,
+    /// The type path of each task that a send method of the context names as `X::call(..)`. Another argument gives no
+    /// fact: a send makes no wait edge, so the check asks for no declaration of it.
+    pub(crate) sent_tasks: Vec<TokenStream>,
+    /// As `sent_tasks`, for the workflows that a start method of the context names.
+    pub(crate) started_workflows: Vec<TokenStream>,
     /// The step methods whose argument is not `X::call(..)` or a name bound to it, so no task is named.
     pub(crate) unresolved_task_sites: usize,
     /// As `unresolved_task_sites`, for `run_child` and `start_child`.
@@ -699,6 +723,12 @@ impl Scanner<'_> {
                     .is_some_and(|name| self.held_calls.contains_key(&name)),
             );
         }
+        if is_context_call {
+            if let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
+            {
+                self.read_sent_target(*target, &argument_tokens);
+            }
+        }
         let inner_region = if is_context_call && name == "record" {
             Region::RecordCompute
         } else {
@@ -788,6 +818,17 @@ impl Scanner<'_> {
             (StepTarget::Task | StepTarget::InlineTask, None) => {
                 self.scan.unresolved_task_sites += 1;
             }
+        }
+    }
+
+    /// The first argument of a send method: `X::call(..)` or a name that holds one gives the fact `X`.
+    fn read_sent_target(&mut self, target: SentTarget, argument: &[TokenTree]) {
+        let Some(type_path) = self.call_type_path_of(argument) else {
+            return;
+        };
+        match target {
+            SentTarget::Task => self.scan.sent_tasks.push(type_path),
+            SentTarget::Workflow => self.scan.started_workflows.push(type_path),
         }
     }
 
@@ -1023,6 +1064,8 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
     let task_targets = &scan.task_targets;
     let inline_targets = &scan.inline_targets;
     let child_targets = &scan.child_targets;
+    let sent_tasks = &scan.sent_tasks;
+    let started_workflows = &scan.started_workflows;
     let facts = match scan.end {
         ScanEnd::Finished => {
             let unresolved_task_sites = scan.unresolved_task_sites;
@@ -1038,6 +1081,10 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                     #unresolved_task_sites,
                     #unresolved_child_sites,
                     #context_passed_on,
+                )
+                .with_sent_targets(
+                    &[ #(#sent_tasks::NAME),* ],
+                    &[ #(#started_workflows::NAME),* ],
                 );
             )
         }
@@ -1049,6 +1096,10 @@ pub(crate) fn expand(arguments: &TokenStream, item: TokenStream) -> TokenStream 
                 &[ #(#inline_targets::NAME),* ],
                 &[ #(#child_targets::NAME),* ],
                 #NESTING_BOUND,
+            )
+            .with_sent_targets(
+                &[ #(#sent_tasks::NAME),* ],
+                &[ #(#started_workflows::NAME),* ],
             );
         ),
     };
@@ -1272,6 +1323,24 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    #[test]
+    fn a_send_or_a_start_of_the_context_is_a_sent_target_and_no_step_target() {
+        let found = scan(
+            ImplKind::DurableFunction,
+            "{ ctx.send(Notify::call(i)).await; let later = Remind::call(i); ctx.send_keyed(later, key).await; ctx.start(Settle::call(i)).await; ctx.start_keyed(Refund::call(i), key).await; ctx.signal_or_start(Watch::call(i), key, signal).await; tx.send(Other::call(i)); ctx.send(pick(i)).await; }",
+        );
+        let text = |targets: &[TokenStream]| -> Vec<String> {
+            targets.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(text(&found.sent_tasks), ["Notify", "Remind"]);
+        assert_eq!(
+            text(&found.started_workflows),
+            ["Settle", "Refund", "Watch"]
+        );
+        assert_eq!(text(&found.task_targets), Vec::<String>::new());
+        assert_eq!(found.unresolved_task_sites, 0);
     }
 
     #[test]
