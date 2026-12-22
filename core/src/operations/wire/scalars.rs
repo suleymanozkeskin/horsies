@@ -581,7 +581,8 @@ impl<T: ReadWire, const MAX: usize> ReadWire for Items<T, MAX> {
         }
         readers
             .iter()
-            .map(T::read)
+            .enumerate()
+            .map(|(index, item)| T::read(item).map_err(|failure| failure.in_item(index)))
             .collect::<Result<Vec<T>, ReadFailure>>()
             .map(Self)
     }

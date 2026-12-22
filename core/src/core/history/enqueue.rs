@@ -380,6 +380,12 @@ pub enum SendValidationError {
     },
     #[error("failed to mint task UUIDv7: {0}")]
     IdGenerationFailed(#[from] Uuid7Error),
+    /// The item `item_index` of a batch, from 0, fails the check `source`.
+    #[error("item {item_index}: {source}")]
+    BatchItemRefused {
+        item_index: usize,
+        source: Box<SendValidationError>,
+    },
 }
 
 /// Deterministic binary fingerprint of logical send options (excluding
@@ -657,7 +663,12 @@ pub fn prepare_task_send_batch(
     let mut total_stored_bytes: usize = 0;
 
     for (index, item) in batch.items.iter().enumerate() {
-        let ready = prepare_single_item(item, index, config)?;
+        let ready = prepare_single_item(item, index, config).map_err(|refused| {
+            SendValidationError::BatchItemRefused {
+                item_index: index,
+                source: Box::new(refused),
+            }
+        })?;
         if let Some(once) = &ready.once {
             if let Some(&first_index) = seen_keys.get(&once.key_digest) {
                 return Err(SendValidationError::KeyRepeatedInBatch {
