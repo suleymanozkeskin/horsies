@@ -1319,6 +1319,23 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
     }
 }
 
+/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
+/// expression have a stored form of 282 bytes, above the bound of the column.
+#[test]
+fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+    let mut f = Fixture::clean();
+    f.defs.code_schedules = vec![schedule("s", Vec::new())];
+    f.declared_edits.push(Box::new(|declared| {
+        for schedule in &mut declared.code_schedules {
+            schedule.pattern_text = "0 9 1,15 * 1-5".to_owned();
+        }
+    }));
+    f.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
+}
+
 #[test]
 fn a_schedule_time_zone_that_is_an_iana_name_passes_the_check() {
     for time_zone in ["UTC", "Europe/Berlin", "America/New_York"] {
