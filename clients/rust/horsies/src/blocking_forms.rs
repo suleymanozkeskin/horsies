@@ -1388,9 +1388,9 @@ impl Attempt {
     pub fn stop_request(&self) -> StopRequestAnswer {
         self.inner.stop_request()
     }
-    /// Publishes the latest value of a declared name. No outcome: the core records a publish that fails, and the
-    /// attempt goes on. A value that does not encode, a value over the stored value limit, or a name the core refuses
-    /// is a defect of the body (the core refuses it as an invalid call).
+    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
+    /// goes on. A value that does not encode, a value over the stored value limit, or a name that horsies refuses is a
+    /// defect of the body.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         self.runtime
             .run("Attempt::publish", self.inner.publish(value, current));
@@ -1740,8 +1740,8 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::new_id", self.inner.new_id())
     }
-    /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
-    /// one).
+    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
+    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
     pub fn patch_applies(&self, patch: Patch) -> bool {
         self.runtime.run(
             "WorkflowContext::patch_applies",
