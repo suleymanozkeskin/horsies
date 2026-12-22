@@ -531,8 +531,10 @@ def test_a_graph_whose_data_is_above_the_bound_of_the_core_is_graph_too_large(mo
         a = g.task('a', _g_step, _StepIn(label='a', value=1))
         return g.end(output=a, completes_when=AllOf(a))
 
-    def _data_above_the_bound(_state: GraphBuildState, _end: GraphEnd[int]) -> str:
-        return ' ' * (64 * 1024 * 1024 + 1)
+    data_of_the_graph = GraphBuildState.to_blueprint_json
+
+    def _data_above_the_bound(state: GraphBuildState, end: GraphEnd[int]) -> str:
+        return data_of_the_graph(state, end).ljust(64 * 1024 * 1024 + 1)
 
     _build.__annotations__ = {'g': GraphBuilder, 'data': object, 'return': GraphEnd[int]}
     monkeypatch.setattr(GraphBuildState, 'to_blueprint_json', _data_above_the_bound)

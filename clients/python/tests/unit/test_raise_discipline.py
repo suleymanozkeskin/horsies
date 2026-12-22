@@ -195,11 +195,26 @@ class _RaiseCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _imported_factory_names(tree: ast.Module) -> frozenset[str]:
+    """The names that a module imports from another library module and that are factories of a defect there."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.ImportFrom(module=str(source), names=imported, level=0) if source.startswith('horsies.'):
+                path = LIBRARY_ROOT.joinpath(*source.split('.')[1:]).with_suffix('.py')
+                if path.is_file():
+                    factories = _factory_names(ast.parse(path.read_text()))
+                    names.update(alias.asname or alias.name for alias in imported if alias.name in factories)
+            case _:
+                pass
+    return frozenset(names)
+
+
 def collect_raise_sites(path: Path, module: str) -> tuple[list[RaiseSite], frozenset[str]]:
     tree = ast.parse(path.read_text())
     collector = _RaiseCollector(module)
     collector.visit(tree)
-    return collector.sites, _factory_names(tree)
+    return collector.sites, _factory_names(tree) | _imported_factory_names(tree)
 
 
 def library_violations(boundaries: tuple[Boundary, ...] = BOUNDARY_RAISES) -> list[RaiseSite]:
@@ -273,3 +288,14 @@ def test_a_factory_that_returns_a_defect_is_allowed(tmp_path: Path) -> None:
 @pytest.mark.parametrize('boundary', BOUNDARY_RAISES, ids=lambda b: f'{b.module}::{b.function}')
 def test_each_boundary_states_its_reason(boundary: Boundary) -> None:
     assert len(boundary.reason) > 20
+
+
+def test_a_factory_of_another_library_module_raises_a_defect_and_another_import_does_not(tmp_path: Path) -> None:
+    code = tmp_path / 'code.py'
+    code.write_text(
+        'from horsies.core.wire_sends import repaired_of_other_call, decode_send_batch_reply\n'
+        'def f() -> None:\n    raise repaired_of_other_call("send", None)\n'
+        'def g() -> None:\n    raise decode_send_batch_reply()\n'
+    )
+    sites, factories = collect_raise_sites(code, 'code.py')
+    assert [s.raised for s in sites if s.raised not in factories] == ['decode_send_batch_reply']

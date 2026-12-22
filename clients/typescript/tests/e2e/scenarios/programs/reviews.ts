@@ -324,8 +324,8 @@ export function program(mode: Mode): Program {
         throw new Error(`abandoned_writer ${value.label}: the gate ${closed.gate} was never opened`);
       }
 
-      // After its cancel and `cancelGrace`, the body keeps running on the event loop, and its run has ended. Its later
-      // horsies writes must be fenced and change nothing.
+      // A body that ignores its cancel keeps its seat until its child process is gone, and its run ends only then. So no
+      // write below comes after the end of the run. The scenario opens the gate after that end and looks for them.
       try {
         await attempt.publish(ABANDONED_PUB, "late");
         await ledger.recordStart("abandoned_publish_ok", value.label, facts);

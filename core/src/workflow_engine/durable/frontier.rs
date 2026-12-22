@@ -5385,7 +5385,9 @@ where
     F: FnOnce(DurableContextHandle) -> Body,
     Body: Future<Output = Result<DurableBodyResult, DurableBodyError>>,
 {
-    let turn_started = Instant::now();
+    // The clock of the timers that stop the body: each reader of the deadline
+    // reads the same one.
+    let turn_started = tokio::time::Instant::now().into_std();
     let wake_up_deadline = turn_started + options.wake_up_time_limit;
     let deadline = pool.worker_parent_work_deadline();
 

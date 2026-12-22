@@ -1301,7 +1301,7 @@ static READ_ATTEMPTS_BEFORE: TypedStatement = TypedStatement::new(
 fn budget_of(call: &DatabaseStepCall<'_>) -> Option<StepBudget> {
     let wake_up_left = call
         .wake_up_deadline
-        .saturating_duration_since(Instant::now());
+        .saturating_duration_since(tokio::time::Instant::now().into_std());
     budget_within(call.req.config.step_timeout, wake_up_left)
 }
 
