@@ -931,7 +931,7 @@ async fn connection_of_step(
 ) -> Result<Option<PooledConnection>, DurableBodyError> {
     let wake_up_left = call
         .wake_up_deadline
-        .saturating_duration_since(Instant::now());
+        .saturating_duration_since(tokio::time::Instant::now().into_std());
     let deadline = WorkDeadline::database_step_wait(wake_up_left);
     tokio::select! {
         biased;
