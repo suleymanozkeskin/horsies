@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use horsies::{
-    ChildProcessExitKind, Client, CommandOutcome, Quarantine, QuarantineId, QuarantineReason,
-    Reason, ReasonCode, RunEndKind, StateChangeCause, WaitError, WakeUpEndCode, WorkerId,
-    WorkflowRunEvent, WorkflowRunStatus,
+    ChildProcessExitKind, Client, CommandOutcome, ExecutionKind, FeedEvent, HistoryRow,
+    IncidentSuspects, Quarantine, QuarantineId, QuarantineReason, Reason, ReasonCode, RunEndKind,
+    StateChangeCause, WaitError, WakeUpEndCode, WorkerId, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::flt_helpers::{check_fresh_read, start_run, wait_body_starts};
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
@@ -13,6 +13,7 @@ use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{self, Waited, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{STEP_BOUND, WAKE_UP_CRASH_LIMIT};
+use horsies_e2e::obs_ver_helpers::{feed_since, watch_feed};
 use horsies_e2e::programs::poison_wake_up::{
     self as program, Done, Label, NEIGHBOUR_GATE, NEIGHBOUR_LABEL, POISON_LABEL, RunRef,
 };
@@ -35,6 +36,28 @@ struct Wake {
     worker: WorkerId,
     exit_kind: Option<ChildProcessExitKind>,
     exit_value: Option<i32>,
+}
+
+/// The worker, the seat kind and the exit value of a child process incident, and the sorted ids of its suspects.
+type Suspected = (WorkerId, ExecutionKind, Option<i32>, Vec<String>);
+
+fn suspected_of(event: FeedEvent) -> Option<Suspected> {
+    let FeedEvent::ChildProcessIncident {
+        worker,
+        execution_mode,
+        exit_value,
+        suspects: IncidentSuspects::Groups(groups),
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let mut runs: Vec<String> = groups
+        .iter()
+        .flat_map(|group| group.runs.iter().map(ToString::to_string))
+        .collect();
+    runs.sort();
+    Some((worker, execution_mode, exit_value, runs))
 }
 
 async fn quarantine_of(app: &Client, run: &RunRef) -> Option<Quarantine> {
@@ -70,6 +93,14 @@ async fn wake_ups(app: &Client, run: &RunRef) -> Vec<Wake> {
         .collect()
 }
 
+/// The whole history records of the ended wake-ups, with their times.
+fn wake_up_rows(rows: &[HistoryRow]) -> Vec<HistoryRow> {
+    rows.iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::WakeUpEnded { .. }))
+        .cloned()
+        .collect()
+}
+
 fn waited_cancelled_by_operator(waited: &Waited<RunRef>) -> bool {
     match waited {
         Err(WaitError::NotCompleted(not_completed)) => {
@@ -91,6 +122,7 @@ async fn scenario(mode: Mode) {
         .expect("the worker starts");
     let app = producer(program::definitions(mode), &url).expect("the producer");
     let worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let feed_start = watch_feed(&app, "flt06").await;
 
     let neighbour = start_run(&app, || {
         program::neighbour_call(
@@ -147,6 +179,26 @@ async fn scenario(mode: Mode) {
         );
     }
     assert_eq!(*ends.last().expect("a wake-up ended"), CERTAIN_CULPRIT);
+    let records_at_quarantine = wake_up_rows(&poison_events);
+    assert_eq!(records_at_quarantine.len(), poison_wake_ups.len());
+    let suspected: Vec<Suspected> = feed_since(&app, "flt06", &feed_start)
+        .await
+        .into_iter()
+        .filter_map(suspected_of)
+        .collect();
+    // An incident is the death of a shared child process with two or more occupants and no certain culprit. Here that is
+    // the first crash on a shared seat, with the neighbour in the same child; after it the poison wake-up runs alone.
+    let mut both = vec![poison.id().to_string(), neighbour.id().to_string()];
+    both.sort();
+    let shared =
+        |kind: ExecutionKind| vec![(worker_id.clone(), kind, Some(SIGKILL_NUMBER), both.clone())];
+    let expected = match mode {
+        Mode::Isolated => Vec::new(),
+        Mode::SharedAsync => shared(ExecutionKind::SharedAsync),
+        Mode::SharedThread => shared(ExecutionKind::SharedThread),
+    };
+    // guarantee: E11p
+    assert_eq!(suspected, expected, "feed child process incidents");
     for wake in &poison_wake_ups {
         assert_eq!(wake.worker, worker_id, "{wake:?}");
         assert_eq!(
@@ -273,6 +325,15 @@ async fn scenario(mode: Mode) {
     assert!(
         causes.contains(&StateChangeCause::EndingByOperatorCancel),
         "state causes: {causes:?}"
+    );
+
+    // The cancel, the end of the run and the later records leave each record of the crashed wake-ups as it was read.
+    let final_records = wake_up_rows(&invariants::history(&app, &poison).await);
+    // guarantee: D58p
+    assert_eq!(
+        final_records.get(..records_at_quarantine.len()),
+        Some(records_at_quarantine.as_slice()),
+        "a wake-up record changed: {final_records:?}"
     );
 
     let expected_effects = effect_set(&[

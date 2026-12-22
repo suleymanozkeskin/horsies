@@ -10,6 +10,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { comparable, feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import {
@@ -39,6 +40,7 @@ describe("VER-03 workers serve the versions they register, a move replays first 
         const registrar = worker("registrar", [1, 2]);
 
         await helpersH.liveWorkerId(app, registrar.pid);
+        const feedStart = await watchFeed(app, "ver03");
         await registrar.terminate();
         const workerA = worker("worker-a", [1]);
         const aId = await helpersH.liveWorkerId(app, workerA.pid);
@@ -145,6 +147,10 @@ describe("VER-03 workers serve the versions they register, a move replays first 
           assert.equal(pStateAfter.value.pendingVersionMove, undefined, JSON.stringify(pStateAfter.value));
         }
 
+        const moves = (await feedSince(app, "ver03", feedStart)).filter((event) => event.kind === "VERSION_MOVED_EVENT");
+
+        // guarantee: E11p
+        assert.deepEqual(comparable(moves), [{ kind: "VERSION_MOVED_EVENT", run: pRun.id.toText(), version: 2 }], `feed version moves: ${JSON.stringify(moves)}`);
         const pEvents = await invariants.history(app, pRun);
         const movedEvents = invariants.eventsOf(pEvents, "VERSION_MOVED_EVENT");
 

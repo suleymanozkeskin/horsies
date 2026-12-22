@@ -6,26 +6,34 @@ use std::time::Duration;
 
 use chrono::{Duration as ChronoDuration, Utc};
 use horsies::{
-    Client, FeedPosition, FeedReadOutcome, FeedStart, PageRequest, RegisterOutcome, RunEndKind,
-    RunFilter, RunSummary, SendOutcome, SignalOutcome, StepFacts, StepKind, UnregisterOutcome,
-    WaitError, WorkflowRef, WorkflowRunId, WorkflowRunStateCode,
+    Client, EventAtPosition, FeedEvent, FeedPosition, FeedReadOutcome, FeedStart, PageRequest,
+    RegisterOutcome, RunEndKind, RunFilter, RunSummary, SendOutcome, SignalOutcome, StepFacts,
+    StepKind, StepRun, StepStateCode, TaskRunEvent, TaskRunId, Timestamp, UnregisterOutcome,
+    VersionMoveOutcome, WaitAnswer, WaitError, WorkflowRef, WorkflowRunEvent, WorkflowRunId,
+    WorkflowRunStateCode,
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
+use horsies_e2e::flt_helpers::start_run;
+use horsies_e2e::harness::{
+    Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
+};
+use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
 use horsies_e2e::invariants::{self, EffectSet, StepAddress, completed_text};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::obs_ver_helpers::{
     assert_read_run_not_found, assert_wait_run_not_found, check_one_start_and_one_end_per_run,
-    check_positions_dense, feed_event_run_text, feed_event_type_name, notice_counts, read_all,
-    read_in_pages, unknown_task_run_ref, unknown_workflow_run_ref,
+    check_positions_dense, feed_event_run_text, feed_event_type_name, feed_since, notice_counts,
+    read_all, read_in_pages, unknown_task_run_ref, unknown_workflow_run_ref, wait_suspended_in,
+    watch_feed,
 };
 use horsies_e2e::programs::console::NOTICES_VARIABLE;
 use horsies_e2e::programs::fulfilment::{
-    self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE,
+    self, Approved, Batch, BatchReport, FulfilBatchRef, FulfilOrderRef, Order, PACK_GATE, PackIn,
     PackItemIn, PackOrderRef, Plan, Prices,
 };
+use horsies_e2e::programs::version_refusal::{self, MOVE_GO, MoveGo, MoveIn};
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::sch_helpers::database_time;
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
@@ -262,6 +270,119 @@ fn ids_of_workflow_refs<W: WorkflowRef>(
     runs.into_iter().map(|run| run.id().clone()).collect()
 }
 
+/// The ends of the steps of one run, as the feed has them and as `app.steps` has them.
+struct StepEnds {
+    /// The numbers of the steps with a step event of an end.
+    recorded: BTreeSet<u32>,
+    /// The numbers of the ended steps that made no task run: each has its step event.
+    other_steps: BTreeSet<u32>,
+    /// The task runs of the ended task steps that made one: the end of such a step is the end of its run.
+    task_runs: Vec<TaskRunId>,
+}
+
+async fn step_ends<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    events: &[EventAtPosition<FeedEvent>],
+) -> StepEnds {
+    let recorded = events
+        .iter()
+        .filter_map(|item| match &item.event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+                run: of,
+                step,
+                state,
+                ..
+            }) if of == run.id() && invariants::is_graph_step_end(*state) => Some(*step),
+            _ => None,
+        })
+        .collect();
+    let mut other_steps = BTreeSet::new();
+    let mut task_runs = Vec::new();
+    for step in invariants::steps(app, run).await {
+        match &step {
+            StepFacts::Open(_) => {}
+            StepFacts::Ended(ended) if ended.kind == StepKind::Task => match &ended.run {
+                StepRun::StepHasRun(made) => {
+                    task_runs.push(invariants::task_id(made.run.clone(), "a task step"));
+                }
+                StepRun::StepHasNoRun => {
+                    let _ = other_steps.insert(step.number());
+                }
+            },
+            StepFacts::Ended(_) | StepFacts::Skipped(_) | StepFacts::Released(_) => {
+                let _ = other_steps.insert(step.number());
+            }
+        }
+    }
+    StepEnds {
+        recorded,
+        other_steps,
+        task_runs,
+    }
+}
+
+/// Each event carries the database time at which it happened: inside the two clock reads around the program, and no run
+/// ends before it starts.
+fn check_event_times(
+    events: &[EventAtPosition<FeedEvent>],
+    earliest: Timestamp,
+    latest: Timestamp,
+) {
+    let mut started: BTreeMap<String, Timestamp> = BTreeMap::new();
+    for item in events {
+        // guarantee: O1
+        assert!(
+            earliest <= item.at && item.at <= latest,
+            "{:?} at {}, outside {earliest} to {latest}",
+            item.event,
+            item.at
+        );
+        let run = feed_event_run_text(&item.event);
+        match (&item.event, run) {
+            (
+                FeedEvent::TaskRun(TaskRunEvent::Sent { .. })
+                | FeedEvent::WorkflowRun(WorkflowRunEvent::Started { .. }),
+                Some(run),
+            ) => {
+                let _previous = started.insert(run, item.at);
+            }
+            (
+                FeedEvent::TaskRun(TaskRunEvent::Ended { .. })
+                | FeedEvent::WorkflowRun(WorkflowRunEvent::Ended { .. }),
+                Some(run),
+            ) => {
+                let began = started
+                    .get(&run)
+                    .unwrap_or_else(|| panic!("{run} ended with no start in the feed"));
+                // guarantee: O1
+                assert!(
+                    *began <= item.at,
+                    "{run} ended at {}, before its start at {began}",
+                    item.at
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The counts of the runs of the events that `pick` gives a run for.
+fn runs_of_events(
+    events: &[EventAtPosition<FeedEvent>],
+    pick: impl Fn(&WorkflowRunEvent) -> Option<&WorkflowRunId>,
+) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for item in events {
+        if let FeedEvent::WorkflowRun(event) = &item.event
+            && let Some(run) = pick(event)
+        {
+            *counts.entry(run.to_string()).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
 async fn scenario(_mode: Mode) {
     let mut scenario = Scenario::start(WORKER, "obs01")
         .await
@@ -300,6 +421,7 @@ async fn scenario(_mode: Mode) {
         }
     }
 
+    let before_start = database_time(&app).await;
     let batch_input = batch();
     let started = when_range_open(async || {
         app.start(fulfilment::fulfil_batch_call(PLAN, batch_input.clone()))
@@ -312,6 +434,25 @@ async fn scenario(_mode: Mode) {
     };
     let orders = order_runs(&app, &root).await;
     signal_order(&app, orders.get("o2").expect("o2"), "o2").await;
+    // Every pack body stands at the gate, so each pack task run that started is live until the gate opens.
+    wait_body_keys(&url, "pack", &["o2:d", "o2:e"], 1).await;
+    let mut live_packs: Vec<Vec<TaskRunId>> = Vec::new();
+    for filter in [
+        RunFilter::live_task_runs(),
+        RunFilter::live_task_runs().definition(fulfilment::pack_item_definition()),
+    ] {
+        live_packs.push(task_row_ids(
+            &listed(&app, filter, invariants::PAGE_SIZE).await,
+        ));
+    }
+    let other = listed(
+        &app,
+        RunFilter::live_task_runs().name("cmp01_seal_box"),
+        invariants::PAGE_SIZE,
+    )
+    .await;
+    // guarantee: E01p
+    assert!(other.is_empty(), "live task run list: {other:?}");
     ledger::open_gate(&url, PACK_GATE)
         .await
         .expect("open the pack gate");
@@ -337,6 +478,18 @@ async fn scenario(_mode: Mode) {
     )
     .await;
     let packs = pack_task_runs(&app, &orders).await;
+    let after_end = database_time(&app).await;
+    let pack_ids: HashSet<TaskRunId> = packs.values().map(|run| run.id().clone()).collect();
+    for live in &live_packs {
+        // guarantee: E01p
+        assert!(
+            [packs["o2:d"].id(), packs["o2:e"].id()]
+                .iter()
+                .all(|id| live.contains(id))
+                && live.iter().all(|id| pack_ids.contains(id)),
+            "live task run list: {live:?}"
+        );
+    }
 
     // The feed: a paged reader that stops after a saved position and resumes from the saved text reads the same
     // events at the same positions as a reader that reads the whole feed at once.
@@ -378,6 +531,7 @@ async fn scenario(_mode: Mode) {
     }
     check_positions_dense(&whole);
     let runs_in_feed = check_one_start_and_one_end_per_run(&whole);
+    check_event_times(&whole, before_start, after_end);
     // guarantee: E13
     assert_eq!(
         runs_in_feed.len(),
@@ -393,6 +547,69 @@ async fn scenario(_mode: Mode) {
             "an event carries a payload: {text}"
         );
     }
+
+    let price_run = invariants::step_run_id(&app, &root, StepAddress::Node("price"))
+        .await
+        .expect("the price node made no run");
+    let price_run = invariants::task_id(price_run, "price");
+    let superseded: Vec<(TaskRunId, u32)> = whole
+        .iter()
+        .filter_map(|item| match &item.event {
+            FeedEvent::TaskRun(TaskRunEvent::AttemptSuperseded { run, attempt, .. }) => {
+                Some((run.clone(), *attempt))
+            }
+            _ => None,
+        })
+        .collect();
+    // The price body fails its first attempt by construction and succeeds on the second.
+    // guarantee: E11p
+    assert_eq!(superseded, vec![(price_run, 1)], "feed superseded attempts");
+    let approved: BTreeMap<String, usize> = [&orders["o1"], &orders["o2"]]
+        .iter()
+        .map(|run| (run.id().to_string(), 1))
+        .collect();
+    let accepted = runs_of_events(&whole, |event| match event {
+        WorkflowRunEvent::SignalAccepted { run, .. } => Some(run),
+        _ => None,
+    });
+    let consumed = runs_of_events(&whole, |event| match event {
+        WorkflowRunEvent::SignalConsumed { run, .. } => Some(run),
+        _ => None,
+    });
+    let not_consumed = runs_of_events(&whole, |event| match event {
+        WorkflowRunEvent::SignalNotConsumedAtEnd { run, .. } => Some(run),
+        _ => None,
+    });
+    // The test sends one approval to o1 and one to o2, and none to o3.
+    // guarantee: E11p
+    assert_eq!(accepted, approved, "feed accepted signals");
+    // guarantee: E11p
+    assert_eq!(consumed, approved, "feed consumed signals");
+    assert!(not_consumed.is_empty(), "{not_consumed:?}");
+    let rows = ledger::connect(&url)
+        .await
+        .expect("a connection to the scenario database")
+        .query(
+            "SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id",
+            &[],
+        )
+        .await
+        .expect("the wake-up records");
+    let mut wake_up_rows: Vec<usize> = rows
+        .iter()
+        .map(|row| usize::try_from(row.get::<_, i64>(0)).expect("a count"))
+        .collect();
+    wake_up_rows.sort_unstable();
+    let mut wake_up_events: Vec<usize> = runs_of_events(&whole, |event| match event {
+        WorkflowRunEvent::WakeUpEnded { run, .. } => Some(run),
+        _ => None,
+    })
+    .into_values()
+    .collect();
+    wake_up_events.sort_unstable();
+    // The wake-up table is not the feed: each wake-up of each run has its event.
+    // guarantee: E11p
+    assert_eq!(wake_up_events, wake_up_rows, "feed ended wake-ups");
 
     // Notices: the handler that fails did not stop the handler that records, and the worker went on. Each run that
     // the worker ended has its ended event in the notices, and no notice is an event that the feed lacks.
@@ -438,6 +655,7 @@ async fn scenario(_mode: Mode) {
 
     // Two more runs that the caller makes: a task that fails with its declared error, and an order that fails
     // PACK_FAILED. Both are top-level runs; the failed runs of the batch are children and steps.
+    let between_the_groups = database_time(&app).await;
     let sent = app
         .send(fulfilment::pack_item_call(
             PLAN,
@@ -515,6 +733,33 @@ async fn scenario(_mode: Mode) {
     let _ = workflow_ids.insert(top_order.id().clone());
     let _ = workflow_ids.insert(top_graph.id().clone());
     let damaged = packs.get("o3:g").expect("damaged pack o3:g").clone();
+
+    let mut ends = vec![step_ends(&app, &root, &whole).await];
+    for run in orders.values() {
+        ends.push(step_ends(&app, run, &whole).await);
+    }
+    for order_id in orders.keys() {
+        ends.push(step_ends(&app, &pack_graphs[order_id], &whole).await);
+    }
+    let ended_task_runs: Vec<TaskRunId> = whole
+        .iter()
+        .filter_map(|item| match &item.event {
+            FeedEvent::TaskRun(TaskRunEvent::Ended { run, .. }) => Some(run.clone()),
+            _ => None,
+        })
+        .collect();
+    for end in &ends {
+        // guarantee: E11p
+        assert!(
+            end.task_runs
+                .iter()
+                .all(|run| ended_task_runs.contains(run)),
+            "feed task run ends: {:?}",
+            end.task_runs
+        );
+        // guarantee: E11p
+        assert_eq!(end.recorded, end.other_steps, "feed recorded steps");
+    }
 
     let every = listed(&app, RunFilter::workflow_runs(), 2).await;
     assert_eq!(every.len(), workflow_ids.len(), "{every:?}");
@@ -731,6 +976,57 @@ async fn scenario(_mode: Mode) {
             .is_empty()
     );
 
+    // `before` cuts at a database time between the batch and the two runs that the caller made after it.
+    let older = workflow_id_set(
+        &listed(
+            &app,
+            RunFilter::workflow_runs().before(between_the_groups),
+            invariants::PAGE_SIZE,
+        )
+        .await,
+    );
+    let mut batch_ids = workflow_ids.clone();
+    let _ = batch_ids.remove(top_order.id());
+    let _ = batch_ids.remove(top_graph.id());
+    // guarantee: E01p
+    assert_eq!(older, batch_ids, "run list before a time");
+    let older_failed = listed(
+        &app,
+        RunFilter::not_completed_task_runs().before(between_the_groups),
+        invariants::PAGE_SIZE,
+    )
+    .await;
+    // guarantee: E01p
+    assert!(
+        older_failed.is_empty(),
+        "run list before a time: {older_failed:?}"
+    );
+    let later = database_time(&app).await;
+    let all_workflows = listed(
+        &app,
+        RunFilter::workflow_runs().before(later),
+        invariants::PAGE_SIZE,
+    )
+    .await;
+    // guarantee: E01p
+    assert_eq!(
+        workflow_id_set(&all_workflows),
+        workflow_ids,
+        "run list before a time"
+    );
+    let all_failed = listed(
+        &app,
+        RunFilter::not_completed_task_runs().before(later),
+        invariants::PAGE_SIZE,
+    )
+    .await;
+    // guarantee: E01p
+    assert_eq!(
+        task_row_ids(&all_failed),
+        vec![top_task.id().clone()],
+        "run list before a time"
+    );
+
     // Ids that no run has: every read answers RunNotFound, never a retry.
     let absent_graph = unknown_workflow_run_ref();
     let absent_task = unknown_task_run_ref(Utc::now() - ChronoDuration::days(2));
@@ -812,6 +1108,336 @@ async fn scenario(_mode: Mode) {
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
     let _removed_file = std::fs::remove_file(&notices);
+}
+
+/// The task runs of the sent events, in feed order.
+fn sent_runs(events: &[EventAtPosition<FeedEvent>]) -> Vec<TaskRunId> {
+    events
+        .iter()
+        .filter_map(|item| match &item.event {
+            FeedEvent::TaskRun(TaskRunEvent::Sent { run, .. }) => Some(run.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Read window by window after `after` until a window holds the sent event of `run`. Gives the events up to that event,
+/// and the position of that event.
+async fn read_to_sent_event(
+    app: &Client,
+    name: &str,
+    after: &FeedPosition,
+    run: &TaskRunId,
+) -> (Vec<EventAtPosition<FeedEvent>>, FeedPosition) {
+    let mut seen = Vec::new();
+    let mut after = after.clone();
+    let bound = chrono::Duration::from_std(END_BOUND).expect("the bound fits");
+    let deadline = database_time(app).await + bound;
+    while database_time(app).await < deadline {
+        match app.feed().read(name, &after, FEED_WAIT).await {
+            FeedReadOutcome::FeedEmpty { .. } => {}
+            FeedReadOutcome::FeedWindow {
+                events,
+                last_position,
+            } => {
+                for item in events {
+                    let position = item.position.clone();
+                    let found = matches!(
+                        &item.event,
+                        FeedEvent::TaskRun(TaskRunEvent::Sent { run: of, .. }) if of == run
+                    );
+                    seen.push(item);
+                    if found {
+                        return (seen, position);
+                    }
+                }
+                after = last_position;
+            }
+            other @ (FeedReadOutcome::NotRead(_) | FeedReadOutcome::MaybeRead(_)) => {
+                panic!("feed read of {name}: {other:?}")
+            }
+        }
+    }
+    panic!("no sent event of {run} within {END_BOUND:?}: {seen:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
+    let mut scenario = Scenario::start(WORKER, "obs01_commit_order")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let notices = std::env::temp_dir().join(format!(
+        "horsies-e2e-obs01-order-notices-{}-{}.txt",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&notices, "").expect("create the notices file");
+    let notices_text = notices.to_string_lossy().into_owned();
+    let selection = Selection {
+        program: Program::Console,
+        mode: Mode::SharedAsync,
+        build: Build::Standard,
+    };
+    let _worker = scenario
+        .workers
+        .start(
+            selection,
+            "w1",
+            &[(NOTICES_VARIABLE, notices_text.as_str())],
+        )
+        .expect("the console worker starts");
+    let app = producer(fulfilment::definitions(PLAN), &url).expect("the producer");
+    wait_for_workers(&app, 1).await;
+    let start = match app
+        .feed()
+        .register("order", FeedStart::Now, READER_LAG)
+        .await
+    {
+        RegisterOutcome::ReaderRegistered { position } => position,
+        other => panic!("register reader order: {other:?}"),
+    };
+    let pack = |order_id: &str, item: &str| {
+        fulfilment::pack_item_call(
+            PLAN,
+            PackItemIn {
+                order_id: order_id.to_owned(),
+                item: item.to_owned(),
+                damaged: false,
+            },
+        )
+    };
+    // A send in a caller transaction does not open a partition range. This run opens it.
+    let warm = match when_range_open(async || app.send(pack("f0", "w")).await).await {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the first send: {other:?}"),
+    };
+    let mut connection = ledger::connect(&url)
+        .await
+        .expect("a connection of the caller");
+    let mut pg_tx = connection
+        .transaction()
+        .await
+        .expect("begin the transaction");
+    // The first send writes its feed row in this transaction, which stays open.
+    let first = app
+        .transaction(&mut pg_tx)
+        .send(pack("f1", "a"))
+        .await
+        .expect("the send in the open transaction");
+    // The second send writes its row later and commits at once.
+    let second = when_range_open(async || app.send(pack("f2", "b")).await).await;
+    let second = match second {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the second send: {other:?}"),
+    };
+    let (seen, after_second) = read_to_sent_event(&app, "order", &start, second.id()).await;
+    // guarantee: O2
+    assert!(
+        !sent_runs(&seen).contains(first.run.id()),
+        "the reader saw a send that was not committed"
+    );
+    pg_tx.commit().await.expect("commit the first send");
+    // The transaction is committed. The reader goes on from its position after the second send.
+    let (later, _) = read_to_sent_event(&app, "order", &after_second, first.run.id()).await;
+    // guarantee: O2
+    assert!(
+        sent_runs(&later).contains(first.run.id()),
+        "the reader never got the send that committed after its position"
+    );
+    let whole = read_all(&app, "order", &start, FEED_WAIT).await;
+    let order: Vec<TaskRunId> = sent_runs(&whole)
+        .into_iter()
+        .filter(|run| run == first.run.id() || run == second.id())
+        .collect();
+    // guarantee: O2
+    assert_eq!(
+        order,
+        vec![second.id().clone(), first.run.id().clone()],
+        "feed order of the two sends"
+    );
+    ledger::open_gate(&url, PACK_GATE)
+        .await
+        .expect("open the pack gate");
+    for run in [&warm, &first.run, &second] {
+        let end = app.wait(run, END_BOUND).await;
+        assert!(
+            matches!(end, Ok(WaitAnswer::Completed(_))),
+            "{}: {end:?}",
+            run.id()
+        );
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+    let _removed_file = std::fs::remove_file(&notices);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_the_feed_holds_the_end_of_a_skipped_task_node() {
+    let mut scenario = Scenario::start(WORKER, "obs01_skipped_node")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let notices = std::env::temp_dir().join(format!("obs01-skipped-{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&notices, "").expect("the notices file");
+    let notices_text = notices.to_string_lossy().into_owned();
+    let selection = Selection {
+        program: Program::Console,
+        mode: Mode::SharedAsync,
+        build: Build::Standard,
+    };
+    let _worker = scenario
+        .workers
+        .start(
+            selection,
+            "w1",
+            &[(NOTICES_VARIABLE, notices_text.as_str())],
+        )
+        .expect("the worker starts");
+    let app = producer(fulfilment::definitions(PLAN), &url).expect("the producer");
+    wait_for_workers(&app, 1).await;
+    let feed_start = watch_feed(&app, "skipped_node").await;
+    ledger::open_gate(&url, PACK_GATE)
+        .await
+        .expect("open the pack gate");
+    // The damaged item fails its node, so the node that seals the box never runs.
+    let run = start_run(&app, || {
+        fulfilment::pack_order_call(PackIn {
+            order_id: "s1".to_owned(),
+            items: vec!["a".to_owned(), "b".to_owned()],
+            damaged_item: Some("b".to_owned()),
+        })
+    })
+    .await;
+    let end = wait_for_end(&app, &run, END_BOUND).await;
+    assert!(matches!(end, Err(WaitError::NotCompleted(_))), "{end:?}");
+    let skipped: Vec<u32> = invariants::steps(&app, &run)
+        .await
+        .iter()
+        .filter(|step| matches!(step, StepFacts::Skipped(_)))
+        .map(StepFacts::number)
+        .collect();
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    let recorded: Vec<(u32, StepStateCode)> = feed_since(&app, "skipped_node", &feed_start)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+                run: of,
+                step,
+                state,
+                ..
+            }) if &of == run.id() => Some((step, state)),
+            _ => None,
+        })
+        .collect();
+    // A skipped node made no task run, so only a step event can tell its end.
+    // guarantee: E11p
+    assert_eq!(
+        recorded,
+        vec![(skipped[0], StepStateCode::Skipped)],
+        "feed end of the skipped node"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+    let _removed_file = std::fs::remove_file(&notices);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_the_feed_holds_a_refused_version_move() {
+    let mut scenario = Scenario::start(WORKER, "obs01_refused_move")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection {
+        program: Program::VersionRefusal,
+        mode: Mode::SharedAsync,
+        build: Build::Standard,
+    };
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let app = producer(version_refusal::definitions(), &url).expect("the producer");
+    let _worker = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let feed_start = watch_feed(&app, "refused_move").await;
+    let input = MoveIn {
+        label: "m1".to_owned(),
+    };
+    let run = match when_range_open(async || {
+        app.start(version_refusal::version_one_call(input.clone()))
+            .await
+    })
+    .await
+    {
+        horsies::StartOutcome::Started(started) => started.run,
+        other => panic!("start obs01_refused_move: {other:?}"),
+    };
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "the run waiting for its signal",
+    )
+    .await;
+    match app
+        .move_to_version(&run, 2, "a version with another first step")
+        .await
+    {
+        VersionMoveOutcome::VersionMoveRecorded(recorded) => assert_eq!(recorded.version, 2),
+        other => panic!("move to version 2: {other:?}"),
+    }
+    match app
+        .signal(
+            &run,
+            MOVE_GO
+                .with(MoveGo {
+                    label: "m1".to_owned(),
+                })
+                .match_key("m1"),
+        )
+        .await
+    {
+        SignalOutcome::Signaled(_) => {}
+        other => panic!("signal m1: {other:?}"),
+    }
+    let end = wait_for_end(&app, &run, END_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the run did not complete: {failure:?}"));
+    assert_eq!(end, input);
+    let fed = feed_since(&app, "refused_move", &feed_start).await;
+    let applied: Vec<WorkflowRunId> = fed
+        .iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::CommandApplied { run, .. }) => {
+                Some(run.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    // The move is a command that changes no state: it has its own event.
+    // guarantee: E11p
+    assert_eq!(applied, vec![run.id().clone()], "feed applied commands");
+    let refused: Vec<(WorkflowRunId, u16)> = fed
+        .into_iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoveRefused {
+                run, version, ..
+            }) => Some((run, version)),
+            _ => None,
+        })
+        .collect();
+    // guarantee: E11p
+    assert_eq!(
+        refused,
+        vec![(run.id().clone(), 2)],
+        "feed refused version moves"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
 }
 
 scenario_per_mode!(scenario, [SharedAsync => obs_01_shared_async]);

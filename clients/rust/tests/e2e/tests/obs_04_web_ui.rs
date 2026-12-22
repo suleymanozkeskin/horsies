@@ -400,6 +400,32 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
         Some(state.workflow_name.as_str())
     );
     assert!(!active_run["deadline"].is_null(), "{active_run:?}");
+    let times = ledger::connect(&url)
+        .await
+        .expect("a connection to the scenario database")
+        .query_one(
+            "SELECT deadline, due_at FROM horsies.horsies_workflow_runs WHERE id = $1::text::uuid",
+            &[&workflow_uuid(run.id()).to_string()],
+        )
+        .await
+        .expect("the run row");
+    let deadline: chrono::DateTime<chrono::Utc> = times.get(0);
+    let due_at: chrono::DateTime<chrono::Utc> = times.get(1);
+    let shown = active_run["deadline"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok());
+    // guarantee: E02p
+    assert_eq!(
+        shown.map(|time| time.to_utc()),
+        Some(deadline),
+        "shown run deadline: {active_run:?}"
+    );
+    // The deadline counts from the time at which the first wake-up may run.
+    // guarantee: E02p
+    assert_eq!(
+        (deadline - due_at).to_std().ok(),
+        Some(horsies_e2e::programs::common::WORKFLOW_DEADLINE),
+    );
     let active_commands: BTreeSet<String> = active_run["allowed_commands"]
         .as_array()
         .expect("allowed commands")
