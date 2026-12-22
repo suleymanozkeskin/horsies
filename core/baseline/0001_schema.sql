@@ -1095,7 +1095,7 @@ CREATE TABLE horsies_workflow_run_quarantines (
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
     -- the reasons of horsies_workflow_runs.quarantine_reason
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 17)
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 19)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1757,8 +1757,9 @@ CREATE TABLE horsies_workflow_runs (
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
                                           -- OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17
                                           -- DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies
-                                          -- for this run, in as many wake-ups in a row as the crash limit). States 5
-                                          -- and 6: 4, 7, 9 and 17 only
+                                          -- for this run, in as many wake-ups in a row as the crash limit), 18
+                                          -- NEW_SEGMENT_DROPS_BUFFERED_SIGNAL, 19 NEW_SEGMENT_CHANGES_RUN_LIMIT.
+                                          -- States 5 and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
     form smallint NOT NULL,               -- 1 graph, 2 durable function
@@ -1813,7 +1814,7 @@ CREATE TABLE horsies_workflow_runs (
     -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
     -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 17)
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 19)
          OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
@@ -2423,7 +2424,7 @@ CREATE TABLE horsies_workflow_run_events (
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 17))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 19))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),

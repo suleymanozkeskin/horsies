@@ -1196,7 +1196,9 @@ export type QuarantineReason =
   | "STEP_START_DEPLOYMENT_PROBLEM"
   /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
    * The detail names the statement, the SQLSTATE and the text of the server. */
-  | "DATABASE_STATEMENT_REFUSED";
+  | "DATABASE_STATEMENT_REFUSED"
+  | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
+  | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {

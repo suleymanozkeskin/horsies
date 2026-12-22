@@ -19,8 +19,10 @@
 //!   segment with that version's code and settles the move with its event.
 //!   Only a call that names the pending version itself clears it: the run is
 //!   then on that version, and the event of the segment names it.
-//! - If an explicit `target_version` is not registered for the workflow, the
-//!   run is quarantined with [`QuarantineReason::NewSegmentVersionNotRegistered`] (`10`).
+//! - An explicit `target_version` obeys the rules of a move command
+//!   ([`version_of_new_segment_in`]): it is registered for the workflow, it has
+//!   the run limit of the run's version, and it accepts each signal that the run
+//!   buffers. Else the run is quarantined, with a reason for each rule.
 
 use std::sync::Arc;
 
@@ -35,7 +37,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{SeatEndCode, WorkflowEventKind};
+use crate::catalog::{QuarantineReason, SeatEndCode, WorkflowEventKind};
 use crate::core::defaults::{
     DEFAULT_MAX_STEPS_PER_SEGMENT, LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM,
 };
@@ -47,6 +49,9 @@ use crate::db::{
 };
 use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
+use crate::workflow_engine::durable::version_move::{
+    version_of_new_segment_in, RunAtNewSegment, VersionOfNewSegment,
+};
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::{
@@ -66,14 +71,6 @@ static COUNT_OPEN_WAITS: TypedStatement = TypedStatement::new(
      FROM horsies.horsies_workflow_run_open_waits \
      WHERE workflow_run_id = $1",
     &[ParameterType::Uuid],
-);
-
-static RESOLVE_WORKFLOW_VERSION: TypedStatement = TypedStatement::new(
-    "durable_segments_resolve_workflow_version",
-    "SELECT workflow_version_id \
-     FROM horsies.horsies_workflow_versions \
-     WHERE workflow_id = $1 AND version = $2",
-    &[ParameterType::Int4, ParameterType::Int2],
 );
 
 static CALL_RELEASE_WAKE_UP_NEW_SEGMENT: TypedStatement = TypedStatement::new(
@@ -156,9 +153,9 @@ pub enum SegmentTransitionOutcome {
         new_segment_first_seq: i32,
         target_version_id: i32,
     },
-    /// Explicit `target_version` is not registered for this workflow; the run
-    /// was quarantined with `NewSegmentVersionNotRegistered` (`10`).
-    QuarantinedVersionNotRegistered { requested_version: i16 },
+    /// The segment cannot run on the explicit `target_version`; the run was
+    /// quarantined with this reason.
+    Quarantined { reason: QuarantineReason },
     /// Wake-up claim generation fence was lost before committing.
     LostClaim,
     /// The wake-up holds its claim, and a pause command moved the run to
@@ -255,6 +252,13 @@ pub(crate) async fn commit_new_segment(
         meta,
     )?;
 
+    let signals_leaf = retention_leaf_name(
+        "horsies_workflow_run_signals",
+        req.workflow_run_id,
+        req.retention_class_id,
+        meta,
+    )?;
+
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
@@ -263,8 +267,11 @@ pub(crate) async fn commit_new_segment(
     let outcome = commit_new_segment_in_tx(
         &mut tx,
         log,
-        &run_leaf,
-        &events_leaf,
+        &SegmentLeaves {
+            run: &run_leaf,
+            events: &events_leaf,
+            signals: &signals_leaf,
+        },
         req,
         &encoded_carry,
         deadline,
@@ -279,7 +286,7 @@ pub(crate) async fn commit_new_segment(
             }
             Ok(res)
         }
-        Ok(res @ SegmentTransitionOutcome::QuarantinedVersionNotRegistered { .. }) => {
+        Ok(res @ SegmentTransitionOutcome::Quarantined { .. }) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
             Ok(res)
         }
@@ -303,15 +310,54 @@ pub(crate) async fn commit_new_segment(
     }
 }
 
+/// The leaves of a run that its new segment reads and writes.
+struct SegmentLeaves<'a> {
+    run: &'a str,
+    events: &'a str,
+    signals: &'a str,
+}
+
+/// Quarantines the run of `req`, whose new segment names a version that it
+/// cannot run on, with `detail`. Writes in `tx`; it does not commit.
+///
+/// Panics (a defect): the run is not active any more under the lock that the
+/// caller holds.
+async fn stop_refused_segment_in(
+    tx: &mut crate::db::Transaction<'_>,
+    log: StatementLog,
+    req: &NewSegmentRequest,
+    detail: &QuarantineDetail,
+    deadline: WorkDeadline,
+) -> Result<SegmentTransitionOutcome, NewSegmentError> {
+    let request = QuarantineRequest {
+        run: WorkflowRunLocation {
+            workflow_run_id: req.workflow_run_id,
+            retention_class_id: req.retention_class_id,
+        },
+        detail,
+        fence: WakeUpFence {
+            worker_id: req.worker_id,
+            claim_generation: req.claim_generation,
+        },
+        steps_recorded: StepsRecorded::Known(req.steps_recorded),
+    };
+    let reason = detail.reason();
+    let written = quarantine_run_in(tx, log, &request, deadline).await?;
+    if let QuarantineWrite::StateKept(state) = written {
+        panic!("the refused new segment ({reason:?}): the active run kept state {state:?}");
+    }
+    Ok(SegmentTransitionOutcome::Quarantined { reason })
+}
+
 async fn commit_new_segment_in_tx(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
-    run_leaf: &str,
-    events_leaf: &str,
+    leaves: &SegmentLeaves<'_>,
     req: &NewSegmentRequest,
     encoded_carry: &[u8],
     deadline: WorkDeadline,
 ) -> Result<SegmentTransitionOutcome, NewSegmentError> {
+    let run_leaf = leaves.run;
     tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     // 1. Lock the workflow run leaf row FOR UPDATE (naming both PK columns)
     //    before acquiring X(R).
@@ -402,49 +448,29 @@ async fn commit_new_segment_in_tx(
 
     // 3. Resolve the version of the new segment: the named one, or the run's
     //    own. A pending version move is no source of it (step 4 keeps it).
-    let (target_version_id, moved_version) = match req.target_version {
-        Some(ver_num) => {
-            let ver_rows = query_in(
-                tx,
-                log,
-                &RESOLVE_WORKFLOW_VERSION
-                    .bind()
-                    .value(&req.workflow_id)
-                    .value(&ver_num)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            if let Some(vrow) = ver_rows.first() {
-                let vid: i32 = column(vrow, &RESOLVE_WORKFLOW_VERSION, "workflow_version_id")?;
-                (vid, vid != stored_ver_id)
-            } else {
-                let detail = QuarantineDetail::NewSegmentVersionNotRegistered {
-                    requested_version: ver_num,
-                };
-                let request = QuarantineRequest {
-                    run: WorkflowRunLocation {
-                        workflow_run_id: req.workflow_run_id,
-                        retention_class_id: req.retention_class_id,
-                    },
-                    detail: &detail,
-                    fence: WakeUpFence {
-                        worker_id: req.worker_id,
-                        claim_generation: req.claim_generation,
-                    },
-                    steps_recorded: StepsRecorded::Known(req.steps_recorded),
-                };
-                let written = quarantine_run_in(tx, log, &request, deadline).await?;
-                if let QuarantineWrite::StateKept(state) = written {
-                    panic!("new segment version {ver_num}: the active run kept state {state:?}");
+    let target_version_id = match req.target_version {
+        None => stored_ver_id,
+        Some(version) => {
+            let at = RunAtNewSegment {
+                run: WorkflowRunLocation {
+                    workflow_run_id: req.workflow_run_id,
+                    retention_class_id: req.retention_class_id,
+                },
+                workflow_id: req.workflow_id,
+                current_version_id: stored_ver_id,
+                signals_leaf: leaves.signals,
+            };
+            match version_of_new_segment_in(tx, log, at, version, deadline).await? {
+                VersionOfNewSegment::RunsOn {
+                    workflow_version_id,
+                } => workflow_version_id,
+                VersionOfNewSegment::Refused(detail) => {
+                    return stop_refused_segment_in(tx, log, req, &detail, deadline).await;
                 }
-                return Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
-                    requested_version: ver_num,
-                });
             }
         }
-        None => (stored_ver_id, false),
     };
+    let moved_version = target_version_id != stored_ver_id;
 
     // A durable run (form 2) holds its segment (CHECK on `horsies_workflow_runs`).
     let Some(current_seg) = stored_segment else {
@@ -504,7 +530,7 @@ async fn commit_new_segment_in_tx(
         let _ = insert_durable_workflow_event_in(
             tx,
             log,
-            events_leaf,
+            leaves.events,
             (req.workflow_run_id, req.retention_class_id),
             &DurableWorkflowEvent {
                 at: db_now,
@@ -578,3 +604,5 @@ where
 
 #[cfg(test)]
 mod move_tests;
+#[cfg(test)]
+mod version_rule_tests;

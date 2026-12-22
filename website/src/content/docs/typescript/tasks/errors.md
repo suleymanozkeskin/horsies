@@ -143,6 +143,8 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | `DURABLE_SUSPEND_SWALLOWED` | A durable body went on after its suspend began (for example, a call on the context after a `catch` that caught the suspend). |
 | `STEP_START_DEPLOYMENT_PROBLEM` | A step start met a deployment cause. No step was written. |
 | `DATABASE_STATEMENT_REFUSED` | The database refused a statement of horsies for this run, in `wakeUpCrashLimit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server. |
+| `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL` | `ctx.newSegment` names a version whose code has no wait for a signal that waits in the buffer of the run. The detail names the signal. |
+| `NEW_SEGMENT_CHANGES_RUN_LIMIT` | `ctx.newSegment` names a version with another run limit than the version of the run. A run keeps its limit place. |
 
 ## Reasons of Calls
 

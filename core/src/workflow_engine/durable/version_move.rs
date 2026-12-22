@@ -19,7 +19,9 @@
 //! checks the buffered signals again under lock X(R): a signal that arrived
 //! after the move was recorded and whose name the version does not accept
 //! refuses the move (a move is final only when its replay commits). A move
-//! never quarantines its run. The move to ending clears a pending move and
+//! never quarantines its run. A new segment that names another version obeys the
+//! same two rules ([`version_of_new_segment_in`]), and quarantines its run when
+//! it breaks one: its body has ended. The move to ending clears a pending move and
 //! writes the refused event with the difference "entered ending".
 
 #![deny(
@@ -37,7 +39,7 @@ use chrono::{DateTime, Utc};
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -49,6 +51,7 @@ use crate::workflow_engine::lifecycle::{
     CommandError, CommandOutcome, CommandRefusal, CommandTarget, InboxCommand, NoWriteAnswer,
     Swapped, TransitionEvent, WorkflowRunCommand, WrittenAnswer,
 };
+use crate::workflow_engine::quarantine::{DetailText, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, reroute_waiting_entry_in_tx, RunWake, TargetRunFacts,
 };
@@ -61,6 +64,13 @@ static READ_TARGET_VERSION: TypedStatement = TypedStatement::new(
     "SELECT workflow_version_id, run_limit_id, run_limit_scope \
      FROM horsies.horsies_workflow_versions WHERE workflow_id = $1 AND version = $2",
     &[ParameterType::Int4, ParameterType::Int2],
+);
+
+static READ_RUN_LIMIT_OF_VERSION: TypedStatement = TypedStatement::new(
+    "version_move_read_run_limit_of_version",
+    "SELECT run_limit_id, run_limit_scope \
+     FROM horsies.horsies_workflow_versions WHERE workflow_version_id = $1",
+    &[ParameterType::Int4],
 );
 
 /// A run's pending version move, as its row holds it.
@@ -305,25 +315,134 @@ async fn read_target_version_in(
     let Some(row) = first_row(query_in(tx, log, &statement, deadline).await?) else {
         return Ok(TargetVersion::NotRegistered);
     };
-    let limit_id: Option<i32> = column(&row, &READ_TARGET_VERSION, "run_limit_id")?;
-    let scope: Option<i16> = column(&row, &READ_TARGET_VERSION, "run_limit_scope")?;
-    let run_limit = match (limit_id, scope) {
-        (None, None) => VersionRunLimit::Unlimited,
-        (Some(run_limit_id), Some(scope)) => VersionRunLimit::Limited {
-            run_limit_id,
-            scope,
-        },
-        (Some(_), None) | (None, Some(_)) => {
-            return Err(ContractBreach::impossible(
-                format!("version {version} of workflow {workflow_id}"),
-                format!("it has the run limit {limit_id:?} with the scope {scope:?}"),
-            )
-            .into())
-        }
-    };
+    let subject = || format!("version {version} of workflow {workflow_id}");
     Ok(TargetVersion::Registered {
         workflow_version_id: column(&row, &READ_TARGET_VERSION, "workflow_version_id")?,
+        run_limit: run_limit_of_row(&row, &READ_TARGET_VERSION, subject)?,
+    })
+}
+
+/// The run limit facts in `row` of `statement`, a registry row that `subject`
+/// names. Pure.
+///
+/// Errors: as [`read_target_version_in`] for the row.
+fn run_limit_of_row(
+    row: &Row,
+    statement: &TypedStatement,
+    subject: impl Fn() -> String,
+) -> Result<VersionRunLimit, BrokerError> {
+    let limit_id: Option<i32> = column(row, statement, "run_limit_id")?;
+    let scope: Option<i16> = column(row, statement, "run_limit_scope")?;
+    match (limit_id, scope) {
+        (None, None) => Ok(VersionRunLimit::Unlimited),
+        (Some(run_limit_id), Some(scope)) => Ok(VersionRunLimit::Limited {
+            run_limit_id,
+            scope,
+        }),
+        (Some(_), None) | (None, Some(_)) => Err(ContractBreach::impossible(
+            subject(),
+            format!("it has the run limit {limit_id:?} with the scope {scope:?}"),
+        )
+        .into()),
+    }
+}
+
+/// The run whose body started a new segment on a named version.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunAtNewSegment<'a> {
+    pub(crate) run: WorkflowRunLocation,
+    pub(crate) workflow_id: i32,
+    pub(crate) current_version_id: i32,
+    pub(crate) signals_leaf: &'a str,
+}
+
+/// Whether a new segment can run on the version that it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum VersionOfNewSegment {
+    RunsOn {
+        workflow_version_id: i32,
+    },
+    /// The run stops with this quarantine.
+    Refused(QuarantineDetail),
+}
+
+/// Reads whether the new segment of `at` can run on `version`, by the rules of
+/// a move command: the version is registered; for another version than the one
+/// of the run, its run limit facts are the same, and it accepts each signal that
+/// the run buffers. The caller holds the run's lock X. Reads only.
+///
+/// Errors: a failed statement; a registry row that breaks its contract.
+pub(crate) async fn version_of_new_segment_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    at: RunAtNewSegment<'_>,
+    version: i16,
+    deadline: WorkDeadline,
+) -> Result<VersionOfNewSegment, BrokerError> {
+    let named = read_target_version_in(tx, log, at.workflow_id, version, deadline).await?;
+    let TargetVersion::Registered {
+        workflow_version_id,
         run_limit,
+    } = named
+    else {
+        return Ok(VersionOfNewSegment::Refused(
+            QuarantineDetail::NewSegmentVersionNotRegistered {
+                requested_version: version,
+            },
+        ));
+    };
+    if workflow_version_id == at.current_version_id {
+        return Ok(VersionOfNewSegment::RunsOn {
+            workflow_version_id,
+        });
+    }
+    if run_limit != read_run_limit_of_version_in(tx, log, at.current_version_id, deadline).await? {
+        return Ok(VersionOfNewSegment::Refused(
+            QuarantineDetail::NewSegmentChangesRunLimit {
+                requested_version: version,
+            },
+        ));
+    }
+    let buffered = read_signal_not_accepted_in(
+        tx,
+        log,
+        at.signals_leaf,
+        at.run,
+        workflow_version_id,
+        deadline,
+    )
+    .await?;
+    Ok(match buffered {
+        BufferedSignals::AllAccepted => VersionOfNewSegment::RunsOn {
+            workflow_version_id,
+        },
+        BufferedSignals::NotAccepted { signal, .. } => {
+            VersionOfNewSegment::Refused(QuarantineDetail::NewSegmentDropsBufferedSignal {
+                requested_version: version,
+                signal: DetailText::cut(&signal),
+            })
+        }
+    })
+}
+
+/// Reads the run limit facts of the registered version `workflow_version_id`.
+///
+/// Errors: as [`version_of_new_segment_in`]; no such version, which the foreign
+/// key of the run row rules out.
+async fn read_run_limit_of_version_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_version_id: i32,
+    deadline: WorkDeadline,
+) -> Result<VersionRunLimit, BrokerError> {
+    let statement = READ_RUN_LIMIT_OF_VERSION
+        .bind()
+        .value(&workflow_version_id)
+        .finish();
+    let rows = query_in(tx, log, &statement, deadline).await?;
+    let row = one_row(rows, &READ_RUN_LIMIT_OF_VERSION)?;
+    run_limit_of_row(&row, &READ_RUN_LIMIT_OF_VERSION, || {
+        format!("workflow version {workflow_version_id}")
     })
 }
 

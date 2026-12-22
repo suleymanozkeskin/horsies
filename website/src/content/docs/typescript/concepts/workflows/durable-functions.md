@@ -318,7 +318,7 @@ A step that fails, is cancelled or misses its deadline comes back as `NOT_COMPLE
 
 ## Segments
 
-A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
+A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`. A new segment can name another version of the workflow. That version must have the same run limit and must accept each signal that waits in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`.
 
 ## Versions and Patches
 

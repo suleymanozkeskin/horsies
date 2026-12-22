@@ -6072,15 +6072,15 @@ where
                             },
                             segment: loaded_segment,
                         }),
-                        Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
-                            ..
-                        }) => Ok(DurableWakeUpReport {
-                            outcome: DurableTurnOutcome::Quarantined {
-                                reason: QuarantineReason::NewSegmentVersionNotRegistered,
-                                steps_recorded: total_steps_recorded,
-                            },
-                            segment: loaded_segment,
-                        }),
+                        Ok(SegmentTransitionOutcome::Quarantined { reason }) => {
+                            Ok(DurableWakeUpReport {
+                                outcome: DurableTurnOutcome::Quarantined {
+                                    reason,
+                                    steps_recorded: total_steps_recorded,
+                                },
+                                segment: loaded_segment,
+                            })
+                        }
                         Ok(SegmentTransitionOutcome::LostClaim) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::LostClaim,
                             segment: loaded_segment,

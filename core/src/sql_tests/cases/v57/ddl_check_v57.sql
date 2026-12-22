@@ -2397,20 +2397,20 @@ SELECT ddl_case('J', 'run: quarantined, reason 14 (STEP_START_DEPLOYMENT_PROBLEM
     ddl_run53_sql(3, p_quarantine => '14'));
 SELECT ddl_case('J', 'run: quarantined, reason 15 (END_WAIT_TARGET_NOT_IN_CALLABLE_DEFINITIONS)', 'ACCEPT',
     ddl_run53_sql(3, p_quarantine => '15'));
-SELECT ddl_case('J', 'run: quarantined, reason 18 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
-    ddl_run53_sql(3, p_quarantine => '18'));
+SELECT ddl_case('J', 'run: quarantined, reason 20 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
+    ddl_run53_sql(3, p_quarantine => '20'));
 SELECT ddl_case('J', 'run: quarantined while ending, reason 14 (state 3 only)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(5, p_quarantine => '14', p_intended => '9', p_ending_at => 'now()', p_policy => '2'));
 SELECT ddl_case('J', 'run: quarantined while paused, reason 15 (state 3 only)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(6, p_quarantine => '15', p_pause => '1'));
 SELECT ddl_case('J', 'quarantine row: reason 15', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 15, 3)$q$);
-SELECT ddl_case('J', 'quarantine row: reason 18 (unknown)', 'REFUSE horsies_workflow_run_quarantines_reason_known',
-    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 18, 3)$q$);
+SELECT ddl_case('J', 'quarantine row: reason 20 (unknown)', 'REFUSE horsies_workflow_run_quarantines_reason_known',
+    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 20, 3)$q$);
 SELECT ddl_case('J', 'event: a quarantine with reason 14', 'ACCEPT', ddl_event53_sql(2, '14'));
 SELECT ddl_case('J', 'event: a quarantine with reason 15', 'ACCEPT', ddl_event53_sql(2, '15'));
-SELECT ddl_case('J', 'event: a quarantine with reason 18 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind',
-    ddl_event53_sql(2, '18'));
+SELECT ddl_case('J', 'event: a quarantine with reason 20 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind',
+    ddl_event53_sql(2, '20'));
 
 -- (3): the state change causes of a timer while a run waits for a limit place
 SELECT ddl_case('J', 'event: cause 21 (ending by the run deadline while it waited for a limit place)', 'ACCEPT',
@@ -2909,7 +2909,7 @@ SELECT ddl_case('K', 'event: cause 26 (paused by a run)', 'ACCEPT', ddl_event53_
 SELECT ddl_case('K', 'event: cause 27 (resumed by a run)', 'ACCEPT', ddl_event53_sql(1, '12'));
 SELECT ddl_case('K', 'event: cause 28 (unblocked by a run)', 'ACCEPT', ddl_event53_sql(1, '6'));
 SELECT ddl_case('K', 'event: cause 29 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(1, '29'));
-SELECT ddl_case('K', 'event: reason 18 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(2, '18'));
+SELECT ddl_case('K', 'event: reason 20 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(2, '20'));
 SELECT ddl_case('K', 'event: kind 12 (version moved)', 'ACCEPT', ddl_event53_sql(9, 'NULL'));
 SELECT ddl_case('K', 'event: kind 13 (version move refused, difference kind 3: the run entered ending)', 'ACCEPT', ddl_event53_sql(8, '3'));
 SELECT ddl_case('K', 'event: kind 8 (end requested) is retired #2', 'REFUSE horsies_workflow_run_events_kind_known', ddl_event53_sql(13, 'NULL'));

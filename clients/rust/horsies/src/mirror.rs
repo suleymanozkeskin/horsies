@@ -1261,6 +1261,12 @@ pub(crate) fn quarantine_reason_to_core(
         QuarantineReason::DatabaseStatementRefused => {
             horsies_core::catalog::QuarantineReason::DatabaseStatementRefused
         }
+        QuarantineReason::NewSegmentDropsBufferedSignal => {
+            horsies_core::catalog::QuarantineReason::NewSegmentDropsBufferedSignal
+        }
+        QuarantineReason::NewSegmentChangesRunLimit => {
+            horsies_core::catalog::QuarantineReason::NewSegmentChangesRunLimit
+        }
     }
 }
 
@@ -1313,6 +1319,12 @@ pub(crate) fn quarantine_reason_of_core(
         }
         horsies_core::catalog::QuarantineReason::DatabaseStatementRefused => {
             QuarantineReason::DatabaseStatementRefused
+        }
+        horsies_core::catalog::QuarantineReason::NewSegmentDropsBufferedSignal => {
+            QuarantineReason::NewSegmentDropsBufferedSignal
+        }
+        horsies_core::catalog::QuarantineReason::NewSegmentChangesRunLimit => {
+            QuarantineReason::NewSegmentChangesRunLimit
         }
     }
 }

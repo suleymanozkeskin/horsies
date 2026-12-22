@@ -1454,6 +1454,8 @@ pub enum QuarantineReason {
     /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
     /// names the statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
+    NewSegmentDropsBufferedSignal,
+    NewSegmentChangesRunLimit,
 }
 
 /// The current quarantine of a run.
