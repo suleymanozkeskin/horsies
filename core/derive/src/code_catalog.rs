@@ -433,6 +433,10 @@ fn variant_settings(attrs: &[Attribute]) -> syn::Result<VariantSettings> {
 }
 
 /// The `///` lines of an item, one leading space removed, joined by newlines.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "syn::Expr is a set of another library and can grow; only a string literal is a doc line"
+)]
 pub(crate) fn doc_text(attrs: &[Attribute]) -> String {
     let lines: Vec<String> = attrs
         .iter()
