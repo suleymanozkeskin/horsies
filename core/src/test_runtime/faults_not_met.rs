@@ -5,6 +5,7 @@
 use std::fmt;
 
 use super::crash::CrashPoint;
+use crate::catalog::CodeEnum;
 use crate::operations::CallName;
 
 /// A fault that a test armed and that did not happen: the runtime ended, or

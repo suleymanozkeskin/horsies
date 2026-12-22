@@ -359,7 +359,7 @@ impl From<StartedChild> for StartedChildWire {
                 ChildStart::Began => None,
                 ChildStart::Refused(refusal) => Some(ChildRefusalWire {
                     error_code: Text(refusal.error_code),
-                    error_message: refusal.error_message.map(Text),
+                    error_message: refusal.error_message.map(MessageText),
                     ended_at: refusal.ended_at,
                 }),
             },

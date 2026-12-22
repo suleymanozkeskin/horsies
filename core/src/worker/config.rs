@@ -158,7 +158,6 @@ impl ServedQueues {
         }
     }
 
-    #[cfg(test)]
     /// The queues, in the order of the manifest.
     pub fn queues(&self) -> &[ServedQueue] {
         &self.0
