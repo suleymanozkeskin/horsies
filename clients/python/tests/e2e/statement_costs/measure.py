@@ -27,7 +27,7 @@ import psycopg
 
 import horsies
 from tests.conftest import create_temp_database, drop_temp_database
-from tests.e2e.scenarios.harness import Workers, open_app, serving_worker_id, when_range_open
+from tests.e2e.scenarios.harness import Workers, serving_worker_id, when_range_open
 from tests.e2e.statement_costs import programs
 from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransaction
 
@@ -39,6 +39,7 @@ END_BOUND: Final = timedelta(minutes=10)
 UNITS: Final = (1, 11, 101)
 LONG_UNITS: Final = (1, 11, 101, 401)
 READS: Final = 10
+STARTS_AT_ONCE: Final = 20
 BATCH_BOUND_SECONDS: Final = 60.0
 
 ROWS_SQL: Final = """
@@ -195,6 +196,36 @@ class Measure:
             while self.ended_task_runs() < before + units:
                 await asyncio.sleep(0.05)
 
+    async def in_transaction(self, units: int, url: str, database: str | None) -> None:
+        """`units` transactions of the caller with one send in each: into the horsies database, or into the outbox of
+        `database`. `url` goes through the proxy of the caller, so the statements of the transaction are counted."""
+        before = self.ended_task_runs()
+        async with await psycopg.AsyncConnection.connect(url) as connection:
+            for number in range(units):
+                async with connection.transaction():
+                    tx = self.app.transaction(connection, database=database)
+                    sent = await tx.send(programs.echo, number)
+                    assert not isinstance(sent, horsies.NotSent), sent
+        async with asyncio.timeout(BATCH_BOUND_SECONDS):
+            while self.ended_task_runs() < before + units:
+                await asyncio.sleep(0.05)
+
+    async def starts(self, workflow: Any, units: int) -> None:  # SAFETY: as in `run`
+        for _ in range(units):
+            await self.run(workflow, 0)
+
+    def plan(self, starts_with: str) -> list[str]:
+        """The generic plan of the last statement of the caller that starts so, before and after ANALYZE."""
+        texts = [text for text in self.proxies['caller'].recording.texts if text.startswith(starts_with)]
+        plans: list[str] = []
+        for step in ('before ANALYZE', 'after ANALYZE'):
+            if step == 'after ANALYZE':
+                self.counters.connection.execute('ANALYZE')
+            # SAFETY: the text is a statement of the product, explained and not run
+            rows = self.counters.connection.execute(f'EXPLAIN (GENERIC_PLAN) {texts[-1]}'.encode(), prepare=False)
+            plans.extend([step, *(str(row[0]) for row in rows.fetchall())])
+        return plans
+
     async def commands(self, units: int) -> None:
         """Start `units` runs that wait for a signal, then pause, resume and cancel them: one window for each."""
         runs: list[Any] = []  # SAFETY: the typed refs of one program
@@ -237,12 +268,15 @@ class Measure:
                     await call()
 
             await self.window(name, steps, ten)
+        (self.out / f'plan-read_steps-{steps}.txt').write_text('\n'.join(self.plan('SELECT s.workflow_run_id, s.step_seq')))
 
     async def list_runs(self, more: int) -> None:
         """Ten first pages of the active workflow runs, after `more` workflow runs more that ended; none is active, so
         the units are the ended runs that the read must not look at."""
-        for _ in range(more):
-            await self.app.start(programs.nothing, programs.Units(count=0))
+        for _ in range(0, more, STARTS_AT_ONCE):
+            await asyncio.gather(
+                *(self.app.start(programs.nothing, programs.Units(count=0)) for _ in range(min(more, STARTS_AT_ONCE)))
+            )
         await asyncio.sleep(QUIET_SECONDS)
         active = horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE)
         every = horsies.RunFilter.workflow_runs()
@@ -265,7 +299,7 @@ class Measure:
         assert isinstance(ended, horsies.Completed), ended
 
 
-async def measure(measured: Measure, wanted: set[str]) -> None:
+async def measure(measured: Measure, wanted: set[str], horsies_url: str, app_url: str | None) -> None:
     app = measured.app
     first = await when_range_open(lambda: app.send(programs.echo, 0))
     assert isinstance(first, horsies.Sent), first
@@ -309,39 +343,91 @@ async def measure(measured: Measure, wanted: set[str]) -> None:
         for units in (1, 11):
             await measured.commands(units)
     if not wanted or 'reads' in wanted:
-        for steps in (10, 100, 1_000):
+        for steps in (10, 1_000):
             await measured.reads(steps)
     if not wanted or 'list_runs' in wanted:
-        for more in (10, 400):
+        for more in (10, 3_000):
             await measured.list_runs(more)
+    if not wanted or 'hooks' in wanted:
+        for name, workflow in {'one_run': programs.nothing, 'hooked_run': programs.hooked}.items():
+            await measured.starts(workflow, 3)
+            for units in (1, 11, 51):
+                await measured.window(
+                    name, units, lambda workflow=workflow, units=units: measured.starts(workflow, units)
+                )
+    if 'caller_transaction' in wanted:
+        await measured.in_transaction(3, horsies_url, None)
+        for units in (1, 11, 51):
+            await measured.window(
+                'caller_transaction', units, lambda units=units: measured.in_transaction(units, horsies_url, None)
+            )
+    if 'outbox' in wanted:
+        assert app_url is not None, 'the outbox has an app database'
+        outbox_url = app_url
+        await measured.in_transaction(3, outbox_url, programs.OUTBOX_DATABASE)
+        for units in (1, 11, 51):
+            await measured.window(
+                'outbox', units,
+                lambda units=units: measured.in_transaction(units, outbox_url, programs.OUTBOX_DATABASE),
+            )
     if not wanted or 'signals' in wanted:
         await measured.signals(5)
         for units in UNITS:
             await measured.window('signals', units, lambda units=units: measured.signals(units))
 
 
+def _caller(definitions: horsies.Definitions, url: str, app_url: str | None) -> horsies.AsyncHorsies:
+    databases = () if app_url is None else (programs.outbox_database(app_url),)
+    created = horsies.AsyncHorsies.create(
+        definitions, database=horsies.Database(url=url), app_databases=databases
+    )
+    assert isinstance(created, horsies.Ok), created
+    return created.value
+
+
+async def _install_outbox(workers: Workers, app: horsies.AsyncHorsies) -> None:
+    """A first worker installs horsies, so that the outbox exists before the worker that relays it starts."""
+    first = workers.start('tests.e2e.statement_costs.programs:app', name='setup')
+    await serving_worker_id(app, first.pid)
+    await asyncio.to_thread(first.terminate)
+    installed = await app.ops.install_outbox(programs.OUTBOX_DATABASE)
+    assert isinstance(installed, horsies.OutboxInstalled), installed
+
+
 async def main(out: pathlib.Path, others: int, wanted: set[str]) -> None:
     out.mkdir(parents=True)
     admin_url, name, url = create_temp_database()
+    app_database = create_temp_database() if 'outbox' in wanted else None
+    app_url = None if app_database is None else app_database[2]
     print(f'database {name}, output {out}', flush=True)
     server = urlsplit(url)
-    proxies = {group: CountingProxy(server.hostname or '127.0.0.1', server.port or 5432) for group in ('worker', 'caller', 'beside')}
+    proxies = {
+        group: CountingProxy(server.hostname or '127.0.0.1', server.port or 5432) for group in ('worker', 'caller', 'beside')
+    }
     for proxy in proxies.values():
         await proxy.open()
-    workers = Workers(through(url, proxies['worker'].port), out, extra_env={})
+    # The worker reaches the app database through its proxy too: a relay works in both databases.
+    environment = {} if app_url is None else {programs.OUTBOX_URL_VARIABLE: through(app_url, proxies['worker'].port)}
+    workers = Workers(through(url, proxies['worker'].port), out, extra_env=environment)
+    kind = 'app_scheduled' if 'schedule' in wanted else 'app' if app_url is None else 'app_outbox'
+    locator = f'tests.e2e.statement_costs.programs:{kind}'
+    definitions = programs.SCHEDULED_DEFINITIONS if 'schedule' in wanted else programs.DEFINITIONS
     try:
-        worker = workers.start('tests.e2e.statement_costs.programs:app', name='worker')
-        proxies['worker'].main_pid = worker.pid
-        # The other workers have a proxy of their own: their transactions are the price of each worker more.
-        beside = [
-            workers.start('tests.e2e.statement_costs.programs:app', name=f'beside{number}',
-                          env={'DATABASE_URL': through(url, proxies['beside'].port)})
-            for number in range(others)
-        ]
-        async with open_app(programs.DEFINITIONS, through(url, proxies['caller'].port)) as app:
+        async with _caller(definitions, through(url, proxies['caller'].port), app_url) as app:
+            if app_url is not None:
+                await _install_outbox(workers, app)
+            worker = workers.start(locator, name='worker')
+            proxies['worker'].main_pid = worker.pid
+            # The other workers have a proxy of their own: their transactions are the price of each worker more.
+            beside = [
+                workers.start(locator, name=f'beside{number}', env={'DATABASE_URL': through(url, proxies['beside'].port)})
+                for number in range(others)
+            ]
             for one in (worker, *beside):
                 await serving_worker_id(app, one.pid)
-            await measure(Measure(app, Counters(url), proxies, out), wanted)
+            port = proxies['caller'].port
+            counted_app_url = None if app_url is None else through(app_url, port)
+            await measure(Measure(app, Counters(url), proxies, out), wanted, through(url, port), counted_app_url)
     except BaseException:
         print(workers.tails(), flush=True)
         raise
@@ -350,6 +436,8 @@ async def main(out: pathlib.Path, others: int, wanted: set[str]) -> None:
         for proxy in proxies.values():
             proxy.close()
         drop_temp_database(admin_url, name)
+        if app_database is not None:
+            drop_temp_database(app_database[0], app_database[1])
         print(f'stopped, problems: {problems}', flush=True)
 
 

@@ -55,6 +55,8 @@ class Recording:
     transactions: list[SeenTransaction] = field(default_factory=lambda: [])
     notices: list[tuple[float, str, str]] = field(default_factory=lambda: [])
     prepares: list[tuple[float, str]] = field(default_factory=lambda: [])
+    texts: list[str] = field(default_factory=lambda: [])
+    """The full text of each prepared statement, in the order of its first Parse on each connection."""
 
 
 @dataclass
@@ -83,7 +85,9 @@ class _Connection:
                 self.waiting.append(_Unit([statement_name(body.rstrip(b'\0').decode('utf-8', 'replace'))]))
             case b'P':
                 name, rest = body.split(b'\0', 1)
-                self.prepared[name] = statement_name(rest.split(b'\0', 1)[0].decode('utf-8', 'replace'))
+                text = rest.split(b'\0', 1)[0].decode('utf-8', 'replace')
+                self.recording.texts.append(text)
+                self.prepared[name] = statement_name(text)
             case b'B':
                 portal, rest = body.split(b'\0', 1)
                 self.portals[portal] = self.prepared.get(rest.split(b'\0', 1)[0], 'a statement that was not seen')

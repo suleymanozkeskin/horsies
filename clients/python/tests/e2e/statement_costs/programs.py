@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
+from zoneinfo import ZoneInfo
 
 import horsies
 from tests import environment
@@ -58,6 +59,21 @@ def _durable(name: str, **options: Any) -> Any:  # SAFETY: the decorator keeps t
 
 @_durable('cost_nothing')
 async def nothing(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    _ = ctx
+    return horsies.Ok(value.count)
+
+
+@_durable('cost_after_the_end')
+async def after_the_end(
+    ctx: horsies.AsyncWorkflowContext, value: horsies.RunEndHookInput[Units, int, Any]
+) -> horsies.WorkflowResult[int]:
+    _ = ctx, value
+    return horsies.Ok(0)
+
+
+@_durable('cost_hooked', end_hooks=(horsies.EndHook.workflow(after_the_end),))
+async def hooked(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    """As `nothing`, and its end starts one run more."""
     _ = ctx
     return horsies.Ok(value.count)
 
@@ -149,16 +165,31 @@ def wide(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
     return g.end(output=nodes[0], completes_when=horsies.AllOf(*nodes))
 
 
-DEFINITIONS: Final = horsies.Definitions(
-    tasks=(echo, one_statement),
-    workflows=(
-        nothing, queued_steps, inline_steps, database_steps, records, sends, fan_out, children, sleeps, signals,
-        chain, wide,
+TASKS: Final = (echo, one_statement)
+WORKFLOWS: Final = (
+    nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, sends, fan_out, children,
+    sleeps, signals, chain, wide,
+)
+DEFINITIONS: Final = horsies.Definitions(tasks=TASKS, workflows=WORKFLOWS)
+FIRE_EVERY: Final = timedelta(seconds=2)
+SCHEDULED_DEFINITIONS: Final = horsies.Definitions(
+    tasks=TASKS, workflows=WORKFLOWS,
+    schedules=(
+        horsies.Schedule(
+            'cost_fire', nothing, Units(count=0), pattern=horsies.SchedulePattern.interval(FIRE_EVERY),
+            timezone=ZoneInfo('UTC'), catch_up=1,
+        ),
     ),
 )
+OUTBOX_DATABASE: Final = 'cost_app'
+OUTBOX_URL_VARIABLE: Final = 'COST_APP_DATABASE_URL'
 
 
-def _app() -> horsies.AsyncHorsies:
+def outbox_database(url: str) -> horsies.AppDatabase:
+    return horsies.AppDatabase(OUTBOX_DATABASE, url=url, relay_wake=horsies.RelayWake.listen_on_database_url())
+
+
+def _app(definitions: horsies.Definitions, **options: Any) -> horsies.AsyncHorsies:  # SAFETY: options of `create`
     worker = horsies.Worker(
         'cost',
         isolated=horsies.IsolatedProcesses(count=1),
@@ -167,14 +198,19 @@ def _app() -> horsies.AsyncHorsies:
         shutdown_wait_limit=timedelta(seconds=10),
     )
     created = horsies.AsyncHorsies.create(
-        DEFINITIONS, database=horsies.Database(url=environment.app_database_url()), worker=worker
+        definitions, database=horsies.Database(url=environment.app_database_url()), worker=worker, **options
     )
     assert isinstance(created, horsies.Ok), created
     return created.value
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    """`app`: made at its first use, because only a worker process has a database in its environment."""
+    """The worker apps, made at their first use: only a worker process has a database in its environment. `app`;
+    `app_scheduled`, which fires a schedule; `app_outbox`, which relays the outbox of one app database."""
     if name == 'app':
-        return _app()
+        return _app(DEFINITIONS)
+    if name == 'app_scheduled':
+        return _app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler())
+    if name == 'app_outbox':
+        return _app(DEFINITIONS, app_databases=(outbox_database(environment.required_variable(OUTBOX_URL_VARIABLE)),))
     raise AttributeError(name)
