@@ -322,6 +322,8 @@ async def test_obs_01_ended_runs_are_counted_by_their_end(scenario: Scenario) ->
             assert metric_total(metrics, 'horsies_runs_ended_total', family='workflow', end=end) == count, (end, metrics.get('horsies_runs_ended_total'))
 
 
+@pytest.mark.e2e
+@pytest.mark.asyncio
 async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a_run(scenario: Scenario) -> None:
     prog = observed_metrics.receiver_program()
     url = scenario.url
