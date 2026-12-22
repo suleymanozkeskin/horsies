@@ -17,8 +17,10 @@ import * as ledger from "./ledger.ts";
 import {
   EVERY,
   QUOTA_LIMIT_NAME,
+  ROLLUP_QUEUE,
   SYNC_CATCH_UP,
   program,
+  rollupBuildPids,
 } from "./programs/back_office.ts";
 
 const FIRES_BEFORE_DOWNTIME = 3;
@@ -112,7 +114,7 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
               (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
             );
 
-            return fired.length >= SYNC_CATCH_UP ? fired : undefined;
+            return fired.length >= SYNC_CATCH_UP + 1 ? fired : undefined;
           },
           { bound: STEP_BOUND, what: "the catch-up fires of sync after the restart" },
         );
@@ -204,6 +206,31 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         // guarantee: E18p
         assert.equal(sameTime.length, 1, JSON.stringify(sameTime));
         assert.equal(sameTime[0]?.kind, "FIRE_REFUSED", JSON.stringify(sameTime));
+
+        // The scheduler fires `rollup` while no worker can take its wake-up: the run is committed and its graph is not
+        // built. A worker builds it after the queue resumes.
+        const pausedRollup = await app.queues.pause(ROLLUP_QUEUE.name, { reason: "sch01: no worker builds the rollup graph" });
+
+        assert.equal(pausedRollup.kind, "APPLIED", JSON.stringify(pausedRollup));
+        const pausedAt = await helpers_g.databaseTime(app);
+
+        const unbuiltFire = await harness.waitUntil(
+          async () => (await helpers_g.firesOf(app, "rollup")).find((fire) => fire.fireTime.getTime() > pausedAt.getTime()),
+          { bound: STEP_BOUND, what: "a rollup fire while its queue is paused" },
+        );
+
+        const unbuiltRef = prog.dailyRollup.ref(unbuiltFire.run as H.WorkflowRunId);
+        const buildsWhilePaused = rollupBuildPids(url).length;
+        const unbuiltStep = await app.step(unbuiltRef, "roll", prog.rollupNode);
+
+        // guarantee: T06p
+        assert.ok(unbuiltStep.kind === "NOT_READ" && unbuiltStep.reason.kind === "GRAPH_NOT_BUILT_YET", JSON.stringify(unbuiltStep));
+        const resumedRollup = await app.queues.resume(ROLLUP_QUEUE.name, { reason: "sch01: a worker builds the rollup graph" });
+
+        assert.equal(resumedRollup.kind, "APPLIED", JSON.stringify(resumedRollup));
+        assert.deepEqual(await app.wait(unbuiltRef, { maxWait: STEP_BOUND }), { kind: "COMPLETED", value: { label: "rollup" } });
+        // guarantee: T06p
+        assert.ok(rollupBuildPids(url).length > buildsWhilePaused, `builds: ${String(buildsWhilePaused)}`);
 
         // Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
         for (const name of SCHEDULES) {
@@ -348,6 +375,19 @@ describe("SCH-01 a scheduler fires a graph a durable and a limited flow with cat
         }
 
         await helpers.checkFreshAppReads(prog.definitions, url, freshReads);
+        // Every rollup graph build ran in a worker child process, never in the scheduler parent process.
+        const buildPids = rollupBuildPids(url);
+        const childPids = new Set(second.descendants());
+
+        assert.ok(buildPids.length >= (fired["rollup"] ?? []).length, JSON.stringify(buildPids));
+
+        for (const buildPid of buildPids) {
+          // guarantee: T06p
+          assert.ok(buildPid !== first.pid && buildPid !== second.pid, JSON.stringify({ buildPid, first: first.pid, second: second.pid }));
+        }
+
+        assert.ok(buildPids.some((pid) => childPids.has(pid)), JSON.stringify({ buildPids, childPids: [...childPids] }));
+
         await invariants.checkNoStuckRun(app);
       });
     });

@@ -151,7 +151,40 @@ async function withClient<T>(url: string, body: (client: Client) => Promise<T>):
   }
 }
 
+/** The database clock now, in milliseconds since the epoch, read from a task body. */
+export async function databaseTimeMillis(): Promise<number> {
+  return await withClient(databaseUrl(), async (client) => {
+    const result = await client.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+    const row = result.rows[0];
+
+    if (row === undefined) {
+      throw new Error("SELECT clock_timestamp() gave no row");
+    }
+
+    return row.now.getTime();
+  });
+}
+
 // --- Harness side
+
+/** For each task run with a superseded attempt: the stored seconds from the end of each such attempt to the time that
+ * its retry became claimable, in attempt order. */
+export async function retryDelays(url: string): Promise<number[][]> {
+  return await withClient(url, async (client) => {
+    const result = await client.query<{ task_run_id: string; seconds: number }>(
+      "SELECT task_run_id::text, extract(epoch FROM retry_due_at - ended_at)::float8 AS seconds"
+        + " FROM horsies.horsies_task_run_superseded_attempts ORDER BY task_run_id, attempt",
+    );
+
+    const delays = new Map<string, number[]>();
+
+    for (const row of result.rows) {
+      delays.set(row.task_run_id, [...(delays.get(row.task_run_id) ?? []), row.seconds]);
+    }
+
+    return [...delays.values()];
+  });
+}
 
 export async function install(url: string): Promise<void> {
   await withClient(url, async (client) => {

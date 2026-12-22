@@ -15,15 +15,15 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     BatchSendOutcome, BatchStartOutcome, BatchStartReason, Client, Config, Database, Definitions,
-    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedStartOutcome,
-    KeyedStartReason, SendBatchKeyedTransient, SendOutcome, SendReason, SendTransient,
-    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartBatchKeyedTransient,
-    StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason, StartTransient,
-    WorkerEntry, WorkerId, WorkerStateCode,
+    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedSendOutcome, KeyedSendReason,
+    KeyedStartOutcome, KeyedStartReason, SendBatchKeyedTransient, SendKeyedTransient, SendOutcome,
+    SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient,
+    StartBatchKeyedTransient, StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason,
+    StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
-use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 use crate::ledger;
 use crate::selection::Selection;
@@ -43,6 +43,11 @@ pub const WORKER_STOP_BOUND: Duration = Duration::from_secs(30);
 /// How long the child processes of a killed or stopped worker may take to exit (the parent-death watch of a child
 /// reacts within one beat; 10 s covers a loaded machine).
 pub const CHILD_EXIT_BOUND: Duration = Duration::from_secs(10);
+
+/// The environment variable that marks a worker process; its value is different for each worker. Every child process of
+/// the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
+/// core calls `setsid` before the exec).
+pub const WORKER_MARK_VARIABLE: &str = "HORSIES_E2E_WORKER_MARK";
 
 /// How long a send may meet the transient `IdRangeNotOpen` on a fresh database: a worker opens the id range at its
 /// boot, late on a loaded machine.
@@ -165,10 +170,12 @@ impl WorkerExit {
     }
 }
 
-/// One snapshot of the process table: the parent of each process, and which processes are zombies.
+/// One snapshot of the process table: the parent of each process, which processes are zombies, and the worker mark that
+/// a process started with. A thread is no process of the table.
 struct ProcessTable {
     parents: BTreeMap<u32, Option<u32>>,
     zombies: BTreeSet<u32>,
+    marks: BTreeMap<u32, String>,
 }
 
 impl ProcessTable {
@@ -177,16 +184,40 @@ impl ProcessTable {
     fn read() -> Result<ProcessTable, HarnessError> {
         let mut system =
             System::new().map_err(|cause| system_error("read the process table", cause))?;
-        let _updated = system.refresh_processes(ProcessesToUpdate::All, true);
+        let refresh = ProcessRefreshKind::nothing()
+            .without_tasks()
+            .with_environ(UpdateKind::Always);
+        let _updated = system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh);
         let mut parents = BTreeMap::new();
         let mut zombies = BTreeSet::new();
+        let mut marks = BTreeMap::new();
         for (pid, process) in system.processes() {
             parents.insert(Pid::as_u32(*pid), process.parent().map(Pid::as_u32));
             if process.status() == ProcessStatus::Zombie {
                 zombies.insert(Pid::as_u32(*pid));
             }
+            let mark = process.environ().iter().find_map(|entry| {
+                let (name, value) = entry.to_str()?.split_once('=')?;
+                (name == WORKER_MARK_VARIABLE).then(|| value.to_owned())
+            });
+            if let Some(mark) = mark {
+                marks.insert(Pid::as_u32(*pid), mark);
+            }
         }
-        Ok(ProcessTable { parents, zombies })
+        Ok(ProcessTable {
+            parents,
+            zombies,
+            marks,
+        })
+    }
+
+    /// Every process that started with the worker mark `mark` in its environment.
+    fn marked(&self, mark: &str) -> BTreeSet<u32> {
+        self.marks
+            .iter()
+            .filter(|(_, found)| *found == mark)
+            .map(|(pid, _)| *pid)
+            .collect()
     }
 
     /// Every process below `root`, at any depth, in the order of their ids.
@@ -209,12 +240,32 @@ impl ProcessTable {
     }
 }
 
+/// The processes of `pids` that run now. A process that ended and still waits for its parent (a zombie) does not run.
+pub fn running_of(pids: &BTreeSet<u32>) -> Result<Vec<u32>, HarnessError> {
+    let mut system =
+        System::new().map_err(|cause| system_error("read the process table", cause))?;
+    let wanted: Vec<Pid> = pids.iter().copied().map(Pid::from_u32).collect();
+    let refresh = ProcessRefreshKind::nothing().without_tasks();
+    let _updated =
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, refresh);
+    Ok(pids
+        .iter()
+        .copied()
+        .filter(|pid| match system.process(Pid::from_u32(*pid)) {
+            Some(process) => process.status() != ProcessStatus::Zombie,
+            None => false,
+        })
+        .collect())
+}
+
 /// One live worker process, started by [`Workers::start`].
 #[derive(Debug)]
 pub struct WorkerProcess {
     name: String,
     child: Child,
     log_path: PathBuf,
+    /// The value of [`WORKER_MARK_VARIABLE`] in the environment of this worker and of its child processes.
+    mark: String,
     children_seen: BTreeSet<u32>,
 }
 
@@ -240,6 +291,11 @@ impl WorkerProcess {
         let found = ProcessTable::read()?.descendants(self.pid());
         self.children_seen.extend(found.iter().copied());
         Ok(found)
+    }
+
+    /// The processes that a read of the tree saw below the worker so far.
+    pub fn children_seen(&self) -> &BTreeSet<u32> {
+        &self.children_seen
     }
 
     pub fn log_path(&self) -> &Path {
@@ -273,6 +329,25 @@ impl WorkerProcess {
                 return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Send `signal` to the worker process alone. Its child processes get no signal and must act on their own.
+    pub fn signal_parent(&mut self, signal: Signal) -> Result<(), HarnessError> {
+        let _members = self.descendants()?;
+        let _delivery = send_signal(pid_as_target(self.pid())?, signal)?;
+        Ok(())
+    }
+
+    /// SIGKILL the worker process alone. Its child processes must stop on their own.
+    pub fn kill_parent(&mut self) -> Result<WorkerExit, HarnessError> {
+        self.signal_parent(Signal::Kill)?;
+        match self.wait_for_exit(WORKER_STOP_BOUND)? {
+            Some(exit) => Ok(exit),
+            None => Err(HarnessError::ProcessNotGone {
+                subject: format!("worker {} after SIGKILL", self.name),
+                pid: self.pid(),
+            }),
         }
     }
 
@@ -327,17 +402,23 @@ impl WorkerProcess {
         }
     }
 
-    /// The ids of the processes seen in this tree that still run after the worker ended. Waits up to
-    /// [`CHILD_EXIT_BOUND`] for them to exit.
+    /// The child processes of this worker that still run after the worker ended. Waits up to [`CHILD_EXIT_BOUND`] for
+    /// them to exit.
     pub fn leaked_children(&self) -> Result<Vec<u32>, HarnessError> {
-        let deadline = Instant::now() + CHILD_EXIT_BOUND;
+        self.leaked_children_after(CHILD_EXIT_BOUND)
+    }
+
+    /// The child processes of this worker that still run once `bound` passed for their exit: the processes seen in its
+    /// tree, and each process that carries its mark. A child that no read of the tree saw carries it.
+    pub fn leaked_children_after(&self, bound: Duration) -> Result<Vec<u32>, HarnessError> {
+        let deadline = Instant::now() + bound;
         loop {
             let table = ProcessTable::read()?;
-            let alive: Vec<u32> = self
-                .children_seen
-                .iter()
-                .copied()
-                .filter(|pid| table.runs(*pid))
+            let mut members = table.marked(&self.mark);
+            members.extend(self.children_seen.iter().copied());
+            let alive: Vec<u32> = members
+                .into_iter()
+                .filter(|pid| *pid != self.pid() && table.runs(*pid))
                 .collect();
             if alive.is_empty() || Instant::now() >= deadline {
                 return Ok(alive);
@@ -423,12 +504,14 @@ impl Workers {
         let log_again = log
             .try_clone()
             .map_err(|cause| system_error(&format!("clone the log of worker {name}"), cause))?;
+        let mark = uuid::Uuid::new_v4().simple().to_string();
         let mut command = Command::new(program);
         let _configured = command
             .args(arguments)
             .env("DATABASE_URL", &self.database_url)
             .env("RUST_BACKTRACE", "1")
             .envs(env.iter().copied())
+            .env(WORKER_MARK_VARIABLE, &mark)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(log_again))
@@ -440,6 +523,7 @@ impl Workers {
             name: name.to_owned(),
             child,
             log_path,
+            mark,
             children_seen: BTreeSet::new(),
         });
         Ok(WorkerRef(self.started.len() - 1))
@@ -756,6 +840,20 @@ impl<R> RangeOutcome for SendOutcome<R> {
     }
 }
 
+impl<R> RangeOutcome for KeyedSendOutcome<R> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            KeyedSendOutcome::NotSent(KeyedSendReason::TransientError(reason)) => {
+                reason.code == SendKeyedTransient::IdRangeNotOpen
+            }
+            KeyedSendOutcome::NotSent(_)
+            | KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::KeyConflict(_)
+            | KeyedSendOutcome::MaybeSent(_) => false,
+        }
+    }
+}
+
 impl<R> RangeOutcome for KeyedStartOutcome<R> {
     fn is_id_range_not_open(&self) -> bool {
         match self {
@@ -836,5 +934,27 @@ pub async fn when_range_open<Outcome: RangeOutcome>(
             return outcome;
         }
         tokio::time::sleep(POLL).await;
+    }
+}
+
+/// How the start of a worker that must refuse was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerStart {
+    /// The process ended by itself.
+    Exited(WorkerExit),
+    /// The process runs after [`WORKER_BOOT_BOUND`].
+    StillRuns,
+}
+
+/// How the start of `worker`, which must refuse, was decided. `ops().health()` does not decide it: a worker is listed live
+/// for a moment before it refuses.
+pub async fn worker_start(worker: &mut WorkerProcess) -> WorkerStart {
+    let exit = async || match worker.wait_for_exit(Duration::ZERO) {
+        Ok(exit) => exit,
+        Err(error) => panic!("{error}"),
+    };
+    match try_wait_until(exit, WORKER_BOOT_BOUND).await {
+        Some(exit) => WorkerStart::Exited(exit),
+        None => WorkerStart::StillRuns,
     }
 }

@@ -7,7 +7,11 @@
 //
 // Every body records its start in the ledger and the first apply of its effect under the run's key. The worker of this
 // program has `wakeUpCrashLimit` 1: one counted wake-up crash quarantines the run, so a wake-up that the worker kills
-// as a neighbour must not be counted.
+// as a neighbour must not be counted. The task `quick` records its start and completes: new work that arrives while a
+// child drains.
+//
+// In the mode `shared_thread` the definitions hold the tasks only, because the TypeScript client runs no wake-up on a
+// thread seat.
 
 import {
   Duration,
@@ -49,6 +53,9 @@ import {
 export const HOLD_GATE = "noisy-hold";
 export const BLOCK_SECONDS = 30;
 
+/** The timeout of the thread culprit: its body blocks its thread, so the timeout leaves it stuck. */
+export const THREAD_CULPRIT_TIMEOUT = Duration.seconds(1);
+
 /** How long the first attempt of the culprit blocks its child: far above the time the worker needs to find the block
  * (a few seconds, plus the drain of the neighbours on a shared seat), so the worker kills the child before the body
  * ends by itself. */
@@ -64,6 +71,32 @@ export const WAKE_UP_CRASH_LIMIT = 1;
 export const INLINE_STEP_TIMEOUT = Duration.seconds(30);
 export const SEATS_PER_SHARED_PROCESS = 6;
 export const ISOLATED_PROCESSES = 2;
+
+/** The drain bound of the shared children, and the two times of the program that must stay on their side of it. */
+export interface DrainTimes {
+  readonly name: string;
+  readonly maxDrainTime: Duration;
+  /** Above `maxDrainTime`: the worker kills the child while the culprit still blocks it. */
+  readonly culpritBlocksForSeconds: number;
+  /** Above `maxDrainTime`, so the inline step is a neighbour and not a second stuck body; below the wake-up time limit
+   * of the worker (60 s). */
+  readonly inlineStepTimeout: Duration;
+}
+
+export const CATALOG_DRAIN: DrainTimes = {
+  name: "catalog",
+  maxDrainTime: MAX_DRAIN_TIME,
+  culpritBlocksForSeconds: BLOCK_SECONDS,
+  inlineStepTimeout: INLINE_STEP_TIMEOUT,
+};
+
+/** A drain that lasts longer than the 30 s between two snapshots of a worker, so `ops.health` shows the draining child. */
+export const SNAPSHOT_SEEN_DRAIN: DrainTimes = {
+  name: "snapshot_seen",
+  maxDrainTime: Duration.seconds(40),
+  culpritBlocksForSeconds: 120,
+  inlineStepTimeout: Duration.seconds(55),
+};
 
 export interface Hold {
   readonly key: string;
@@ -101,6 +134,7 @@ export interface Program {
   readonly heldStep: TaskDefinition<Hold, Held, never>;
   readonly heldInline: TaskDefinition<Hold, Held, never>;
   readonly culprit: TaskDefinition<Spoil, Spoiled, never>;
+  readonly quick: TaskDefinition<Hold, Held, never>;
 }
 
 /** Block the event loop of this process for `seconds`, as a synchronous sleep does. */
@@ -122,10 +156,11 @@ export function inlineResult(outcome: StepOutcome<Held, never>): InlineResult {
   throw new Error(`the inline step ended with an unexpected outcome: ${JSON.stringify(outcome)}`);
 }
 
-const programs = new Map<Mode, Program>();
+const programs = new Map<string, Program>();
 
-export function program(mode: Mode): Program {
-  const existing = programs.get(mode);
+export function program(mode: Mode, drain: DrainTimes = CATALOG_DRAIN): Program {
+  const key = `${mode}:${drain.name}`;
+  const existing = programs.get(key);
 
   if (existing !== undefined) {
     return existing;
@@ -179,7 +214,7 @@ export function program(mode: Mode): Program {
     input: h.object({ key: h.string() }),
     output: h.object({ key: h.string() }),
     execution,
-    timeout: INLINE_STEP_TIMEOUT,
+    timeout: drain.inlineStepTimeout,
     retry: Retry.none(),
     retention: RETENTION,
   });
@@ -204,7 +239,7 @@ export function program(mode: Mode): Program {
     input: h.object({ key: h.string() }),
     output: h.object({ key: h.string() }),
     execution,
-    timeout: ASYNC_CULPRIT_TIMEOUT,
+    timeout: mode === "shared_thread" ? THREAD_CULPRIT_TIMEOUT : ASYNC_CULPRIT_TIMEOUT,
     retry: culpritRetry,
     retention: RETENTION,
   });
@@ -215,10 +250,25 @@ export function program(mode: Mode): Program {
     await ledger.recordStart("culprit", value.key, facts);
 
     if (attempt.number === 1) {
-      blockEventLoop(BLOCK_SECONDS); // blocks the event loop of the shared child on purpose
+      blockEventLoop(drain.culpritBlocksForSeconds); // blocks the event loop of the shared child on purpose
     }
 
     await ledger.applyEffect("culprit", value.key, facts);
+
+    return ok({ key: value.key });
+  });
+
+  const quick = defineTask({
+    name: "mod02_quick",
+    input: h.object({ key: h.string() }),
+    output: h.object({ key: h.string() }),
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retention: RETENTION,
+  });
+
+  const quickBody = implement(quick, async (attempt: Attempt, value) => {
+    await ledger.recordStart("quick", value.key, factsOf(attempt));
 
     return ok({ key: value.key });
   });
@@ -237,7 +287,7 @@ export function program(mode: Mode): Program {
       step: h.object({ key: h.string() }),
       inline: inlineSchema,
     }),
-    execution,
+    execution: "SHARED_ASYNC",
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
   });
@@ -262,8 +312,8 @@ export function program(mode: Mode): Program {
     throw new Error(`watch: a step end that the step does not have: ${JSON.stringify(stepped)}`);
   });
 
-  const taskBodies: TaskImplementation[] = [heldStepBody, heldInlineBody, culpritBody];
-  const workflowBodies: WorkflowImplementation[] = [watchBody];
+  const taskBodies: TaskImplementation[] = [heldStepBody, heldInlineBody, culpritBody, quickBody];
+  const workflowBodies: WorkflowImplementation[] = mode === "shared_async" ? [watchBody] : [];
 
   const result: Program = {
     mode,
@@ -272,19 +322,22 @@ export function program(mode: Mode): Program {
     heldStep,
     heldInline,
     culprit,
+    quick,
   };
 
-  programs.set(mode, result);
+  programs.set(key, result);
 
   return result;
 }
 
 /** One shared child of the mode under test, and isolated children for the retry of the culprit; the crash limit is
  * `WAKE_UP_CRASH_LIMIT`. */
-export function worker(mode: Mode): Worker {
-  if (mode !== "shared_async") {
+export function worker(mode: Mode, drain: DrainTimes = CATALOG_DRAIN): Worker {
+  if (mode === "isolated") {
     throw new Error("MOD-02 runs on shared seats only: an isolated body has no neighbour");
   }
+
+  const sharedThread = { count: 1, seatsPerProcess: SEATS_PER_SHARED_PROCESS, maxDrainTime: drain.maxDrainTime };
 
   return {
     name: `mod02-${mode}`,
@@ -292,8 +345,9 @@ export function worker(mode: Mode): Worker {
     sharedAsync: {
       count: 1,
       seatsPerProcess: SEATS_PER_SHARED_PROCESS,
-      maxDrainTime: MAX_DRAIN_TIME,
+      maxDrainTime: drain.maxDrainTime,
     },
+    ...(mode === "shared_thread" ? { sharedThread } : {}),
     workflows: { wakeUpCrashLimit: WAKE_UP_CRASH_LIMIT },
     claimLease: CLAIM_LEASE,
     beatInterval: BEAT_INTERVAL,

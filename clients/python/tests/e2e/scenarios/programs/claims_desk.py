@@ -19,8 +19,9 @@ from datetime import timedelta
 from typing import Any, Final, cast
 
 import horsies
-from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
-from tests.e2e.scenarios.programs.gated import Done, Label, gated_task
+from tests.e2e.scenarios import ledger
+from tests.e2e.scenarios.programs.common import Mode, facts_of, mixed_worker, worker_app
+from tests.e2e.scenarios.programs.gated import Done, Label, gate_name, gated_task, stop_requested
 
 EVIDENCE_WINDOW: Final = timedelta(minutes=5)
 """The bound of the Evidence wait: far above the scenario's run time, so only a signal ends the wait."""
@@ -56,6 +57,11 @@ class Program:
     assess: horsies.Task[Label, Done, Any]
     verify_step: horsies.Task[Label, Done, Any]
     settle: horsies.Task[Label, Done, Any]
+    idle_wait: horsies.DurableFunction[Label, Done, Any]
+    watch_task: horsies.Task[Label, Done, Any]
+    watch: horsies.DurableFunction[Label, Done, Any]
+    inline_assess: horsies.Task[Label, Done, Any]
+    inline_then_settle: horsies.DurableFunction[Label, Done, Any]
 
 
 @functools.cache
@@ -64,8 +70,91 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
     assess = gated_task('ctl05_assess', 'assess', mode, cooperative=cooperative)
     verify_step = gated_task('ctl05_verify_step', 'verify', mode, cooperative=cooperative)
     settle = gated_task('ctl05_settle', 'settle', mode, cooperative=cooperative)
+    watch_task = gated_task('ctl05_watch_task', 'watch_task', mode, cooperative=cooperative)
+    inline_timeout = timedelta(seconds=30)
+    # An isolated task never runs inline (check code INLINE_STEP_ISOLATION_REFUSED); a shared task runs inline
+    # on the wake-up seat of every mode.
 
     if mode.blocking:
+
+        @horsies.task('ctl05_inline_assess', execution=horsies.Execution.SHARED, timeout=inline_timeout)
+        def inline_assess(attempt: horsies.Attempt, value: Label) -> horsies.TaskResult[Done]:
+            ledger.record_start('inline_assess', value.label, facts_of(attempt))
+            closed = ledger.wait_gate_or_stop(
+                gate_name('inline_assess', value.label), lambda: cooperative and stop_requested(attempt)
+            )
+            match closed:
+                case ledger.GateStopped():
+                    return horsies.Ok(Done(stage='inline_assess', label=value.label))
+                case ledger.GateTimedOut():
+                    raise RuntimeError(f'inline_assess {value.label}: the gate {closed.gate} was never opened')
+                case None:
+                    ledger.apply_effect('inline_assess', value.label, facts_of(attempt))
+                    return horsies.Ok(Done(stage='inline_assess', label=value.label))
+
+    else:
+
+        @horsies.task('ctl05_inline_assess', execution=horsies.Execution.SHARED, timeout=inline_timeout)
+        async def inline_assess(attempt: horsies.AsyncAttempt, value: Label) -> horsies.TaskResult[Done]:
+            await ledger.record_start_async('inline_assess', value.label, facts_of(attempt))
+            closed = await ledger.wait_gate_or_stop_async(
+                gate_name('inline_assess', value.label), lambda: cooperative and stop_requested(attempt)
+            )
+            match closed:
+                case ledger.GateStopped():
+                    return horsies.Ok(Done(stage='inline_assess', label=value.label))
+                case ledger.GateTimedOut():
+                    raise RuntimeError(f'inline_assess {value.label}: the gate {closed.gate} was never opened')
+                case None:
+                    await ledger.apply_effect_async('inline_assess', value.label, facts_of(attempt))
+                    return horsies.Ok(Done(stage='inline_assess', label=value.label))
+
+    if mode.blocking:
+
+        @horsies.durable_function(
+            'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
+        )
+        def idle_wait(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+            match ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.First():
+                    return horsies.Ok(Done(stage='idle', label=value.label))
+                case horsies.TimeReached():
+                    raise RuntimeError(f'{value.label}: no Evidence within the bound')
+
+        @horsies.durable_function(
+            'ctl05_watch', version=1, execution=execution, deadline=None, waits_on=(watch_task,),
+        )
+        def watch(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+            sent = ctx.send(watch_task, value)
+            match sent:
+                case horsies.Sent(run=target):
+                    pass
+                case other:
+                    raise AssertionError(f'watch send refused: {other!r}')
+            match ctx.wait_first(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
+                case horsies.First(value=horsies.Completed(value=done)):
+                    return horsies.Ok(done)
+                case other:
+                    raise AssertionError(f'watch wait ended unexpectedly: {other!r}')
+
+        @horsies.durable_function(
+            'ctl05_inline_then_settle',
+            version=1,
+            execution=execution,
+            deadline=None,
+            waits_on=(inline_assess, settle),
+        )
+        def inline_then_settle(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+            match ctx.run_inline_step(inline_assess, value):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match ctx.run_step(settle, value):
+                case horsies.Completed(done):
+                    return horsies.Ok(done)
+                case horsies.NotCompleted() as failure:
+                    return failure
 
         @horsies.durable_function('ctl05_verify', version=1, execution=execution, deadline=None)
         def verify(ctx: horsies.WorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
@@ -101,6 +190,53 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
 
     else:
 
+        @horsies.durable_function(
+            'ctl05_idle_wait', version=1, execution=execution, deadline=None, signals=(Evidence,),
+        )
+        async def idle_wait(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+            match await ctx.wait_first(Evidence.arrival(match_key=value.label), until=EVIDENCE_WINDOW):
+                case horsies.First():
+                    return horsies.Ok(Done(stage='idle', label=value.label))
+                case horsies.TimeReached():
+                    raise RuntimeError(f'{value.label}: no Evidence within the bound')
+
+        @horsies.durable_function(
+            'ctl05_watch', version=1, execution=execution, deadline=None, waits_on=(watch_task,),
+        )
+        async def watch(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
+            sent = await ctx.send(watch_task, value)
+            match sent:
+                case horsies.Sent(run=target):
+                    pass
+                case other:
+                    raise AssertionError(f'watch send refused: {other!r}')
+            match await ctx.wait_first(horsies.ChangeOf.end(target), until=EVIDENCE_WINDOW):
+                case horsies.First(value=horsies.Completed(value=done)):
+                    return horsies.Ok(done)
+                case other:
+                    raise AssertionError(f'watch wait ended unexpectedly: {other!r}')
+
+        @horsies.durable_function(
+            'ctl05_inline_then_settle',
+            version=1,
+            execution=execution,
+            deadline=None,
+            waits_on=(inline_assess, settle),
+        )
+        async def inline_then_settle(
+            ctx: horsies.AsyncWorkflowContext, value: Label
+        ) -> horsies.WorkflowResult[Done, Any]:
+            match await ctx.run_inline_step(inline_assess, value):
+                case horsies.Completed():
+                    pass
+                case horsies.NotCompleted() as failure:
+                    return failure
+            match await ctx.run_step(settle, value):
+                case horsies.Completed(done):
+                    return horsies.Ok(done)
+                case horsies.NotCompleted() as failure:
+                    return failure
+
         @horsies.durable_function('ctl05_verify', version=1, execution=execution, deadline=None)
         async def verify(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done, Any]:
             match await ctx.run_step(verify_step, value):
@@ -131,10 +267,14 @@ def program(mode: Mode, *, cooperative: bool = True) -> Program:
                 case horsies.NotCompleted() as failure:
                     return failure
 
-    definitions = horsies.Definitions(tasks=(assess, verify_step, settle), workflows=(claim, verify))
+    definitions = horsies.Definitions(
+        tasks=(assess, verify_step, settle, watch_task, inline_assess),
+        workflows=(claim, verify, idle_wait, watch, inline_then_settle),
+    )
     return Program(
         mode=mode, definitions=definitions, claim=claim, verify=verify, assess=assess, verify_step=verify_step,
-        settle=settle,
+        settle=settle, idle_wait=idle_wait, watch_task=watch_task, watch=watch,
+        inline_assess=inline_assess, inline_then_settle=inline_then_settle,
     )
 
 

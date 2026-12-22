@@ -3,29 +3,35 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
-    AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, RunEndKind, StepKind, StepRun,
-    WorkerEntry, WorkerId, WorkerStateCode, WorkflowRunEvent,
+    AttemptEnd, AttemptFacts, BuiltInCode, Client, CommandOutcome, NoError, RunEndKind,
+    SendOutcome, StepKind, StepRun, TaskCall, TaskRunOpenCode, TaskRunStatus, Timestamp,
+    WaitAnswer, WorkerEntry, WorkerId, WorkerStateCode, WorkflowRunEvent,
 };
 use horsies_e2e::flt_helpers::{
-    RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run,
+    RECOVERED_WORK_BOUND, attempt_interval, check_fresh_read, start_run, worker_beat,
 };
-use horsies_e2e::harness::{Scenario, WorkerExit, WorkerRef, live_worker_id, producer, wait_until};
+use horsies_e2e::harness::{
+    Scenario, Signal, WorkerExit, WorkerRef, live_worker_id, producer, wait_until, when_range_open,
+};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::liveness::{BEAT_INTERVAL, CHILD_KILL_WAIT, SHUTDOWN_WAIT_LIMIT, STEP_BOUND};
 use horsies_e2e::mix::lost_wake_up_codes;
 use horsies_e2e::programs::rolling_restart::{
     self as program, BatchDone, BatchIn, DRAIN_KEY, HELD_KEYS, LONG_KEY, QUICK_KEYS, STEP_ORDER,
-    hold_gate,
+    StepDone, StepIn, hold_gate,
 };
 use horsies_e2e::scenario_per_mode;
+use horsies_e2e::sch_helpers::database_time;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const BATCH: &str = "batch-1";
 const CLEAN_EXIT: i32 = 0;
 const WORKER_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+/// Longer than one claim poll of a worker (5 s): a worker that still claims takes a waiting run within it.
+const NEW_WORK_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 
 async fn wait_worker_state_pid(app: &Client, pid: u32, target: WorkerStateCode, what: &str) {
     let read = async || match app.ops().health().await {
@@ -357,3 +363,159 @@ scenario_per_mode!(
         SharedThread => flt_05_shared_thread
     ]
 );
+
+/// A worker learns of a remote drain from its next beat; `ops().health()` reads `DRAIN_REQUESTED` before that. A beat
+/// after the request carries it, and the beat after that one shows that the worker ran with it.
+async fn wait_until_worker_read_drain(app: &Client, worker: &WorkerId, requested_at: Timestamp) {
+    let mut seen = requested_at;
+    for _ in 0..2 {
+        let after = seen;
+        seen = wait_until(
+            async || {
+                let beat = worker_beat(app, worker).await.last_beat_at;
+                (beat > after).then_some(beat)
+            },
+            STEP_BOUND,
+            "a later beat of the draining worker",
+        )
+        .await;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StopKind {
+    Sigterm,
+    RemoteDrain,
+}
+
+async fn send_step(
+    app: &Client,
+    call: TaskCall<StepIn, StepDone, NoError>,
+) -> program::StepTaskRef {
+    match when_range_open(async || app.send(call.clone()).await).await {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("the send of a step task: {other:?}"),
+    }
+}
+
+async fn stopping_worker(stop: StopKind) {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "flt05stop")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::RollingRestart, mode);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let worker_id = live_worker_id(&app, pid).await;
+    let step = |key: &str| StepIn {
+        batch_id: BATCH.to_owned(),
+        key: key.to_owned(),
+    };
+    let held = send_step(&app, program::shared_async::held_call(step("stop-held"))).await;
+    // The gate stays closed: only the limit ends the body.
+    let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", "stop-held", 1).await;
+    let stopped_at = match stop {
+        StopKind::Sigterm => {
+            let stopped_at = database_time(&app).await;
+            scenario
+                .workers
+                .get(worker)
+                .signal_parent(Signal::Terminate)
+                .expect("send SIGTERM to the worker");
+            stopped_at
+        }
+        StopKind::RemoteDrain => {
+            let applied_at = match app
+                .ops()
+                .drain_worker(&worker_id, "flt05: drain with a body at its gate")
+                .await
+            {
+                CommandOutcome::Applied { applied_at } => applied_at,
+                other => panic!("the drain: {other:?}"),
+            };
+            wait_worker_state_pid(&app, pid, WorkerStateCode::DrainRequested, "draining").await;
+            wait_until_worker_read_drain(&app, &worker_id, applied_at).await;
+            applied_at
+        }
+    };
+
+    // The only worker is stopping and still alive, so a run that is sent now has no other worker.
+    let quick = send_step(&app, program::shared_async::quick_call(step("stop-quick"))).await;
+    tokio::time::sleep(NEW_WORK_WAIT).await;
+    assert!(
+        scenario.workers.get(worker).alive().expect("poll worker"),
+        "the worker stopped before its limit: {}",
+        scenario.workers.get(worker).log_tail()
+    );
+    let state = app.state(&quick).await.expect("the state of the new run");
+    let new_attempts = invariants::attempts(&app, &quick).await;
+    // guarantee: L12
+    assert!(
+        matches!(&state.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting)
+            && new_attempts.is_empty(),
+        "new run during the stop: {state:?} {new_attempts:?}"
+    );
+
+    let exit = wait_exit(&mut scenario, worker, WORKER_STOP_BOUND).await;
+    match exit {
+        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "worker exit code {code}"),
+        other => panic!("worker exit {other:?}"),
+    }
+    let first = invariants::attempts(&app, &held).await.remove(0);
+    let ended = match first {
+        AttemptFacts::Ended(ended) => ended,
+        other => panic!("first attempt of the held run: {other}"),
+    };
+    match &ended.end {
+        AttemptEnd::EndedByHorsies { code, .. } => assert_eq!(
+            *code,
+            horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostAtWorkerShutdown),
+            "{ended:?}"
+        ),
+        other => panic!("first attempt of the held run: {other:?}"),
+    }
+    let drain_took = invariants::attempt_end_time(&ended.end) - stopped_at;
+    // The killed child may take CHILD_KILL_WAIT to exit, and the end is written within one beat.
+    // guarantee: L12
+    assert!(
+        drain_took.to_std().is_ok_and(|took| {
+            (SHUTDOWN_WAIT_LIMIT..=SHUTDOWN_WAIT_LIMIT + CHILD_KILL_WAIT + BEAT_INTERVAL)
+                .contains(&took)
+        }),
+        "drain within the wait limit: the drain took {drain_took}"
+    );
+
+    let _next = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the next worker starts");
+    ledger::open_gate(&url, &hold_gate("stop-held"))
+        .await
+        .expect("the gate opens");
+    for (run, key) in [(&quick, "stop-quick"), (&held, "stop-held")] {
+        let ended = app.wait(run, RECOVERED_WORK_BOUND).await;
+        assert!(
+            matches!(&ended, Ok(WaitAnswer::Completed(done)) if done.key == key),
+            "{key}: {ended:?}"
+        );
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutdown_wait_limit_sigterm() {
+    stopping_worker(StopKind::Sigterm).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutdown_wait_limit_remote_drain()
+ {
+    stopping_worker(StopKind::RemoteDrain).await
+}

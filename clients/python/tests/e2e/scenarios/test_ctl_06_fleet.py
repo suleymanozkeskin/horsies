@@ -12,12 +12,14 @@ from typing import Final
 import pytest
 
 import horsies
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
 from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_fresh_app_reads, live_worker_id, wait_for_end
 from tests.e2e.scenarios.helpers_f import STEP_BOUND, child_ref, start_workflow, wait_body_started, wait_state
+from tests.e2e.scenarios.lost_sessions import end_waiting_session, held_writes
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.fleet import MEMBER_STEP_NUMBERS, Supervised, Wake, locator_name, program
 from tests.e2e.scenarios.programs.gated import Done, Label
@@ -97,6 +99,7 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
+        feed_start = await watch_feed(app, 'ctl06')
         url = scenario.url
         root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
         # The supervisor stands in its inline step, after its pause and its signal; the listener holds its step.
@@ -153,6 +156,15 @@ async def run_fleet(scenario: Scenario, mode: Mode, *, supervisor_signals: bool,
         wanted = [horsies.StateChangeCause.PAUSED_BY_RUN, horsies.StateChangeCause.RESUMED_BY_RUN]
         assert [c for c in sweeper_causes if c in wanted] == wanted, f'sweeper: {sweeper_causes}'
         assert await count_events(app, sweeper, horsies.CommandAppliedEvent) == 0, 'a command that changed state'
+        fed = await feed_since(app, 'ctl06', feed_start)
+        for run in (root, sweeper, listener, idler):
+            for kind in (horsies.WorkflowRunStateChangedEvent, horsies.CommandAppliedEvent, horsies.EndRequestedEvent):
+                in_feed = [e for e in fed if isinstance(e, kind) and e.run == run.id]
+                # guarantee: E11p
+                assert in_feed == inv.events_of(await inv.history(app, run), kind), (run.id, kind.__name__, in_feed)
+        end_requests = [e.run for e in fed if isinstance(e, horsies.EndRequestedEvent)]
+        # guarantee: E11p
+        assert end_requests == [idler.id], end_requests
 
         # The steps read of the supervisor: one step of each recorded kind, all ended; the read decodes every step.
         facts = await inv.steps(app, root)
@@ -292,3 +304,45 @@ async def test_ctl_06_bug_the_history_of_a_run_that_another_run_commanded_is_rea
         assert await count_events(app, listener, horsies.SignalConsumedEvent) == 1
         assert await count_events(app, idler, horsies.EndRequestedEvent) == 1, 'the end request was recorded twice'
         assert (await inv.state_causes(app, idler)).count(horsies.StateChangeCause.ENDING_BY_END_WINDOW) == 1
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_ctl_06_a_connection_that_breaks_while_an_end_request_is_written_costs_only_that_wake_up(
+    scenario: Scenario,
+) -> None:
+    """The write of the end request of the supervisor waits for a lock that the test holds; then the server ends its
+    session. The next wake-up requests the end again. The child process of the broken wake-up lives on: the step of the
+    listener, which stands in the same process, keeps its attempt."""
+    mode = Mode.SHARED_ASYNC
+    prog = program(mode, supervisor_signals=False, inline_checkpoint=False)
+    name = locator_name(mode, supervisor_signals=False, inline_checkpoint=False)
+    scenario.workers.start(f'tests.e2e.scenarios.programs.fleet:{name}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await wait_for_workers(app, 1)
+        url = scenario.url
+        root = await start_workflow(app, prog.supervisor, Label(label=LABEL))
+        listener = await child_ref(app, root, MEMBER_STEP_NUMBERS['listener'], prog.listener)
+        idler = await child_ref(app, root, MEMBER_STEP_NUMBERS['idler'], prog.idler)
+        sent = await app.signal(listener, Wake(note='caller'))
+        assert isinstance(sent, horsies.Signaled), sent
+        await wait_for_checkpoint(app, url, root)
+        await wait_body_started(url, 'hold', {LISTENER}, what='the listener step standing at its gate')
+        # The end request is the only signal that is written from here on.
+        with held_writes(url, 'horsies_workflow_run_signals') as holder_pid:
+            ledger.open_gate(url, f'checkpoint:{LABEL}')
+            await end_waiting_session(url, statement='horsies_workflow_run_signals', behind=holder_pid)
+
+        end = await wait_for_end(app, root, bound=STEP_BOUND)
+        assert isinstance(end, horsies.Completed) and isinstance(end.value, Supervised), end
+        # guarantee: O11p
+        assert end.value.end_request_result == 'END_REQUEST_RECORDED', end
+        requested = await count_events(app, idler, horsies.EndRequestedEvent)
+        # guarantee: O11p
+        assert requested == 1, f'the end request was recorded {requested} times'
+        wake_ups = inv.check_wake_ups_serial(await inv.history(app, root))
+        # guarantee: O11p
+        assert all(w.exit_kind is None for w in wake_ups), f'a lost connection ended a child process: {wake_ups}'
+        holds = [start for start in ledger.body_starts(url, 'hold') if start.key == LISTENER]
+        # guarantee: O11p
+        assert len(holds) == 1, f'the listener lost its step with the connection of another run: {holds}'

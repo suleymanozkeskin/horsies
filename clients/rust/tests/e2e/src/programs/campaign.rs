@@ -13,7 +13,7 @@ use horsies::{
     DurableChildEndReason, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, EndHook, Execution, Graph, GraphBuilder, GraphChildEndReason, GraphEnd,
     GraphRunRef, GraphSpec, NoError, RunStop, StepEnd, StepEndHookInput, StopRequestAnswer, Task,
-    TaskSpec, Worker, WorkflowContext,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -169,6 +169,91 @@ macro_rules! async_program {
 
                 async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     gated_body("announce", attempt, value).await
+                }
+            }
+
+            pub struct SideStep;
+
+            #[horsies::task]
+            impl Task for SideStep {
+                const NAME: &'static str = "cmp06_side";
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
+                    gated_body("side", attempt, value).await
+                }
+            }
+
+            pub struct RaceA;
+
+            #[horsies::task]
+            impl Task for RaceA {
+                const NAME: &'static str = "cmp06_race_a";
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
+                    gated_body("race_a", attempt, value).await
+                }
+            }
+
+            pub struct RaceB;
+
+            #[horsies::task]
+            impl Task for RaceB {
+                const NAME: &'static str = "cmp06_race_b";
+                type Input = Label;
+                type Output = Done;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)
+                }
+
+                async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
+                    gated_body("race_b", attempt, value).await
+                }
+            }
+
+            /// Starts two gated steps, waits for the first, and returns while the other stands at its gate.
+            pub struct RaceReturn;
+
+            #[horsies::workflow]
+            impl DurableFunction for RaceReturn {
+                const NAME: &'static str = "cmp06_race_return";
+                const VERSION: u16 = 1;
+                type Input = Campaign;
+                type Output = Launched;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: Campaign,
+                ) -> Result<Launched, RunStop<NoError>> {
+                    let label = Label {
+                        label: value.campaign_id.clone(),
+                    };
+                    let first = ctx.start_step(RaceA::call(label.clone())).await;
+                    let second = ctx.start_step(RaceB::call(label)).await;
+                    let _first_ended = ctx.wait_first((first, second), WORKFLOW_DEADLINE).await;
+                    Ok(Launched {
+                        campaign_id: value.campaign_id,
+                    })
                 }
             }
 
@@ -361,6 +446,12 @@ macro_rules! async_program {
                             ChildAtParentEnd::Cancel,
                         )
                         .await;
+                    // `side` is open when the body returns: nothing waits for it.
+                    let _side = ctx
+                        .start_step(SideStep::call(Label {
+                            label: value.campaign_id.clone(),
+                        }))
+                        .await;
                     let _announced = ctx
                         .run_step(AnnounceStep::call(Label {
                             label: value.campaign_id.clone(),
@@ -377,7 +468,11 @@ macro_rules! async_program {
                     .task::<WaveStep>()
                     .task::<WaveNode>()
                     .task::<AnnounceStep>()
+                    .task::<SideStep>()
+                    .task::<RaceA>()
+                    .task::<RaceB>()
                     .task::<RecordChildEnd>()
+                    .durable_function::<RaceReturn>()
                     .durable_function::<LaunchCampaign>()
                     .durable_function::<SendWave>()
                     .durable_function::<AuditWave>()
@@ -490,4 +585,23 @@ pub fn audit_report_definition(mode: Mode) -> DefinitionRef<WaveGraphRef> {
         Mode::SharedAsync => shared_async::audit_report_definition(),
         Mode::SharedThread => panic!("CMP-06 runs on async bodies (isolated and shared_async)"),
     }
+}
+
+pub type GatedTaskRef = TaskRunRef<Label, Done, NoError>;
+
+pub fn race_call(mode: Mode, input: Campaign) -> DurableFunctionCall<Campaign, Launched, NoError> {
+    match mode {
+        Mode::Isolated => isolated::RaceReturn::call(input),
+        Mode::SharedAsync => shared_async::RaceReturn::call(input),
+        Mode::SharedThread => panic!("CMP-06 runs on async bodies (isolated and shared_async)"),
+    }
+}
+
+/// The ref of a task run of `side`, on any seat kind: the name and the types are the same.
+pub fn side_ref(id: horsies::TaskRunId) -> GatedTaskRef {
+    isolated::SideStep::ref_of(id)
+}
+
+pub fn race_b_ref(id: horsies::TaskRunId) -> GatedTaskRef {
+    isolated::RaceB::ref_of(id)
 }

@@ -175,6 +175,8 @@ class Program:
     release_stock: horsies.Task[OrderRef, Released, Any]
     refund_payment: horsies.Task[OrderRef, Refunded, Any]
     ship_order: horsies.Task[ShipIn, Shipment, CarrierRejected]
+    open_step: horsies.Task[OrderRef, Released, Any]
+    err_after_start: horsies.DurableFunction[OrderRef, Shipment, ShippingFailed]
 
 
 def _tasks(mode: Mode) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
@@ -340,12 +342,94 @@ def program(mode: Mode) -> Program:
                     raise AssertionError(f'unexpected match value: {other!r}')
             return outcome
 
+    if mode.blocking:
+
+        @horsies.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
+        def open_step(attempt: horsies.Attempt, value: OrderRef) -> horsies.TaskResult[Released]:
+            facts = facts_of(attempt)
+            ledger.record_start('open_step', value.order_id, facts)
+            closed = ledger.wait_gate_or_stop(
+                f'open_step:{value.order_id}',
+                lambda: isinstance(attempt.stop_request(), horsies.StopRequested),
+            )
+            match closed:
+                case ledger.GateStopped():
+                    req = attempt.stop_request()
+                    cause = req.cause.value if isinstance(req, horsies.StopRequested) else 'NONE'
+                    ledger.apply_effect('open_step_stop', f'{value.order_id}:{cause}', facts)
+                    return horsies.Ok(Released(order_id=value.order_id))
+                case ledger.GateTimedOut():
+                    raise RuntimeError(f'open_step {value.order_id}: the gate {closed.gate} was never opened')
+                case None:
+                    ledger.apply_effect('open_step', value.order_id, facts)
+                    return horsies.Ok(Released(order_id=value.order_id))
+
+        @horsies.durable_function(
+            'dur01_err_after_start',
+            version=1,
+            execution=mode.execution,
+            deadline=WORKFLOW_DEADLINE,
+            signals=(PaymentConfirmed,),
+            waits_on=(open_step,),
+        )
+        def err_after_start(
+            ctx: horsies.WorkflowContext, value: OrderRef
+        ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
+            ctx.start_step(open_step, value)
+            match ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
+                case horsies.First():
+                    return horsies.Err(ShippingFailed(order_id=value.order_id))
+                case horsies.TimeReached():
+                    raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')
+
+    else:
+
+        @horsies.task('dur01_open_step', execution=mode.execution, timeout=GATED_BODY_TIMEOUT)
+        async def open_step(attempt: horsies.AsyncAttempt, value: OrderRef) -> horsies.TaskResult[Released]:
+            facts = facts_of(attempt)
+            await ledger.record_start_async('open_step', value.order_id, facts)
+            closed = await ledger.wait_gate_or_stop_async(
+                f'open_step:{value.order_id}',
+                lambda: isinstance(attempt.stop_request(), horsies.StopRequested),
+            )
+            match closed:
+                case ledger.GateStopped():
+                    req = attempt.stop_request()
+                    cause = req.cause.value if isinstance(req, horsies.StopRequested) else 'NONE'
+                    await ledger.apply_effect_async('open_step_stop', f'{value.order_id}:{cause}', facts)
+                    return horsies.Ok(Released(order_id=value.order_id))
+                case ledger.GateTimedOut():
+                    raise RuntimeError(f'open_step {value.order_id}: the gate {closed.gate} was never opened')
+                case None:
+                    await ledger.apply_effect_async('open_step', value.order_id, facts)
+                    return horsies.Ok(Released(order_id=value.order_id))
+
+        @horsies.durable_function(
+            'dur01_err_after_start',
+            version=1,
+            execution=mode.execution,
+            deadline=WORKFLOW_DEADLINE,
+            signals=(PaymentConfirmed,),
+            waits_on=(open_step,),
+        )
+        async def err_after_start(
+            ctx: horsies.AsyncWorkflowContext, value: OrderRef
+        ) -> horsies.WorkflowResult[Shipment, ShippingFailed]:
+            await ctx.start_step(open_step, value)
+            match await ctx.wait_first(PaymentConfirmed.arrival(match_key=value.order_id), until=PAID_ORDER_WINDOW):
+                case horsies.First():
+                    return horsies.Err(ShippingFailed(order_id=value.order_id))
+                case horsies.TimeReached():
+                    raise RuntimeError(f'err_after_start {value.order_id}: signal never arrived')
+
     definitions = horsies.Definitions(
-        tasks=(reserve_stock, release_stock, refund_payment, ship_order), workflows=(process_order,)
+        tasks=(reserve_stock, release_stock, refund_payment, ship_order, open_step),
+        workflows=(process_order, err_after_start),
     )
     return Program(
         mode=mode, definitions=definitions, process_order=process_order, reserve_stock=reserve_stock,
         release_stock=release_stock, refund_payment=refund_payment, ship_order=ship_order,
+        open_step=open_step, err_after_start=err_after_start,
     )
 
 

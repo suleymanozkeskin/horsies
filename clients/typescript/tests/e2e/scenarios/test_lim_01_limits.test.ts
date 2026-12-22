@@ -8,6 +8,7 @@ import { Client } from "pg";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as harness from "./harness.ts";
+import { feedSince, watchFeed } from "./helpers_feed.ts";
 import * as helpers from "./helpers.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
@@ -170,6 +171,16 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   assert.equal(batchReason?.item, 1, JSON.stringify(batchReason));
   assert.equal(batchReason?.limit, LIMIT_NAME, JSON.stringify(batchReason));
   assert.deepEqual(await placesHeld(app), [], "the refused batch holds a place");
+
+  // A start batch that meets the limit on its second item starts no item.
+  const startBatch = await app.startBatch(prog.vendorSession, [{ input: { ref: "sb-0" } }, { input: { ref: "sb-1" } }]);
+  const startReason = startBatch.kind === "NOT_STARTED" ? startBatch.reason : undefined;
+
+  // guarantee: S1
+  assert.equal(startReason?.kind, "BATCH_ITEM_RUN_LIMIT_FULL", JSON.stringify(startBatch));
+  assert.equal(startReason?.item, 1, JSON.stringify(startReason));
+  assert.equal(startReason?.limit, LIMIT_NAME, JSON.stringify(startReason));
+  assert.deepEqual(await placesHeld(app), [], "the refused start batch holds a place");
 
   // One run holds the only place at the gate.
   const sent = await app.send(prog.callVendor, { ref: "holder", hold: true });
@@ -441,6 +452,94 @@ async function runLimitScenario(app: H.Horsies, prog: Program, url: string, work
   await invariants.checkNoStuckRun(app);
   await invariants.checkLostWakeUps(app, orchestrated.run, killedWorker, { requireLoss: false });
 }
+
+async function runKeyBeforeLimit(app: H.Horsies, prog: Program, url: string): Promise<void> {
+  const key = H.Once("lim01-key-first", { keep: H.Duration.minutes(1) });
+  const value: CallIn = { ref: "holder-key", hold: true };
+  const first = await harness.whenRangeOpen(() => app.sendKeyed(prog.callVendor, value, { key }));
+
+  assert.ok(first.kind === "SENT" && !first.alreadySent, JSON.stringify(first));
+  await harness.waitUntil(
+    async () => ((await ledger.bodyStarts(url, "vendor")).some((start) => start.key === "holder-key") ? true : undefined),
+    { bound: STEP_BOUND, what: "the keyed holder at its gate" },
+  );
+  const replay = await app.sendKeyed(prog.callVendor, value, { key });
+
+  // guarantee: R03p
+  assert.ok(replay.kind === "SENT" && replay.alreadySent, JSON.stringify(replay));
+  invariants.assertSameIds([replay.run.id], [first.run.id], "the replay at a full limit");
+  const conflict = await app.sendKeyed(prog.callVendor, { ref: "other-input", hold: false }, { key });
+
+  // guarantee: R03p
+  assert.equal(conflict.kind, "KEY_CONFLICT", JSON.stringify(conflict));
+  const secondKey = H.Once("lim01-key-second", { keep: H.Duration.minutes(1) });
+  const refused = await app.sendKeyed(prog.callVendor, { ref: "new-key", hold: false }, { key: secondKey });
+
+  assert.ok(isRunLimitFull(refused), JSON.stringify(refused));
+  await ledger.openGate(url, VENDOR_GATE);
+  const end = await app.wait(first.run, { maxWait: STEP_BOUND });
+
+  assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+  await invariants.checkNoStuckRun(app);
+}
+
+describe("LIM-01 a key answers before the run limit", () => {
+  test("lim_01_a_key_answers_before_the_run_limit", async () => {
+    await harness.withScenario("lim01_key", async ({ url, workers }) => {
+      const prog = program("shared_async");
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        const worker = workers.start("limits:shared_async", { name: "w1" });
+
+        await harness.liveWorkerId(app, worker.pid);
+        await runKeyBeforeLimit(app, prog, url);
+      });
+    });
+  }, 180_000);
+});
+
+test("lim_01_the_feed_holds_the_end_of_a_refused_task_step", async () => {
+  await harness.withScenario("lim01_refused_step", async ({ url, workers }) => {
+    const prog = program("shared_async");
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      const worker = workers.start("limits:shared_async", { name: "w1" });
+
+      await harness.liveWorkerId(app, worker.pid);
+      const feedStart = await watchFeed(app, "refused_step");
+      const started = await harness.whenRangeOpen(() => app.start(prog.twoSteps, { ref: "two" }));
+
+      assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+      if (started.kind !== "STARTED") {
+        throw new Error(JSON.stringify(started));
+      }
+
+      const run = started.run;
+
+      await harness.waitUntil(
+        async () => ((await ledger.bodyStarts(url, "vendor")).some((start) => start.key === "two-first") ? true : undefined),
+        { bound: STEP_BOUND, what: "the body of the first step at its gate" },
+      );
+      await ledger.openGate(url, VENDOR_GATE);
+      const end = await helpers.waitForEnd(app, run, { bound: STEP_BOUND });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: "RUN_LIMIT_FULL" }, JSON.stringify(end));
+      const fed = await feedSince(app, "refused_step", feedStart);
+
+      // Step 1 has a task run and step 2 has none; the later steps are the wait of the function.
+      const recorded = fed.flatMap((event) =>
+        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.run, run.id) && event.step <= 2
+          ? [[event.step, event.stepKind, event.state]]
+          : []
+      );
+
+      // guarantee: E11p
+      assert.deepEqual(recorded, [[2, "TASK", "FAILED"]], `feed end of the refused step: ${JSON.stringify(recorded)}`);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 180_000);
 
 describe("LIM-01 a full REFUSE limit refuses every way of making a run and a recorded refusal replays", () => {
   for (const mode of MODES) {

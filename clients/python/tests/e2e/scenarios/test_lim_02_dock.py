@@ -15,6 +15,8 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_g import pass_database_time
+from tests.e2e.scenarios.mix import start_run, task_step_run
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.dock import (
     COOL_NAME,
@@ -40,6 +42,9 @@ from tests.e2e.scenarios.programs.dock import (
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
 START_BY: Final = timedelta(seconds=1)
 """The start-by time of the unload and the deadline of the session that wait for a place."""
+PAUSED_FOR: Final = timedelta(seconds=2)
+"""How long the paused run must keep its place. The body of the waiting run begins 0.07 to 0.11 s after a place comes free
+(Python client, 16 cores, three test processes at once)."""
 
 
 type LimitKey = str | int | horsies.TaskRunId | horsies.WorkflowRunId | horsies.CreatedByNoRun | None
@@ -387,3 +392,47 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
 
 def prog_cooled(ref: str) -> Cooled:
     return Cooled(ref=ref)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_lim_02_a_paused_run_keeps_its_place_and_the_run_that_waits_for_it_does_not_begin(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.dock:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        holder = await start_run(app, prog.door_session, DoorIn(door='A', number=1))
+        await wait_starts(scenario.url, 'door', 1, 'the step of the first run at its gate')
+        waiter = await start_run(app, prog.door_session, DoorIn(door='A', number=2))
+        await wait_places(app, DOOR_NAME, holding=[holder], waiting=[waiter], key='A', what='one holder, one waiting run')
+
+        paused = await app.pause(holder, reason='scenario')
+        assert isinstance(paused, horsies.Applied), paused
+        # The step of the paused run ends, so the run has no open work left: it stays open by its pause alone.
+        ledger.open_gate(scenario.url, door_gate('A', 1))
+        step = await task_step_run(app, holder, 1, prog.door_hold)
+        step_end = await app.wait(step, max_wait=STEP_BOUND)
+        assert step_end == horsies.Completed(DoorOut(door='A', number=1)), step_end
+        await pass_database_time(app, PAUSED_FOR, 'the pause')
+        state = await app.state(holder)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
+        held = await holders(app, DOOR_NAME, horsies.LimitPlace.HOLDS_PLACE, 'A')
+        waiting = await holders(app, DOOR_NAME, horsies.LimitPlace.WAITS_FOR_PLACE, 'A')
+        # guarantee: R09p
+        assert (held, waiting) == ([holder.id], [waiter.id]), f'the paused run lost its place: holds {held}, waits {waiting}'
+        # guarantee: R09p
+        assert {start.key for start in ledger.body_starts(scenario.url, 'door')} == {'A:1'}, 'the waiting run began'
+
+        resumed = await app.resume(holder, reason='scenario')
+        assert isinstance(resumed, horsies.Applied), resumed
+        holder_end = await wait_for_end(app, holder, bound=STEP_BOUND)
+        assert holder_end == horsies.Completed(DoorOut(door='A', number=1)), holder_end
+        await wait_places(app, DOOR_NAME, holding=[waiter], waiting=[], key='A', what='the place goes to the waiting run')
+        ledger.open_gate(scenario.url, door_gate('A', 2))
+        waiter_end = await wait_for_end(app, waiter, bound=STEP_BOUND)
+        assert waiter_end == horsies.Completed(DoorOut(door='A', number=2)), waiter_end
+        inv.check_effects_once(scenario.url, {'door': {'A:1', 'A:2'}})
+        await inv.check_no_stuck_run(app)

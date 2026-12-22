@@ -13,6 +13,7 @@ import { withTempDatabase } from "../../support/pg.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
+import { exitCodeOfStart, ofKind, rowsOf } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import {
@@ -20,6 +21,7 @@ import {
   GoSignal,
   POLL_EVERY,
   SALES_DATABASE,
+  SESSION_URL_VARIABLE,
   WAKE_VARIABLE,
   program,
   type CartRef,
@@ -419,4 +421,326 @@ describe("TXN-02 the storefront on its own database", () => {
       });
     });
   }, 300_000);
+});
+
+// --- The relay wake of a worker
+
+const ANSWER_READ_PAUSE_MS = 20;
+/** Engine tuning: the time between two reads of the answer of a held call. A longer pause makes the measured times longer
+ * by as much; every time that the test compares holds for any pause. */
+
+const SAFETY_PASS_EVERY_MS = 5_000;
+/** The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
+ * core/src/worker/relay/wake.rs). */
+
+const PASS_MARGIN_MS = 1_000;
+/** What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
+ * same margin). The longest time from the commit of a call until it was applied, measured with the Python client, three
+ * test processes at once on 16 cores at a load of 40: 38 ms with a notice, 313 ms with a poll every 200 ms, 5,023 ms with
+ * the safety pass alone. It stays well below `SAFETY_PASS_EVERY_MS`: a call that is committed right after a pass and
+ * applied within it did not wait for the safety pass. */
+
+const POLL_EVERY_MS = harness.durationMs(POLL_EVERY);
+
+const ROUNDS = 3;
+/** Engine tuning: the calls that the test measures for each relay wake. Each one alone decides. */
+
+const WORKER_SESSIONS = "e2e_relay_worker";
+/** The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
+ * for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs). */
+
+const LISTENING: H.RelayWake = { kind: "LISTEN_ON_DATABASE_URL" };
+const POLLING: H.RelayWake = { kind: "POLL", every: POLL_EVERY };
+
+/** An application of the storefront that declares the app database at `appUrl` with `relayWake`. */
+async function withStorefront<T>(
+  url: string,
+  appUrl: string,
+  relayWake: H.RelayWake,
+  body: (app: H.Horsies) => Promise<T>,
+): Promise<T> {
+  const created = H.Horsies.create(program().definitions, {
+    database: { url },
+    appDatabases: [{ name: SALES_DATABASE, url: appUrl, relayWake }],
+  });
+
+  const app = ofKind(created, "OK", "the storefront application").value;
+
+  try {
+    return await body(app);
+  } finally {
+    await app.close();
+  }
+}
+
+/** A fresh app database with the table of the application and the outbox table. A short worker with no app database
+ * installs the horsies schema first: the install of the outbox compares the two installations. */
+async function withAppDatabase<T>(scenario: harness.Scenario, body: (appUrl: string) => Promise<T>): Promise<T> {
+  return await withTempDatabase("txn02_relay_app", async (appUrl) => {
+    await rowsOf(appUrl, "CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)");
+
+    try {
+      await withStorefront(scenario.url, appUrl, POLLING, async (app) => {
+        const setup = scenario.workers.start("storefront:shared_async", {
+          name: "setup",
+          env: { [APP_DATABASE_URL_VARIABLE]: "" },
+        });
+
+        await harness.liveWorkerId(app, setup.pid);
+        await setup.terminate();
+        H.ignore(ofKind(await app.ops.installOutbox(SALES_DATABASE), "OUTBOX_INSTALLED", "the outbox install"));
+      });
+
+      return await body(appUrl);
+    } finally {
+      // The workers that relay this database stop first: a dropped database ends their relay with an error.
+      for (const worker of scenario.workers.started) {
+        await worker.terminate();
+      }
+    }
+  });
+}
+
+/** The app database URL for the worker under test: its sessions have the application name `WORKER_SESSIONS`. */
+function urlOfTheWorker(appUrl: string): string {
+  const url = new URL(appUrl);
+
+  url.searchParams.set("application_name", WORKER_SESSIONS);
+
+  return url.toString();
+}
+
+/** The open sessions of the worker under test on the app database. */
+async function sessionsOfTheWorker(appUrl: string): Promise<number> {
+  const rows = await rowsOf<{ readonly n: number }>(
+    appUrl,
+    "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1",
+    [WORKER_SESSIONS],
+  );
+
+  return Number(rows[0]?.n);
+}
+
+/** When a relay applied the held start of a cart, on the monotonic clock of the test (milliseconds). */
+interface ApplyTimes {
+  readonly committedAt: number;
+  /** The begin of the last read that did not find it applied, or the time before the commit when there is none. The pass
+   * that applied it ended later, so a relay that hears nothing passes again `SAFETY_PASS_EVERY_MS` later at the earliest. */
+  readonly notAppliedAt: number;
+  /** The end of the first read that found it applied. */
+  readonly appliedBy: number;
+}
+
+/** Commit one cart through `app` and read the answer of its held start until a relay applied it. */
+async function applyTimes(app: H.Horsies, prog: Program, appUrl: string, cartId: string): Promise<ApplyTimes> {
+  let notAppliedAt = harness.monotonicMs();
+  const cart = await commitCart(app, prog, appUrl, cartId);
+  const committedAt = harness.monotonicMs();
+
+  for (;;) {
+    const askedAt = harness.monotonicMs();
+    const answer = await app.callAnswer(cart.started.call);
+    const readAt = harness.monotonicMs();
+
+    if (answer.kind === "STARTED") {
+      return { committedAt, notAppliedAt, appliedBy: readAt };
+    }
+
+    assert.equal(answer.kind, "CALL_NOT_YET_APPLIED", `${cartId}: ${JSON.stringify(answer)}`);
+    assert.ok(readAt - committedAt < harness.durationMs(STEP_BOUND), `${cartId}: not applied within the bound of a step`);
+    notAppliedAt = askedAt;
+    await harness.sleepMs(ANSWER_READ_PAUSE_MS);
+  }
+}
+
+/** Every call of every cart had its effect once. */
+async function checkCartsDone(app: H.Horsies, url: string, cartIds: ReadonlySet<string>): Promise<void> {
+  await helpers.waitEffectKeys(url, "checkout", cartIds);
+  await helpers.waitEffectKeys(url, "email", cartIds);
+  // A body writes its effect before its run ends. A run that never ends fails here at the bound.
+  await harness.waitUntil(
+    async () => {
+      for (const openRuns of [H.RunFilter.workflowRuns({ state: "ACTIVE" }), H.RunFilter.liveTaskRuns()]) {
+        const listed = await app.ops.listRuns(openRuns, { pageSize: 1 });
+
+        assert.ok(listed.kind === "FOUND", JSON.stringify(listed));
+
+        if (listed.value.items.length > 0) {
+          return undefined;
+        }
+      }
+
+      return true;
+    },
+    { bound: harness.STEP_BOUND, what: `the ends of the runs of ${[...cartIds].sort().join(", ")}` },
+  );
+  await invariants.checkEffectsOnce(url, { checkout: cartIds, email: cartIds });
+  await invariants.checkNoStuckRun(app);
+}
+
+/** The carts `<prefix>-0` to `<prefix>-<ROUNDS - 1>`. */
+const roundIds = (prefix: string): string[] => Array.from({ length: ROUNDS }, (_, number) => `${prefix}-${String(number)}`);
+
+interface ListenRefusal {
+  /** A session URL on which the LISTEN of a relay cannot work: the horsies database, which gets no notice of the app
+   * database, or a URL that nothing answers. */
+  readonly sessionUrl: (horsiesUrl: string) => string;
+  /** The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached. */
+  readonly exitCode: number;
+  readonly line: string;
+}
+
+const LISTEN_REFUSALS: Readonly<Record<string, ListenRefusal>> = {
+  listen_on_another_database: {
+    sessionUrl: (horsiesUrl) => horsiesUrl,
+    exitCode: 3,
+    line: "horsies worker refused [APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED]",
+  },
+  nothing_answers_the_listen: {
+    sessionUrl: () => "postgresql://postgres@127.0.0.1:1/no_server",
+    exitCode: 4,
+    line: "horsies worker refused [DATABASE_UNREACHABLE]",
+  },
+};
+
+describe("TXN-02 the relay wake that a worker declares", () => {
+  // The worker declares a relay that listens. A call whose commit sends the notice is applied at the notice; a call of an
+  // application that declares a polling relay sends no notice, and waits for the safety pass of the worker: the worker
+  // does not poll between the two.
+  test("txn_02_a_listening_relay_applies_a_call_at_its_notice_and_one_without_a_notice_at_the_safety_pass", async () => {
+    await harness.withScenario("txn02_listen", async (scenario) => {
+      const { url, workers } = scenario;
+      const prog = program();
+
+      await withAppDatabase(scenario, async (appUrl) => {
+        const worker = workers.start("storefront:shared_async", {
+          name: "listen",
+          env: { [APP_DATABASE_URL_VARIABLE]: urlOfTheWorker(appUrl), [WAKE_VARIABLE]: "listen" },
+        });
+
+        await withStorefront(url, appUrl, LISTENING, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+
+          let last = await applyTimes(app, prog, appUrl, "first");
+
+          // guarantee: O19p
+          assert.equal(await sessionsOfTheWorker(appUrl), 2, "the relay of the worker holds no session for its LISTEN");
+
+          // Each later call is committed right after a pass: the next safety pass is not due yet.
+          for (const cartId of roundIds("notice")) {
+            const heard = await applyTimes(app, prog, appUrl, cartId);
+            const waited = heard.appliedBy - heard.committedAt;
+            const sincePass = heard.appliedBy - last.notAppliedAt;
+
+            // guarantee: O21p
+            assert.ok(
+              waited < PASS_MARGIN_MS && sincePass < SAFETY_PASS_EVERY_MS,
+              `${cartId}: applied ${String(waited)} ms after its commit, ${String(sincePass)} ms after the last pass: `
+                + "not at its notice",
+            );
+            last = heard;
+          }
+
+          const silent = await withStorefront(url, appUrl, POLLING, async (quiet) => await applyTimes(quiet, prog, appUrl, "silent"));
+          const sincePass = silent.appliedBy - last.notAppliedAt;
+          const waited = silent.appliedBy - silent.committedAt;
+
+          // guarantee: O19p
+          assert.ok(
+            sincePass >= SAFETY_PASS_EVERY_MS,
+            `applied ${String(sincePass)} ms after the last pass with no notice: the relay reads the outbox more often than its `
+              + "safety pass",
+          );
+          // guarantee: O21p
+          assert.ok(
+            waited < SAFETY_PASS_EVERY_MS + PASS_MARGIN_MS,
+            `applied ${String(waited)} ms after its commit, later than the safety pass`,
+          );
+          await checkCartsDone(app, url, new Set(["first", ...roundIds("notice"), "silent"]));
+        });
+      });
+    });
+  }, 240_000);
+
+  test("txn_02_a_polling_relay_applies_a_call_within_its_interval_and_holds_no_listen", async () => {
+    await harness.withScenario("txn02_poll", async (scenario) => {
+      const { url, workers } = scenario;
+      const prog = program();
+
+      await withAppDatabase(scenario, async (appUrl) => {
+        const worker = workers.start("storefront:shared_async", {
+          name: "poll",
+          env: { [APP_DATABASE_URL_VARIABLE]: urlOfTheWorker(appUrl), [WAKE_VARIABLE]: "poll" },
+        });
+
+        await withStorefront(url, appUrl, POLLING, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          await applyTimes(app, prog, appUrl, "first");
+          // guarantee: O19p
+          assert.equal(await sessionsOfTheWorker(appUrl), 1, "a relay that polls holds a session for a LISTEN");
+
+          for (const cartId of roundIds("poll")) {
+            const polled = await applyTimes(app, prog, appUrl, cartId);
+            const waited = polled.appliedBy - polled.committedAt;
+
+            // guarantee: O21p
+            assert.ok(
+              waited < POLL_EVERY_MS + PASS_MARGIN_MS,
+              `${cartId}: applied ${String(waited)} ms after its commit, with a poll every ${String(POLL_EVERY_MS)} ms`,
+            );
+          }
+
+          await checkCartsDone(app, url, new Set(["first", ...roundIds("poll")]));
+        });
+      });
+    });
+  }, 240_000);
+
+  // There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in the
+  // outbox. The same worker app with a session URL of the app database relays them.
+  for (const [label, refusal] of Object.entries(LISTEN_REFUSALS)) {
+    test(`txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing [${label}]`, async () => {
+      await harness.withScenario("txn02_deaf", async (scenario) => {
+        const { url, workers } = scenario;
+        const prog = program();
+
+        await withAppDatabase(scenario, async (appUrl) => {
+          const listenOn = (sessionUrl: string): Record<string, string> => ({
+            [APP_DATABASE_URL_VARIABLE]: appUrl,
+            [WAKE_VARIABLE]: "listen_on_session_url",
+            [SESSION_URL_VARIABLE]: sessionUrl,
+          });
+
+          await withStorefront(url, appUrl, POLLING, async (app) => {
+            const cart = await commitCart(app, prog, appUrl, "c1");
+            const deaf = workers.start("storefront:shared_async", { name: "deaf", env: listenOn(refusal.sessionUrl(url)) });
+            const started = await exitCodeOfStart(deaf);
+
+            // guarantee: O19p
+            assert.equal(
+              started,
+              refusal.exitCode,
+              `the worker that cannot listen: ${String(started)}; ${deaf.logTail()}`,
+            );
+            // guarantee: O19p
+            assert.ok(deaf.logTail().split(/\r?\n/u).some((line) => line.startsWith(refusal.line)), deaf.logTail());
+            assert.deepEqual(await deaf.leakedChildren(), []);
+
+            for (const answer of [
+              await app.callAnswer(cart.started.call), await app.callAnswer(cart.sent.call), await app.callAnswer(cart.session.call),
+            ]) {
+              assert.equal(answer.kind, "CALL_NOT_YET_APPLIED", JSON.stringify(answer));
+            }
+
+            assert.equal(await outboxRows(appUrl), 3);
+
+            const hearing = workers.start("storefront:shared_async", { name: "hearing", env: listenOn(appUrl) });
+
+            await harness.liveWorkerId(app, hearing.pid);
+            await checkCartsDone(app, url, new Set(["c1"]));
+          });
+        });
+      });
+    }, 240_000);
+  }
 });

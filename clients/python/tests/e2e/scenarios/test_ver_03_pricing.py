@@ -11,6 +11,7 @@ from typing import Any, Final
 import pytest
 
 import horsies
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -52,6 +53,7 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         # run of version 1 and never the run of version 2.
         registrar = worker('registrar', (1, 2))
         await live_worker_id(app, registrar.pid)
+        feed_start = await watch_feed(app, 'ver03')
         registrar.terminate()
         worker_a = worker('worker-a', (1,))
         a_id = await live_worker_id(app, worker_a.pid)
@@ -98,6 +100,9 @@ async def test_ver_03_workers_serve_the_versions_they_register_a_move_replays_fi
         assert v2_end == horsies.Completed(Priced(label='V2', code_version=2)), v2_end
         p_state = await app.state(p_run)
         assert isinstance(p_state, horsies.Found) and (p_state.value.workflow_version, p_state.value.pending_version_move) == (2, None), p_state
+        moves = [e for e in await feed_since(app, 'ver03', feed_start) if isinstance(e, horsies.VersionMovedEvent)]
+        # guarantee: E11p
+        assert moves == [horsies.VersionMovedEvent(run=p_run.id, version=2)], moves
         p_events = await inv.history(app, p_run)
         assert inv.events_of(p_events, horsies.VersionMovedEvent) == [horsies.VersionMovedEvent(run=p_run.id, version=2)], p_events
         after_move = p_events[[type(e) for _, e in p_events].index(horsies.VersionMovedEvent):]

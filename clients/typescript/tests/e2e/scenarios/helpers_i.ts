@@ -152,24 +152,30 @@ export async function waitWorkerState(
   );
 }
 
-export async function waitForBeatAfter(app: H.Horsies, pid: number, moment: Date): Promise<void> {
-  await harness.waitUntil(
+/** What `ops.health()` reads of `worker`; a worker that it does not list fails. */
+export async function workerFacts(app: H.Horsies, worker: H.WorkerId): Promise<H.WorkerFacts | H.WorkerWithoutSnapshot> {
+  const health = await app.ops.health();
+
+  if (health.kind !== "FOUND") {
+    throw new Error(JSON.stringify(health));
+  }
+
+  const found = health.value.workers.filter((facts) => invariants.isSameId(facts.id, worker));
+
+  assert.equal(found.length, 1, `ops.health lists ${worker.toText()} ${String(found.length)} times`);
+
+  return helpersH.must(found[0], `ops.health does not list ${worker.toText()}`);
+}
+
+/** The state of `worker` once it beat after `lastBeat`, or once it is no longer LIVE. */
+export async function stateAtNextBeat(app: H.Horsies, worker: H.WorkerId, lastBeat: Date): Promise<H.WorkerStateCode> {
+  return await harness.waitUntil(
     async () => {
-      const health = await app.ops.health();
+      const facts = await workerFacts(app, worker);
 
-      if (health.kind !== "FOUND") {
-        return undefined;
-      }
-
-      for (const facts of harness.liveWorkerFacts(health.value)) {
-        if (facts.pid === pid && facts.lastBeatAt.getTime() > moment.getTime()) {
-          return true;
-        }
-      }
-
-      return undefined;
+      return facts.state !== "LIVE" || facts.lastBeatAt.getTime() > lastBeat.getTime() ? facts.state : undefined;
     },
-    { bound: harness.STEP_BOUND, what: `a beat of worker ${String(pid)} after the outage` },
+    { bound: harness.STEP_BOUND, what: `a beat of worker ${worker.toText()} after ${lastBeat.toISOString()}` },
   );
 }
 

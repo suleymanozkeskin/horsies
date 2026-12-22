@@ -9,8 +9,8 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, NoError, Retry, RunStop, Task, TaskRunRef, TaskSpec, Worker,
-    WorkflowContext,
+    DurableRunRef, Execution, NoError, Retry, RunStop, Task, TaskCall, TaskRunRef, TaskSpec,
+    Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +148,12 @@ macro_rules! async_program {
             }
             pub fn batch_call(input: BatchIn) -> DurableFunctionCall<BatchIn, BatchDone, NoError> {
                 OnboardingBatch::call(input)
+            }
+            pub fn quick_call(input: StepIn) -> TaskCall<StepIn, StepDone, NoError> {
+                Quick::call(input)
+            }
+            pub fn held_call(input: StepIn) -> TaskCall<StepIn, StepDone, NoError> {
+                Held::call(input)
             }
         }
     };

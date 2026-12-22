@@ -6,8 +6,8 @@ use std::fmt::Debug;
 
 use horsies::{
     Client, CommandOutcome, Fire, FireRefusalCode, HorsiesError, LimitKey, LimitRole, Origin,
-    PageRequest, Reason, RunFilter, RunId, RunSummary, StartOutcome, StartReason, TaskRunStateCode,
-    WaitAnswer, WorkflowRef, WorkflowRunId, WorkflowRunStateCode,
+    PageRequest, Reason, ReasonCode, RunFilter, RunId, RunSummary, StartOutcome, StartReason,
+    TaskRunStateCode, WaitAnswer, WorkflowRef, WorkflowRunId, WorkflowRunStateCode,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::invariants;
@@ -147,7 +147,7 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
                 .into_iter()
                 .filter(|fire| fire.fire_time > last_before)
                 .collect();
-            (after.len() >= SYNC_CATCH_UP as usize).then_some(after)
+            (after.len() > SYNC_CATCH_UP as usize).then_some(after)
         },
         STEP_BOUND,
         "the catch-up fires of sync after the restart",
@@ -272,6 +272,69 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         "the refused fire time made a run"
     );
 
+    // The scheduler fires `rollup` while no worker can take its wake-up: the run is committed and its graph is not
+    // built. A worker builds it after the queue resumes.
+    let paused_rollup = app
+        .queues()
+        .pause(
+            program::ROLLUP_QUEUE_NAME,
+            "sch01: no worker builds the rollup graph",
+        )
+        .await;
+    assert!(
+        matches!(paused_rollup, CommandOutcome::Applied { .. }),
+        "{paused_rollup:?}"
+    );
+    let paused_at = database_time(&app).await;
+    let unbuilt_fire = wait_until(
+        async || {
+            fires_of(&app, "rollup", &allowed("rollup"))
+                .await
+                .into_iter()
+                .find(|fire| fire.fire_time > paused_at)
+        },
+        STEP_BOUND,
+        "a rollup fire while its queue is paused",
+    )
+    .await;
+    let unbuilt_id = match &unbuilt_fire.run {
+        RunId::Workflow(id) => id.clone(),
+        RunId::Task(id) => panic!("rollup fired a task run {id}"),
+    };
+    let unbuilt = program::rollup_ref(unbuilt_id);
+    let builds_while_paused = program::rollup_build_pids(&url).len();
+    match app
+        .step(&unbuilt, "roll", program::rollup_node_definition())
+        .await
+    {
+        Err(reason) => {
+            // guarantee: T06p
+            assert_eq!(
+                Reason::code(&reason),
+                ReasonCode::GraphNotBuiltYet,
+                "{reason:?}"
+            );
+        }
+        Ok(_) => panic!("the graph was built while no worker could take its wake-up"),
+    }
+    let resumed_rollup = app
+        .queues()
+        .resume(
+            program::ROLLUP_QUEUE_NAME,
+            "sch01: a worker builds the rollup graph",
+        )
+        .await;
+    assert!(
+        matches!(resumed_rollup, CommandOutcome::Applied { .. }),
+        "{resumed_rollup:?}"
+    );
+    assert!(matches!(
+        app.wait(&unbuilt, STEP_BOUND).await,
+        Ok(WaitAnswer::Completed(_))
+    ));
+    // guarantee: T06p
+    assert!(program::rollup_build_pids(&url).len() > builds_while_paused);
+
     // Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
     for name in SCHEDULES {
         let stopped = app.schedules().pause(name, "scenario end").await;
@@ -321,6 +384,27 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
         "the fired runs and the hook runs ended",
     )
     .await;
+
+    // Every rollup graph build ran in a worker child process, never in the scheduler parent process.
+    let build_pids = program::rollup_build_pids(&url);
+    let child_pids = scenario
+        .workers
+        .get(second)
+        .descendants()
+        .expect("the descendants of the second worker");
+    for build_pid in &build_pids {
+        // guarantee: T06p
+        assert!(
+            *build_pid != first_pid && *build_pid != second_pid,
+            "a graph build ran in the scheduler process {build_pid}"
+        );
+    }
+    assert!(
+        build_pids
+            .iter()
+            .any(|pid| *pid != second_pid && child_pids.contains(pid)),
+        "no build in a child of the second worker: {build_pids:?} {child_pids:?}"
+    );
 
     let mut fired: BTreeMap<String, Vec<FiredFire>> = BTreeMap::new();
     for name in SCHEDULES {

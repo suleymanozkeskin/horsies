@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, CommandMoveVersionDeploy, Config, Database, Origin, PageRequest, RunEndKind, RunFilter,
-    RunId, RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery, SignalOutcome,
-    StartDeploy, StartOutcome, StartReason, StepKind, VersionMoveOutcome, VersionMoveReason,
-    WaitAnswer, WorkflowRunEvent, WorkflowRunId, WorkflowRunStateCode,
+    Client, CommandMoveVersionDeploy, Config, Database, FeedEvent, Origin, PageRequest, RunEndKind,
+    RunFilter, RunId, RunSummary, SendDeploy, SendOutcome, SendReason, SignalDelivery,
+    SignalOutcome, StartDeploy, StartOutcome, StartReason, StepKind, VersionMoveOutcome,
+    VersionMoveReason, WaitAnswer, WorkflowRunEvent, WorkflowRunId, WorkflowRunStateCode,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
@@ -17,7 +17,7 @@ use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effec
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::obs_ver_helpers::{
-    check_fresh_app_reads, child_run_ref, task_run_refs, wait_suspended_in,
+    check_fresh_app_reads, child_run_ref, feed_since, task_run_refs, wait_suspended_in, watch_feed,
 };
 use horsies_e2e::programs::pricing::{
     self, BEGIN, Begin, GO, Go, Label, PriceFamilyRef, PriceRunRef, Priced,
@@ -82,6 +82,7 @@ async fn scenario() {
         .expect("the registrar worker starts");
     let registrar_pid = scenario.workers.pid(registrar);
     let _ = live_worker_id(&app, registrar_pid).await;
+    let feed_start = watch_feed(&app, "ver03").await;
     let _exit = scenario
         .workers
         .get(registrar)
@@ -274,6 +275,18 @@ async fn scenario() {
         })
         .collect();
     assert_eq!(moved, vec![(p_run.id().clone(), 2)], "{p_rows:?}");
+    let moves: Vec<(WorkflowRunId, u16)> = feed_since(&app, "ver03", &feed_start)
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::VersionMoved { run, version }) => {
+                Some((run, version))
+            }
+            _ => None,
+        })
+        .collect();
+    // guarantee: E11p
+    assert_eq!(moves, vec![(p_run.id().clone(), 2)], "feed version moves");
     let moved_at = p_rows
         .iter()
         .position(|row| matches!(&row.event, WorkflowRunEvent::VersionMoved { .. }))
