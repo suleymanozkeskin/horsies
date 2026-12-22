@@ -34,6 +34,7 @@ mod graph_start;
 mod grow_pass;
 mod harness;
 mod held_keyed_calls;
+mod inline_begin;
 mod keyed_node_start;
 mod limit_places;
 mod limited_runs;

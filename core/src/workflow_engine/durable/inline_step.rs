@@ -24,6 +24,11 @@
 //!   starts another attempt, are written when nothing of the attempt runs any
 //!   more ([`InlineAttemptScope::all_ended`]). Work that does not stop makes
 //!   its wake-up a stuck occupant of its seat.
+//! - A begin whose outcome is unknown (its connection was lost at the commit)
+//!   is sent again while the wake-up has time ([`begin_attempt`]). The wake-up
+//!   holds its claim, so the record says whether an earlier try committed: the
+//!   attempt then runs, once. When the time of the wake-up ends first, the next
+//!   wake-up finds a lost attempt, and nothing says that its body did not run.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -74,7 +79,8 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
@@ -449,25 +455,26 @@ where
     drop(conn);
 
     {
+        let time = WakeUpTimeLeft {
+            limit: wake_up_deadline,
+            stop: cancel,
+        };
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
         //    + horsies_task_runs + horsies_feed_pending before running body).
         let begin_res = {
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
-            begin_inline_attempt_tx(
-                pool,
-                log,
-                &run_leaf,
-                &steps_leaf,
-                &sup_leaf,
+            let to_begin = AttemptToBegin {
                 req,
+                run_leaf: &run_leaf,
+                steps_leaf: &steps_leaf,
+                sup_leaf: &sup_leaf,
                 task_run_id,
                 task_name_id,
                 options_id,
                 max_attempts,
-                &encoded_input,
-                deadline,
-            )
-            .await?
+                encoded_input: &encoded_input,
+            };
+            begin_attempt(pool, log, &to_begin, &time, deadline).await?
         };
 
         let (attempt, began_at) = match begin_res {
@@ -478,10 +485,6 @@ where
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
-        let time = WakeUpTimeLeft {
-            limit: wake_up_deadline,
-            stop: cancel,
-        };
         let work = InlineAttemptScope::new(attempt_facts_of(req, task_run_id, attempt)?);
         let bounds = InlineAttemptBounds {
             timeout: req.config.attempt_timeout,
@@ -964,9 +967,9 @@ struct WakeUpTimeLeft<'a> {
     stop: &'a CancellationToken,
 }
 
-/// Whether the end of an attempt is written again.
+/// Whether the begin or the end of an attempt is written again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NextEndWrite {
+enum NextWrite {
     Now,
     /// The wake-up reached its time limit, or was stopped.
     NoTimeLeft,
@@ -984,17 +987,17 @@ impl WakeUpTimeLeft<'_> {
     }
 
     /// Waits for `wait`, or for the time left when that is shorter, before the
-    /// next write of an end. The last write starts at the time limit at the
-    /// latest.
-    async fn wait_for_next_write(&self, wait: Duration) -> NextEndWrite {
+    /// next write of a begin or an end. The last write starts at the time limit
+    /// at the latest.
+    async fn wait_for_next_write(&self, wait: Duration) -> NextWrite {
         let left = self.left();
         if left.is_zero() {
-            return NextEndWrite::NoTimeLeft;
+            return NextWrite::NoTimeLeft;
         }
         tokio::select! {
             biased;
-            () = self.stop.cancelled() => NextEndWrite::NoTimeLeft,
-            () = tokio::time::sleep(wait.min(left)) => NextEndWrite::Now,
+            () = self.stop.cancelled() => NextWrite::NoTimeLeft,
+            () = tokio::time::sleep(wait.min(left)) => NextWrite::Now,
         }
     }
 }
@@ -1031,15 +1034,100 @@ async fn write_attempt_end(
             settled => return settled,
         };
         match time.wait_for_next_write(wait).await {
-            NextEndWrite::Now => tracing::warn!(
+            NextWrite::Now => tracing::warn!(
                 workflow_run_id = %begun.req.workflow_run_id,
                 step_seq = begun.req.step_seq,
                 attempt = begun.attempt,
                 "the end of an inline step attempt was not written, and is written again: {failed}"
             ),
-            NextEndWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
+            NextWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
         }
         wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
+    }
+}
+
+/// The attempt that a wake-up begins, and the leaves of its run that the begin
+/// reads and writes.
+#[derive(Clone, Copy)]
+struct AttemptToBegin<'a> {
+    req: &'a InlineStepRequest,
+    run_leaf: &'a str,
+    steps_leaf: &'a str,
+    sup_leaf: &'a str,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    options_id: i32,
+    max_attempts: i16,
+    encoded_input: &'a [u8],
+}
+
+/// What a wake-up knows of its earlier tries to begin one attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlierTries {
+    /// None of them committed.
+    NoneCommitted,
+    /// One of them can have committed: the attempt can be in the record, and
+    /// its body did not run.
+    OutcomeUnknown,
+}
+
+impl EarlierTries {
+    /// What is known after one more try, which failed with `failed`. Pure.
+    fn and(self, failed: &BrokerError) -> Self {
+        match (self, failed) {
+            (Self::OutcomeUnknown, _)
+            | (_, BrokerError::Statement(StatementFailure::OutcomeUnknown { .. })) => {
+                Self::OutcomeUnknown
+            }
+            (Self::NoneCommitted, _) => Self::NoneCommitted,
+        }
+    }
+}
+
+/// Begins the attempt `to_begin`, each try in a transaction of its own.
+/// `deadline` is the one of the first try.
+///
+/// A try whose outcome is unknown is followed by another one while the wake-up
+/// has time, after the waits of every end write ([`END_RESEND_FIRST_WAIT`],
+/// doubled up to [`END_RESEND_LONGEST_WAIT`]). The wake-up holds its claim over
+/// all tries, and no body runs before this function answers. So a begin that a
+/// try finds in the record is one whose body did not run, and the attempt runs
+/// with it. A try that committed nothing for sure, with no unknown outcome
+/// before it, is not repeated: nothing is in flight, and the next wake-up begins
+/// the attempt.
+///
+/// Errors: the failure of the last try. After an unknown outcome the attempt can
+/// be in flight in the record, so the wake-up must not end cleanly.
+async fn begin_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    time: &WakeUpTimeLeft<'_>,
+    mut deadline: WorkDeadline,
+) -> Result<InlineBeginStatus, DurableBodyError> {
+    let mut earlier = EarlierTries::NoneCommitted;
+    let mut wait = END_RESEND_FIRST_WAIT;
+    loop {
+        let begun = begin_inline_attempt_tx(pool, log, to_begin, earlier, deadline).await;
+        let failed = match begun {
+            Err(DurableBodyError::Broker(error)) if error.is_retryable() => error,
+            settled => return settled,
+        };
+        earlier = earlier.and(&failed);
+        if earlier == EarlierTries::NoneCommitted {
+            return Err(DurableBodyError::Broker(failed));
+        }
+        match time.wait_for_next_write(wait).await {
+            NextWrite::Now => tracing::warn!(
+                workflow_run_id = %to_begin.req.workflow_run_id,
+                step_seq = to_begin.req.step_seq,
+                "the begin of an inline step attempt has an unknown outcome, and is sent again: \
+                 {failed}"
+            ),
+            NextWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
+        }
+        wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
+        deadline = pool.worker_parent_work_deadline();
     }
 }
 
@@ -1052,21 +1140,30 @@ enum InlineBeginStatus {
     RunAbsent,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One try of [`begin_attempt`], after the tries `earlier` of the same wake-up.
+///
+/// A begin that one of them committed is answered, and nothing more is written.
+/// It comes before the state of the run: the attempt is in flight in the record,
+/// so it runs, as one does whose begin answered before the run was paused or
+/// entered its ending.
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
     log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    sup_leaf: &str,
-    req: &InlineStepRequest,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    max_attempts: i16,
-    encoded_input: &[u8],
+    to_begin: &AttemptToBegin<'_>,
+    earlier: EarlierTries,
     deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
+    let AttemptToBegin {
+        req,
+        run_leaf,
+        steps_leaf,
+        sup_leaf,
+        task_run_id,
+        task_name_id,
+        options_id,
+        max_attempts,
+        encoded_input,
+    } = *to_begin;
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
@@ -1120,6 +1217,15 @@ async fn begin_inline_attempt_tx(
         if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
         {
             return Ok(InlineBeginStatus::LostClaim);
+        }
+        let committed = match earlier {
+            EarlierTries::NoneCommitted => None,
+            EarlierTries::OutcomeUnknown => {
+                read_committed_begin_in(&mut tx, log, to_begin, deadline).await?
+            }
+        };
+        if let Some(begun) = committed {
+            return Ok(begun);
         }
         match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
             HeldRunState::Active => {}
@@ -1323,6 +1429,62 @@ async fn begin_inline_attempt_tx(
             Err(err)
         }
     }
+}
+
+/// The begin of the attempt `to_begin` that this wake-up committed; `None` when it
+/// committed none. The caller holds the row and lock X of the run, and checked the
+/// claim. Reads only.
+async fn read_committed_begin_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    deadline: WorkDeadline,
+) -> Result<Option<InlineBeginStatus>, BrokerError> {
+    const STATEMENT: &str = "durable_inline_read_committed_begin";
+    let AttemptToBegin {
+        req,
+        steps_leaf,
+        sup_leaf,
+        task_run_id,
+        ..
+    } = *to_begin;
+    let sql = format!(
+        "SELECT s.inline_attempt_began_at AS began_at, \
+                (SELECT count(*) + 1 FROM horsies.{sup_leaf} a \
+                 WHERE a.task_run_id = $5 AND a.retention_class_id = $3)::smallint AS attempt \
+         FROM horsies.{steps_leaf} s \
+         WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
+           AND s.state = 3 AND s.inline_attempt_claim_generation = $4"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int8,
+            ParameterType::Uuid,
+        ],
+        &[
+            &req.workflow_run_id,
+            &req.step_seq,
+            &req.retention_class_id,
+            &req.claim_generation,
+            &task_run_id,
+        ],
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(InlineBeginStatus::Begun {
+        attempt: get_col(row, STATEMENT, "attempt")?,
+        began_at: get_col(row, STATEMENT, "began_at")?,
+    }))
 }
 
 /// Writes the end of the attempt `begun` with its result, the succeeded step,

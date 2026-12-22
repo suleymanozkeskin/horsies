@@ -1,8 +1,8 @@
 //! Tests of the attempts of the steps that run inside their wake-up (an
 //! inline step and a database step): the time that the end of an attempt has,
-//! the write of an end that a database failure stopped, the end of a step whose
-//! run ends before its next attempt, and a step whose declaration a deploy
-//! changes between two attempts. Each test runs the engine's
+//! the write of a begin and of an end that a database failure stopped, the end
+//! of a step whose run ends before its next attempt, and a step whose
+//! declaration a deploy changes between two attempts. Each test runs the engine's
 //! production path (`run_durable_wake_up`) on PostgreSQL. Time that a body
 //! uses passes on the client clock alone ([`pass_time`]).
 
@@ -611,6 +611,111 @@ async fn an_inline_end_that_lost_its_connection_is_written_again_and_recorded_on
     }
 }
 
+/// Runs a wake-up whose code arms `fault` and then makes the call of an inline
+/// step with one retry: the begin of the attempt meets the fault at its commit.
+/// The body counts itself in `bodies`, and ends by `body`.
+async fn turn_with_a_fault_at_the_begin(
+    fx: &DurableFixture,
+    proxy: &Arc<TaskFaultProxy>,
+    fault: WireFaultRule,
+    bodies: &Arc<AtomicUsize>,
+    body: InlineBodyEnd,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = warm_plaintext_proxy_pool(proxy, fx.db.url()).await;
+    let (proxy, bodies) = (Arc::clone(proxy), Arc::clone(bodies));
+    run_durable_wake_up(
+        pool,
+        StatementLog::Off,
+        &begun,
+        &long_wake_up(fx),
+        move |ctx| {
+            Box::pin(async move {
+                let config = InlineStepConfig {
+                    retry: retry_in_a_minute(),
+                    ..InlineStepConfig::default()
+                };
+                proxy.arm(fault);
+                let _step = ctx
+                    .inline_step("work.inline", b"{}".to_vec(), config, &[], move |_input| {
+                        let _before = bodies.fetch_add(1, Ordering::SeqCst);
+                        async move { body.result() }
+                    })
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .map(|report| report.outcome)
+}
+
+/// The commit of the begin of an inline attempt loses its connection, before the
+/// server got it or after (its reply is lost): the wake-up begins the same attempt
+/// again, and its body runs once. It is so for the first attempt of a step and for
+/// its retry.
+#[tokio::test]
+async fn an_inline_begin_that_lost_its_connection_is_sent_again_and_its_body_runs_once() {
+    for fault in [
+        WireFaultRule::ResetBeforeNextCommitSend,
+        WireFaultRule::ResetOnNextCommitReply,
+    ] {
+        for attempt in [1_i16, 2] {
+            let fx = DurableFixture::new().await;
+            let run = fx.start_parent(b"{}").await;
+            let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
+            let bodies = Arc::new(AtomicUsize::new(0));
+            if attempt == 2 {
+                let (none, fails) = (WireFaultRule::PassThrough, InlineBodyEnd::Fails);
+                let first = turn_with_a_fault_at_the_begin(&fx, &proxy, none, &bodies, fails).await;
+                assert!(
+                    matches!(first, Ok(DurableTurnOutcome::Suspend { .. })),
+                    "the function waits for the next attempt: {first:?}"
+                );
+                pass_a_minute(&fx).await;
+                bodies.store(0, Ordering::SeqCst);
+            }
+
+            let returns = InlineBodyEnd::Returns;
+            let outcome =
+                turn_with_a_fault_at_the_begin(&fx, &proxy, fault, &bodies, returns).await;
+
+            assert!(
+                matches!(outcome, Ok(DurableTurnOutcome::Completed { .. })),
+                "{fault:?} attempt {attempt}: the begin is sent again: {outcome:?}"
+            );
+            let (lost_replies, lost_commits, _silenced) = proxy.fired();
+            assert_eq!(
+                lost_replies + lost_commits,
+                1,
+                "{fault:?} attempt {attempt}"
+            );
+            assert_eq!(
+                bodies.load(Ordering::SeqCst),
+                1,
+                "{fault:?} attempt {attempt}: the runs of the body"
+            );
+            assert_eq!(
+                step_run_end(&fx, run).await,
+                Some(StepRunEnd {
+                    final_attempt: Some(attempt),
+                    ..StepRunEnd::of_first_attempt(
+                        RunEndKind::Completed,
+                        SeatEndCode::BodyEnded,
+                        None,
+                    )
+                }),
+                "{fault:?} attempt {attempt}"
+            );
+            assert_eq!(
+                counters_after_the_step(&fx, run).await,
+                (0, 0, 1, 0),
+                "{fault:?} attempt {attempt}: open steps, failed steps, ranks, hook runs"
+            );
+        }
+    }
+}
+
 /// The wake-up `begun` on an isolated seat, whose body has 10 s to stop.
 pub(super) fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
     HostedWakeUp {
@@ -1110,6 +1215,20 @@ async fn an_ending_that_recovers_a_lost_inline_attempt_ends_the_run() {
 // A deploy between two attempts of a step
 // ---------------------------------------------------------------------------
 
+/// Moves the clock of the database past the retry delay of
+/// [`retry_in_a_minute`].
+async fn pass_a_minute(fx: &DurableFixture) {
+    let _now = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance the clock");
+}
+
 /// Runs the first attempt of a step of `kind` with the code of `first`, and the
 /// second one, 61 s later, with the code of `second`. Gives the end of the
 /// second wake-up, whose function returns after the step.
@@ -1140,15 +1259,7 @@ async fn attempts_over_a_deploy(
         ),
         "{kind:?}: the function waits for the next attempt: {waits:?}"
     );
-    let _now = fx
-        .db
-        .client()
-        .query_one(
-            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
-            &[],
-        )
-        .await
-        .expect("advance the clock");
+    pass_a_minute(fx).await;
     of_deploy(second).await
 }
 
