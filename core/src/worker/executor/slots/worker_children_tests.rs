@@ -39,7 +39,7 @@ fn launch(command: ChildCommand) -> ChildLaunch {
     ChildLaunch {
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoWorkerOfClient,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
         command,
         preload: PreloadProgram::NoPreloadProgram,
         program: ChildProgram::Host,

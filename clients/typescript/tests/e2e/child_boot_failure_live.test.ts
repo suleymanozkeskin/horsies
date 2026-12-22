@@ -9,7 +9,18 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
-import { BIN_PATH, DEFAULT_TASKS_SOURCE, endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, workerModuleSource } from "../support/cli_worker.ts";
+import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from "../../horsies/src/index.ts";
+import {
+  BIN_PATH,
+  DEFAULT_TASKS_SOURCE,
+  endedWithin,
+  HORSIES_INDEX_URL,
+  spawnWorker,
+  TS_ROOT,
+  untilLive,
+  WAIT_BOUND_MS,
+  workerModuleSource,
+} from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TIMEOUT_MS = 120_000;
@@ -24,7 +35,8 @@ const CHILD_BOOT_ATTEMPTS = 3;
 const LOAD_FAILED = "the app or a task module could not be imported: ";
 
 /** The words of the worker for a child whose program serves another app. */
-const ANOTHER_APP = "the program of the child serves another app than the worker: AnotherAppServed: ";
+const ANOTHER_APP =
+  "the program of the child serves another app than the worker: AnotherAppServed: this child has other definitions than its worker process: ";
 
 /** The last line of each bad program tells a child from its worker, as a module that changed under a running worker would. */
 const IN_A_CHILD = `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};\nif (readChildProcessState() !== undefined)`;
@@ -91,10 +103,10 @@ const CASES: readonly BootCase[] = [
     // A program that serves two apps one after the other gives this: each child reaches the first one.
     name: "a program script whose child serves the worker of another app",
     files: {
-      "app.ts": script("").replace(`name: "boot-worker"`, `name: readChildProcessState() === undefined ? "boot-worker" : "other-worker"`),
+      "app.ts": script("").replace(`name: "cli_worker_task"`, `name: readChildProcessState() === undefined ? "cli_worker_task" : "task_of_the_first_app"`),
     },
     argumentsOf: (entry) => [entry],
-    named: `${ANOTHER_APP}this child serves the worker "other-worker" with the definitions `,
+    named: `${ANOTHER_APP}the task "cli_worker_task" is not in the child; the task "task_of_the_first_app" is not in the worker process.`,
   },
   {
     // A deployment that changes the files under a running worker gives this.
@@ -106,7 +118,16 @@ const CASES: readonly BootCase[] = [
       ].join("\n"),
     },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],
-    named: `${ANOTHER_APP}this child serves the worker `,
+    named: `${ANOTHER_APP}the task "cli_worker_task" is not in the child; the task "newer_task" is not in the worker process.`,
+  },
+  {
+    // The program makes the timeout again in each process: the refusal says which value to repair.
+    name: "a program script that makes a timeout from the process id",
+    files: {
+      "app.ts": script("").replace("timeout: Duration.seconds(10)", "timeout: Duration.seconds(10 + process.pid)"),
+    },
+    argumentsOf: (entry) => [entry],
+    named: `${ANOTHER_APP}the task "cli_worker_task" differs in its timeout.`,
   },
   {
     name: "a module of the worker command whose definitions cannot be read",
@@ -124,6 +145,73 @@ const CASES: readonly BootCase[] = [
     named: LOAD_FAILED + "RangeError: planned in the definitions",
   },
 ];
+
+/** The program of the test sends to the task that the worker programs serve. */
+const SENT_TASK = defineTask({
+  name: "cli_worker_task",
+  input: h.none(),
+  output: h.none(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(10),
+  retention: Retention.days(1),
+});
+
+/** Sends one run when the worker has opened the id ranges of its new database, and waits for its end. */
+async function runOfTheWorker(client: Horsies, stderr: () => string): Promise<string> {
+  const deadline = Date.now() + WAIT_BOUND_MS;
+  let last = "no send";
+
+  while (Date.now() < deadline) {
+    const sent = await client.send(SENT_TASK, null);
+
+    if (sent.kind === "SENT") {
+      return (await client.wait(sent.run, { maxWait: Duration.seconds(30) })).kind;
+    }
+
+    last = JSON.stringify(sent.reason);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+
+  throw new Error(`no send was written: ${last}; stderr=${stderr()}`);
+}
+
+describe("a program whose settings hold the process id", () => {
+  // Each child runs the program again, so it makes another worker name and other counts, and the same definitions.
+  const source = script("")
+    .replace(`name: "boot-worker"`, "name: `host-${process.pid}`")
+    .replace("seatsPerProcess: 2", "seatsPerProcess: 2 + (process.pid % 3)")
+    .replace(`?? "" },`, `?? "", poolSize: 5 + (process.pid % 3) },`);
+
+  for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {
+    test(`boots and serves [${runtime}]`, async () => {
+      const directory = mkdtempSync(path.join(tmpdir(), "horsies-process-id-"));
+
+      try {
+        await withTempDatabase(`process_id_${runtime}`, async (databaseUrl) => {
+          const entry = path.join(directory, "app.ts");
+
+          writeFileSync(entry, source, "utf8");
+
+          const worker = spawnWorker([entry], databaseUrl, {}, runtimePath);
+          const created = Horsies.create(Definitions({ tasks: [implement(SENT_TASK, async () => ok(null))] }), { database: { url: databaseUrl } });
+
+          assert.equal(created.kind, "OK");
+
+          try {
+            await untilLive(created.value, worker.stderr);
+            assert.equal(await runOfTheWorker(created.value, worker.stderr), "COMPLETED");
+            assert.equal(worker.stderr().includes("Child boot attempt"), false, worker.stderr().slice(-3_000));
+          } finally {
+            await created.value.close();
+            worker.child.kill("SIGKILL");
+          }
+        });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }, TIMEOUT_MS);
+  }
+});
 
 describe("a child that cannot serve", () => {
   for (const [runtime, runtimePath] of Object.entries(RUNTIMES)) {

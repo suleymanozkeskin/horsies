@@ -46,6 +46,23 @@ impl Task for Answer {
     }
 }
 
+/// A task that only the program of a child serves.
+struct TaskOfAnotherApp;
+
+#[horsies::task]
+impl Task for TaskOfAnotherApp {
+    const NAME: &'static str = "child_boot_live_other";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).retry(Retry::none())
+    }
+    async fn run(_attempt: Attempt, input: String) -> Result<String, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
 /// What the program of the worker does before it serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Program {
@@ -57,8 +74,10 @@ enum Program {
     ChildPanics,
     /// In a child, `create` refuses the settings, and the program panics with the refusal.
     ChildSettingsRefused,
-    /// In a child, the program serves a worker with another name, as a program that serves two apps does.
+    /// In a child, the program serves other definitions, as a program that serves two apps does.
     ChildServesAnotherApp,
+    /// In each process, the worker name, the pool size and the seats hold the process id.
+    SettingsHoldTheProcessId,
     /// In each process, a first client is dropped before the second one serves.
     DropsAClient,
     /// In each process, a first `create` is refused before the second one passes.
@@ -66,12 +85,13 @@ enum Program {
 }
 
 impl Program {
-    const ALL: [Program; 7] = [
+    const ALL: [Program; 8] = [
         Program::ChildReturns,
         Program::ChildExits,
         Program::ChildPanics,
         Program::ChildSettingsRefused,
         Program::ChildServesAnotherApp,
+        Program::SettingsHoldTheProcessId,
         Program::DropsAClient,
         Program::CreatesAgain,
     ];
@@ -84,6 +104,7 @@ impl Program {
             Program::ChildPanics => "child_panics",
             Program::ChildSettingsRefused => "child_settings_refused",
             Program::ChildServesAnotherApp => "child_serves_another_app",
+            Program::SettingsHoldTheProcessId => "settings_hold_the_process_id",
             Program::DropsAClient => "drops_a_client",
             Program::CreatesAgain => "creates_again",
         }
@@ -101,18 +122,35 @@ impl Program {
 const WORKER_NAME: &str = "child_boot_live";
 
 fn create(url: &str) -> Result<Client, InvalidConfig> {
-    create_with_worker(url, WORKER_NAME)
-}
-
-fn create_with_worker(url: &str, worker_name: &str) -> Result<Client, InvalidConfig> {
-    let worker =
-        Worker::new(worker_name).shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
-            count: 1,
-            seats_per_process: 2,
-            max_drain_time: Duration::from_secs(5),
-        }));
+    let worker = worker_with(WORKER_NAME, 2);
     let config = Config::new(Database::new(url)).worker(worker);
     Client::create(Definitions::new().task::<Answer>(), config)
+}
+
+fn worker_with(name: &str, seats_per_process: u32) -> Worker {
+    Worker::new(name).shared_async(SharedAsyncProcesses::new(SharedProcessSpec {
+        count: 1,
+        seats_per_process,
+        max_drain_time: Duration::from_secs(5),
+    }))
+}
+
+/// The app of [`create`] with settings that each process makes again.
+fn create_from_process_id(url: &str) -> Result<Client, InvalidConfig> {
+    let process_id = std::process::id();
+    let worker = worker_with(&format!("host-{process_id}"), 2 + process_id % 3);
+    let database = Database::new(url).pool_size(5 + process_id % 3);
+    Client::create(
+        Definitions::new().task::<Answer>(),
+        Config::new(database).worker(worker),
+    )
+}
+
+fn create_another_app(url: &str) -> Result<Client, InvalidConfig> {
+    Client::create(
+        Definitions::new().task::<TaskOfAnotherApp>(),
+        Config::new(Database::new(url)).worker(worker_with(WORKER_NAME, 2)),
+    )
 }
 
 fn created(url: &str) -> Client {
@@ -163,8 +201,12 @@ fn run_program(program: Program, url: &str) -> ExitCode {
         }
         (Program::ChildSettingsRefused, true) => panic!("the program of the child: {}", refused()),
         (Program::ChildServesAnotherApp, true) => {
-            let another = create_with_worker(url, "another_app").expect("the settings are valid");
+            let another = create_another_app(url).expect("the settings are valid");
             return serve(&another);
+        }
+        (Program::SettingsHoldTheProcessId, _) => {
+            let client = create_from_process_id(url).expect("the settings are valid");
+            return serve(&client);
         }
         (Program::DropsAClient, _) => drop(created(url)),
         (Program::CreatesAgain, _) => {
@@ -220,12 +262,16 @@ fn run_tests() {
             "the app or a task module could not be imported: InvalidConfig: Client::create was refused (1 problem(s)): DATABASE_URL_MALFORMED [database]: ",
         ),
         (
-            "the_worker_names_both_apps_of_a_child_that_serves_another_one",
+            "the_worker_names_the_tasks_that_differ_in_a_child_that_serves_another_app",
             Program::ChildServesAnotherApp,
-            "the program of the child serves another app than the worker: AnotherAppServed: this child serves the worker \"another_app\" with the definitions ",
+            "the program of the child serves another app than the worker: AnotherAppServed: this child has other definitions than its worker process: the task \"child_boot_live_answer\" is not in the child; the task \"child_boot_live_other\" is not in the worker process.",
         ),
     ];
     let serves = [
+        (
+            "a_program_whose_worker_name_and_counts_hold_the_process_id_has_no_failed_boot",
+            Program::SettingsHoldTheProcessId,
+        ),
         (
             "a_program_that_drops_a_client_before_another_one_serves_has_no_failed_boot",
             Program::DropsAClient,

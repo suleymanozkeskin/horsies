@@ -217,7 +217,7 @@ def seed_frames() -> None:
             b"",
         ),
         "init_host": (
-            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_worker_of_client"}}',
+            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
             b"",
         ),
         "run_isolated": (

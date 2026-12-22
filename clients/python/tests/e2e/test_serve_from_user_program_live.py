@@ -169,6 +169,19 @@ async def test_a_program_that_skips_serve_in_the_child_ends_the_serve_with_a_ref
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
+async def test_a_program_whose_worker_name_and_settings_hold_the_process_id_boots_and_serves(
+    db_url: str, tmp_path: pathlib.Path
+) -> None:
+    async with _program_worker([str(_PROGRAMS / 'serve_named_by_process_script.py')], db_url, tmp_path) as worker:
+        async with _producer(serve_tasks.DEFINITIONS, db_url) as app:
+            await _wait_for_live_worker(app, timeout_s=60)
+            found = await _facts_of_each_seat(app)
+    _assert_each_seat_ran_in_its_own_child(found, worker.pid, optimize=0, dev_mode=False)
+    assert 'another app' not in (tmp_path / 'err.log').read_text(encoding='utf-8')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
 async def test_a_program_that_serves_a_second_app_is_refused_and_no_child_runs_the_code_of_the_first_one(
     db_url: str, tmp_path: pathlib.Path
 ) -> None:
@@ -178,7 +191,7 @@ async def test_a_program_that_serves_a_second_app_is_refused_and_no_child_runs_t
     assert code == 1, (code, out)
     assert 'CHILD_BOOT_ATTEMPTS_EXHAUSTED' in out, out
     assert 'the program of the child serves another app than the worker' in out, out
-    assert 'first-app' in out and 'second-app' in out, out
+    assert 'the task "sp_second_app_only" is not in the child' in out, out
 
 
 @pytest.mark.e2e

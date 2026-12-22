@@ -49,12 +49,21 @@ At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
 
 A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code.
 
-The worker gives each child the name of its worker and a digest of its tasks and workflow versions. The child compares them with the app that its own program serves:
+The worker gives each child a list of its definitions. The child compares it with the definitions that its own program serves:
 
-- When they are the same, the child serves. A changed body with the same definition runs in each later child, because the digest covers the definitions and not the code of the bodies.
-- When they differ, the child takes no run. The worker logs `the program of the child serves another app than the worker`, with the name and the digest of both. After 3 such starts, the worker stops and `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A process supervisor that starts the worker again starts it with the new files.
+| Definition | What is compared |
+|---|---|
+| Task | The name, the queue, the execution kind, the timeout, the cancel grace, the retry policy, the run limit, the retention, the names of its published values |
+| Workflow | The name, the form, the signals, the names of its published values |
+| Workflow version | The number, the queue, the priority, the execution kind, the deadline, the run limit, the retention, the steps, the wait targets, the end hooks, the signals, the steps of one segment |
+| Schedule | The name and the target |
 
-A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The name of the worker and the definitions must be the same each time that the program starts: do not put a process id or a random text into them.
+Nothing else is compared. The name of the worker, the database settings, the counts of processes and seats, the log settings, and the times and the input of a schedule can differ in each process. So a worker name can hold the process id.
+
+- When they are the same, the child serves. A changed body with the same definition runs in each later child, because the comparison covers the definitions and not the code of the bodies.
+- When they differ, the child takes no run. The worker logs `the program of the child serves another app than the worker`, with the definitions that differ, for example `the task "send_report" differs in its timeout`. After 3 such starts, the worker stops and `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A process supervisor that starts the worker again starts it with the new files.
+
+A program gets the same refusal when it serves one app and then another one: each child runs the program from its start and reaches the first `serve`. Serve one app in one program. The definitions must be the same each time that the program starts. Do not make a value of a definition from the time, a random value or the process id: the refusal names the definition and the field.
 
 Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 

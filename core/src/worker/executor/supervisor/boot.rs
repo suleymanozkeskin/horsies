@@ -52,7 +52,7 @@ pub enum BootFailureCause {
     AppLoadFailed,
     /// Repeats: the program of the child serves another app than the worker.
     /// A program that serves two apps, and files that changed under a running
-    /// worker, give this; the detail names both apps.
+    /// worker, give this; the detail names the definitions that differ.
     AnotherAppServed,
     /// Repeats: the child could not set up its connection pool. Can clear
     /// after the first start while another child of its execution class

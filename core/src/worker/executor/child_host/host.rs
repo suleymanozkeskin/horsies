@@ -1967,9 +1967,9 @@ mod tests {
         );
     }
 
-    /// An init frame of an isolated child for the worker `worker_name` with the
-    /// definitions of `definitions` (the digits of a digest).
-    fn init_of_worker(worker_name: &str, definitions: &str) -> InitFrame {
+    /// An init frame of an isolated child for a worker that serves the task
+    /// `task_name`.
+    fn init_of_worker(task_name: &str) -> InitFrame {
         let meta = serde_json::json!({
             "kind": "init",
             "protocol": PROTOCOL_VERSION,
@@ -1983,7 +1983,9 @@ mod tests {
             "sends_and_starts": "allowed",
             "notice_forwarding": "not_forwarded",
             "ended_spans": {"kind": "no_spans"},
-            "served_app": {"kind": "worker", "worker_name": worker_name, "definitions": definitions},
+            "served_app": {"kind": "of_client", "definitions": [
+                {"kind": "task", "name": task_name, "fields": {"timeout": "0123456789abcdef"}},
+            ]},
         })
         .to_string();
         let raw = frame_bytes(&meta, b"");
@@ -1993,11 +1995,10 @@ mod tests {
     }
 
     /// The program of a child reached the `serve` of another app: the child
-    /// reports it with both names, takes no run and never reports ready.
+    /// reports the tasks that differ, takes no run and never reports ready.
     #[test]
     fn a_child_that_serves_another_app_than_its_worker_reports_it_and_serves_nothing() {
-        let digest = "ab".repeat(32);
-        let init = init_of_worker("orders", &digest);
+        let init = init_of_worker("orders");
         let app = ChildApp {
             code: AppCode::of_tasks(crate::core::TaskRegistry::new()),
             host: ChildHostFacts {
@@ -2008,7 +2009,7 @@ mod tests {
                 event_loop: EventLoopWatch::RuntimeOnly,
                 exit: ProcessExit::Standard,
                 host_core: HostCoreWatch::NoHostCore,
-                served_app: init_of_worker("invoices", &digest).served_app,
+                served_app: init_of_worker("invoices").served_app,
             },
         };
         let (ours, theirs) = UnixStream::pair().expect("a socket pair");

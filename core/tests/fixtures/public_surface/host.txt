@@ -78,7 +78,6 @@ use DeclaredCodesRefused
 use DeclaredErrorCode
 use DeclaredErrorCodes
 use DeferredCallCause
-use DefinitionsDigest
 use DetailProblem
 use DetailTarget
 use DetailText
@@ -233,6 +232,7 @@ use STEP_STATEMENT_ROWS_MAXIMUM
 use SeenToken
 use SentCall
 use ServedApp
+use ServedDefinitions
 use SignalArrival
 use SignalDedup
 use SignalDelivery

@@ -522,7 +522,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
-        served_app: crate::worker::served_app::ServedApp::NoWorkerOfClient,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     };
     parent.send(ParentFrame::Init(init)).await.unwrap();
     let times = HandlerChildTimes {

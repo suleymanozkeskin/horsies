@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -42,7 +43,9 @@ use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
 };
-use crate::worker::served_app::{DefinitionsDigest, ServedApp};
+use crate::worker::served_app::{
+    DefinitionField, DefinitionFields, DefinitionName, FieldDigest, ServedApp, ServedDefinitions,
+};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
@@ -726,11 +729,35 @@ struct DatabaseInitWire<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum ServedAppWire<'a> {
-    Worker {
-        worker_name: &'a str,
-        definitions: String,
+    OfClient {
+        definitions: Vec<ServedDefinitionWire<'a>>,
     },
-    NoWorkerOfClient,
+    NoClient,
+}
+
+/// The digest of each field of one definition, by the name of the field.
+type FieldDigestsWire = BTreeMap<&'static str, String>;
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ServedDefinitionWire<'a> {
+    Task {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    Workflow {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
+    WorkflowVersion {
+        name: &'a str,
+        version: i16,
+        fields: FieldDigestsWire,
+    },
+    Schedule {
+        name: &'a str,
+        fields: FieldDigestsWire,
+    },
 }
 
 #[derive(Serialize)]
@@ -1187,14 +1214,35 @@ fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
 
 fn served_app_wire(app: &ServedApp) -> ServedAppWire<'_> {
     match app {
-        ServedApp::Worker {
-            worker_name,
-            definitions,
-        } => ServedAppWire::Worker {
-            worker_name,
-            definitions: definitions.to_hex(),
+        ServedApp::OfClient(served) => ServedAppWire::OfClient {
+            definitions: served
+                .iter()
+                .map(|(name, fields)| served_definition_wire(name, fields))
+                .collect(),
         },
-        ServedApp::NoWorkerOfClient => ServedAppWire::NoWorkerOfClient,
+        ServedApp::NoClient => ServedAppWire::NoClient,
+    }
+}
+
+fn served_definition_wire<'a>(
+    name: &'a DefinitionName,
+    fields: &DefinitionFields,
+) -> ServedDefinitionWire<'a> {
+    let fields: FieldDigestsWire = fields
+        .iter()
+        .map(|(field, digest)| (field.as_str(), digest.to_hex()))
+        .collect();
+    match name {
+        DefinitionName::Task(name) => ServedDefinitionWire::Task { name, fields },
+        DefinitionName::Workflow(name) => ServedDefinitionWire::Workflow { name, fields },
+        DefinitionName::WorkflowVersion { workflow, version } => {
+            ServedDefinitionWire::WorkflowVersion {
+                name: workflow,
+                version: *version,
+                fields,
+            }
+        }
+        DefinitionName::Schedule(name) => ServedDefinitionWire::Schedule { name, fields },
     }
 }
 
@@ -1744,21 +1792,60 @@ fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedF
 
 fn decode_served_app(app: &Fields<'_>) -> Result<ServedApp, MalformedFrame> {
     match app.kind()? {
-        "worker" => {
-            app.only(&["kind", "worker_name", "definitions"])?;
-            let definitions = DefinitionsDigest::of_hex(app.text("definitions")?)
-                .ok_or_else(|| app.broken_rule("definitions", "is not a SHA-256 digest"))?;
-            Ok(ServedApp::Worker {
-                worker_name: app.owned_text("worker_name")?,
+        "of_client" => {
+            app.only(&["kind", "definitions"])?;
+            let mut definitions = BTreeMap::new();
+            for definition in app.objects("definitions")? {
+                let (name, fields) = decode_served_definition(&definition)?;
+                if definitions.insert(name, fields).is_some() {
+                    return Err(definition.broken_rule("name", "names a definition twice"));
+                }
+            }
+            Ok(ServedApp::OfClient(Arc::new(ServedDefinitions::of_frame(
                 definitions,
-            })
+            ))))
         }
-        "no_worker_of_client" => {
+        "no_client" => {
             app.only(&["kind"])?;
-            Ok(ServedApp::NoWorkerOfClient)
+            Ok(ServedApp::NoClient)
         }
         other => Err(app.unknown_kind(other)),
     }
+}
+
+fn decode_served_definition(
+    definition: &Fields<'_>,
+) -> Result<(DefinitionName, DefinitionFields), MalformedFrame> {
+    let name_only = || -> Result<String, MalformedFrame> {
+        definition.only(&["kind", "name", "fields"])?;
+        definition.owned_text("name")
+    };
+    let name = match definition.kind()? {
+        "task" => DefinitionName::Task(name_only()?),
+        "workflow" => DefinitionName::Workflow(name_only()?),
+        "schedule" => DefinitionName::Schedule(name_only()?),
+        "workflow_version" => {
+            definition.only(&["kind", "name", "version", "fields"])?;
+            DefinitionName::WorkflowVersion {
+                workflow: definition.owned_text("name")?,
+                version: i16::try_from(definition.whole("version")?)
+                    .map_err(|_| definition.out_of_bounds("version"))?,
+            }
+        }
+        other => return Err(definition.unknown_kind(other)),
+    };
+    let digests = definition.object("fields")?;
+    let fields = digests
+        .keys()
+        .map(|key| {
+            let field = DefinitionField::of_text(key)
+                .ok_or_else(|| digests.broken_rule(key, "is no field of a definition"))?;
+            let digest = FieldDigest::of_hex(digests.text(key)?)
+                .ok_or_else(|| digests.broken_rule(key, "is not 16 hexadecimal digits"))?;
+            Ok((field, digest))
+        })
+        .collect::<Result<DefinitionFields, MalformedFrame>>()?;
+    Ok((name, fields))
 }
 
 fn decode_sends_and_starts(fields: &Fields<'_>) -> Result<SendsAndStarts, MalformedFrame> {

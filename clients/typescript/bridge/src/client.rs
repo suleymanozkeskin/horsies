@@ -139,7 +139,7 @@ impl CoreClient {
     pub fn served_app(&self) -> ServedApp {
         match &self.target {
             ClientTarget::Standalone(client) => client.served_app(),
-            ClientTarget::TestRuntime(_) => ServedApp::NoWorkerOfClient,
+            ClientTarget::TestRuntime(_) => ServedApp::NoClient,
         }
     }
 }

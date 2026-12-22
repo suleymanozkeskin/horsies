@@ -463,7 +463,7 @@ fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
     let refused = super::boot::plan_of(
         &parsed(&document),
         &durable_definitions(),
-        &ServedApp::NoWorkerOfClient,
+        &ServedApp::NoClient,
     )
     .err()
     .expect("the plan is refused");
@@ -474,10 +474,5 @@ fn a_worker_of_workflows_without_a_wake_up_crash_limit_is_refused() {
         ),
         "{refused}"
     );
-    assert!(super::boot::plan_of(
-        &parsed(&document),
-        &definitions(),
-        &ServedApp::NoWorkerOfClient
-    )
-    .is_ok());
+    assert!(super::boot::plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient).is_ok());
 }

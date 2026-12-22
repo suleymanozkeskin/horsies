@@ -814,8 +814,8 @@ core/src/worker/scheduler/service.rs	43	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
 core/src/worker/scheduler/service.rs	46	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
 core/src/worker/scheduler/state.rs	19	DEFAULT_DUE_SCAN_BATCH	usize	100	no
 core/src/worker/scheduler/state.rs	22	MAX_DUE_SCAN_BATCH	usize	1_000	no
-core/src/worker/served_app.rs	16	DEFINITIONS_DIGEST_BYTES	usize	32	no
-core/src/worker/served_app.rs	19	NAMED_DIGEST_BYTES	usize	6	no
+core/src/worker/served_app.rs	24	FIELD_DIGEST_BYTES	usize	8	no
+core/src/worker/served_app.rs	28	NAMED_DIFFERENCES	usize	5	no
 core/src/worker_manifest/config_sections.rs	31	NANOS_PER_MICRO	u128	1_000	no
 core/src/worker_manifest/config_sections.rs	34	MIN_PAYLOAD_BYTES	u64	1	no
 core/src/worker_manifest/sections.rs	34	MAX_PAYLOAD_BYTES	u64	u64::MAX	no
