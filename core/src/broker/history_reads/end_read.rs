@@ -435,10 +435,7 @@ async fn probe_class(
         (Some(name), _) => name,
         (None, None) => return Ok(ClassProbe::NoRow),
         (None, Some(_)) => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} has an end row and no row in {runs_leaf}"
-            ))
-            .into())
+            return Err(ContractBreach::row_missing(ended_run(task_run_id), &runs_leaf).into());
         }
     };
     if !request.expected.accepts(&name) {

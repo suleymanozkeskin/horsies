@@ -1329,8 +1329,13 @@ impl DurableContext {
     /// The last step number that the cursor gave, when nothing holds it: no
     /// step row of the journal, no refusal of `new_segment` that waits for its
     /// record, and no recorded value that waits for its end. `None`: the
-    /// journal has no hole at its end. Pure.
+    /// journal has no hole at its end. A dry replay writes no journal: a call after
+    /// the recorded steps takes a number there and leaves no record. Pure.
     pub(crate) fn step_without_record(&self) -> Option<i32> {
+        match self.wake_up {
+            ContextWakeUp::DryReplay { .. } => return None,
+            ContextWakeUp::Claimed { .. } => {}
+        }
         let last = self.cursor.next_seq() - 1;
         let held = last == self.cursor.segment_first_seq()
             || self.cursor.step(last).is_some()

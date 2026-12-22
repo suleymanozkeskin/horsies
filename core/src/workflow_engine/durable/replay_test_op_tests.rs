@@ -175,6 +175,13 @@ async fn live_run(fx: &DurableFixture) -> Uuid {
 /// `recorded`, so that it is live with the steps that the body recorded.
 async fn live_run_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn DurableBody) -> Uuid {
     let run = fx.start_parent(b"{}").await;
+    wake_up_of(fx, recorded, body).await;
+    run
+}
+
+/// Runs the next wake-up of the parent run with `body` on the code `recorded`. The
+/// run stays live.
+async fn wake_up_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn DurableBody) {
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let report = run_hosted_wake_up(
         Arc::clone(&fx.pool),
@@ -185,7 +192,7 @@ async fn live_run_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn Dur
         body,
     )
     .await
-    .expect("the first wake-up runs");
+    .expect("the wake-up runs");
     assert!(
         matches!(
             report.outcome,
@@ -194,7 +201,6 @@ async fn live_run_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn Dur
         "{:?}",
         report.outcome
     );
-    run
 }
 
 fn definitions() -> Arc<crate::worker::from_manifest::AppDefinitions> {
@@ -574,6 +580,45 @@ async fn a_refused_new_segment_that_a_build_adds_before_a_recorded_step_is_a_dif
         "{}",
         group.first_difference
     );
+}
+
+/// A body that starts two queued steps, asks for a new segment or not, reads the
+/// end of the first step, and gives its wake-up back.
+fn reads_an_ended_step_beside_an_open_one(early: EarlySegment) -> Arc<dyn DurableBody> {
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let request = || DurableTaskRequest::new(RECORDED_TASK, b"\"x\"".to_vec());
+            let first = ctx.start_step(request()).await?;
+            let _open = ctx.start_step(request()).await?;
+            match early {
+                EarlySegment::NotAsked => {}
+                EarlySegment::Asked => match ctx.new_segment(b"{}".to_vec(), None) {
+                    Err(DurableBodyError::NewSegment(_)) => {}
+                    ended => return ended,
+                },
+            }
+            let _ended = ctx.await_step(first).await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    })
+}
+
+/// A refused `new_segment` after the recorded steps takes a step number, and the
+/// replay test writes no record of it. The next call of the body reads the end of a
+/// recorded step: that is no hole in the record, and no difference.
+#[tokio::test]
+async fn a_refused_new_segment_after_the_recorded_steps_is_no_difference() {
+    let fx = DurableFixture::new().await;
+    let recorded = reads_an_ended_step_beside_an_open_one(EarlySegment::NotAsked);
+    let _run = live_run_of(&fx, code_with(None), recorded.as_ref()).await;
+    let _ended = fx.complete_one_queued_task(b"1").await;
+    wake_up_of(&fx, code_with(None), recorded.as_ref()).await;
+
+    let changed = reads_an_ended_step_beside_an_open_one(EarlySegment::Asked);
+    let report = replay(&fx, code_with(Some(changed)), 10)
+        .await
+        .expect("the replay runs");
+    assert!(report.clean(), "{report:?}");
 }
 
 /// A version with no body in the app code is listed as one that could not be
