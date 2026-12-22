@@ -73,6 +73,7 @@ CheckProblemCode = [
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
   { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body with an unnameable step or child call, an unreadable body, or a context passed on must declare its possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
+  { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
   { add = "DATABASE_SERVER_INTERNAL_ERROR", source = "SQLSTATE XX000 (internal_error) is a failure of the server that may clear; the SQLSTATE stays in the detail" },
@@ -325,6 +326,7 @@ members = [
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
   "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
+  "NAME_TEXT_INVALID",
 ]
 
 [catalog.ReasonCode]
@@ -1544,3 +1546,4 @@ RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal
 UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
 WAIT_TARGETS_NOT_DECLARED = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
+NAME_TEXT_INVALID = "Change the name to the allowed form; the detail states the rule that it breaks."

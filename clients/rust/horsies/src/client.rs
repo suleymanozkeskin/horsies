@@ -860,6 +860,8 @@ pub enum CheckProblemCode {
     ScheduleLimitKeyInvalid,
     /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
     WaitTargetsNotDeclared,
+    /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
+    NameTextInvalid,
 }
 
 impl CheckProblemCode {

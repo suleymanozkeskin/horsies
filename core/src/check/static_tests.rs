@@ -3413,20 +3413,20 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
 fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
     let longest = "w".repeat(64);
     let too_long = "w".repeat(65);
-    for name in [
-        "",
-        "my worker",
-        "wörker",
-        "-orders",
-        ".orders",
-        "a\0b",
-        too_long.as_str(),
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("my worker", CheckProblemCode::NameTextInvalid),
+        ("wörker", CheckProblemCode::NameTextInvalid),
+        ("-orders", CheckProblemCode::NameTextInvalid),
+        (".orders", CheckProblemCode::NameTextInvalid),
+        ("a\0b", CheckProblemCode::NameTextInvalid),
     ] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         assert_eq!(
             codes_and_subjects(fixture),
-            vec![(CheckProblemCode::NameInvalid, "worker".to_owned())],
+            vec![(code, "worker".to_owned())],
             "{name:?}"
         );
     }
@@ -3454,7 +3454,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
         panic!("two problems: {:?}", invalid.problems);
     };
     assert_eq!(buffer.code, CheckProblemCode::ValueOutOfBound);
-    assert_eq!(name.code, CheckProblemCode::NameInvalid);
+    assert_eq!(name.code, CheckProblemCode::NameTextInvalid);
     assert_eq!(name.location, site.location());
     assert!(
         name.detail.as_str().ends_with("the name is \"my worker\""),
@@ -3529,13 +3529,13 @@ fn an_app_database_url_that_no_relay_can_read_is_a_problem_of_its_entry() {
 #[test]
 fn an_app_database_name_outside_its_rule_is_a_problem_of_its_entry() {
     let too_long = "a".repeat(64);
-    for name in [
-        "",
-        "Reports",
-        "9reports",
-        "re-ports",
-        "über",
-        too_long.as_str(),
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("Reports", CheckProblemCode::NameTextInvalid),
+        ("9reports", CheckProblemCode::NameTextInvalid),
+        ("re-ports", CheckProblemCode::NameTextInvalid),
+        ("über", CheckProblemCode::NameTextInvalid),
     ] {
         let mut fixture = Fixture::clean();
         fixture.app_databases = BTreeMap::from([(
@@ -3544,10 +3544,7 @@ fn an_app_database_name_outside_its_rule_is_a_problem_of_its_entry() {
         )]);
         assert_eq!(
             codes_and_subjects(fixture),
-            vec![(
-                CheckProblemCode::NameInvalid,
-                format!("app database {name}")
-            )],
+            vec![(code, format!("app database {name}"))],
             "{name:?}"
         );
     }

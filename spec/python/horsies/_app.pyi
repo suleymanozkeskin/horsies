@@ -382,6 +382,8 @@ class CheckProblemCode(StrEnum):
     UNION_MEMBERS_SHARE_JSON_FORM = "UNION_MEMBERS_SHARE_JSON_FORM"
     SCHEDULE_LIMIT_KEY_INVALID = "SCHEDULE_LIMIT_KEY_INVALID"
     WAIT_TARGETS_NOT_DECLARED = "WAIT_TARGETS_NOT_DECLARED"
+    NAME_TEXT_INVALID = "NAME_TEXT_INVALID"
+    """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
 
 @final
 @dataclass(frozen=True)

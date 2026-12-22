@@ -1107,6 +1107,25 @@ fn config_refuses_malformed_url_and_equal_session_url() {
 }
 
 #[test]
+fn a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters() {
+    let too_long = "w".repeat(65);
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("my worker", CheckProblemCode::NameTextInvalid),
+        ("-orders", CheckProblemCode::NameTextInvalid),
+    ] {
+        let err = Client::create(
+            Definitions::new().task::<HighQueueTask>(),
+            Config::new(Database::new(UNUSED_DB))
+                .worker(Worker::new(name).isolated(IsolatedProcesses::new(1))),
+        )
+        .expect_err("no worker start takes this name");
+        assert!(has_code(&err, code), "{name:?}: {err:?}");
+    }
+}
+
+#[test]
 fn config_refuses_invalid_worker_and_policy_settings() {
     // Worker with no child processes
     let err = Client::create(

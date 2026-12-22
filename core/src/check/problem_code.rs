@@ -681,4 +681,9 @@ pub enum CheckProblemCode {
         remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
     )]
     WaitTargetsNotDeclared,
+    /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
+    #[code_catalog(
+        remedy = "Change the name to the allowed form; the detail states the rule that it breaks."
+    )]
+    NameTextInvalid,
 }

@@ -2060,6 +2060,7 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WaitTargetsNotDeclared => {
             horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared
         }
+        CheckProblemCode::NameTextInvalid => horsies_core::check::CheckProblemCode::NameTextInvalid,
     }
 }
 
@@ -2456,6 +2457,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared => {
             Some(CheckProblemCode::WaitTargetsNotDeclared)
+        }
+        horsies_core::check::CheckProblemCode::NameTextInvalid => {
+            Some(CheckProblemCode::NameTextInvalid)
         }
     }
 }

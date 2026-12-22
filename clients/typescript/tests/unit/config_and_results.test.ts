@@ -202,6 +202,25 @@ describe("Horsies.create pure configuration validation", () => {
     assert.ok(res.error.problems.some((p) => p.code === "POOLER_SESSION_URL_EQUALS_DATABASE_URL"));
   });
 
+  it("a refused worker name has the code of its length or of its characters", () => {
+    const refused = [
+      ["", "NAME_INVALID"],
+      ["w".repeat(65), "NAME_INVALID"],
+      ["my worker", "NAME_TEXT_INVALID"],
+      ["-orders", "NAME_TEXT_INVALID"],
+    ] as const;
+
+    for (const [name, code] of refused) {
+      const created = Horsies.create(taskOnlyDefs, {
+        database: { url: VALID_DB_URL },
+        worker: { name, sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(15) } },
+      });
+
+      assert.equal(created.kind, "ERR", name);
+      assert.deepEqual(created.error.problems.map((problem) => [problem.code, problem.subject.text]), [[code, "worker"]], name);
+    }
+  });
+
   it("rejects out-of-range database tcpUserTimeout and worker sharedAsync.count", () => {
     const hugeTcpTimeout = Horsies.create(taskOnlyDefs, {
       database: { url: VALID_DB_URL, tcpUserTimeout: Duration.days(60) },

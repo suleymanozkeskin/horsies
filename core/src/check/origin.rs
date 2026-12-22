@@ -56,7 +56,7 @@ impl CheckProblemCode {
     /// The kind of place that a problem of this code points to. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 153 codes of the closed catalog"
+        reason = "one arm for each of the 154 codes of the closed catalog"
     )]
     pub const fn location_kind(self) -> LocationKind {
         use CheckProblemCode as C;
@@ -196,6 +196,7 @@ impl CheckProblemCode {
             | C::AppDatabaseUnreadable
             | C::WorkerHasNoSeatForTaskMode
             | C::AppDatabaseNameRepeated
+            | C::NameTextInvalid
             | C::DurationNotWholeDays => K::Configuration,
             C::DefinitionReferencedNotListed
             | C::DefinitionListAboveMaximum
@@ -221,7 +222,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 153 codes of the closed catalog"
+        reason = "one arm for each of the 154 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -378,6 +379,7 @@ impl CheckProblemCode {
             CheckProblemCode::RecordUnionMembersOverlap => CheckOrigin::Client,
             CheckProblemCode::UnionMembersShareJsonForm => CheckOrigin::Client,
             CheckProblemCode::WaitTargetsNotDeclared => CheckOrigin::Client,
+            CheckProblemCode::NameTextInvalid => CheckOrigin::CoreStatic,
         }
     }
 }

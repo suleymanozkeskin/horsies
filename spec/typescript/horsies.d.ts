@@ -5109,7 +5109,8 @@ export type CheckProblemCode =
   | "APP_DATABASE_NAME_REPEATED"
   | "RECORD_UNION_MEMBERS_OVERLAP"
   | "SCHEDULE_LIMIT_KEY_INVALID"
-  | "WAIT_TARGETS_NOT_DECLARED";
+  | "WAIT_TARGETS_NOT_DECLARED"
+  | "NAME_TEXT_INVALID";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
