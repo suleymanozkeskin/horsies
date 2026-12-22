@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use crate::broker::ops::worker_load::LoadWindow;
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace,
@@ -15,6 +16,7 @@ use crate::web::run_parts::delivery_text;
 use crate::web::schema::SchemaState;
 use crate::web::view::{step_kind_text, step_state_text};
 use crate::web::worker_facts::{ChildState, TelemetryState};
+use crate::web::worker_load::window_text;
 use crate::web::Actions;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::workflow_engine::signals::SignalDelivery;
@@ -249,6 +251,11 @@ fn worker_and_page_lists() -> Vec<CodeList> {
             "TELEMETRY_STATES",
             "TelemetryState",
             &every(TelemetryState::Off, next_telemetry_state),
+        ),
+        CodeList::texts(
+            "LOAD_WINDOWS",
+            "LoadWindow",
+            LoadWindow::ALL.map(|window| window_text(window).to_owned()),
         ),
         CodeList::serialized(
             "SCHEMA_STATES",

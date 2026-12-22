@@ -286,7 +286,7 @@ run: NOT_COMPLETED
 |-------|-------|
 | `GET /` and every other path that is not an API route | The page (a single-page app). |
 | `GET /api/meta`, `/metrics` | View. `/api/meta` reports whether actions are on. `/metrics` holds the fleet metrics. |
-| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/health`, `/api/runs`, `/api/events` | View. |
+| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
 The handler reports `base_path` `/` in `GET /api/meta`: serve it at the root of its origin.

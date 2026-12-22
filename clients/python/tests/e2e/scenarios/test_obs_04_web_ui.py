@@ -52,6 +52,18 @@ async def shown_values(asgi: horsies.AsgiApp, path: str) -> list[JsonObject]:
     return [{key: value[key] for key in ('name', 'publish_count', 'value')} for value in values]
 
 
+async def assert_worker_load(app: horsies.AsyncHorsies, asgi: horsies.AsgiApp, pid: int) -> None:
+    """The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts."""
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    [facts] = [item for item in health.value.workers if isinstance(item, horsies.WorkerFacts) and item.pid == pid]
+    listed = [json_object(item) for item in json_list((await get_json(asgi, '/api/workers'))['workers'])]
+    [number] = [item['worker_id'] for item in listed if json_object(item['snapshot'])['pid'] == pid]
+    load = await get_json(asgi, f'/api/workers/{number}/history', query=b'window=HOUR')
+    # guarantee: O17
+    assert {json_object(point)['seats'] for point in json_list(load['points'])} == {facts.seats_total}, (load, facts)
+
+
 def web_state_name(state: horsies.WorkflowRunStatus) -> str:
     match state:
         case horsies.WorkflowRunOpen(code=code) | horsies.WorkflowRunQuarantined(code=code):
@@ -156,6 +168,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
+        await assert_worker_load(app, web, worker.pid)
         started = await when_range_open(lambda: app.start(prog.graph, obs.WorkIn(label=label)))
         assert isinstance(started, horsies.Started), started
         run = started.run

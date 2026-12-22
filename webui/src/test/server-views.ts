@@ -20,6 +20,7 @@ import type {
   TaskDetail,
   TaskEntry,
   WorkerFactsRead,
+  WorkerLoad,
   WorkflowDetail,
   WorkflowEntry,
 } from '@/types/api';
@@ -1317,6 +1318,61 @@ export const workerFacts = {
   ],
   "database_time": "2026-12-23T04:28:40Z"
 } satisfies WorkerFactsRead;
+
+export const workerLoad = {
+  "worker_id": 7,
+  "window": "HOUR",
+  "from": "2026-12-23T04:26:40Z",
+  "until": "2026-12-23T05:26:40Z",
+  "bucket_seconds": 15,
+  "gap_after_seconds": 120,
+  "points": [
+    {
+      "from": "2026-12-23T04:26:40Z",
+      "seats": 7,
+      "seats_down": 1,
+      "seats_busy": 2,
+      "seats_busy_mean": 1.0,
+      "attempts_claimed": 1,
+      "cpu_millicores": 250,
+      "memory_bytes": null,
+      "children_memory_bytes": null
+    },
+    {
+      "from": "2026-12-23T04:27:10Z",
+      "seats": 7,
+      "seats_down": 1,
+      "seats_busy": 5,
+      "seats_busy_mean": 2.5,
+      "attempts_claimed": 1,
+      "cpu_millicores": 250,
+      "memory_bytes": 1000000,
+      "children_memory_bytes": null
+    },
+    {
+      "from": "2026-12-23T04:51:40Z",
+      "seats": 7,
+      "seats_down": 1,
+      "seats_busy": 7,
+      "seats_busy_mean": 3.5,
+      "attempts_claimed": 1,
+      "cpu_millicores": 250,
+      "memory_bytes": 3000000,
+      "children_memory_bytes": null
+    },
+    {
+      "from": "2026-12-23T04:52:10Z",
+      "seats": 7,
+      "seats_down": 1,
+      "seats_busy": 0,
+      "seats_busy_mean": 0.0,
+      "attempts_claimed": 1,
+      "cpu_millicores": 250,
+      "memory_bytes": 2000000,
+      "children_memory_bytes": null
+    }
+  ]
+} satisfies WorkerLoad;
 
 export const pausedQueues = [
   {

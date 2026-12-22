@@ -270,6 +270,13 @@ export const TELEMETRY_STATES = [
 ] as const;
 export type TelemetryState = (typeof TELEMETRY_STATES)[number];
 
+export const LOAD_WINDOWS = [
+  'HOUR',
+  'DAY',
+  'WEEK',
+] as const;
+export type LoadWindow = (typeof LOAD_WINDOWS)[number];
+
 export const SCHEMA_STATES = [
   'MATCH',
   'ABSENT',

@@ -5,6 +5,7 @@ import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
+import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -14,6 +15,7 @@ import { Chip, errorText, Key } from '@/components/views/shared';
 import { formatRelative } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { CommandButton } from '@/components/views/command-button';
+import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { useMeta } from '@/hooks/use-meta';
 import { drainWorker, listPausedQueues, listWorkers } from '@/services/api';
 import type { ChildFacts, ChildState, Worker, WorkerLiveness } from '@/types/api';
@@ -102,6 +104,7 @@ function WorkerCard({ worker }: { worker: Worker }): ReactNode {
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const counts = snapshot === null ? null : childCounts(snapshot.children);
+  const [withLoad, setWithLoad] = useState(false);
   return (
     <section className="content-surface flex flex-col gap-2 rounded-xl p-4" aria-label={`Worker ${worker.worker_id}`}>
       <header className="flex flex-wrap items-center gap-3">
@@ -143,6 +146,16 @@ function WorkerCard({ worker }: { worker: Worker }): ReactNode {
           <Children worker={worker} />
         </>
       )}
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-6 self-start px-2 text-xs"
+        aria-expanded={withLoad}
+        onClick={() => setWithLoad(!withLoad)}
+      >
+        Load over time
+      </Button>
+      {withLoad && <WorkerLoadPanel workerId={worker.worker_id} />}
     </section>
   );
 }

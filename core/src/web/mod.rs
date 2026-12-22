@@ -22,6 +22,7 @@ mod time_text;
 mod trace_link;
 mod view;
 mod worker_facts;
+mod worker_load;
 
 pub use auth::{INTENT_HEADER, INTENT_VALUE};
 /// The body type of the handler's request and response parts, from the

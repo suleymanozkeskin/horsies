@@ -20,7 +20,7 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 | Run limits | Each limit, its holders, its waiters and its keys. A place that a quarantined run holds has a warning. | |
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
 | Runs | The unified run list with the filters of `ops.list_runs`. | |
-| Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. A box adds the stopped and dead workers. | Drain a worker. |
+| Workers | Each live or draining worker, its seats, its child processes and its last beat. A draining child process shows the deadline of its drain. `Load over time` opens the [load of a worker](#the-load-of-a-worker). A box adds the stopped and dead workers. | Drain a worker. |
 | Health | The health checks of the database and the cluster. | |
 
 The page and the API show what the read calls of the client show. See [Health Reads](/horsies/monitoring/health-reads/), [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) and [Worker & Database Health](/horsies/monitoring/worker-health/).
@@ -63,6 +63,20 @@ An attempt has these phases:
 | `seat wait` | A worker claims the attempt. | Its body begins. |
 | `running` | The body begins. | The attempt ends. |
 | `retry wait` | The attempt fails. | Its retry is due. |
+
+### The Load of a Worker
+
+`Load over time` on the card of a worker shows the last hour, day or week in three charts:
+
+| Chart | Shows |
+|-------|-------|
+| Seats | The busy seats, as the mean and as the most at once, the attempts that the worker claimed and that wait for a seat, and all seats of the worker. |
+| Memory | The resident memory of the worker process, and of its child processes together. |
+| CPU | The CPU time of the worker process. 100% is one core. |
+
+The charts come from the snapshots that each worker writes every 30 seconds. A chart has at most 240 points, so one point covers 15 seconds of an hour, 6 minutes of a day and 42 minutes of a week. A point gives the most of each number in that time. A line ends where the worker wrote no snapshot: it did not run, or it could not reach the database. The cluster keeps the snapshots for `worker_snapshots` of `Cluster` (TypeScript `workerSnapshots`), 7 days by default.
+
+The same numbers are at `GET /api/workers/{id}/history?window=HOUR` (also `DAY` and `WEEK`).
 
 ### A Value on the Page
 

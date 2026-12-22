@@ -69,6 +69,27 @@ async function getJson(web: WebUi, path: string): Promise<JsonObject> {
   return jsonObject(JSON.parse(new TextDecoder().decode(response.body)), path);
 }
 
+/** The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts. */
+async function assertWorkerLoad(app: H.Horsies, web: WebUi, pid: number): Promise<void> {
+  const health = await app.ops.health();
+
+  assert.equal(health.kind, "FOUND", JSON.stringify(health));
+
+  if (health.kind !== "FOUND") {
+    return;
+  }
+
+  const seats = health.value.workers.flatMap((facts) => ("pid" in facts && facts.pid === pid ? [facts.seatsTotal] : []));
+  const listed = jsonList((await getJson(web, "/api/workers"))["workers"], "workers").map((item) => jsonObject(item, "worker"));
+  const found = listed.find((item) => jsonObject(item["snapshot"], "snapshot")["pid"] === pid);
+  const load = await getJson(web, `/api/workers/${String(found?.["worker_id"])}/history?window=HOUR`);
+  const loaded = new Set(jsonList(load["points"], "points").map((point) => jsonObject(point, "point")["seats"]));
+
+  assert.equal(seats.length, 1, JSON.stringify(health.value.workers));
+  // guarantee: O17
+  assert.deepEqual([...loaded], seats, JSON.stringify(load));
+}
+
 /** The published values that the run detail at `path` shows, with no time. */
 async function shownValues(web: WebUi, path: string): Promise<readonly JsonObject[]> {
   const detail = await getJson(web, path);
@@ -242,6 +263,8 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
       const web = app.ops.webUi({ allowCommands: false });
+
+      await assertWorkerLoad(app, web, worker.pid);
       const started = await harness.whenRangeOpen(() => app.start(prog.graph, { label }));
 
       assert.equal(started.kind, "STARTED", JSON.stringify(started));

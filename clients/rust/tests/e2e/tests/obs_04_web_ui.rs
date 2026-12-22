@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use horsies::{
     CommandOutcome, PublishedAnswer, RunEndKind, RunId, RunningSteps, SignalOutcome, StartOutcome,
-    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WorkflowCommand,
-    WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    StepFacts, StepKind, StepRun, TaskRunId, WaitAnswer, WaitError, WebUi, WorkerEntry,
+    WorkflowCommand, WorkflowRef, WorkflowRunId, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_core::text_forms::{TaskRunIdText, WorkflowRunIdText};
 use horsies_e2e::harness::{
@@ -59,6 +59,41 @@ async fn shown_values(web: &WebUi, path: &str) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts.
+async fn assert_worker_load(app: &horsies::Client, web: &WebUi, pid: u32) {
+    let health = app.ops().health().await.expect("the health report");
+    let seats: Vec<u32> = health
+        .workers
+        .iter()
+        .filter_map(|entry| match entry {
+            WorkerEntry::Reported(facts) if facts.pid == pid => Some(facts.seats_total),
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+        .collect();
+    let listed = get_json(web, "/api/workers").await;
+    let number = listed["workers"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list of workers: {listed}"))
+        .iter()
+        .find(|worker| worker["snapshot"]["pid"] == json!(pid))
+        .and_then(|worker| worker["worker_id"].as_i64())
+        .unwrap_or_else(|| panic!("no worker of pid {pid}: {listed}"));
+    let load = get_json(web, &format!("/api/workers/{number}/history?window=HOUR")).await;
+    let loaded: BTreeSet<u64> = load["points"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list of points: {load}"))
+        .iter()
+        .filter_map(|point| point["seats"].as_u64())
+        .collect();
+    // guarantee: O17
+    assert_eq!(
+        loaded,
+        seats.iter().copied().map(u64::from).collect(),
+        "{load}"
+    );
+    assert_eq!(seats.len(), 1, "{seats:?}");
 }
 
 fn workflow_uuid(id: &WorkflowRunId) -> uuid::Uuid {
@@ -332,6 +367,7 @@ async fn obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records()
     let app = producer(obs::definitions(), &url).expect("the app");
     let _worker = live_worker_id(&app, worker_pid).await;
     let web = app.ops().web_ui(false);
+    assert_worker_load(&app, &web, worker_pid).await;
     let label = "obs04-order-1";
     let started = when_range_open(async || app.start(obs::graph_call(label)).await).await;
     let run = match started {

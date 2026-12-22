@@ -2,6 +2,7 @@
 //! facts, health, workers, queues, the feed, and the answers of a command.
 
 use super::{at_second, run_id, Example};
+use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
 use crate::core::task::ExecutionMode;
 use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
@@ -16,6 +17,7 @@ use crate::web::worker_facts::{
     ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
     WorkerFactsRead, WorkerLiveness,
 };
+use crate::web::worker_load::WorkerLoadView;
 use crate::web::Actions;
 
 /// The facts of a page that may send commands.
@@ -188,6 +190,35 @@ fn workers() -> WorkerFactsRead {
     }
 }
 
+/// The load of a worker in an hour: it wrote no snapshot for a time, and it
+/// measured no memory at first.
+fn worker_load() -> WorkerLoadView {
+    let window = LoadWindow::Hour;
+    let from = at_second(0);
+    let point = |bucket: i32, seats_busy: i32, memory_bytes: Option<i64>| LoadPoint {
+        from: from + window.bucket() * bucket,
+        seats: 7,
+        seats_down: 1,
+        seats_busy,
+        seats_busy_mean: f64::from(seats_busy) / 2.0,
+        attempts_claimed: 1,
+        cpu_millicores: Some(250),
+        memory_bytes,
+        children_memory_bytes: None,
+    };
+    let load = WorkerLoad {
+        from,
+        until: from + window.length(),
+        points: vec![
+            point(0, 2, None),
+            point(2, 5, Some(1_000_000)),
+            point(100, 7, Some(3_000_000)),
+            point(102, 0, Some(2_000_000)),
+        ],
+    };
+    WorkerLoadView::of(7, window, &load)
+}
+
 /// One event of each kind.
 fn feed_group() -> GroupView {
     GroupView {
@@ -214,6 +245,7 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("metaWithoutSchema", "Meta", &meta_without_schema()),
         Example::of("health", "Health", &health()),
         Example::of("workerFacts", "WorkerFactsRead", &workers()),
+        Example::of("workerLoad", "WorkerLoad", &worker_load()),
         Example::of(
             "pausedQueues",
             "PausedQueue[]",

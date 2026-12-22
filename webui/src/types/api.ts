@@ -17,6 +17,7 @@ import type {
   GraphBuildStage,
   HookNotStartedCause,
   LimitPlace,
+  LoadWindow,
   PauseReason,
   QuarantineReason,
   RunEndKind,
@@ -484,6 +485,36 @@ export interface Worker {
 export interface WorkerFactsRead {
   workers: Worker[];
   database_time: Instant;
+}
+
+/** The load of a worker in one bucket of a window: the most of each number
+ * that a snapshot of the bucket has, and the mean of the busy seats. */
+export interface LoadPoint {
+  from: Instant;
+  seats: number;
+  seats_down: number;
+  seats_busy: number;
+  seats_busy_mean: number;
+  /** The attempts that the worker held and that had not begun. */
+  attempts_claimed: number;
+  /** `null`: no snapshot of the bucket has the value. */
+  cpu_millicores: number | null;
+  memory_bytes: number | null;
+  children_memory_bytes: number | null;
+}
+
+/** The load of one worker in a window, in time order. A bucket with no
+ * snapshot has no point. */
+export interface WorkerLoad {
+  worker_id: number;
+  window: LoadWindow;
+  from: Instant;
+  until: Instant;
+  bucket_seconds: number;
+  /** Two points further apart than this have a time between them in which the
+   * worker wrote no snapshot. */
+  gap_after_seconds: number;
+  points: LoadPoint[];
 }
 
 /** The body of every refusal of the web routes. */

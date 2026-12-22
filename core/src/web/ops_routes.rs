@@ -43,6 +43,7 @@ use super::routes::page_error;
 use super::run_filters::{limit_runs_parameters, run_filter, RUN_LIST_PARAMETERS};
 use super::time_text::utc;
 use super::worker_facts::{worker_facts_view, DeadWorkers, WorkerFactsRead};
+use super::worker_load::worker_history;
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -55,6 +56,7 @@ pub(crate) fn ops_router() -> Router<WebState> {
         .route("/runs", get(runs))
         .route("/run-limits/{limit_name}/runs", get(limit_runs))
         .route("/workers", get(workers))
+        .route("/workers/{worker_id}/history", get(worker_history))
 }
 
 // ---- health ----
