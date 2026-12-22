@@ -936,21 +936,6 @@ pub enum HeldWriteError {
     Statement(#[from] CallerTxError),
 }
 
-const CLOCK_COLUMNS: &[CallerColumn] = &[
-    CallerColumn {
-        name: "db_now",
-        value_type: CallerType::Timestamptz,
-    },
-    CallerColumn {
-        name: "called_at",
-        value_type: CallerType::Timestamptz,
-    },
-    CallerColumn {
-        name: "stored_value_limit",
-        value_type: CallerType::Int8,
-    },
-];
-
 const RANGE_COLUMNS: &[CallerColumn] = &[
     CallerColumn {
         name: "item_index",
@@ -990,20 +975,8 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
         }
         .into());
     }
-    let clock = CallerStatement::with_shape(
-        &READ_CLOCK_AND_LIMIT,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )
-    .map_err(CallerTxError::from)?;
-    let row = run.one(&clock).await?;
-    let db_now = CallClock {
-        transaction_start: read(&row, &clock, "db_now")?,
-        called_at: read(&row, &clock, "called_at")?,
-    };
-    let limit: Option<i64> = read_opt(&row, &clock, "stored_value_limit")?;
-    check_start_items(items, db_now, limit)?;
+    let clock = run.read_clock().await?;
+    check_start_items(items, clock.now, clock.stored_value_limit)?;
     let resolved = resolve_ranges_in_caller(run, &run_classes_of(items)).await?;
     let resolved = match resolved {
         EntryRanges::Resolved(resolved) => resolved,
@@ -1179,10 +1152,11 @@ pub(super) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
         crate::core::history::rerun::caller::with_ignored_parameters(statement, columns, shape)
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
-    vec![
-        build(&READ_CLOCK_AND_LIMIT, CLOCK_COLUMNS, RowShape::One),
-        build(&RESOLVE_WORKFLOW_RANGES, RANGE_COLUMNS, RowShape::One),
-    ]
+    vec![build(
+        &RESOLVE_WORKFLOW_RANGES,
+        RANGE_COLUMNS,
+        RowShape::One,
+    )]
 }
 
 #[cfg(test)]

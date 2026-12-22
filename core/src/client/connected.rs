@@ -17,6 +17,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::connect::ProcessConnection;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::installation::{
+    read_installation_on, recheck_answer, InstallationId, InstallationQueryFailure,
+    InstallationRecheck, RecordedInstallation, READ_INSTALLATION,
+};
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::owed_notices::{NoticePump, WatchStart};
@@ -135,6 +139,24 @@ pub(crate) enum ConnectedScope {
     Detached,
 }
 
+/// The installation id that this process read from its own database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnownInstallation {
+    /// The connect of the client read it, or a later read after a reset.
+    Read(InstallationId),
+    /// The scope is not one of a client, and no call needed the id yet.
+    NotRead,
+}
+
+/// The horsies database that a caller's transaction is on, for a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallerInstallation {
+    /// The installation of the client.
+    Own,
+    /// Another installation, or a database that records none.
+    Other,
+}
+
 /// The listener that a waiting operation subscribes on.
 pub(crate) enum ListenerAccess<'a> {
     /// The process listener of a client.
@@ -147,6 +169,7 @@ pub(crate) enum ListenerAccess<'a> {
 /// sealed `CoreOperation::apply`; no field is public.
 pub struct Connected {
     scope: ConnectedScope,
+    installation: Mutex<KnownInstallation>,
     codec: Arc<dyn ValueCodec>,
     feed_saves: FeedPositionSaves,
     names: RegisteredNameCache,
@@ -163,8 +186,17 @@ impl Connected {
         codec: Arc<dyn ValueCodec>,
         name_capacity: usize,
     ) -> Connected {
+        let installation = match &scope {
+            ConnectedScope::Client(connection) => {
+                KnownInstallation::Read(connection.installation())
+            }
+            ConnectedScope::WakeUpChild { .. }
+            | ConnectedScope::WorkerParent { .. }
+            | ConnectedScope::Detached => KnownInstallation::NotRead,
+        };
         Connected {
             scope,
+            installation: Mutex::new(installation),
             codec,
             feed_saves: FeedPositionSaves::of_design(),
             names: RegisteredNameCache::with_capacity(name_capacity),
@@ -212,6 +244,52 @@ impl Connected {
             | ConnectedScope::WorkerParent { .. }
             | ConnectedScope::Detached => Ok(()),
         }
+    }
+
+    /// Tells whether `found`, the installation of the database that a caller's
+    /// transaction is on, is the installation of this client.
+    ///
+    /// The id that the connect read answers with no statement. For another id
+    /// the client reads the stored id of its own database again, on its own
+    /// pool: an operator can reset the id of a restored copy while the client
+    /// is connected. The client then keeps the new id.
+    ///
+    /// Errors: [`InstallationQueryFailure`] of that read.
+    pub(crate) async fn caller_installation(
+        &self,
+        found: RecordedInstallation,
+    ) -> Result<CallerInstallation, InstallationQueryFailure> {
+        let found = match found {
+            RecordedInstallation::Recorded(found) => found,
+            RecordedInstallation::NotRecorded | RecordedInstallation::NoInstallationTable => {
+                return Ok(CallerInstallation::Other)
+            }
+        };
+        if self.known_installation() == KnownInstallation::Read(found) {
+            return Ok(CallerInstallation::Own);
+        }
+        let open = self
+            .open_pools()
+            .map_err(InstallationQueryFailure::PoolsNotReopened)?;
+        self.statement_log().log(&READ_INSTALLATION);
+        let stored = read_installation_on(open.main()).await?;
+        match recheck_answer(found, stored) {
+            InstallationRecheck::Reset { current } => {
+                *self
+                    .installation
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = KnownInstallation::Read(current);
+                Ok(CallerInstallation::Own)
+            }
+            InstallationRecheck::Differs => Ok(CallerInstallation::Other),
+        }
+    }
+
+    fn known_installation(&self) -> KnownInstallation {
+        *self
+            .installation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The memory of the oldest pending group of the feed sequencer, which

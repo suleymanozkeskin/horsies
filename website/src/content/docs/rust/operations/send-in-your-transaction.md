@@ -9,7 +9,8 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
 database. An unkeyed task send is written in that transaction: the run exists if and only if the caller commits.
-Horsies never commits or rolls back for the caller.
+Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
+`CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
 `sqlx::Transaction`. Any type that implements `CallerConnection` works.

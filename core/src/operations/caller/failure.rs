@@ -206,7 +206,7 @@ pub(crate) fn lift_refusal(refusal: Refusal) -> Refusal {
 }
 
 impl RefusalOf for CallerTxError {
-    fn failure(self, _site: &CallSite) -> Failure {
+    fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
             CallerTxError::Driver { sqlstate, .. } => driver_failure(&sqlstate, &detail),
@@ -228,6 +228,11 @@ impl RefusalOf for CallerTxError {
                 },
                 CoreComponent::Conversion,
             ),
+            CallerTxError::OtherInstallation { .. } => Failure::refused(
+                RefusalKind::Deploy(DeployCode::CallerConnectionOtherDatabase),
+                &detail,
+            ),
+            CallerTxError::InstallationNotRead(error) => error.failure(site),
         }
     }
 }

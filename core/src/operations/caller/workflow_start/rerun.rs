@@ -105,12 +105,14 @@ impl RerunWorkflowRunInCaller {
         self
     }
 
+    /// Runs this rerun: the read of the source on `pool`, then the write on
+    /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &crate::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let (request, database, main_database) = match self.source {
@@ -120,7 +122,6 @@ impl RerunWorkflowRunInCaller {
                 main_database,
             } => (request, database, main_database),
             RerunWorkflowSource::Outbox { row, .. } => {
-                let mut run = CallerRun::new(caller);
                 return row
                     .write(&mut run)
                     .await
@@ -142,7 +143,6 @@ impl RerunWorkflowRunInCaller {
             CallerDatabase::Horsies => main_database,
             CallerDatabase::App(outbox) => outbox.database().clone(),
         };
-        let mut run = CallerRun::new(caller);
         write_workflow_rerun_in_caller(
             &mut run,
             app_database,
@@ -292,7 +292,7 @@ impl CallerOperation for RerunWorkflowRunInCaller {
                 pools.main(),
                 on.statement_log(),
                 on.codec().as_ref(),
-                caller,
+                CallerRun::of_client(caller, on),
             )
             .await
         })

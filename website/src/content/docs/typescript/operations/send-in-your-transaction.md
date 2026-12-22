@@ -11,7 +11,7 @@ tags: [typescript, transaction, inTransaction, CallerTransaction, OutboxTransact
 
 ## The Call
 
-`connection` is a driver client with `query(text, params)`, for example a `pg` `Client` that is connected to the horsies database. The body gets a `CallerTransaction` named `tx`. `tx.connection` is the same connection, for your own SQL.
+`connection` is a driver client with `query(text, params)`, for example a `pg` `Client` that is connected to the horsies database. The body gets a `CallerTransaction` named `tx`. `tx.connection` is the same connection, for your own SQL. On a connection of another horsies database a call is refused with `CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 `place_order.ts`:
 

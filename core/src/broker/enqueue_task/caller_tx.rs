@@ -26,8 +26,7 @@ use uuid::Uuid;
 use super::{
     AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode, SendNotices,
     SendTaskBatchAnswer, SendTaskError, ADMIT_ID_RANGES, LOAD_ATTEMPT_ROUTES, LOAD_QUEUES_BY_NAME,
-    LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, READ_CLOCK_AND_SETTINGS,
-    RESOLVE_PERIOD_RANGES,
+    LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
@@ -38,7 +37,6 @@ use crate::core::history::enqueue::resolve::{
     resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
-use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::partitions::forever::fact_table_names;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
@@ -58,11 +56,6 @@ const ORIGIN_SEND: i16 = 1;
 /// The origin of a task run that a durable run's recorded send makes.
 const ORIGIN_SENT_BY_RUN: i16 = 7;
 
-static CLOCK_COLUMNS: &[CallerColumn] = &[
-    column("db_now", CallerType::Timestamptz),
-    column("called_at", CallerType::Timestamptz),
-    column("stored_value_limit", CallerType::Int8),
-];
 static CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
@@ -240,24 +233,6 @@ static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
 
 fn flag(set: bool) -> i16 {
     i16::from(set)
-}
-
-/// Reads the database clock and the stored value limit of the cluster.
-pub(crate) async fn read_clock<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-) -> Result<(CallClock, Option<i64>), CallerCallError> {
-    let statement = CallerStatement::with_shape(
-        &READ_CLOCK_AND_SETTINGS,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )?;
-    let row = run.one(&statement).await?;
-    let clock = CallClock {
-        transaction_start: read(&row, &statement, "db_now")?,
-        called_at: read(&row, &statement, "called_at")?,
-    };
-    Ok((clock, read_opt(&row, &statement, "stored_value_limit")?))
 }
 
 /// The retention classes that the items name, as one read gave them.
@@ -665,7 +640,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![
-        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
         build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, at_most),
         build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, at_most),
         build(&ADMIT_ID_RANGES, ADMIT_COLUMNS, RowShape::One),
@@ -755,8 +729,10 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
         }
         .into());
     }
-    let (db_now, limit) = read_clock(run).await?;
-    let timings = resolve_item_timings(items, mode, db_now, stored_limit_of(limit)?)?;
+    let clock = run.read_clock().await?;
+    let db_now = clock.now;
+    let limit = stored_limit_of(clock.stored_value_limit)?;
+    let timings = resolve_item_timings(items, mode, db_now, limit)?;
     let classes = load_classes(run, items).await?;
     let requests = period_requests(items, &classes.kinds)?;
     refuse_unopened_classes(items, &classes.unopened)?;

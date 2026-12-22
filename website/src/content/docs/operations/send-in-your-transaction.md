@@ -21,6 +21,8 @@ A caller transaction adds horsies calls to a database transaction that your code
 
 Use the first form when your tables and the horsies tables are in one database. Use the second form when they are in different databases.
 
+In the first form, the connection must be on the horsies database of the app. On a connection of another horsies database a call is refused with `DeployError(CALLER_CONNECTION_OTHER_DATABASE)`, and it writes nothing there.
+
 Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/horsies/configuration/broker-connections/).
 
 ## The Calls

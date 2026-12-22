@@ -1432,7 +1432,9 @@ fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) ->
         CallerTxError::StatementBuild(_)
         | CallerTxError::Row(_)
         | CallerTxError::RowBound(_)
-        | CallerTxError::NullInRequiredColumn { .. } => CallerStatementEffect::BodyError,
+        | CallerTxError::NullInRequiredColumn { .. }
+        | CallerTxError::OtherInstallation { .. }
+        | CallerTxError::InstallationNotRead(_) => CallerStatementEffect::BodyError,
     };
     match (effect, bound) {
         (CallerStatementEffect::TimeBound, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),

@@ -31,12 +31,10 @@ use super::resolve::{
 };
 use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
-    ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, READ_CLOCK_AND_SETTINGS,
-    RESOLVE_PERIOD_RANGES,
+    ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
@@ -63,11 +61,6 @@ const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
     CallerColumn { name, value_type }
 }
 
-const CLOCK_COLUMNS: &[CallerColumn] = &[
-    column("db_now", CallerType::Timestamptz),
-    column("called_at", CallerType::Timestamptz),
-    column("stored_value_limit", CallerType::Int8),
-];
 const CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
@@ -131,8 +124,9 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         item.workflow_run_id
     );
     let items = std::slice::from_ref(item);
-    let (db_now, registered_limit) = read_clock(run).await?;
-    let limit = stored_limit_of(registered_limit)?;
+    let clock = run.read_clock().await?;
+    let db_now = clock.now;
+    let limit = stored_limit_of(clock.stored_value_limit)?;
     let timings = resolve_timings(items, db_now, limit, StartMode::Fresh)?;
     let (classes, unopened) = read_classes(run, item).await?;
     let entries = period_entries(items, &classes)?;
@@ -167,24 +161,6 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         },
         owed,
     ))
-}
-
-async fn read_clock<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-) -> Result<(CallClock, Option<i64>), InlineStartError> {
-    let statement = CallerStatement::with_shape(
-        &READ_CLOCK_AND_SETTINGS,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )
-    .map_err(CallerTxError::from)?;
-    let row = run.one(&statement).await?;
-    let clock = CallClock {
-        transaction_start: read(&row, &statement, "db_now")?,
-        called_at: read(&row, &statement, "called_at")?,
-    };
-    Ok((clock, read_opt(&row, &statement, "stored_value_limit")?))
 }
 
 /// The class of `item`, and the forever classes whose partitions do not exist
@@ -339,7 +315,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     };
     let one_row = RowShape::AtMost(RowBound::new(1).expect("the one row bound"));
     vec![
-        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
         build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, one_row),
         build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, one_row),
         build(&LOAD_WORKFLOW_VERSION, VERSION_COLUMNS, one_row),
