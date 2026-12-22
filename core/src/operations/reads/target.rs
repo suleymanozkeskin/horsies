@@ -83,7 +83,7 @@ fn run_of_another_definition(kind: NameKind, found: &str, detail: &str) -> Failu
 
 /// The form that the ref of a call names for its workflow run. A client has
 /// one ref type for each form, so a ref made from an id alone names it too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ExpectedForm {
     /// The call takes a run of either form.
     Any,
@@ -103,7 +103,7 @@ impl ExpectedForm {
     }
 
     /// Whether the call takes a run of the form `found`. Pure.
-    const fn takes(self, found: WorkflowForm) -> bool {
+    pub(crate) const fn takes(self, found: WorkflowForm) -> bool {
         match (self, found) {
             (Self::Any, WorkflowForm::Graph | WorkflowForm::DurableFunction)
             | (Self::Graph, WorkflowForm::Graph)

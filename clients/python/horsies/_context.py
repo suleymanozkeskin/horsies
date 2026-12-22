@@ -56,6 +56,7 @@ from horsies._runs import (
     StepEndKind,
     TaskRunRef,
     WorkflowRunId,
+    workflow_form_of,
 )
 from horsies.core.codec import NodeBindingPlaceholder
 from horsies.core.graph import GraphBuildState
@@ -134,7 +135,7 @@ class _ChangeMember[A](WaitAllMember[A]):
         '_is_workflow',
         '_run_uuid',
         '_def_name',
-        '_def_version',
+        '_form',
         '_value_type',
         '_error_map',
         '_return_encoded',
@@ -145,8 +146,8 @@ class _ChangeMember[A](WaitAllMember[A]):
     _kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY']
     _is_workflow: bool
     _run_uuid: UUID
-    _def_name: str
-    _def_version: int
+    _def_name: str | None
+    _form: Literal['GRAPH', 'DURABLE_FUNCTION']
     _value_type: object
     _error_map: Mapping[str, type]
     _return_encoded: bool
@@ -160,8 +161,8 @@ class _ChangeMember[A](WaitAllMember[A]):
         kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY'],
         is_workflow: bool,
         run_uuid: UUID,
-        def_name: str = '',
-        def_version: int = 1,
+        def_name: str | None = None,
+        form: Literal['GRAPH', 'DURABLE_FUNCTION'] = 'DURABLE_FUNCTION',
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         value_type: object = object,
         error_map: Mapping[str, type] | None = None,
@@ -173,8 +174,10 @@ class _ChangeMember[A](WaitAllMember[A]):
         self._kind = kind
         self._is_workflow = is_workflow
         self._run_uuid = run_uuid
+        # The definition that the ref of the member names; `None` for a ref that was made from an id alone.
         self._def_name = def_name
-        self._def_version = def_version
+        # The form that the type of a workflow run ref names; a member on a task run does not read it.
+        self._form = form
         self._value_type = value_type
         self._error_map = error_map if error_map is not None else {}
         self._return_encoded = return_encoded
@@ -401,7 +404,7 @@ class ChangeOf:
                 kind='END',
                 is_workflow=False,
                 run_uuid=run.id._uuid,
-                def_name=run._task_name or '',
+                def_name=run._task_name,
                 value_type=ok_tp,
                 error_map=err_map,
                 return_encoded=defn is None,
@@ -410,8 +413,8 @@ class ChangeOf:
             kind='END',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             value_type=ok_tp,
             error_map=err_map,
             return_encoded=defn is None,
@@ -425,8 +428,8 @@ class ChangeOf:
             kind='STATE',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             after=after,
         )
 
@@ -439,8 +442,7 @@ class ChangeOf:
                 kind='PUBLISHED',
                 is_workflow=False,
                 run_uuid=run.id._uuid,
-                def_name=run._task_name or '',
-                def_version=1,
+                def_name=run._task_name,
                 value_type=published._value_type,
                 after=after,
                 published_name=published.name,
@@ -449,8 +451,8 @@ class ChangeOf:
             kind='PUBLISHED',
             is_workflow=True,
             run_uuid=run.id._uuid,
-            def_name=run._workflow_name or '',
-            def_version=run._workflow_version or 0,
+            def_name=run._workflow_name,
+            form=workflow_form_of(run),
             value_type=published._value_type,
             after=after,
             published_name=published.name,

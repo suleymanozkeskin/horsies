@@ -168,7 +168,7 @@ pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
 pub use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndFailure,
-    TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
+    TaskEndOutcome, TaskRunFact, TaskRunLocation, TokenMismatch, WatchedFact, WorkflowRunFact,
 };
 pub use crate::workflow_engine::durable::{
     DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,

@@ -24,9 +24,6 @@ import {
   encodeCtxOnce,
   encodeCtxRetention,
   encodeStepDeadline,
-  getTaskRefName,
-  getWorkflowRefName,
-  getWorkflowRefVersion,
   mapWfWireStateCode,
   mapWfWireStateToEndKind,
 } from "../../horsies/src/engine/context.ts";
@@ -43,9 +40,6 @@ import {
 } from "../../horsies/src/index.ts";
 import { encodeEndHooks } from "../../horsies/src/engine/graph.ts";
 import {
-  DurableRunRef,
-  TaskRunRef,
-  makeTaskRunIdFromUuid,
   makeWorkflowRunIdFromUuid,
   makeWorkflowRunRef,
 } from "../../horsies/src/engine/ids.ts";
@@ -88,14 +82,8 @@ async function rejectionDefect(action: () => Promise<unknown>): Promise<HorsiesD
   return assert.fail("expected a HorsiesDefect");
 }
 
-describe("a missing fact of a reference, deadline, once key or retention is a defect", () => {
-  it("a workflow or task ref from an id alone has no name or version: the encoders refuse it", () => {
-    const durable = DurableRunRef.ofId(makeWorkflowRunIdFromUuid(UUID));
-    const task = TaskRunRef.ofId(makeTaskRunIdFromUuid(UUID));
-
-    assert.match(defectOf(() => getWorkflowRefName(durable)).message, /workflow name/);
-    assert.match(defectOf(() => getWorkflowRefVersion(durable)).message, /workflow version/);
-    assert.match(defectOf(() => getTaskRefName(task)).message, /task name/);
+describe("a missing fact of a deadline, once key or retention is a defect", () => {
+  it("a retention that is not given is a place that is not known", () => {
     assert.deepEqual(encodeCtxLocationRetention(undefined), { kind: "not_known" });
     assert.deepEqual(encodeCtxLocationRetention(Retention.forever()), { kind: "forever" });
     assert.deepEqual(encodeCtxLocationRetention(Retention.days(30)), { kind: "days", days: 30 });

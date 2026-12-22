@@ -309,7 +309,7 @@ The wait edges of a durable function version are the tasks and child workflows t
 
 `horsies check` does not compare `waits_on` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waits_on` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
 
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NotRead(InvalidCall)` with the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TokenOfAnotherRun` at once.
 
 <!-- check: skip partial -- shows a step chosen by a helper and its declared wait target -->
 ```python

@@ -1190,10 +1190,16 @@ pub(crate) async fn run_for_key<R>(
         {
             Ok(KeyedWorkflowRunRead::Found {
                 workflow_run_id,
+                version,
                 end_kind,
                 ..
             }) => Ok(RunForKeyAnswer::Found(keyed(
-                definition.make_ref(workflow_run_id),
+                definition.make_ref_of_version(
+                    workflow_run_id,
+                    version.map(|version| {
+                        crate::link::narrowed::<i16, u16>("the version of a run", version)
+                    }),
+                ),
                 end_kind,
             ))),
             Ok(KeyedWorkflowRunRead::NoKeyRow) => Ok(RunForKeyAnswer::NoRunForKey),

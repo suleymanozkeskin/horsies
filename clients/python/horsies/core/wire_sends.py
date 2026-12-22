@@ -1138,8 +1138,8 @@ def decode_run_for_key_reply(
     match wf_ans:
         case wo.WorkflowRunForKeyAnsNoKeyRow():
             return NoRunForKey()
-        case wo.WorkflowRunForKeyAnsFound(run=run, end=end):
-            return Found(_keyed_run(definition.ref(WorkflowRunId._from_uuid(run)), end))
+        case wo.WorkflowRunForKeyAnsFound(run=run, version=version, end=end):
+            return Found(_keyed_run(definition.ref(WorkflowRunId._from_uuid(run))._of_version(version), end))
         case _:
             assert_never(wf_ans)
 

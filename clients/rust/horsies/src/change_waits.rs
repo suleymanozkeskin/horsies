@@ -6,14 +6,15 @@
 //! value name exist in one place.
 
 use horsies_core::host::{
-    ChangeAnswer, ChangeMemberRefusal, ObservedFact, TaskEndOutcome, UnreadableRecord,
+    ChangeAnswer, ChangeMemberRefusal, ObservedFact, TaskEndOutcome, TokenMismatch,
+    UnreadableRecord,
 };
 use horsies_core::operations::reads::{ChangeSeen, ChangeToken as CoreChangeToken, DecodedValue};
 use horsies_core::operations::wire::context::members::{RunLocationWire, SentSignalWire};
 use horsies_core::operations::wire::context::request_members::{
-    ChangeOfWire, SeenTokenWire, TaskFactWire, WaitMemberWire, WatchedFactWire, WorkflowFactWire,
+    ChangeOfWire, ChangeTokenWire, SeenTokenWire, TaskFactWire, WaitMemberWire, WatchedFactWire,
+    WorkflowFactWire,
 };
-use horsies_core::operations::wire::context::scalars::Int32;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
     ValueCodec as CoreValueCodec,
@@ -34,103 +35,50 @@ use crate::runs::{ChangeToken, Seen, WorkflowRunState};
 use crate::state_map::{EndRead, EndResult, declared_end, end_result_of};
 use crate::wire;
 
-/// The token that a change member waits after.
+/// What a change member saw before its wait. The core checks that a token belongs to the run and the fact of the member
+/// and refuses it with `TokenOfAnotherRun`.
 #[derive(Debug, Clone)]
 pub enum ChangeAfter {
     /// No token: a state member answers at once, a published value member answers with the first value.
     NotGiven,
-    /// The `state_change_seq` of the token of a state wait.
-    StateChangeSeq(i32),
-    /// The `publish_count` of the token of a published value wait.
-    PublishCount(i32),
-    /// A token that does not belong to this member (another run, or the other kind of wait). The member is answered
-    /// with `TokenOfAnotherRun` when it comes; its wire member asks for no token, so it comes at once for a state.
-    OfAnotherRun { detail: &'static str },
+    /// The token of an earlier answer.
+    Token(CoreChangeToken),
+    /// A token whose bytes do not read.
+    NotReadable,
 }
 
 impl ChangeAfter {
+    /// What the token `token` of a caller says.
+    pub(crate) fn of(token: &ChangeToken) -> ChangeAfter {
+        match CoreChangeToken::from_bytes(&token.to_core().0) {
+            Ok(token) => ChangeAfter::Token(token),
+            Err(_) => ChangeAfter::NotReadable,
+        }
+    }
+
     /// The changes between the token and the change `count` that the wait saw; 0 with no token.
     fn skipped_before(&self, count: i32) -> u32 {
-        match self {
-            ChangeAfter::NotGiven | ChangeAfter::OfAnotherRun { .. } => 0,
-            ChangeAfter::StateChangeSeq(seen) | ChangeAfter::PublishCount(seen) => {
-                crate::link::narrowed::<i32, u32>(
-                    "skipped",
-                    count.saturating_sub(*seen).saturating_sub(1).max(0),
-                )
-            }
-        }
-    }
-
-    fn wire(&self, kind_of_wait: ChangeWaitKind) -> SeenTokenWire {
-        match (self, kind_of_wait) {
-            (ChangeAfter::StateChangeSeq(seq), ChangeWaitKind::State) => {
-                SeenTokenWire::StateChangeSeq { seq: Int32(*seq) }
-            }
-            (ChangeAfter::PublishCount(count), ChangeWaitKind::Published) => {
-                SeenTokenWire::PublishCount {
-                    count: Int32(*count),
-                }
-            }
-            (ChangeAfter::NotGiven | ChangeAfter::OfAnotherRun { .. }, _)
-            | (ChangeAfter::StateChangeSeq(_), ChangeWaitKind::Published)
-            | (ChangeAfter::PublishCount(_), ChangeWaitKind::State) => SeenTokenWire::NotSeenYet {},
-        }
-    }
-
-    fn mismatch(&self) -> Option<&'static str> {
-        match self {
-            ChangeAfter::OfAnotherRun { detail } => Some(detail),
-            ChangeAfter::NotGiven
-            | ChangeAfter::StateChangeSeq(_)
-            | ChangeAfter::PublishCount(_) => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ChangeWaitKind {
-    State,
-    Published,
-}
-
-/// The `after` of `ChangeOf::state_after`: the `state_change_seq` of `token` if it is a state token of `run`.
-pub(crate) fn state_after_of(run: &crate::runs::WorkflowRunId, token: &ChangeToken) -> ChangeAfter {
-    match CoreChangeToken::from_bytes(&token.to_core().0) {
-        Ok(core) if core.workflow_run_id() == run.to_core().uuid() => match core.seen() {
-            ChangeSeen::StateChangeSeq(seq) => ChangeAfter::StateChangeSeq(seq),
-            ChangeSeen::Published { .. } => ChangeAfter::OfAnotherRun {
-                detail: "the change token is a published-value token, not a state token",
+        let seen = match self {
+            ChangeAfter::NotGiven | ChangeAfter::NotReadable => return 0,
+            ChangeAfter::Token(token) => match token.seen() {
+                ChangeSeen::StateChangeSeq(seq) => seq,
+                ChangeSeen::Published { publish_count, .. } => publish_count,
             },
-        },
-        Ok(_) => ChangeAfter::OfAnotherRun {
-            detail: "the change token belongs to another run",
-        },
-        Err(_) => ChangeAfter::OfAnotherRun {
-            detail: "the change token does not read",
-        },
+        };
+        crate::link::narrowed::<i32, u32>(
+            "skipped",
+            count.saturating_sub(seen).saturating_sub(1).max(0),
+        )
     }
-}
 
-/// The `after` of `ChangeOf::published_after`: the `publish_count` of `token` if it is a published value token of `run`.
-pub(crate) fn published_after_of(run: &RunId, token: &ChangeToken) -> ChangeAfter {
-    let run_uuid = match run {
-        RunId::Task(id) => id.to_core().uuid(),
-        RunId::Workflow(id) => id.to_core().uuid(),
-    };
-    match CoreChangeToken::from_bytes(&token.to_core().0) {
-        Ok(core) if core.workflow_run_id() == run_uuid => match core.seen() {
-            ChangeSeen::Published { publish_count, .. } => ChangeAfter::PublishCount(publish_count),
-            ChangeSeen::StateChangeSeq(_) => ChangeAfter::OfAnotherRun {
-                detail: "the change token is a state token, not a published-value token",
+    fn wire(&self) -> SeenTokenWire {
+        match self {
+            ChangeAfter::NotGiven => SeenTokenWire::NotSeenYet {},
+            ChangeAfter::Token(token) => SeenTokenWire::Token {
+                token: ChangeTokenWire(*token),
             },
-        },
-        Ok(_) => ChangeAfter::OfAnotherRun {
-            detail: "the change token belongs to another run",
-        },
-        Err(_) => ChangeAfter::OfAnotherRun {
-            detail: "the change token does not read",
-        },
+            ChangeAfter::NotReadable => SeenTokenWire::NotReadable {},
+        }
     }
 }
 
@@ -183,10 +131,10 @@ fn observe_wire(
     let watched = match run.id() {
         RunId::Task(_) => WatchedFactWire::TaskRun {
             run: run.task_location(),
+            expected: run.ref_definition(call)?,
             fact: match fact {
                 WatchedFact::End => TaskFactWire::End {},
                 WatchedFact::Published { value_name } => TaskFactWire::PublishedValue {
-                    task_name: wire::text(call, "run", run.name())?,
                     value_name: wire::text(call, "value", value_name)?,
                 },
                 WatchedFact::State => crate::link::defect(
@@ -197,11 +145,11 @@ fn observe_wire(
         },
         RunId::Workflow(_) => WatchedFactWire::WorkflowRun {
             run: run.workflow_location(),
+            expected: run.expected_workflow(call)?,
             fact: match fact {
                 WatchedFact::End => WorkflowFactWire::End {},
                 WatchedFact::State => WorkflowFactWire::State {},
                 WatchedFact::Published { value_name } => WorkflowFactWire::PublishedValue {
-                    workflow_name: wire::text(call, "run", run.name())?,
                     value_name: wire::text(call, "value", value_name)?,
                 },
             },
@@ -221,12 +169,9 @@ pub(crate) fn change_member_wire_of(
         WaitMemberKind::ChangeEnd { run } => {
             observe_wire(call, run, WatchedFact::End, SeenTokenWire::NotSeenYet {})
         }
-        WaitMemberKind::ChangeState { run, after } => observe_wire(
-            call,
-            run,
-            WatchedFact::State,
-            after.wire(ChangeWaitKind::State),
-        ),
+        WaitMemberKind::ChangeState { run, after } => {
+            observe_wire(call, run, WatchedFact::State, after.wire())
+        }
         WaitMemberKind::ChangePublished {
             run,
             value_name,
@@ -235,7 +180,7 @@ pub(crate) fn change_member_wire_of(
             call,
             run,
             WatchedFact::Published { value_name },
-            after.wire(ChangeWaitKind::Published),
+            after.wire(),
         ),
         WaitMemberKind::ChangeReply {
             receiver,
@@ -264,8 +209,14 @@ pub(crate) fn change_member_wire_of(
 // The answers
 // ---------------------------------------------------------------------------------------------------------------------
 
-fn refusal_any(subject: ReasonSubject, refusal: ChangeMemberRefusal) -> AnyRefusal {
-    match refusal {
+/// The reason of a member of the wait `call` on `run` that the core refused.
+fn refused_member<N: FromAnyRefusal>(
+    call: CallName,
+    run: &OtherRun,
+    refusal: ChangeMemberRefusal,
+) -> N {
+    let subject = run.subject(call);
+    from_any(match refusal {
         ChangeMemberRefusal::RunNotFound => AnyRefusal::RunNotFound(RunNotFound {
             subject,
             detail: "the target run is not found".to_owned(),
@@ -288,14 +239,38 @@ fn refusal_any(subject: ReasonSubject, refusal: ChangeMemberRefusal) -> AnyRefus
                 detail: "the target task run runs inside a wake-up".to_owned(),
             })
         }
-    }
+        ChangeMemberRefusal::RunOfAnotherDefinition { found } => {
+            crate::recorded_calls::run_of_another_definition(run.name_kind(), &found, subject, call)
+        }
+        ChangeMemberRefusal::PublishedValueNotDeclared {
+            value_name,
+            definition,
+        } => AnyRefusal::InvalidCall(wire::invalid_call(
+            call,
+            InvalidCallCode::PublishedValueNotDeclared,
+            "published",
+            format!("{definition:?} registers no published value {value_name:?}"),
+        )),
+        ChangeMemberRefusal::TokenOfAnotherRun { cause } => {
+            AnyRefusal::TokenOfAnotherRun(TokenOfAnotherRun {
+                subject,
+                detail: token_mismatch_text(cause).to_owned(),
+            })
+        }
+    })
 }
 
-fn token_of_another_run(subject: ReasonSubject, detail: &str) -> AnyRefusal {
-    AnyRefusal::TokenOfAnotherRun(TokenOfAnotherRun {
-        subject,
-        detail: detail.to_owned(),
-    })
+/// Why the core refused the token of a member.
+fn token_mismatch_text(cause: TokenMismatch) -> &'static str {
+    match cause {
+        TokenMismatch::AnotherRun => "the change token belongs to another run",
+        TokenMismatch::OfPublishedValue => {
+            "the change token is a published-value token, not a state token"
+        }
+        TokenMismatch::OfState => "the change token is a state token, not a published-value token",
+        TokenMismatch::AnotherValue => "the change token belongs to another published value",
+        TokenMismatch::NotReadable => "the change token does not read",
+    }
 }
 
 fn value_erased(subject: ReasonSubject) -> AnyRefusal {
@@ -345,12 +320,8 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
             format!("a state decoder was given {kind:?}"),
         );
     };
-    let subject = run.subject(CallName::WaitChange);
-    if let Some(detail) = after.mismatch() {
-        return Err(from_any(token_of_another_run(subject, detail)));
-    }
     match answer {
-        ChangeAnswer::Refused(refusal) => Err(from_any(refusal_any(subject, refusal))),
+        ChangeAnswer::Refused(refusal) => Err(refused_member(CallName::WaitChange, run, refusal)),
         ChangeAnswer::Observed(ObservedFact::WorkflowState {
             state,
             state_change_seq,
@@ -387,11 +358,10 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
         );
     };
     let subject = run.subject(CallName::WaitPublished);
-    if let Some(detail) = after.mismatch() {
-        return Err(from_any(token_of_another_run(subject, detail)));
-    }
     let (publish_count, value_name_id, stored, root) = match answer {
-        ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
+        ChangeAnswer::Refused(refusal) => {
+            return Err(refused_member(CallName::WaitPublished, run, refusal));
+        }
         ChangeAnswer::Observed(ObservedFact::WorkflowPublished {
             publish_count,
             value_name_id,
@@ -504,14 +474,19 @@ pub(crate) fn decode_reply<R: Value>(
             ))
         }
         ChangeAnswer::ReplySignalNotFound
-        | ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Err(from_any(
-            refusal_any(subject, ChangeMemberRefusal::RunDroppedByRetention),
+        | ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Err(refused_member(
+            CallName::WaitReply,
+            receiver,
+            ChangeMemberRefusal::RunDroppedByRetention,
         )),
         other @ (ChangeAnswer::Observed(_)
         | ChangeAnswer::Refused(
             ChangeMemberRefusal::RunNotFound
             | ChangeMemberRefusal::RunNotFoundMayStillCommit
-            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
+            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp
+            | ChangeMemberRefusal::RunOfAnotherDefinition { .. }
+            | ChangeMemberRefusal::PublishedValueNotDeclared { .. }
+            | ChangeMemberRefusal::TokenOfAnotherRun { .. },
         )) => unexpected("ChangeOf::reply", "a reply", &other),
     }
 }
@@ -711,7 +686,7 @@ pub(crate) fn decode_end<
     };
     let subject = run.subject(CallName::Wait);
     let fact = match answer {
-        ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
+        ChangeAnswer::Refused(refusal) => return Err(refused_member(CallName::Wait, run, refusal)),
         ChangeAnswer::Observed(fact) => fact,
         other @ (ChangeAnswer::Replied { .. }
         | ChangeAnswer::ReplyNotComing { .. }
@@ -741,11 +716,17 @@ pub(crate) fn decode_end<
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use chrono::TimeZone;
     use horsies_core::catalog::{CancelCause as CoreCancelCause, WorkflowRunState as CoreState};
     use horsies_core::host::{EndFailure, FailureMessage, TaskEndFailure};
     use horsies_core::values::{CodecContext, ValueCodec, encode_stored_bytes};
     use uuid::Uuid;
+
+    use horsies_core::operations::wire::context::request_members::{
+        RefDefinitionWire, RefFormWire,
+    };
 
     use super::*;
     use crate::outcomes::NotCompleted;
@@ -834,69 +815,111 @@ mod tests {
     }
 
     #[test]
-    fn a_token_that_does_not_belong_to_the_member_gives_token_of_another_run() {
-        let run = crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
-            Uuid::from_u128(2),
-        ));
-        let other = token_text(CoreChangeToken::of_state_change_seq(Uuid::from_u128(9), 3));
-        let after = state_after_of(&run, &other);
-        assert!(matches!(after, ChangeAfter::OfAnotherRun { .. }));
-        let kind = state_kind(workflow(2), after);
-        let answer = ChangeAnswer::Refused(ChangeMemberRefusal::RunNotFound);
-        let reason = decode_state::<ChangeOfStateAfterReason>(&kind, answer, &ErasedCodec)
-            .expect_err("mismatch");
-        assert!(matches!(
-            reason,
-            ChangeOfStateAfterReason::TokenOfAnotherRun(_)
-        ));
+    fn a_token_that_the_core_refused_gives_token_of_another_run_with_its_cause() {
+        let causes: BTreeSet<&str> = TokenMismatch::ALL
+            .into_iter()
+            .map(token_mismatch_text)
+            .collect();
+        assert_eq!(causes.len(), TokenMismatch::ALL.len());
+        for cause in TokenMismatch::ALL {
+            let kind = state_kind(workflow(2), ChangeAfter::NotGiven);
+            let answer = ChangeAnswer::Refused(ChangeMemberRefusal::TokenOfAnotherRun { cause });
+            match decode_state::<ChangeOfStateAfterReason>(&kind, answer, &ErasedCodec) {
+                Err(ChangeOfStateAfterReason::TokenOfAnotherRun(refused)) => {
+                    assert_eq!(refused.detail, token_mismatch_text(cause));
+                }
+                other => panic!("{cause:?}: {other:?}"),
+            }
+        }
     }
 
     #[test]
-    fn a_state_token_of_the_run_is_read_as_its_state_change_seq_and_a_published_token_is_not() {
+    fn a_member_on_a_run_of_another_definition_names_the_definition_that_the_run_has() {
+        let found = horsies_core::refusal::RegisteredName::new("order".to_owned()).expect("a name");
+        let answer = ChangeAnswer::Refused(ChangeMemberRefusal::RunOfAnotherDefinition { found });
+        let kind = state_kind(workflow(1), ChangeAfter::NotGiven);
+        match decode_state::<RecordedReadReason>(&kind, answer, &ErasedCodec) {
+            Err(RecordedReadReason::RunOfAnotherDefinition(refused)) => {
+                assert_eq!(refused.found.name, "order");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_value_that_the_definition_does_not_register_is_an_invalid_call_of_the_member() {
+        let answer = ChangeAnswer::Refused(ChangeMemberRefusal::PublishedValueNotDeclared {
+            value_name: "stage".to_owned(),
+            definition: "order".to_owned(),
+        });
+        let kind = WaitMemberKind::ChangePublished {
+            run: workflow(1),
+            value_name: "stage",
+            after: ChangeAfter::NotGiven,
+        };
+        let refused = decode_published::<i64, ChangeOfPublishedReason>(&kind, answer, &ErasedCodec)
+            .expect_err("refused");
+        assert!(
+            matches!(refused, ChangeOfPublishedReason::InvalidCall(_)),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_wire_member_of_a_wait_carries_the_token_as_the_caller_gave_it() {
         let id = Uuid::from_u128(3);
-        let run =
-            crate::runs::WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id));
-        let state = token_text(CoreChangeToken::of_state_change_seq(id, 4));
-        assert!(matches!(
-            state_after_of(&run, &state),
-            ChangeAfter::StateChangeSeq(4)
-        ));
-        let published = token_text(CoreChangeToken::of_published(id, 1, 2));
-        assert!(matches!(
-            state_after_of(&run, &published),
-            ChangeAfter::OfAnotherRun { .. }
-        ));
-        assert!(matches!(
-            published_after_of(&RunId::Workflow(run.clone()), &published),
-            ChangeAfter::PublishCount(2)
-        ));
-        assert!(matches!(
-            published_after_of(&RunId::Workflow(run), &state),
-            ChangeAfter::OfAnotherRun { .. }
-        ));
+        let token = CoreChangeToken::of_state_change_seq(id, 4);
+        let after = ChangeAfter::of(&token_text(token));
+        assert_eq!(
+            after.wire(),
+            SeenTokenWire::Token {
+                token: ChangeTokenWire(token)
+            }
+        );
+        assert_eq!(after.skipped_before(7), 2);
+        assert_eq!(ChangeAfter::NotGiven.wire(), SeenTokenWire::NotSeenYet {});
+        assert_eq!(
+            ChangeAfter::NotReadable.wire(),
+            SeenTokenWire::NotReadable {}
+        );
+        assert_eq!(ChangeAfter::NotGiven.skipped_before(7), 0);
     }
 
     #[test]
-    fn the_wire_member_of_a_state_wait_asks_for_the_token_of_its_own_kind_only() {
+    fn the_wire_member_of_a_wait_names_the_definition_of_its_ref_or_none() {
+        let by_id = change_member_wire_of(
+            CallName::WaitChange,
+            &state_kind(workflow(1), ChangeAfter::NotGiven),
+        )
+        .expect("a member");
+        let WaitMemberWire::Change {
+            member:
+                ChangeOfWire::Observe {
+                    watched: WatchedFactWire::WorkflowRun { expected, .. },
+                    ..
+                },
+        } = by_id
+        else {
+            panic!("{by_id:?}");
+        };
+        assert_eq!(expected.definition, RefDefinitionWire::NotKnown {});
+        assert_eq!(expected.form, RefFormWire::DurableFunction);
+        let of_task =
+            change_member_wire_of(CallName::Wait, &WaitMemberKind::ChangeEnd { run: task(1) })
+                .expect("a member");
+        let WaitMemberWire::Change {
+            member:
+                ChangeOfWire::Observe {
+                    watched: WatchedFactWire::TaskRun { expected, .. },
+                    ..
+                },
+        } = of_task
+        else {
+            panic!("{of_task:?}");
+        };
         assert!(matches!(
-            ChangeAfter::StateChangeSeq(4).wire(ChangeWaitKind::State),
-            SeenTokenWire::StateChangeSeq { .. }
-        ));
-        assert!(matches!(
-            ChangeAfter::StateChangeSeq(4).wire(ChangeWaitKind::Published),
-            SeenTokenWire::NotSeenYet {}
-        ));
-        assert!(matches!(
-            ChangeAfter::PublishCount(2).wire(ChangeWaitKind::Published),
-            SeenTokenWire::PublishCount { .. }
-        ));
-        assert!(matches!(
-            ChangeAfter::NotGiven.wire(ChangeWaitKind::State),
-            SeenTokenWire::NotSeenYet {}
-        ));
-        assert!(matches!(
-            ChangeAfter::OfAnotherRun { detail: "x" }.wire(ChangeWaitKind::State),
-            SeenTokenWire::NotSeenYet {}
+            expected,
+            RefDefinitionWire::Named { name } if name.0 == "echo"
         ));
     }
 

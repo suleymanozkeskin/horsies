@@ -43,6 +43,9 @@ use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead, SeenToken, TaskRunLocation,
     WatchedFact, WorkflowRunFact,
 };
+use crate::workflow_engine::durable::expected_run::{
+    DefinitionFit, ExpectedWorkflowRun, RefDefinition,
+};
 use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::journal_state::{StoredObservedFact, StoredRecordedRead};
 use crate::workflow_engine::durable::observed_definitions::{
@@ -79,16 +82,17 @@ pub enum RecordedReadTarget {
     },
 }
 
-/// A recorded read target whose retention class may be `not_known`.
+/// A recorded read target as the ref of the call names it: its retention class
+/// and its definition may be `not_known`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordedReadTargetRequest {
     WorkflowRun {
         run: WorkflowRunTarget,
-        workflow_name: String,
+        expected: ExpectedWorkflowRun,
     },
     TaskRun {
         run: TaskRunTarget,
-        task_name: String,
+        expected: RefDefinition,
     },
 }
 
@@ -97,11 +101,11 @@ impl From<RecordedReadTarget> for RecordedReadTargetRequest {
         match target {
             RecordedReadTarget::WorkflowRun { run, workflow_name } => Self::WorkflowRun {
                 run: WorkflowRunTarget::Known(run),
-                workflow_name,
+                expected: ExpectedWorkflowRun::named(workflow_name),
             },
             RecordedReadTarget::TaskRun { run, task_name } => Self::TaskRun {
                 run: TaskRunTarget::Known(run),
-                task_name,
+                expected: RefDefinition::Named(task_name),
             },
         }
     }
@@ -115,29 +119,18 @@ impl RecordedReadTargetRequest {
         }
     }
 
-    fn observed_definition(&self) -> ObservedDefinition<'_> {
+    fn definition(&self) -> &RefDefinition {
         match self {
-            Self::WorkflowRun { workflow_name, .. } => ObservedDefinition::Workflow {
-                name: workflow_name,
-            },
-            Self::TaskRun { task_name, .. } => ObservedDefinition::Task { name: task_name },
+            Self::WorkflowRun { expected, .. } => &expected.definition,
+            Self::TaskRun { expected, .. } => expected,
         }
     }
 
-    fn definition_name(&self) -> &str {
+    /// The definition `name` as one of the kind of this target. Pure.
+    const fn observed<'a>(&self, name: &'a str) -> ObservedDefinition<'a> {
         match self {
-            Self::WorkflowRun { workflow_name, .. } => workflow_name.as_str(),
-            Self::TaskRun { task_name, .. } => task_name.as_str(),
-        }
-    }
-
-    /// The definition that registers the published values of the target.
-    fn value_name_owner(&self) -> ValueNameOwner {
-        match self {
-            Self::WorkflowRun { workflow_name, .. } => {
-                ValueNameOwner::Workflow(workflow_name.clone())
-            }
-            Self::TaskRun { task_name, .. } => ValueNameOwner::Task(task_name.clone()),
+            Self::WorkflowRun { .. } => ObservedDefinition::Workflow { name },
+            Self::TaskRun { .. } => ObservedDefinition::Task { name },
         }
     }
 }
@@ -152,27 +145,6 @@ pub enum RecordedReadWhat {
     PublishedValue {
         value_name: String,
     },
-}
-
-/// What a read reads, as the registry of the database knows it.
-#[derive(Debug, Clone, Copy)]
-enum RegisteredFact<'a> {
-    State,
-    PublishedValue {
-        value_name_id: i32,
-    },
-    /// The definition that the caller's ref names registers no value of this
-    /// name.
-    ValueNotDeclared {
-        value_name: &'a str,
-    },
-}
-
-/// What a read reads of its target.
-#[derive(Debug, Clone, Copy)]
-enum ReadFact {
-    State,
-    PublishedValue { value_name_id: i32 },
 }
 
 /// A recorded read that the target refuses.
@@ -247,19 +219,9 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
     })
 }
 
-/// The refusal of a read of a run whose definition is `found`.
-///
-/// Errors: a stored name that is no registered name is a broken contract of
-/// the history read.
-fn another_definition(found: &str) -> Result<StoredRecordedRead, DurableBodyError> {
-    let found = RegisteredName::new(found.to_owned()).map_err(|cause| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "the stored definition name of a read target is no registered name: {cause}"
-        )))
-    })?;
-    Ok(StoredRecordedRead::Refused(
-        RecordedReadRefusal::RunOfAnotherDefinition { found },
-    ))
+/// The recorded refusal of a read of a run of the definition `found`. Pure.
+fn another_definition(found: RegisteredName) -> StoredRecordedRead {
+    StoredRecordedRead::Refused(RecordedReadRefusal::RunOfAnotherDefinition { found })
 }
 
 fn unreadable_recorded_read(step_seq: i32, detail: &str) -> DurableBodyError {
@@ -269,11 +231,20 @@ fn unreadable_recorded_read(step_seq: i32, detail: &str) -> DurableBodyError {
     ))
 }
 
+/// The input of a read for its digest: what the ref and the call name, and
+/// nothing of what the database holds.
 #[derive(Serialize)]
-struct ReadDigestForm<'a> {
-    target: Uuid,
-    definition: &'a str,
-    what: &'a RecordedReadWhat,
+enum ReadDigestForm<'a> {
+    WorkflowRun {
+        target: Uuid,
+        expected: &'a ExpectedWorkflowRun,
+        what: &'a RecordedReadWhat,
+    },
+    TaskRun {
+        target: Uuid,
+        expected: &'a RefDefinition,
+        what: &'a RecordedReadWhat,
+    },
 }
 
 impl DurableContext {
@@ -284,42 +255,23 @@ impl DurableContext {
     fn answer_of_read(
         &self,
         step_seq: i32,
-        target: &RecordedReadTargetRequest,
         stored: &StoredRecordedRead,
     ) -> Result<RecordedRead, DurableBodyError> {
-        if let StoredRecordedRead::ValueNotDeclared { value_name } = stored {
+        if let StoredRecordedRead::ValueNotDeclared {
+            value_name,
+            definition,
+        } = stored
+        {
             return Err(DurableBodyError::InvalidCall(
                 InvalidDurableCall::PublishedValueNotDeclared {
                     name: value_name.clone(),
-                    workflow: target.definition_name().to_owned(),
+                    workflow: definition.clone(),
                 },
             ));
         }
         stored
             .decode_public(Some(self.codec.as_ref()))
             .map_err(|detail| unreadable_recorded_read(step_seq, &detail))
-    }
-
-    /// Looks `what` up in the registry. It uses a connection of its own, so it
-    /// comes before the transaction of the step.
-    async fn registered_fact<'a>(
-        &self,
-        target: &RecordedReadTargetRequest,
-        what: &'a RecordedReadWhat,
-    ) -> Result<RegisteredFact<'a>, DurableBodyError> {
-        let value_name = match what {
-            RecordedReadWhat::State => return Ok(RegisteredFact::State),
-            RecordedReadWhat::PublishedValue { value_name } => value_name,
-        };
-        let owner = target.value_name_owner();
-        let found = self
-            .registry_cache
-            .resolve_value_name_id(&self.pool, self.log, &owner, value_name)
-            .await?;
-        Ok(match found {
-            Some(value_name_id) => RegisteredFact::PublishedValue { value_name_id },
-            None => RegisteredFact::ValueNotDeclared { value_name },
-        })
     }
 
     /// Reads the full public state or one published value of another run as a
@@ -353,7 +305,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => {
                 let stored = StoredRecordedRead::decode(&self.replayed_record(&row)?)
                     .map_err(|detail| unreadable_recorded_read(row.step_seq, &detail))?;
-                return self.answer_of_read(row.step_seq, &target, &stored);
+                return self.answer_of_read(row.step_seq, &stored);
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -364,7 +316,6 @@ impl DurableContext {
             target_text,
         };
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let fact = self.registered_fact(&target, &what).await?;
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
         let mut tx = conn
@@ -381,16 +332,9 @@ impl DurableContext {
             .fence_resolving_with_run_locks(&mut tx, &shared, deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        require_observed_in(
-            &mut tx,
-            self.log,
-            self.version_meta.workflow_version_id,
-            step.step_seq,
-            target.observed_definition(),
-            deadline,
-        )
-        .await?;
-        let stored = locate_and_read_target(&mut tx, self.log, &target, fact, deadline).await?;
+        let stored = self
+            .read_target_in(&mut tx, step.step_seq, &target, &what, deadline)
+            .await?;
         let write = RecordedStepWrite {
             step_seq: step.step_seq,
             kind: step.kind,
@@ -402,50 +346,107 @@ impl DurableContext {
             outcome: stored_read_outcome(&stored)?,
         };
         self.finish_recorded_call(tx, write, deadline).await?;
-        self.answer_of_read(step.step_seq, &target, &stored)
+        self.answer_of_read(step.step_seq, &stored)
+    }
+
+    /// Finds the target and reads it. A definition that the ref names is
+    /// checked against the version's `waits_on` before the look, and the
+    /// definition of the run is checked when the ref names none.
+    async fn read_target_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        target: &RecordedReadTargetRequest,
+        what: &RecordedReadWhat,
+        deadline: WorkDeadline,
+    ) -> Result<StoredRecordedRead, DurableBodyError> {
+        if let RefDefinition::Named(name) = target.definition() {
+            self.require_read_observed_in(tx, step_seq, target.observed(name), deadline)
+                .await?;
+        }
+        match target {
+            RecordedReadTargetRequest::WorkflowRun { run, expected } => {
+                match locate_workflow_target_in(tx, self.log, *run, deadline).await? {
+                    LocatedWorkflowTarget::NotFoundAnywhere(reason) => Ok(
+                        StoredRecordedRead::Refused(read_refusal_of_workflow_absence(reason)),
+                    ),
+                    LocatedWorkflowTarget::Located(run) => {
+                        let read = TargetRead {
+                            run,
+                            expected,
+                            what,
+                        };
+                        self.read_workflow_run_in(tx, step_seq, read, deadline)
+                            .await
+                    }
+                }
+            }
+            RecordedReadTargetRequest::TaskRun { run, expected } => {
+                match locate_task_target_in(tx, self.log, *run, deadline).await? {
+                    LocatedTaskTarget::NotFoundAnywhere(reason) => Ok(StoredRecordedRead::Refused(
+                        read_refusal_of_task_absence(reason),
+                    )),
+                    LocatedTaskTarget::Located(run) => {
+                        let read = TargetRead {
+                            run,
+                            expected,
+                            what,
+                        };
+                        self.read_task_run_in(tx, step_seq, read, deadline).await
+                    }
+                }
+            }
+        }
+    }
+
+    async fn require_read_observed_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        definition: ObservedDefinition<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        let version = self.version_meta.workflow_version_id;
+        require_observed_in(tx, self.log, version, step_seq, definition, deadline).await
+    }
+
+    /// The registered id of the published value `value_name` of `owner`, or the
+    /// recorded refusal of a name that the definition does not register.
+    async fn value_to_read_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        owner: &ValueNameOwner,
+        value_name: &str,
+        deadline: WorkDeadline,
+    ) -> Result<ValueToRead, DurableBodyError> {
+        let found = self
+            .registry_cache
+            .resolve_value_name_id_in(tx, self.log, owner, value_name, deadline)
+            .await?;
+        Ok(match found {
+            Some(value_name_id) => ValueToRead::Registered { value_name_id },
+            None => ValueToRead::NotDeclared(StoredRecordedRead::ValueNotDeclared {
+                value_name: value_name.to_owned(),
+                definition: owner.name().to_owned(),
+            }),
+        })
     }
 }
 
-async fn locate_and_read_target(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    target: &RecordedReadTargetRequest,
-    fact: RegisteredFact<'_>,
-    deadline: WorkDeadline,
-) -> Result<StoredRecordedRead, DurableBodyError> {
-    let fact = match fact {
-        RegisteredFact::State => ReadFact::State,
-        RegisteredFact::PublishedValue { value_name_id } => {
-            ReadFact::PublishedValue { value_name_id }
-        }
-        RegisteredFact::ValueNotDeclared { value_name } => {
-            return Ok(StoredRecordedRead::ValueNotDeclared {
-                value_name: value_name.to_owned(),
-            })
-        }
-    };
-    match target {
-        RecordedReadTargetRequest::WorkflowRun { run, workflow_name } => {
-            match locate_workflow_target_in(tx, log, *run, deadline).await? {
-                LocatedWorkflowTarget::NotFoundAnywhere(reason) => Ok(StoredRecordedRead::Refused(
-                    read_refusal_of_workflow_absence(reason),
-                )),
-                LocatedWorkflowTarget::Located(loc) => {
-                    read_workflow_run(tx, log, loc, workflow_name, fact, deadline).await
-                }
-            }
-        }
-        RecordedReadTargetRequest::TaskRun { run, task_name } => {
-            match locate_task_target_in(tx, log, *run, deadline).await? {
-                LocatedTaskTarget::NotFoundAnywhere(reason) => Ok(StoredRecordedRead::Refused(
-                    read_refusal_of_task_absence(reason),
-                )),
-                LocatedTaskTarget::Located(loc) => {
-                    read_task_run(tx, log, loc, task_name, fact, deadline).await
-                }
-            }
-        }
-    }
+/// A located target of a read, with what its ref and its call name.
+struct TargetRead<'a, Run, Expected> {
+    run: Run,
+    expected: &'a Expected,
+    what: &'a RecordedReadWhat,
+}
+
+/// The published value that a read reads.
+enum ValueToRead {
+    Registered {
+        value_name_id: i32,
+    },
+    /// The definition of the run registers no value of the name: the answer.
+    NotDeclared(StoredRecordedRead),
 }
 
 fn read_refusal_of_workflow_absence(reason: WorkflowAbsenceReason) -> RecordedReadRefusal {
@@ -475,10 +476,18 @@ fn read_request_digest(
     target: &RecordedReadTargetRequest,
     what: &RecordedReadWhat,
 ) -> Result<Uuid, DurableBodyError> {
-    let form = ReadDigestForm {
-        target: target.id(),
-        definition: target.definition_name(),
-        what,
+    let target_id = target.id();
+    let form = match target {
+        RecordedReadTargetRequest::WorkflowRun { expected, .. } => ReadDigestForm::WorkflowRun {
+            target: target_id,
+            expected,
+            what,
+        },
+        RecordedReadTargetRequest::TaskRun { expected, .. } => ReadDigestForm::TaskRun {
+            target: target_id,
+            expected,
+            what,
+        },
     };
     Ok(compute_durable_input_digest(
         DurableStepKind::RecordedRead,
@@ -506,48 +515,102 @@ async fn absent_target(
     }))
 }
 
-async fn read_workflow_run(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run: WorkflowRunLocation,
-    workflow_name: &str,
-    fact: ReadFact,
-    deadline: WorkDeadline,
-) -> Result<StoredRecordedRead, DurableBodyError> {
-    let absent_id = (run.workflow_run_id, run.retention_class_id);
-    let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
-        return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
-    };
-    let value_name_id = match fact {
-        ReadFact::State => {
-            let read =
-                read_stored_workflow_run_state_in_tx(tx, log, &leaves, run, deadline).await?;
-            let Some((stored, _)) = read else {
-                return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
-            };
-            if stored.run.workflow_name != workflow_name {
-                return another_definition(&stored.run.workflow_name);
+impl DurableContext {
+    async fn read_workflow_run_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        read: TargetRead<'_, WorkflowRunLocation, ExpectedWorkflowRun>,
+        deadline: WorkDeadline,
+    ) -> Result<StoredRecordedRead, DurableBodyError> {
+        let (log, run) = (self.log, read.run);
+        let absent_id = (run.workflow_run_id, run.retention_class_id);
+        let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
+            return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
+        };
+        let value_name = match read.what {
+            RecordedReadWhat::State => {
+                let found =
+                    read_stored_workflow_run_state_in_tx(tx, log, &leaves, run, deadline).await?;
+                let Some((stored, _)) = found else {
+                    return absent_target(tx, log, absent_id, LeafPresence::Present, deadline)
+                        .await;
+                };
+                let name = &stored.run.workflow_name;
+                match read.expected.fit(name, stored.run.form)? {
+                    DefinitionFit::AnotherDefinition { found } => {
+                        return Ok(another_definition(found))
+                    }
+                    DefinitionFit::Fits => {}
+                }
+                self.require_found_observed_in(
+                    tx,
+                    step_seq,
+                    &read.expected.definition,
+                    ObservedDefinition::Workflow { name },
+                    deadline,
+                )
+                .await?;
+                return Ok(StoredRecordedRead::WorkflowState {
+                    state: Box::new(stored),
+                });
             }
-            return Ok(StoredRecordedRead::WorkflowState {
-                state: Box::new(stored),
-            });
+            RecordedReadWhat::PublishedValue { value_name } => value_name,
+        };
+        let facts =
+            read_target_run_facts_in(tx, log, &leaves, run, RunRowLock::NoRowLock, deadline)
+                .await?;
+        let Some(facts) = facts else {
+            return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
+        };
+        let name = facts.workflow_name;
+        match read.expected.fit(&name, facts.form)? {
+            DefinitionFit::AnotherDefinition { found } => return Ok(another_definition(found)),
+            DefinitionFit::Fits => {}
         }
-        ReadFact::PublishedValue { value_name_id } => value_name_id,
-    };
-    let facts =
-        read_target_run_facts_in(tx, log, &leaves, run, RunRowLock::NoRowLock, deadline).await?;
-    let Some(facts) = facts else {
-        return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
-    };
-    if facts.workflow_name != workflow_name {
-        return another_definition(&facts.workflow_name);
+        self.require_found_observed_in(
+            tx,
+            step_seq,
+            &read.expected.definition,
+            ObservedDefinition::Workflow { name: &name },
+            deadline,
+        )
+        .await?;
+        let owner = ValueNameOwner::Workflow(name);
+        let value_name_id = match self
+            .value_to_read_in(tx, &owner, value_name, deadline)
+            .await?
+        {
+            ValueToRead::Registered { value_name_id } => value_name_id,
+            ValueToRead::NotDeclared(refused) => return Ok(refused),
+        };
+        let watched = WatchedFact::WorkflowRun {
+            run,
+            fact: WorkflowRunFact::PublishedValue { value_name_id },
+        };
+        let found =
+            read_change_fact_in_tx(tx, log, watched, SeenToken::NotSeenYet, deadline).await?;
+        published_read(found)
     }
-    let watched = WatchedFact::WorkflowRun {
-        run,
-        fact: WorkflowRunFact::PublishedValue { value_name_id },
-    };
-    let read = read_change_fact_in_tx(tx, log, watched, SeenToken::NotSeenYet, deadline).await?;
-    published_read(read)
+
+    /// Checks the definition of a found run when the ref names none: a name of
+    /// the ref was checked before the look.
+    async fn require_found_observed_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        of_ref: &RefDefinition,
+        found: ObservedDefinition<'_>,
+        deadline: WorkDeadline,
+    ) -> Result<(), DurableBodyError> {
+        match of_ref {
+            RefDefinition::Named(_) => Ok(()),
+            RefDefinition::NotKnown => {
+                self.require_read_observed_in(tx, step_seq, found, deadline)
+                    .await
+            }
+        }
+    }
 }
 
 /// A workflow run's published value, from the change fact read with no token.
@@ -580,7 +643,12 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
             | StoredObservedFact::TaskEnded { .. }
             | StoredObservedFact::TaskPublished { .. },
         )
-        | MemberFactRead::Refused(ChangeMemberRefusal::WaitTargetRunsInsideWakeUp)) => panic!(
+        | MemberFactRead::Refused(
+            ChangeMemberRefusal::WaitTargetRunsInsideWakeUp
+            | ChangeMemberRefusal::RunOfAnotherDefinition { .. }
+            | ChangeMemberRefusal::PublishedValueNotDeclared { .. }
+            | ChangeMemberRefusal::TokenOfAnotherRun { .. },
+        )) => panic!(
             "a published value read of a workflow run answered {other:?}, which that read never \
              answers"
         ),
@@ -625,75 +693,101 @@ async fn task_leaves_in(
     Ok(present.then_some(leaves))
 }
 
-async fn read_task_run(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    run: TaskRunLocation,
-    task_name: &str,
-    fact: ReadFact,
-    deadline: WorkDeadline,
-) -> Result<StoredRecordedRead, DurableBodyError> {
-    let absent_id = (run.task_run_id, run.retention_class_id);
-    let Some(leaves) = task_leaves_in(tx, log, run, deadline).await? else {
-        return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
-    };
-    match fact {
-        ReadFact::State => {
-            let Some(stored) =
-                read_stored_task_run_state_in_tx(tx, log, run, leaves.meta, deadline).await?
-            else {
-                return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
-            };
-            if stored.run.task_name != task_name {
-                return another_definition(&stored.run.task_name);
+impl DurableContext {
+    async fn read_task_run_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        read: TargetRead<'_, TaskRunLocation, RefDefinition>,
+        deadline: WorkDeadline,
+    ) -> Result<StoredRecordedRead, DurableBodyError> {
+        let (log, run) = (self.log, read.run);
+        let absent_id = (run.task_run_id, run.retention_class_id);
+        let Some(leaves) = task_leaves_in(tx, log, run, deadline).await? else {
+            return absent_target(tx, log, absent_id, LeafPresence::Missing, deadline).await;
+        };
+        match read.what {
+            RecordedReadWhat::State => {
+                let found =
+                    read_stored_task_run_state_in_tx(tx, log, run, leaves.meta, deadline).await?;
+                let Some(stored) = found else {
+                    return absent_target(tx, log, absent_id, LeafPresence::Present, deadline)
+                        .await;
+                };
+                let name = &stored.run.task_name;
+                match read.expected.fit_of_task(name)? {
+                    DefinitionFit::AnotherDefinition { found } => {
+                        return Ok(another_definition(found))
+                    }
+                    DefinitionFit::Fits => {}
+                }
+                let found = ObservedDefinition::Task { name };
+                self.require_found_observed_in(tx, step_seq, read.expected, found, deadline)
+                    .await?;
+                Ok(StoredRecordedRead::TaskState {
+                    state: Box::new(stored),
+                })
             }
-            Ok(StoredRecordedRead::TaskState {
-                state: Box::new(stored),
-            })
-        }
-        ReadFact::PublishedValue { value_name_id } => {
-            let sql = format!(
-                "SELECT tn.name AS task_name \
-                 FROM horsies.{runs} t \
-                 JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-                 WHERE t.id = $1 AND t.retention_class_id = $2",
-                runs = leaves.runs
-            );
-            let rows = query_unnamed_in(
-                tx,
-                log,
-                TASK_READ,
-                &sql,
-                &[ParameterType::Uuid, ParameterType::Int2],
-                &[&run.task_run_id, &run.retention_class_id],
-                deadline,
-            )
-            .await
-            .map_err(BrokerError::from)?;
-            let Some(row) = first_row(rows) else {
-                return absent_target(tx, log, absent_id, LeafPresence::Present, deadline).await;
-            };
-            let found = task_value::<String>(&row, "task_name")?;
-            if found != task_name {
-                return another_definition(&found);
+            RecordedReadWhat::PublishedValue { value_name } => {
+                let found = read_task_published_in(tx, log, &leaves, run, value_name, deadline);
+                let Some((name, published)) = found.await? else {
+                    return absent_target(tx, log, absent_id, LeafPresence::Present, deadline)
+                        .await;
+                };
+                match read.expected.fit_of_task(&name)? {
+                    DefinitionFit::AnotherDefinition { found } => {
+                        return Ok(another_definition(found))
+                    }
+                    DefinitionFit::Fits => {}
+                }
+                let found = ObservedDefinition::Task { name: &name };
+                self.require_found_observed_in(tx, step_seq, read.expected, found, deadline)
+                    .await?;
+                Ok(match published {
+                    TaskPublished::Value(value) => value,
+                    TaskPublished::NotDeclared => StoredRecordedRead::ValueNotDeclared {
+                        value_name: value_name.clone(),
+                        definition: name,
+                    },
+                })
             }
-            read_task_published(tx, log, &leaves, run, value_name_id, deadline).await
         }
     }
 }
 
-async fn read_task_published(
+/// What a task run published under one name.
+enum TaskPublished {
+    /// The value, or the answer that the run published none.
+    Value(StoredRecordedRead),
+    /// The task registers no value of the name.
+    NotDeclared,
+}
+
+/// The task name of the run `run` with its published value `value_name`, from
+/// one statement: one snapshot shows every row of a run or none. `None`: the
+/// run has no row.
+///
+/// Errors: a failed statement; a value with no count, or a count with no value.
+async fn read_task_published_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &TaskLeaves,
     run: TaskRunLocation,
-    value_name_id: i32,
+    value_name: &str,
     deadline: WorkDeadline,
-) -> Result<StoredRecordedRead, DurableBodyError> {
+) -> Result<Option<(String, TaskPublished)>, BrokerError> {
     let sql = format!(
-        "SELECT publish_count, value FROM horsies.{} \
-         WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
-        leaves.published
+        "SELECT tn.name AS task_name, vn.value_name_id, pv.publish_count, pv.value \
+         FROM horsies.{runs} t \
+         JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
+         LEFT JOIN horsies.horsies_value_names vn \
+           ON vn.owner_kind = 1 AND vn.task_name_id = t.task_name_id AND vn.name = $3 \
+         LEFT JOIN horsies.{published} pv \
+           ON pv.task_run_id = t.id AND pv.value_name_id = vn.value_name_id \
+          AND pv.retention_class_id = $2 \
+         WHERE t.id = $1 AND t.retention_class_id = $2",
+        runs = leaves.runs,
+        published = leaves.published,
     );
     let rows = query_unnamed_in(
         tx,
@@ -702,21 +796,45 @@ async fn read_task_published(
         &sql,
         &[
             ParameterType::Uuid,
-            ParameterType::Int4,
             ParameterType::Int2,
+            ParameterType::Text,
         ],
-        &[&run.task_run_id, &value_name_id, &run.retention_class_id],
+        &[&run.task_run_id, &run.retention_class_id, &value_name],
         deadline,
     )
     .await
     .map_err(BrokerError::from)?;
     let Some(row) = first_row(rows) else {
-        return Ok(StoredRecordedRead::NotPublished);
+        return Ok(None);
     };
-    Ok(StoredRecordedRead::TaskPublished {
-        publish_count: task_value(&row, "publish_count")?,
-        stored_value: task_value(&row, "value")?,
-    })
+    let task_name: String = task_value(&row, "task_name")?;
+    let value_name_id: Option<i32> = task_value(&row, "value_name_id")?;
+    let published = match value_name_id {
+        Some(_) => TaskPublished::Value(published_of_task_row(&row)?),
+        None => TaskPublished::NotDeclared,
+    };
+    Ok(Some((task_name, published)))
+}
+
+/// The published value of `row`: not published when the run has no value of the
+/// name.
+///
+/// Errors: a value with no count, or a count with no value.
+fn published_of_task_row(row: &Row) -> Result<StoredRecordedRead, BrokerError> {
+    let publish_count: Option<i32> = task_value(row, "publish_count")?;
+    let stored_value: Option<Vec<u8>> = task_value(row, "value")?;
+    match (publish_count, stored_value) {
+        (Some(publish_count), Some(stored_value)) => Ok(StoredRecordedRead::TaskPublished {
+            publish_count,
+            stored_value,
+        }),
+        (None, None) => Ok(StoredRecordedRead::NotPublished),
+        (Some(_), None) | (None, Some(_)) => Err(RowDecodeError::Shape {
+            statement: TASK_READ,
+            reason: "a published value has only one of its count and its value".to_owned(),
+        }
+        .into()),
+    }
 }
 
 fn task_value<'row, T: tokio_postgres::types::FromSql<'row>>(

@@ -1391,7 +1391,7 @@ impl ChangeOf {
         WaitMember::of_change(
             WaitMemberKind::ChangeState {
                 run: crate::recorded_calls::OtherRun::of(run),
-                after: crate::change_waits::state_after_of(run.id(), &after),
+                after: crate::change_waits::ChangeAfter::of(&after),
             },
             crate::change_waits::decode_state::<ChangeOfStateAfterReason>,
         )
@@ -1417,7 +1417,7 @@ impl ChangeOf {
         after: ChangeToken,
     ) -> WaitMember<Result<Seen<V>, ChangeOfPublishedAfterReason>> {
         let target = crate::recorded_calls::OtherRun::of(run);
-        let after = crate::change_waits::published_after_of(target.id(), &after);
+        let after = crate::change_waits::ChangeAfter::of(&after);
         WaitMember::of_change(
             WaitMemberKind::ChangePublished {
                 run: target,

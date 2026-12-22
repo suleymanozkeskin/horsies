@@ -706,38 +706,31 @@ class _NothingSeen:
 
 @dataclass(frozen=True, slots=True)
 class _SeenUpTo:
-    """The token of the wait saw this state change number, or this publish count, of the run that the wait names."""
+    """The token of the wait, as its text, and the state change number or the publish count that it saw. The core checks
+    that the token belongs to the run and the fact of the member."""
 
+    token: str
     count: int
 
 
 @dataclass(frozen=True, slots=True)
-class _TokenOfAnotherFact:
-    """The token of the wait belongs to another run or to the other kind of wait."""
-
-    detail: str
+class _TokenNotReadable:
+    """The text of the token does not read."""
 
 
-type _SeenBefore = _NothingSeen | _SeenUpTo | _TokenOfAnotherFact
+type _SeenBefore = _NothingSeen | _SeenUpTo | _TokenNotReadable
 
 
 def _seen_before(cm: _ChangeMember[Any]) -> _SeenBefore:
     """What the token of a change member saw. The wait asks the core for the changes after it."""
     if cm._after is None:
         return _NothingSeen()
+    text = cm._after.to_text()
     try:
-        run, fact, count = _core.read_change_token(cm._after.to_text())
-    except ValueError as err:
-        return _TokenOfAnotherFact(f'the change token does not read: {err}')
-    if run != cm._run_uuid:
-        return _TokenOfAnotherFact('the change token belongs to another run')
-    if fact != cm._kind:
-        return _TokenOfAnotherFact(
-            'the change token is a published-value token, not a state token'
-            if cm._kind == 'STATE'
-            else 'the change token is a state token, not a published-value token'
-        )
-    return _SeenUpTo(count)
+        _, _, count = _core.read_change_token(text)
+    except ValueError:
+        return _TokenNotReadable()
+    return _SeenUpTo(text, count)
 
 
 def _skipped_before(seen: _SeenBefore, count: int) -> int:
@@ -745,8 +738,91 @@ def _skipped_before(seen: _SeenBefore, count: int) -> int:
     match seen:
         case _SeenUpTo(count=seen_count):
             return max(0, count - seen_count - 1)
-        case _NothingSeen() | _TokenOfAnotherFact():
+        case _NothingSeen() | _TokenNotReadable():
             return 0
+
+
+_TOKEN_MISMATCH: Final[
+    Mapping[Literal['ANOTHER_RUN', 'OF_PUBLISHED_VALUE', 'OF_STATE', 'ANOTHER_VALUE', 'NOT_READABLE'], str]
+] = {
+    'ANOTHER_RUN': 'the change token belongs to another run',
+    'OF_PUBLISHED_VALUE': 'the change token is a published-value token, not a state token',
+    'OF_STATE': 'the change token is a state token, not a published-value token',
+    'ANOTHER_VALUE': 'the change token belongs to another published value',
+    'NOT_READABLE': 'the change token does not read',
+}
+"""Why the core refused the token of a change member."""
+
+
+def _refused_change(
+    refusal: wc.CtxWaitFirstAnsChangedAnswerRefusedRefusal | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal,
+    call: CallName,
+    name_kind: NameKind,
+) -> (
+    NotRead[RunNotFound]
+    | NotRead[RunDroppedByRetention]
+    | NotRead[RunNotFoundMayStillCommit]
+    | NotRead[WaitTargetRunsInsideWakeUp]
+    | NotRead[RunOfAnotherDefinition]
+    | NotRead[InvalidCall]
+    | NotRead[TokenOfAnotherRun]
+):
+    """The answer of a change member that the core refused. `name_kind`: the kind of the definitions of its run."""
+    match refusal:
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound()
+        ):
+            return NotRead(RunNotFound(subject=_subject(call), detail='the run is not found'))
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit()
+        ):
+            return NotRead(
+                RunNotFoundMayStillCommit(subject=_subject(call), detail='the run is not found yet and may still commit')
+            )
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention()
+        ):
+            return NotRead(RunDroppedByRetention(subject=_subject(call), detail='retention dropped the run'))
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
+        ):
+            return NotRead(
+                WaitTargetRunsInsideWakeUp(subject=_subject(call), detail='the task run runs inside a wake-up')
+            )
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(found=found)
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(found=found)
+        ):
+            return NotRead(
+                RunOfAnotherDefinition(
+                    found=NamedTarget(kind=name_kind, name=found), subject=_subject(call), detail='another definition'
+                )
+            )
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(value_name=name, definition=owner)
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(
+                value_name=name, definition=owner
+            )
+        ):
+            return NotRead(
+                InvalidCall(
+                    code=InvalidCallCode.PUBLISHED_VALUE_NOT_DECLARED,
+                    field='published',
+                    subject=_subject(call),
+                    detail=f'{owner!r} registers no published value {name!r}',
+                )
+            )
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(cause=cause)
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(cause=cause)
+        ):
+            return NotRead(TokenOfAnotherRun(subject=_subject(call), detail=_TOKEN_MISMATCH[cause]))
+        case _:
+            assert_never(refusal)
 
 
 def _ended_failure_of(
@@ -859,12 +935,8 @@ def _decode_change_answer(
     cm = _change_member(member)
     call = _WAIT_OF_CHANGE[cm._kind]
     seen = _seen_before(cm)
-    if isinstance(seen, _TokenOfAnotherFact):
-        return NotRead(TokenOfAnotherRun(subject=_subject(call), detail=seen.detail))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerRefused, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused)):
-        if answer.refusal == 'WAIT_TARGET_RUNS_INSIDE_WAKE_UP':
-            return NotRead(WaitTargetRunsInsideWakeUp(subject=_subject(call), detail=answer.refusal))
-        return NotRead(_decode_absent_reason(answer.refusal, call))
+        return _refused_change(answer.refusal, call, NameKind.WORKFLOW if cm._is_workflow else NameKind.TASK)
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplySignalNotFound, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound)):
         return NotRead(RunDroppedByRetention(subject=_subject(call), detail='signal not found'))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
@@ -1158,11 +1230,15 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
         wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     seen = _seen_before(cm)
-    if isinstance(seen, _SeenUpTo):
-        if cm._kind == 'STATE':
-            after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seen.count)
-        else:
-            after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount(count=seen.count)
+    match seen:
+        case _SeenUpTo(token=token):
+            after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken(token=token)
+        case _TokenNotReadable():
+            after = wc.CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable()
+        case _NothingSeen():
+            pass
+        case _:
+            assert_never(seen)
     if cm._is_workflow:
         fact: wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact
         if cm._kind == 'END':
@@ -1171,7 +1247,6 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
             fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState()
         else:
             fact = wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
-                workflow_name=cm._def_name,
                 value_name=_published_value_name(cm),
             )
         watched: wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatched = (
@@ -1179,6 +1254,14 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
                 run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
                     retention=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(),
+                ),
+                expected=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(
+                    definition=(
+                        wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown()
+                        if cm._def_name is None
+                        else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(name=cm._def_name)
+                    ),
+                    form=cm._form,
                 ),
                 fact=fact,
             )
@@ -1188,7 +1271,6 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
             wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd()
             if cm._kind == 'END'
             else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
-                task_name=cm._def_name,
                 value_name=_published_value_name(cm),
             )
         )
@@ -1196,6 +1278,11 @@ def _encode_change_member_first(cm: _ChangeMember[Any]) -> wc.CtxWaitFirstReqMem
             run=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
                 retention=wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(),
+            ),
+            expected=(
+                wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown()
+                if cm._def_name is None
+                else wc.CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(name=cm._def_name)
             ),
             fact=tfact,
         )
@@ -1240,11 +1327,15 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
         wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet()
     )
     seen = _seen_before(cm)
-    if isinstance(seen, _SeenUpTo):
-        if cm._kind == 'STATE':
-            after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(seq=seen.count)
-        else:
-            after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount(count=seen.count)
+    match seen:
+        case _SeenUpTo(token=token):
+            after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterToken(token=token)
+        case _TokenNotReadable():
+            after = wc.CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable()
+        case _NothingSeen():
+            pass
+        case _:
+            assert_never(seen)
     if cm._is_workflow:
         fact: wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact
         if cm._kind == 'END':
@@ -1253,7 +1344,6 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
             fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactState()
         else:
             fact = wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(
-                workflow_name=cm._def_name,
                 value_name=_published_value_name(cm),
             )
         watched: wc.CtxWaitAllReqMembersItemChangeMemberObserveWatched = (
@@ -1261,6 +1351,14 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
                 run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(
                     workflow_run_id=cm._run_uuid,
                     retention=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetentionNotKnown(),
+                ),
+                expected=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(
+                    definition=(
+                        wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown()
+                        if cm._def_name is None
+                        else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(name=cm._def_name)
+                    ),
+                    form=cm._form,
                 ),
                 fact=fact,
             )
@@ -1270,7 +1368,6 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
             wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd()
             if cm._kind == 'END'
             else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(
-                task_name=cm._def_name,
                 value_name=_published_value_name(cm),
             )
         )
@@ -1278,6 +1375,11 @@ def _encode_change_member_all(cm: _ChangeMember[Any]) -> wc.CtxWaitAllReqMembers
             run=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(
                 task_run_id=cm._run_uuid,
                 retention=wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetentionNotKnown(),
+            ),
+            expected=(
+                wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown()
+                if cm._def_name is None
+                else wc.CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(name=cm._def_name)
             ),
             fact=tfact,
         )
@@ -2270,8 +2372,14 @@ class DurableContextEngine:
                         workflow_run=WorkflowRunId._from_uuid(wid), subject=subj, detail='task is step of workflow'
                     )
                 )
-            case wc.CtxCancelTaskRunAnsAbsent():
-                return NotApplied(RunNotFound(subject=subj, detail='task run not found'))
+            case wc.CtxCancelTaskRunAnsRunOfAnotherDefinition(found=found):
+                return NotApplied(
+                    RunOfAnotherDefinition(
+                        found=NamedTarget(kind=NameKind.TASK, name=found), subject=subj, detail='another definition'
+                    )
+                )
+            case wc.CtxCancelTaskRunAnsAbsent(reason=reason):
+                return NotApplied(_decode_absent_reason(reason, CallName.CANCEL_RUN))
             case _:
                 assert_never(ans)
 

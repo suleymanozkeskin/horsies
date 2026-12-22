@@ -31,9 +31,10 @@ use crate::operations::wire::context::members::{
     ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, HookTargetWire, OnceWire,
-    PlainTextSlot, ReadTargetWire, ReadWhatWire, RetryWire, SignalArrivalWire, SignalNameText,
-    StartDeadlineWire, StepDatumWire, TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
+    CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, ExpectedWorkflowWire,
+    HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire, ReadWhatWire, RefDefinitionWire,
+    RetryWire, SignalArrivalWire, SignalNameText, StartDeadlineWire, StepDatumWire,
+    TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
     Count, EngineList, SlotNumber, Small, StepPriority,
@@ -469,6 +470,7 @@ context_record! {
     /// The end request of another workflow run (`request_end`).
     pub struct RequestEndCall {
         target: RunLocationWire => Run,
+        expected: ExpectedWorkflowWire => Run,
         window: DurationMicros => Window,
         reason: ReasonText => Reason,
     }
@@ -478,6 +480,7 @@ context_record! {
     /// A recorded command on another workflow run (`command_workflow_run`).
     pub struct CommandCall {
         target: RunLocationWire => Run,
+        expected: ExpectedWorkflowWire => Run,
         action: CommandActionWire,
         reason: ReasonText => Reason,
     }
@@ -487,6 +490,7 @@ context_record! {
     /// A recorded cancel of a task run (`cancel_task_run`).
     pub struct CancelTaskCall {
         target: TaskLocationWire => Run,
+        expected: RefDefinitionWire => Run,
         scope: CancelScopeWire => Scope,
         reason: ReasonText => Reason,
     }

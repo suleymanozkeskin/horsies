@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, final
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -251,6 +251,10 @@ class _WorkflowRunRefBase:
     def workflow_name(self) -> str | NotKnown:
         return NOT_KNOWN if self._workflow_name is None else self._workflow_name
 
+    def _of_version(self, workflow_version: int | None) -> Self:
+        """This ref for a run of another version of its workflow; `None`: the version of the run is not known."""
+        return type(self)(self._id, self._workflow_name, workflow_version, self._definition)
+
     @property
     def workflow_version(self) -> int | NotKnown:
         return NOT_KNOWN if self._workflow_version is None else self._workflow_version
@@ -305,6 +309,11 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
 
     def _types(self) -> tuple[In, T]:
         raise HorsiesDefect('GraphRunRef._types', 'a marker for the type checker; it has no value to give')
+
+
+def workflow_form_of(run: AnyWorkflowRunRef) -> Literal['GRAPH', 'DURABLE_FUNCTION']:
+    """The form of the workflow that the type of a ref names, also when the ref was made from an id alone."""
+    return 'GRAPH' if isinstance(run, GraphRunRef) else 'DURABLE_FUNCTION'
 
 
 type AnyTaskRunRef = TaskRunRef[object, object, object]

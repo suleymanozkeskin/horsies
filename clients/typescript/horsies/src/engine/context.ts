@@ -83,12 +83,14 @@ import type {
   CtxUnansweredReplyFailedError,
   CtxWaitAllAns,
   CtxWaitAllAnsAllEndedMembersItemChangeAnswer,
+  CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal,
   CtxWaitAllAnsAllEndedMembersItemStepOutcome,
   CtxWaitAllReqEarlyItem,
   CtxWaitAllReqMembersItem,
   CtxWaitAllReqMembersItemChangeMember,
   CtxWaitFirstAns,
   CtxWaitFirstAnsChangedAnswer,
+  CtxWaitFirstAnsChangedAnswerRefusedRefusal,
   CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure,
   CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailure,
   CtxWaitFirstReqMembersItem,
@@ -120,7 +122,6 @@ import {
   makeWorkflowRunIdFromUuid,
   knownTaskName,
   knownWorkflowName,
-  knownWorkflowVersion,
   taskRunIdToUuid,
   UTF8_ENCODER,
   workflowRunIdToUuid,
@@ -403,19 +404,20 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
   readonly _replySchema?: Schema<R> | undefined;
 }
 
-/** The position that a member waits after. */
+/** What a member saw before its wait. The core checks that a token belongs to the run and the fact of the member. */
 type ChangeAfter =
   | { readonly kind: "NO_TOKEN" }
-  | { readonly kind: "SEEN"; readonly position: number }
-  /** The token that the caller gave does not belong to the member; `detail` says why. */
-  | { readonly kind: "TOKEN_OF_ANOTHER_RUN"; readonly detail: string };
+  /** The text of the token, and the state change number or the publish count that it saw. */
+  | { readonly kind: "SEEN"; readonly token: string; readonly position: number }
+  | { readonly kind: "NOT_READABLE" };
 
 interface ChangeMemberInternal<A> extends WaitMember<A, "ChangeOf"> {
   readonly _waitKind: "CHANGE";
   readonly _changeKind: "END" | "STATE" | "PUBLISHED" | "REPLY";
   readonly _isWorkflow: boolean;
   readonly _runUuid: string;
-  readonly _defName?: string | undefined;
+  /** What the ref of the member names. A `REPLY` member has none: its signal names the run. */
+  readonly _ref?: AnyRunRef | undefined;
   readonly _publishedName?: string | undefined;
   readonly _schema?: Schema<unknown> | undefined;
   readonly _declaredErrors: readonly AnyErrorDefinition[];
@@ -491,43 +493,16 @@ function requiredRefFact<T>(value: T | undefined, owner: string, fact: string): 
   return value;
 }
 
-export function getWorkflowRefName(run: WorkflowRunRef<unknown, unknown, unknown>): string {
-  const known = knownWorkflowName(run);
+/** The definition that a ref names, on the wire. A ref made from an id alone names none. */
+type RefDefinitionWire = { readonly kind: "named"; readonly name: string } | { readonly kind: "not_known" };
 
-  if (known !== undefined) {
-    return known;
-  }
-
-  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-  const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
-
-  return requiredRefFact(def?.name, "a workflow run reference", "workflow name");
+function refDefinitionOf(name: string | undefined): RefDefinitionWire {
+  return name === undefined ? { kind: "not_known" } : { kind: "named", name };
 }
 
-export function getWorkflowRefVersion(run: WorkflowRunRef<unknown, unknown, unknown>): number {
-  const knownVersion = knownWorkflowVersion(run);
-
-  if (knownVersion !== undefined) {
-    return knownVersion;
-  }
-
-  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-  const def = getRefDefinition(run) as { readonly version?: number | undefined } | undefined;
-
-  return requiredRefFact(def?.version, "a workflow run reference", "workflow version");
-}
-
-export function getTaskRefName(run: TaskRunRef<unknown, unknown, unknown>): string {
-  const knownName = knownTaskName(run);
-
-  if (knownName !== undefined) {
-    return knownName;
-  }
-
-  // SAFETY: runtime discriminant and codec validation match the narrowed result type.
-  const def = getRefDefinition(run) as { readonly name?: string | undefined } | undefined;
-
-  return requiredRefFact(def?.name, "a task run reference", "task name");
+/** What a workflow run ref names, for the core to compare it with the run: the workflow and its form. */
+function expectedWorkflowOf(run: AnyWorkflowRunRef): { readonly definition: RefDefinitionWire; readonly form: "GRAPH" | "DURABLE_FUNCTION" } {
+  return { definition: refDefinitionOf(knownWorkflowName(run)), form: run.form };
 }
 
 /** The retention of a run on the wire. */
@@ -1177,6 +1152,57 @@ function unwrapOrErased(
   return { erased: false, bytes: unwrapped.bytes };
 }
 
+/** Why the core refused the token of a change member. */
+const TOKEN_MISMATCH = {
+  ANOTHER_RUN: "the change token belongs to another run",
+  OF_PUBLISHED_VALUE: "the change token is a published-value token, not a state token",
+  OF_STATE: "the change token is a state token, not a published-value token",
+  ANOTHER_VALUE: "the change token belongs to another published value",
+  NOT_READABLE: "the change token does not read",
+} as const;
+
+/** The reason of a change member that the core refused. */
+function changeRefusalOf(
+  refusal: CtxWaitFirstAnsChangedAnswerRefusedRefusal | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal,
+  call: CallName,
+  isWorkflow: boolean,
+):
+  | RunNotFound
+  | RunDroppedByRetention
+  | RunNotFoundMayStillCommit
+  | WaitTargetRunsInsideWakeUp
+  | RunOfAnotherDefinition
+  | InvalidCall
+  | TokenOfAnotherRun {
+  switch (refusal.kind) {
+    case "run_not_found":
+      return makeAbsentRefusal("RUN_NOT_FOUND", call);
+    case "run_not_found_may_still_commit":
+      return makeAbsentRefusal("RUN_NOT_FOUND_MAY_STILL_COMMIT", call);
+    case "run_dropped_by_retention":
+      return makeAbsentRefusal("RUN_DROPPED_BY_RETENTION", call);
+    case "wait_target_runs_inside_wake_up":
+      return {
+        kind: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+        code: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+        retry: "AFTER_CALL_CHANGE",
+        subject: makeSubject(call),
+        detail: "the task run runs inside a wake-up",
+      };
+    case "run_of_another_definition":
+      return makeRunOfAnotherDefinition(call, "RUN_OF_ANOTHER_DEFINITION", isWorkflow, refusal.found);
+    case "published_value_not_declared":
+      return makeInvalidCall(
+        "PUBLISHED_VALUE_NOT_DECLARED",
+        call,
+        `"${refusal.definition}" registers no published value "${refusal.valueName}"`,
+        "published",
+      );
+    case "token_of_another_run":
+      return tokenOfAnotherRun(call, TOKEN_MISMATCH[refusal.cause]);
+  }
+}
+
 function decodeChangeAnswer(
   answer: CtxWaitFirstAnsChangedAnswer | CtxWaitAllAnsAllEndedMembersItemChangeAnswer,
   cm: ChangeMemberInternal<unknown>,
@@ -1187,19 +1213,7 @@ function decodeChangeAnswer(
 
   switch (answer.kind) {
     case "refused": {
-      if (answer.refusal === "WAIT_TARGET_RUNS_INSIDE_WAKE_UP") {
-        const refusal: WaitTargetRunsInsideWakeUp = {
-          kind: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
-          code: "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
-          retry: "AFTER_CALL_CHANGE",
-          subject: makeSubject(call),
-          detail: answer.refusal,
-        };
-
-        return notReadOf(refusal, ledger, "ChangeOf");
-      }
-
-      return notReadOf(makeAbsentRefusal(answer.refusal, call), ledger, "ChangeOf");
+      return notReadOf(changeRefusalOf(answer.refusal, call, cm._isWorkflow), ledger, "ChangeOf");
     }
 
     case "reply_signal_not_found":
@@ -1287,11 +1301,6 @@ function decodeObservedFact(
   ledger: DurableLedger | undefined,
 ): unknown {
   const after = cm._after;
-
-  if (after?.kind === "TOKEN_OF_ANOTHER_RUN") {
-    // The core waited after no position (`encodeChangeAfter`): what it saw is no answer to the token of the caller.
-    return notReadOf(tokenOfAnotherRun(WAIT_OF_CHANGE[cm._changeKind], after.detail), ledger, "ChangeOf");
-  }
 
   switch (fact.kind) {
     case "workflow_state":
@@ -1461,50 +1470,35 @@ function completedValue(
 
 // ---- Wait member encoding ----
 
-/**
- * The position that a member of the run `runUuid` waits after, from the token that its caller gave. `madeBy` is the wait
- * whose tokens the member takes: a state wait or a published value wait.
- */
-function changeAfterOf(runUuid: string, madeBy: "STATE" | "PUBLISHED", token: ChangeToken | undefined): ChangeAfter {
+/** What the token that the caller of a member gave says. */
+function changeAfterOf(token: ChangeToken | undefined): ChangeAfter {
   if (token === undefined) {
     return { kind: "NO_TOKEN" };
   }
 
   const facts = changeTokenFacts(token);
 
-  if (facts.kind === "NOT_READABLE") {
-    return { kind: "TOKEN_OF_ANOTHER_RUN", detail: `the change token does not read: ${facts.detail}` };
-  }
-
-  if (facts.runUuid !== runUuid) {
-    return { kind: "TOKEN_OF_ANOTHER_RUN", detail: "the change token belongs to another run" };
-  }
-
-  if (facts.kind !== madeBy) {
-    return {
-      kind: "TOKEN_OF_ANOTHER_RUN",
-      detail:
-        madeBy === "STATE"
-          ? "the change token is a published-value token, not a state token"
-          : "the change token is a state token, not a published-value token",
-    };
-  }
-
-  return { kind: "SEEN", position: facts.position };
+  return facts.kind === "NOT_READABLE"
+    ? { kind: "NOT_READABLE" }
+    : { kind: "SEEN", token: token.toText(), position: facts.position };
 }
 
-/** The wire form of `cm._after`. A token of another run asks for no position: its member is refused when it answers. */
+/** The wire form of `cm._after`; a member that takes no token has none. */
 function encodeChangeAfter(cm: ChangeMemberInternal<unknown>):
   | { readonly kind: "not_seen_yet" }
-  | { readonly kind: "state_change_seq"; readonly seq: number }
-  | { readonly kind: "publish_count"; readonly count: number } {
-  if (cm._after?.kind !== "SEEN") {
-    return { kind: "not_seen_yet" };
-  }
+  | { readonly kind: "token"; readonly token: string }
+  | { readonly kind: "not_readable" } {
+  const after = cm._after;
 
-  return cm._changeKind === "STATE"
-    ? { kind: "state_change_seq", seq: cm._after.position }
-    : { kind: "publish_count", count: cm._after.position };
+  switch (after?.kind) {
+    case undefined:
+    case "NO_TOKEN":
+      return { kind: "not_seen_yet" };
+    case "SEEN":
+      return { kind: "token", token: after.token };
+    case "NOT_READABLE":
+      return { kind: "not_readable" };
+  }
 }
 
 function encodeChangeMember(
@@ -1530,8 +1524,9 @@ function encodeChangeMember(
   }
 
   const after = encodeChangeAfter(cm);
+  const ref = requiredRefFact(cm._ref, `a ${cm._changeKind} change member`, "run reference");
 
-  if (cm._isWorkflow) {
+  if (isWorkflowRunRef(ref)) {
     const fact =
       cm._changeKind === "END"
         ? ({ kind: "end" } as const)
@@ -1539,7 +1534,6 @@ function encodeChangeMember(
           ? ({ kind: "state" } as const)
           : ({
               kind: "published_value",
-              workflowName: requiredRefFact(cm._defName, "a PUBLISHED change member", "workflow name"),
               valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
             } as const);
 
@@ -1551,6 +1545,7 @@ function encodeChangeMember(
           workflowRunId: cm._runUuid,
           retention: PLACE_NOT_KNOWN,
         },
+        expected: expectedWorkflowOf(ref),
         fact,
       },
       after,
@@ -1562,7 +1557,6 @@ function encodeChangeMember(
       ? ({ kind: "end" } as const)
       : ({
           kind: "published_value",
-          taskName: requiredRefFact(cm._defName, "a PUBLISHED change member", "task name"),
           valueName: requiredRefFact(cm._publishedName, "a PUBLISHED change member", "published value name"),
         } as const);
 
@@ -1574,6 +1568,7 @@ function encodeChangeMember(
         taskRunId: cm._runUuid,
         retention: PLACE_NOT_KNOWN,
       },
+      expected: refDefinitionOf(knownTaskName(ref)),
       fact: taskFact,
     },
     after,
@@ -2037,6 +2032,7 @@ function makeChangeOfEnd(run: AnyRunRef): WaitMember<unknown, "ChangeOf"> {
     _changeKind: "END",
     _isWorkflow: isWf,
     _runUuid: isWf ? workflowRunIdToUuid(run.id) : taskRunIdToUuid(run.id),
+    _ref: run,
     _schema: def?._signature?.output,
     _declaredErrors: def?._signature?.errors ?? [],
     _isUntyped: getRefIsUntyped(run),
@@ -2049,17 +2045,16 @@ function makeChangeOfEnd(run: AnyRunRef): WaitMember<unknown, "ChangeOf"> {
 const changeOfMembers = {
   end: makeChangeOfEnd,
   state(run: AnyWorkflowRunRef, after?: ChangeToken | undefined): WaitMember<unknown, "ChangeOf"> {
-    const runUuid = workflowRunIdToUuid(run.id);
-
     const member: ChangeMemberInternal<unknown> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
       _changeKind: "STATE",
       _isWorkflow: true,
-      _runUuid: runUuid,
+      _runUuid: workflowRunIdToUuid(run.id),
+      _ref: run,
       _declaredErrors: [],
       _isUntyped: getRefIsUntyped(run),
-      _after: changeAfterOf(runUuid, "STATE", after),
+      _after: changeAfterOf(after),
     };
 
     return Object.freeze(member);
@@ -2068,20 +2063,19 @@ const changeOfMembers = {
     const isWf = isWorkflowRunRef(run);
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const pub = published as PublishedValueInternal<V>;
-    const runUuid = isWf ? workflowRunIdToUuid(run.id) : taskRunIdToUuid(run.id);
 
     const member: ChangeMemberInternal<unknown> = {
       [brand]: "ChangeOf",
       _waitKind: "CHANGE",
       _changeKind: "PUBLISHED",
       _isWorkflow: isWf,
-      _runUuid: runUuid,
-      _defName: isWf ? getWorkflowRefName(run) : getTaskRefName(run),
+      _runUuid: isWf ? workflowRunIdToUuid(run.id) : taskRunIdToUuid(run.id),
+      _ref: run,
       _publishedName: pub.name,
       _schema: /* SAFETY: schema runtime validator guarantees the value conforms to the declared type. */ pub._schema as Schema<unknown>,
       _declaredErrors: [],
       _isUntyped: false,
-      _after: changeAfterOf(runUuid, "PUBLISHED", after),
+      _after: changeAfterOf(after),
     };
 
     return Object.freeze(member);
@@ -3009,7 +3003,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             workflowRunId: workflowRunIdToUuid(run.id),
             retention: PLACE_NOT_KNOWN,
           },
-          workflowName: getWorkflowRefName(run),
+          expected: expectedWorkflowOf(run),
         }
       : {
           kind: "task_run",
@@ -3017,7 +3011,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
             taskRunId: taskRunIdToUuid(run.id),
             retention: PLACE_NOT_KNOWN,
           },
-          taskName: getTaskRefName(run),
+          expected: refDefinitionOf(knownTaskName(run)),
         };
   }
 
@@ -3633,6 +3627,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowRunId: workflowRunIdToUuid(run.id),
         retention: PLACE_NOT_KNOWN,
       },
+      expected: expectedWorkflowOf(run),
       action,
       reason,
     });
@@ -3698,6 +3693,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         taskRunId: taskRunIdToUuid(run.id),
         retention: PLACE_NOT_KNOWN,
       },
+      expected: refDefinitionOf(knownTaskName(run)),
       scope: options.scope,
       reason: options.reason,
     });
@@ -3752,17 +3748,13 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           } satisfies TaskRunIsStepOfWorkflowRun,
           "ctx.cancel",
         );
-      case "absent":
+      case "run_of_another_definition":
         return this.#notApplied(
-          {
-            kind: "RUN_NOT_FOUND",
-            code: "RUN_NOT_FOUND",
-            retry: "NEVER",
-            subject,
-            detail: "task run not found",
-          } satisfies RunNotFound,
+          makeRunOfAnotherDefinition("CANCEL_RUN", "RUN_OF_ANOTHER_DEFINITION", false, typedAns.found),
           "ctx.cancel",
         );
+      case "absent":
+        return this.#notApplied(makeAbsentRefusal(typedAns.reason, "CANCEL_RUN"), "ctx.cancel");
     }
   }
 
@@ -3843,6 +3835,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowRunId: workflowRunIdToUuid(run.id),
         retention: PLACE_NOT_KNOWN,
       },
+      expected: expectedWorkflowOf(run),
       window,
       reason: options.reason,
     });

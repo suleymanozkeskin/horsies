@@ -947,10 +947,7 @@ async fn a_wait_by_a_durable_ref_for_a_graph_whose_end_join_did_not_hold_names_t
     .await;
 }
 
-/// Expected failure: the answer of the core does not name the version of the run, so the ref has the version of the
-/// caller.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "the run is a run of version 1")]
 async fn the_ref_of_the_run_of_a_key_names_the_version_of_that_run() {
     with_runtime(
         definitions(),
@@ -972,11 +969,7 @@ async fn the_ref_of_the_run_of_a_key_names_the_version_of_that_run() {
                 RunForKeyAnswer::Found(horsies::KeyedRun::Open(open)) => open.run,
                 other => panic!("the run is open: {other:?}"),
             };
-            assert_ne!(
-                found.workflow_version(),
-                RefFact::Known(2),
-                "the run is a run of version 1"
-            );
+            assert_eq!(found.workflow_version(), RefFact::Known(1));
         },
     )
     .await;

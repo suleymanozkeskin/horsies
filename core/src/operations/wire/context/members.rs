@@ -31,7 +31,7 @@ use crate::operations::wire::context::scalars::{Int32, SignedMicros};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
-use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome};
+use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome, TokenMismatch};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
 use crate::workflow_engine::durable::waits::ReceivedSignal;
 use crate::workflow_engine::durable::{
@@ -202,12 +202,54 @@ context_choice! {
 }
 
 context_choice! {
-    /// Why the target of an other-run wait member refused it.
-    pub enum ChangeRefusalWire mirrors ChangeMemberRefusal {
-        RunNotFound = "RUN_NOT_FOUND",
-        RunNotFoundMayStillCommit = "RUN_NOT_FOUND_MAY_STILL_COMMIT",
-        RunDroppedByRetention = "RUN_DROPPED_BY_RETENTION",
-        WaitTargetRunsInsideWakeUp = "WAIT_TARGET_RUNS_INSIDE_WAKE_UP",
+    /// Why the token of a wait member does not belong to the member.
+    pub enum TokenMismatchWire mirrors TokenMismatch {
+        AnotherRun = "ANOTHER_RUN",
+        OfPublishedValue = "OF_PUBLISHED_VALUE",
+        OfState = "OF_STATE",
+        AnotherValue = "ANOTHER_VALUE",
+        NotReadable = "NOT_READABLE",
+    }
+}
+
+context_union! {
+    /// Why an other-run wait member was refused. A run of another definition
+    /// names the definition that it has.
+    pub enum ChangeRefusalWire, tag "kind" {
+        RunNotFound = "run_not_found" {},
+        RunNotFoundMayStillCommit = "run_not_found_may_still_commit" {},
+        RunDroppedByRetention = "run_dropped_by_retention" {},
+        WaitTargetRunsInsideWakeUp = "wait_target_runs_inside_wake_up" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
+        PublishedValueNotDeclared = "published_value_not_declared" {
+            value_name: NameText,
+            definition: NameText,
+        },
+        TokenOfAnotherRun = "token_of_another_run" { cause: TokenMismatchWire },
+    }
+}
+
+impl From<ChangeMemberRefusal> for ChangeRefusalWire {
+    fn from(refusal: ChangeMemberRefusal) -> Self {
+        match refusal {
+            ChangeMemberRefusal::RunNotFound => Self::RunNotFound {},
+            ChangeMemberRefusal::RunNotFoundMayStillCommit => Self::RunNotFoundMayStillCommit {},
+            ChangeMemberRefusal::RunDroppedByRetention => Self::RunDroppedByRetention {},
+            ChangeMemberRefusal::WaitTargetRunsInsideWakeUp => Self::WaitTargetRunsInsideWakeUp {},
+            ChangeMemberRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
+            ChangeMemberRefusal::PublishedValueNotDeclared {
+                value_name,
+                definition,
+            } => Self::PublishedValueNotDeclared {
+                value_name: Text(value_name),
+                definition: Text(definition),
+            },
+            ChangeMemberRefusal::TokenOfAnotherRun { cause } => Self::TokenOfAnotherRun {
+                cause: cause.into(),
+            },
+        }
     }
 }
 

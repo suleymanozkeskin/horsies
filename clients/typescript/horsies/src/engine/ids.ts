@@ -672,7 +672,8 @@ export function makeWorkflowRunRef<I, O, E>(
   definition?: unknown,
   isUntyped?: boolean,
   form?: "DURABLE_FUNCTION" | "GRAPH",
-  named?: { readonly workflowName: string; readonly workflowVersion: number },
+  /** The facts of the run when they are not those of the definition; a version that is not known is `undefined`. */
+  named?: { readonly workflowName: string; readonly workflowVersion: number | undefined },
 ): WorkflowRunRefType<I, O, E> {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const defObj = definition as { readonly name?: string; readonly version?: number; readonly kind?: string } | undefined;
@@ -681,7 +682,7 @@ export function makeWorkflowRunRef<I, O, E>(
     form: form ?? formOf(defObj),
     id,
     workflowName: named?.workflowName ?? defObj?.name ?? NOT_KNOWN,
-    workflowVersion: named?.workflowVersion ?? defObj?.version ?? NOT_KNOWN,
+    workflowVersion: (named === undefined ? defObj?.version : named.workflowVersion) ?? NOT_KNOWN,
     _definition: definition,
     _isUntyped: isUntyped,
   };

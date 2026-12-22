@@ -255,7 +255,8 @@ context_union! {
         TaskRunIsStepOfWorkflowRun = "task_run_is_step_of_workflow_run" {
             workflow_run_id: Uuid,
         },
-        Absent = "absent" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
+        Absent = "absent" { reason: AbsenceWire },
     }
 }
 
@@ -277,7 +278,14 @@ impl From<RecordedTaskRunCancel> for RecordedCancelWire {
             RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
                 Self::TaskRunIsStepOfWorkflowRun { workflow_run_id }
             }
-            RecordedTaskRunCancel::Absent => Self::Absent {},
+            RecordedTaskRunCancel::RunOfAnotherDefinition { found } => {
+                Self::RunOfAnotherDefinition {
+                    found: name_text_of(&found),
+                }
+            }
+            RecordedTaskRunCancel::Absent(reason) => Self::Absent {
+                reason: reason.into(),
+            },
         }
     }
 }

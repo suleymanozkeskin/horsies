@@ -15,23 +15,26 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
+use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
 use crate::core::defaults::{
     DEDUP_KEY_PLAIN_MAXIMUM, KEY_TEXT_PLAIN_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::history::enqueue::{TaskSendDeadline, TaskSendDue, TaskSendTrace};
 use crate::core::task::{DeadlineScope, SendOnce};
 use crate::host::step_statements::{StepParam, StepValue};
+use crate::operations::reads::ExpectedForm;
 use crate::operations::wire::context::members::{
     EndingTaskPolicyWire, HandleWire, LongText, MatchKeyWire, NameText, RunLocationWire,
     SentSignalWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::scalars::{FloatText, HostText, Int32, Small, TextSlot};
 use crate::operations::wire::context::CONTEXT_SLOT_BYTES_MAXIMUM;
+pub use crate::operations::wire::families::reads::arguments::ChangeTokenWire;
 use crate::operations::wire::scalars::{Decimal, RawBytes, Span, Text, UserJson};
 use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use crate::workflow_engine::change_waiters::SeenToken;
-use crate::workflow_engine::durable::waits::{SignalArrival, WaitUntil};
+use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
+use crate::workflow_engine::durable::waits::{AfterOfMember, SignalArrival, WaitUntil};
 use crate::workflow_engine::durable::{RecordComputed, StepRetry};
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::signals::{SignalDedup, SIGNAL_NAME_MAXIMUM};
@@ -376,11 +379,54 @@ impl From<CommandActionWire> for WorkflowRunCommandAction {
 }
 
 context_union! {
-    /// The other run that a recorded read names, with the definition that the
-    /// caller's typed ref expects.
+    /// The definition that the ref of a call names for its run: a ref that was
+    /// made from an id alone names none.
+    pub enum RefDefinitionWire, tag "kind" {
+        Named = "named" { name: NameText },
+        NotKnown = "not_known" {},
+    }
+}
+
+impl From<RefDefinitionWire> for RefDefinition {
+    fn from(wire: RefDefinitionWire) -> Self {
+        match wire {
+            RefDefinitionWire::Named { name } => Self::Named(name.0),
+            RefDefinitionWire::NotKnown {} => Self::NotKnown,
+        }
+    }
+}
+
+context_choice! {
+    /// The workflow form that the type of a workflow run ref names.
+    pub enum RefFormWire mirrors WorkflowForm {
+        Graph = "GRAPH",
+        DurableFunction = "DURABLE_FUNCTION",
+    }
+}
+
+context_record! {
+    /// What the ref of a call names for its workflow run.
+    pub struct ExpectedWorkflowWire {
+        definition: RefDefinitionWire,
+        form: RefFormWire,
+    }
+}
+
+impl From<ExpectedWorkflowWire> for ExpectedWorkflowRun {
+    fn from(wire: ExpectedWorkflowWire) -> Self {
+        Self {
+            definition: wire.definition.into(),
+            form: ExpectedForm::of(Some(wire.form.into())),
+        }
+    }
+}
+
+context_union! {
+    /// The other run that a recorded read names, with what its ref says of its
+    /// definition.
     pub enum ReadTargetWire, tag "kind" {
-        WorkflowRun = "workflow_run" { run: RunLocationWire, workflow_name: NameText },
-        TaskRun = "task_run" { run: TaskLocationWire, task_name: NameText },
+        WorkflowRun = "workflow_run" { run: RunLocationWire, expected: ExpectedWorkflowWire },
+        TaskRun = "task_run" { run: TaskLocationWire, expected: RefDefinitionWire },
     }
 }
 
@@ -418,7 +464,7 @@ context_union! {
     pub enum WorkflowFactWire, tag "kind" {
         End = "end" {},
         State = "state" {},
-        PublishedValue = "published_value" { workflow_name: NameText, value_name: NameText },
+        PublishedValue = "published_value" { value_name: NameText },
     }
 }
 
@@ -426,33 +472,43 @@ context_union! {
     /// The fact of a task run that a member waits on.
     pub enum TaskFactWire, tag "kind" {
         End = "end" {},
-        PublishedValue = "published_value" { task_name: NameText, value_name: NameText },
+        PublishedValue = "published_value" { value_name: NameText },
     }
 }
 
 context_union! {
-    /// One fact of one other run that a member waits on.
+    /// One fact of one other run that a member waits on, with what the ref of
+    /// the member says of the definition of the run.
     pub enum WatchedFactWire, tag "kind" {
-        WorkflowRun = "workflow_run" { run: RunLocationWire, fact: WorkflowFactWire },
-        TaskRun = "task_run" { run: TaskLocationWire, fact: TaskFactWire },
+        WorkflowRun = "workflow_run" {
+            run: RunLocationWire,
+            expected: ExpectedWorkflowWire,
+            fact: WorkflowFactWire,
+        },
+        TaskRun = "task_run" {
+            run: TaskLocationWire,
+            expected: RefDefinitionWire,
+            fact: TaskFactWire,
+        },
     }
 }
 
 context_union! {
-    /// What a member saw last: its token.
+    /// What a member saw last. The core checks that a token belongs to the run
+    /// and the fact of the member.
     pub enum SeenTokenWire, tag "kind" {
         NotSeenYet = "not_seen_yet" {},
-        StateChangeSeq = "state_change_seq" { seq: Int32 },
-        PublishCount = "publish_count" { count: Int32 },
+        Token = "token" { token: ChangeTokenWire },
+        NotReadable = "not_readable" {},
     }
 }
 
-impl From<SeenTokenWire> for SeenToken {
+impl From<SeenTokenWire> for AfterOfMember {
     fn from(wire: SeenTokenWire) -> Self {
         match wire {
-            SeenTokenWire::NotSeenYet {} => Self::NotSeenYet,
-            SeenTokenWire::StateChangeSeq { seq } => Self::StateChangeSeq(seq.0),
-            SeenTokenWire::PublishCount { count } => Self::PublishCount(count.0),
+            SeenTokenWire::NotSeenYet {} => Self::Seen(SeenToken::NotSeenYet),
+            SeenTokenWire::Token { token } => Self::Token(token.0),
+            SeenTokenWire::NotReadable {} => Self::TokenNotReadable,
         }
     }
 }

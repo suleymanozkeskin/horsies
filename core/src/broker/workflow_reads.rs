@@ -684,6 +684,9 @@ pub enum KeyedWorkflowRunRead {
     /// Answers directly from the key row even after the run's fact partition drops.
     Found {
         workflow_run_id: Uuid,
+        /// The version of the workflow that the run is on. `None`: retention
+        /// dropped the run, and only its key row is left.
+        version: Option<i16>,
         end_kind: Option<RunEndKind>,
         kept_until: Option<DateTime<Utc>>,
         is_forever: bool,
@@ -2300,7 +2303,8 @@ pub async fn read_graph_shape(
 /// `horsies_idempotency_keys` (`subject_kind = 2`).
 ///
 /// Answers directly from `horsies_idempotency_keys` even after the run's fact
-/// partition has been dropped by retention.
+/// partition has been dropped by retention; the version of the run comes from
+/// its row, so such an answer has none.
 pub async fn read_workflow_run_for_key(
     pool: &CorePool,
     log: StatementLog,
@@ -2370,8 +2374,20 @@ pub async fn read_workflow_run_for_key(
         None
     };
 
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let look = look_for_definition_in(&mut tx, log, workflow_run_id, None, deadline).await?;
+    roll_back(tx, deadline).await?;
+    let version = match look {
+        DefinitionLook::Found(definition) => Some(definition.version),
+        DefinitionLook::NotFound { .. } => None,
+    };
+
     Ok(KeyedWorkflowRunRead::Found {
         workflow_run_id,
+        version,
         end_kind,
         kept_until: if state == 2 { kept_until } else { None },
         is_forever,
@@ -4796,6 +4812,7 @@ mod tests {
                 .unwrap(),
             KeyedWorkflowRunRead::Found {
                 workflow_run_id: wf_id,
+                version: Some(1),
                 end_kind: None,
                 kept_until: None,
                 is_forever: true,
@@ -4830,6 +4847,7 @@ mod tests {
                 .unwrap(),
             KeyedWorkflowRunRead::Found {
                 workflow_run_id: wf_id,
+                version: None,
                 end_kind: Some(RunEndKind::Completed),
                 kept_until: None,
                 is_forever: true,

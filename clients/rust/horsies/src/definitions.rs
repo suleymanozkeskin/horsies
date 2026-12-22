@@ -2953,13 +2953,7 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>
             name: &'static str,
             version: Option<u16>,
         ) -> DurableRunRef<In, T, E> {
-            let Some(version) = version else {
-                crate::link::defect(
-                    "definition ref".to_owned(),
-                    format!("workflow definition {name:?} has no version"),
-                )
-            };
-            DurableRunRef::of_parts(
+            DurableRunRef::of_name(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
@@ -2981,13 +2975,7 @@ impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
             name: &'static str,
             version: Option<u16>,
         ) -> GraphRunRef<In, T> {
-            let Some(version) = version else {
-                crate::link::defect(
-                    "definition ref".to_owned(),
-                    format!("workflow definition {name:?} has no version"),
-                )
-            };
-            GraphRunRef::of_parts(
+            GraphRunRef::of_name(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
@@ -3014,6 +3002,10 @@ impl<R> DefinitionRef<R> {
     /// A ref of this definition for the run `id`.
     pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
         (self.make_ref)(id, self.name, self.version)
+    }
+    /// A ref of this workflow for the run `id`, which is on `version`; `None`: the version of the run is not known.
+    pub(crate) fn make_ref_of_version(&self, id: uuid::Uuid, version: Option<u16>) -> R {
+        (self.make_ref)(id, self.name, version)
     }
 }
 

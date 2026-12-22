@@ -129,8 +129,10 @@ import type {
   SignalWorkflowAns,
   StartWorkflowBatchReqItemsItem,
   StartWorkflowReqItemDeadline,
+  TaskRunForKeyAns,
   WaitTaskRunAnsEndedEnd,
   WaitWorkflowRunAnsEndedDetail,
+  WorkflowRunForKeyAns,
 } from "../_catalog/wire_ops.ts";
 import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
@@ -3167,6 +3169,27 @@ registerNoWaitAppFactory((transport, ledger, context) => {
   return createHorsiesApp(client, context.definitions, { valueCodec: context.valueCodec, ledger });
 });
 
+/** The run that holds a key, with a ref of the definition of the caller; `undefined`: no run holds it. */
+function taskRunOfKey(definition: TaskDefinition<unknown, unknown, unknown>, answer: TaskRunForKeyAns) {
+  return answer.kind === "no_key_row"
+    ? undefined
+    : { run: definition.ref(makeTaskRunIdFromUuid(answer.run)), end: answer.end };
+}
+
+/** As `taskRunOfKey`. The ref names the version that the run has, not the version of the definition of the caller. */
+function workflowRunOfKey(definition: WorkflowDefinition<unknown, unknown, unknown>, answer: WorkflowRunForKeyAns) {
+  if (answer.kind === "no_key_row") {
+    return undefined;
+  }
+
+  const run = makeWorkflowRunRef<unknown, unknown, unknown>(makeWorkflowRunIdFromUuid(answer.run), definition, undefined, undefined, {
+    workflowName: definition.name,
+    workflowVersion: answer.version ?? undefined,
+  });
+
+  return { run, end: answer.end };
+}
+
 /** Construct a full `Horsies` client app bound to a `NativeCoreClient`. */
 export function createHorsiesApp(
   client: NativeCoreClient,
@@ -4087,24 +4110,20 @@ export function createHorsiesApp(
         return notReadOfRefusal(reply.meta, "app.runForKey", ledger) as never;
       }
 
-      const ans = isTask
-        ? decodeTaskRunForKeyAnswer(reply.meta, reply.values)
-        : decodeWorkflowRunForKeyAnswer(reply.meta, reply.values);
+      const found =
+        definition.kind === "TASK"
+          ? taskRunOfKey(definition, decodeTaskRunForKeyAnswer(reply.meta, reply.values))
+          : workflowRunOfKey(definition, decodeWorkflowRunForKeyAnswer(reply.meta, reply.values));
 
-      if (ans.kind === "no_key_row") {
+      if (found === undefined) {
         // SAFETY: the answer is `NO_RUN_FOR_KEY` of the overload.
         return makeOutcome("NO_RUN_FOR_KEY", {}, ledger, "app.runForKey") as never;
       }
 
-      const run =
-        definition.kind === "TASK"
-          ? definition.ref(makeTaskRunIdFromUuid(ans.run))
-          : definition.ref(makeWorkflowRunIdFromUuid(ans.run));
+      const { run, end } = found;
 
       const keyed: KeyedRun<unknown> =
-        ans.end !== null
-          ? { kind: "ENDED", run, end: ans.end, text: `ENDED ${ans.end}` }
-          : { kind: "OPEN", run, text: "OPEN" };
+        end !== null ? { kind: "ENDED", run, end, text: `ENDED ${end}` } : { kind: "OPEN", run, text: "OPEN" };
 
       // SAFETY: the answer is `FOUND` of the overload.
       return makeOutcome("FOUND", { value: keyed }, undefined, "app.runForKey") as never;

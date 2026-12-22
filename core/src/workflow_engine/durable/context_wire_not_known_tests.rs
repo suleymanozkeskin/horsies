@@ -30,6 +30,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, RetentionClassDeclaration,
     RetentionFamily, RetentionKind, WorkerIdentity,
 };
+use crate::broker::repeat::ChangeTokenText;
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
@@ -39,6 +40,7 @@ use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSe
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::registry::task::TaskRegistry;
 use crate::host::{AppCode, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode};
+use crate::operations::reads::ChangeToken;
 use crate::operations::wire::write::WireOut;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::workflow_engine::wake_up::BegunWakeUp;
@@ -243,7 +245,49 @@ fn answer_json(reply: WireReply) -> Value {
     }
 }
 
-fn observe_wait_member(wf_id: Uuid) -> Value {
+/// What the refs of a set of calls say of the definitions of their runs.
+#[derive(Clone, Copy)]
+struct Refs {
+    workflow: &'static str,
+    task: &'static str,
+}
+
+/// Refs that name the definitions of the runs of these tests.
+const OF_THE_RUNS: Refs = Refs {
+    workflow: r#"{"definition": {"kind": "named", "name": "dur.child"}, "form": "DURABLE_FUNCTION"}"#,
+    task: r#"{"kind": "named", "name": "work.echo"}"#,
+};
+
+/// Refs that were made from an id alone.
+const OF_IDS: Refs = Refs {
+    workflow: r#"{"definition": {"kind": "not_known"}, "form": "DURABLE_FUNCTION"}"#,
+    task: r#"{"kind": "not_known"}"#,
+};
+
+/// Refs of other definitions, which the version of the caller lists.
+const OF_OTHERS: Refs = Refs {
+    workflow: r#"{"definition": {"kind": "named", "name": "dur.parent"}, "form": "DURABLE_FUNCTION"}"#,
+    task: r#"{"kind": "named", "name": "work.other"}"#,
+};
+
+/// Refs of an id alone whose type names the other workflow form.
+const OF_GRAPHS: Refs = Refs {
+    workflow: r#"{"definition": {"kind": "not_known"}, "form": "GRAPH"}"#,
+    task: r#"{"kind": "not_known"}"#,
+};
+
+impl Refs {
+    fn workflow(self) -> Value {
+        serde_json::from_str(self.workflow).expect("a workflow ref")
+    }
+
+    fn task(self) -> Value {
+        serde_json::from_str(self.task).expect("a task ref")
+    }
+}
+
+/// A member that waits on `fact` of the run `wf_id` after `after`.
+fn workflow_member(wf_id: Uuid, refs: Refs, fact: &Value, after: &Value) -> Value {
     json!({
         "kind": "change",
         "member": {
@@ -251,26 +295,33 @@ fn observe_wait_member(wf_id: Uuid) -> Value {
             "watched": {
                 "kind": "workflow_run",
                 "run": {"workflow_run_id": wf_id, "retention": {"kind": "not_known"}},
-                "fact": {"kind": "state"},
+                "expected": refs.workflow(),
+                "fact": fact,
             },
-            "after": {"kind": "not_seen_yet"},
+            "after": after,
         },
     })
 }
 
-fn seven_plain_calls(wf_id: Uuid, task_id: Uuid) -> Vec<(&'static str, Value)> {
+fn observe_wait_member(wf_id: Uuid, refs: Refs) -> Value {
+    let nothing = json!({"kind": "not_seen_yet"});
+    workflow_member(wf_id, refs, &json!({"kind": "state"}), &nothing)
+}
+
+fn seven_plain_calls(wf_id: Uuid, task_id: Uuid, refs: Refs) -> Vec<(&'static str, Value)> {
     let wf_loc = json!({"workflow_run_id": wf_id, "retention": {"kind": "not_known"}});
     let task_loc = json!({"task_run_id": task_id, "retention": {"kind": "not_known"}});
     let until = json!({"kind": "bound", "target": {"kind": "after_duration", "duration_micros": 60_000_000}});
-    let member = observe_wait_member(wf_id);
+    let member = observe_wait_member(wf_id, refs);
+    let (workflow, task) = (refs.workflow(), refs.task());
     vec![
         (
             "read_wf",
-            json!({"call": "read_other_run", "target": {"kind": "workflow_run", "run": wf_loc, "workflow_name": "dur.child"}, "what": {"kind": "state"}}),
+            json!({"call": "read_other_run", "target": {"kind": "workflow_run", "run": wf_loc, "expected": workflow}, "what": {"kind": "state"}}),
         ),
         (
             "read_task",
-            json!({"call": "read_other_run", "target": {"kind": "task_run", "run": task_loc, "task_name": "work.echo"}, "what": {"kind": "state"}}),
+            json!({"call": "read_other_run", "target": {"kind": "task_run", "run": task_loc, "expected": task}, "what": {"kind": "state"}}),
         ),
         (
             "wait_first_wf",
@@ -282,19 +333,19 @@ fn seven_plain_calls(wf_id: Uuid, task_id: Uuid) -> Vec<(&'static str, Value)> {
         ),
         (
             "command_pause",
-            json!({"call": "command_workflow_run", "target": wf_loc, "action": {"kind": "pause"}, "reason": "not-known-test"}),
+            json!({"call": "command_workflow_run", "target": wf_loc, "expected": workflow, "action": {"kind": "pause"}, "reason": "not-known-test"}),
         ),
         (
             "command_resume",
-            json!({"call": "command_workflow_run", "target": wf_loc, "action": {"kind": "resume"}, "reason": "not-known-test"}),
+            json!({"call": "command_workflow_run", "target": wf_loc, "expected": workflow, "action": {"kind": "resume"}, "reason": "not-known-test"}),
         ),
         (
             "request_end",
-            json!({"call": "request_end", "target": wf_loc, "window": 60_000_000, "reason": "not-known-test"}),
+            json!({"call": "request_end", "target": wf_loc, "expected": workflow, "window": 60_000_000, "reason": "not-known-test"}),
         ),
         (
             "cancel_task",
-            json!({"call": "cancel_task_run", "target": task_loc, "scope": "STOP_IF_RUNNING", "reason": "not-known-test"}),
+            json!({"call": "cancel_task_run", "target": task_loc, "expected": task, "scope": "STOP_IF_RUNNING", "reason": "not-known-test"}),
         ),
     ]
 }
@@ -303,6 +354,7 @@ async fn call_all_seven(
     ctx: &DurableContextHandle,
     wf_id: Uuid,
     task_id: Uuid,
+    refs: Refs,
 ) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
     let mut bytes = WireOut::new();
@@ -324,7 +376,7 @@ async fn call_all_seven(
         })
         .await;
     out.push(("signal", answer_json(sig_reply)));
-    for (label, meta) in seven_plain_calls(wf_id, task_id) {
+    for (label, meta) in seven_plain_calls(wf_id, task_id, refs) {
         out.push((
             label,
             answer_json(ctx.dispatch_wire_bytes(plain_call(&meta)).await),
@@ -343,6 +395,15 @@ fn find<'a>(answers: &'a [(&'static str, Value)], name: &str) -> &'a Value {
 
 #[tokio::test]
 async fn not_known_locates_runs_in_another_retention_class_across_all_seven_calls() {
+    assert_each_call_finds_its_run(OF_THE_RUNS).await;
+}
+
+#[tokio::test]
+async fn a_ref_of_an_id_alone_finds_its_run_in_each_call_and_reads_its_definition_from_the_row() {
+    assert_each_call_finds_its_run(OF_IDS).await;
+}
+
+async fn assert_each_call_finds_its_run(refs: Refs) {
     let env = NotKnownEnv::new().await;
     let wf_id = env.start_child_in_other_class().await;
     let task_id = env.send_task_in_other_class().await;
@@ -353,7 +414,7 @@ async fn not_known_locates_runs_in_another_retention_class_across_all_seven_call
         move |ctx: DurableContextHandle| -> DurableBodyFuture {
             let answers = Arc::clone(&answers);
             Box::pin(async move {
-                let got = call_all_seven(&ctx, wf_id, task_id).await;
+                let got = call_all_seven(&ctx, wf_id, task_id, refs).await;
                 *answers.lock().expect("lock") = got;
                 Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
             })
@@ -427,8 +488,8 @@ fn assert_absent_answers(got: &[(&'static str, Value)], expected: &str) {
         "{got:?}"
     );
     assert_eq!(
-        find(got, "wait_first_wf")["answer"]["refusal"],
-        upper,
+        find(got, "wait_first_wf")["answer"]["refusal"]["kind"],
+        expected,
         "{got:?}"
     );
     assert_eq!(find(got, "wait_all_wf")["kind"], "all_ended", "{got:?}");
@@ -438,8 +499,8 @@ fn assert_absent_answers(got: &[(&'static str, Value)], expected: &str) {
         "{got:?}"
     );
     assert_eq!(
-        find(got, "wait_all_wf")["members"][0]["answer"]["refusal"],
-        upper,
+        find(got, "wait_all_wf")["members"][0]["answer"]["refusal"]["kind"],
+        expected,
         "{got:?}"
     );
     assert_eq!(find(got, "command_pause")["kind"], "absent", "{got:?}");
@@ -447,6 +508,7 @@ fn assert_absent_answers(got: &[(&'static str, Value)], expected: &str) {
     assert_eq!(find(got, "request_end")["kind"], "absent", "{got:?}");
     assert_eq!(find(got, "request_end")["reason"], upper, "{got:?}");
     assert_eq!(find(got, "cancel_task")["kind"], "absent", "{got:?}");
+    assert_eq!(find(got, "cancel_task")["reason"], upper, "{got:?}");
 }
 
 async fn assert_absent_case(purged: bool, expected: &str) {
@@ -472,7 +534,7 @@ async fn assert_absent_case(purged: bool, expected: &str) {
         move |ctx: DurableContextHandle| -> DurableBodyFuture {
             let answers = Arc::clone(&answers);
             Box::pin(async move {
-                let got = call_all_seven(&ctx, wf_id, task_id).await;
+                let got = call_all_seven(&ctx, wf_id, task_id, OF_THE_RUNS).await;
                 *answers.lock().expect("lock") = got;
                 Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
             })
@@ -515,7 +577,7 @@ async fn not_known_recorded_read_replays_after_target_is_purged() {
                         "target": {
                             "kind": "workflow_run",
                             "run": {"workflow_run_id": wf_id, "retention": {"kind": "not_known"}},
-                            "workflow_name": "dur.child",
+                            "expected": OF_THE_RUNS.workflow(),
                         },
                         "what": {"kind": "state"},
                     })))
@@ -554,4 +616,212 @@ async fn not_known_recorded_read_replays_after_target_is_purged() {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0]["kind"], "workflow_state", "{seen:?}");
     assert_eq!(seen[1], seen[0], "replay must return the recorded answer");
+}
+
+/// The answers that a body gets for `calls`, made one after the other. The run
+/// completes.
+async fn answers_of(env: &NotKnownEnv, calls: Vec<Value>) -> Vec<Value> {
+    let _parent = env.fx.start_parent(b"{}").await;
+    let answers: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let calls = Arc::new(calls);
+    let body = {
+        let answers = Arc::clone(&answers);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let (answers, calls) = (Arc::clone(&answers), Arc::clone(&calls));
+            Box::pin(async move {
+                for call in calls.iter() {
+                    let answer = answer_json(ctx.dispatch_wire_bytes(plain_call(call)).await);
+                    answers.lock().expect("lock").push(answer);
+                }
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        }
+    };
+    let report = env.run_parent(&body).await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let answers = answers.lock().expect("lock").clone();
+    answers
+}
+
+/// Lets the version of the caller wait on the workflow `name`.
+async fn list_workflow(env: &NotKnownEnv, name: &str) {
+    env.fx
+        .db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_version_waits \
+                (workflow_version_id, edge_kind, target_kind, target_id) \
+             SELECT $1, 2::smallint, 2::smallint, workflow_id \
+             FROM horsies.horsies_workflows WHERE name = $2 \
+             ON CONFLICT DO NOTHING",
+            &[&env.fx.parent_vid, &name],
+        )
+        .await
+        .expect("list the workflow");
+}
+
+/// A command through a ref of another definition is refused and changes
+/// nothing: the run is active and the task run waits after the calls.
+async fn assert_each_call_on_a_run_is_refused(refs: Refs, found_task: Option<&str>) {
+    let env = NotKnownEnv::new().await;
+    list_workflow(&env, "dur.parent").await;
+    let wf_id = env.start_child_in_other_class().await;
+    let task_id = env.send_task_in_other_class().await;
+    let named = seven_plain_calls(wf_id, task_id, refs);
+    let calls: Vec<(&'static str, Value)> = named
+        .into_iter()
+        .filter(|(label, _)| match *label {
+            // The version of the caller does not list `work.other`.
+            "read_task" => false,
+            "cancel_task" => found_task.is_some(),
+            _ => true,
+        })
+        .collect();
+    let labels: Vec<&'static str> = calls.iter().map(|(label, _)| *label).collect();
+    let answers = answers_of(&env, calls.into_iter().map(|(_, call)| call).collect()).await;
+    for (label, answer) in labels.into_iter().zip(answers) {
+        let (refusal, found) = match label {
+            "wait_first_wf" => (answer["answer"]["refusal"].clone(), "dur.child"),
+            "wait_all_wf" => (
+                answer["members"][0]["answer"]["refusal"].clone(),
+                "dur.child",
+            ),
+            "cancel_task" => (answer.clone(), found_task.unwrap_or_default()),
+            _ => (answer["refusal"].clone(), "dur.child"),
+        };
+        assert_eq!(
+            refusal,
+            json!({"kind": "run_of_another_definition", "found": found}),
+            "{label}: {answer}"
+        );
+    }
+    let state: i16 = env
+        .fx
+        .db
+        .client()
+        .query_one(
+            "SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1",
+            &[&wf_id],
+        )
+        .await
+        .expect("the run row")
+        .get(0);
+    assert_eq!(state, crate::catalog::WorkflowRunState::Active.to_db_code());
+    let ended: i64 = env
+        .fx
+        .db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
+            &[&task_id],
+        )
+        .await
+        .expect("the end rows")
+        .get(0);
+    assert_eq!(ended, 0, "the refused cancel ended the task run");
+}
+
+#[tokio::test]
+async fn each_call_on_a_run_of_another_definition_than_its_ref_names_is_refused() {
+    assert_each_call_on_a_run_is_refused(OF_OTHERS, Some("work.echo")).await;
+}
+
+#[tokio::test]
+async fn each_call_on_a_run_of_the_other_workflow_form_than_its_ref_names_is_refused() {
+    assert_each_call_on_a_run_is_refused(OF_GRAPHS, None).await;
+}
+
+/// One wait for the first of `member`, for at most an hour.
+fn wait_for(member: &Value) -> Value {
+    json!({
+        "call": "wait_first",
+        "members": [member],
+        "until": {
+            "kind": "bound",
+            "target": {"kind": "after_duration", "duration_micros": 3_600_000_000_i64},
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_wait_on_a_published_value_that_no_build_registers_answers_that_it_is_not_declared() {
+    let env = NotKnownEnv::new().await;
+    let wf_id = env.start_child_in_other_class().await;
+    let task_id = env.send_task_in_other_class().await;
+    let (fact, nothing) = (
+        json!({"kind": "published_value", "value_name": "no_such_value"}),
+        json!({"kind": "not_seen_yet"}),
+    );
+    let of_task = json!({
+        "kind": "change",
+        "member": {
+            "kind": "observe",
+            "watched": {
+                "kind": "task_run",
+                "run": {"task_run_id": task_id, "retention": {"kind": "not_known"}},
+                "expected": OF_IDS.task(),
+                "fact": fact,
+            },
+            "after": nothing,
+        },
+    });
+    let calls = vec![
+        wait_for(&workflow_member(wf_id, OF_THE_RUNS, &fact, &nothing)),
+        wait_for(&workflow_member(wf_id, OF_IDS, &fact, &nothing)),
+        wait_for(&of_task),
+    ];
+    let answers = answers_of(&env, calls).await;
+    for (answer, definition) in answers.iter().zip(["dur.child", "dur.child", "work.echo"]) {
+        assert_eq!(
+            answer["answer"]["refusal"],
+            json!({
+                "kind": "published_value_not_declared",
+                "value_name": "no_such_value",
+                "definition": definition,
+            }),
+            "{answer}"
+        );
+    }
+}
+
+/// The wire form of `token`.
+fn after(token: ChangeToken) -> Value {
+    let text = ChangeTokenText(token.to_bytes().to_vec())
+        .to_text()
+        .expect("the text of a token");
+    json!({"kind": "token", "token": text})
+}
+
+#[tokio::test]
+async fn a_wait_after_a_token_that_is_not_of_its_run_and_fact_is_refused_at_once() {
+    let env = NotKnownEnv::new().await;
+    let wf_id = env.start_child_in_other_class().await;
+    let state = json!({"kind": "state"});
+    let cases = [
+        (
+            after(ChangeToken::of_state_change_seq(Uuid::from_u128(9), 1)),
+            "ANOTHER_RUN",
+        ),
+        (
+            after(ChangeToken::of_published(wf_id, 1, 1)),
+            "OF_PUBLISHED_VALUE",
+        ),
+        (json!({"kind": "not_readable"}), "NOT_READABLE"),
+    ];
+    let calls = cases
+        .iter()
+        .map(|(after, _)| wait_for(&workflow_member(wf_id, OF_THE_RUNS, &state, after)))
+        .collect();
+    let answers = answers_of(&env, calls).await;
+    for (answer, (_, cause)) in answers.iter().zip(&cases) {
+        assert_eq!(
+            answer["answer"]["refusal"],
+            json!({"kind": "token_of_another_run", "cause": cause}),
+            "{answer}"
+        );
+    }
 }

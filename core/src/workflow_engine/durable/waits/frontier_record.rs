@@ -29,15 +29,14 @@ use crate::workflow_engine::durable::frontier::{
     held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, FenceCall, HeldRunState,
 };
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
-use crate::workflow_engine::durable::observed_definitions::{
-    require_observed_receiver_in, require_observed_target_in,
-};
+use crate::workflow_engine::durable::observed_definitions::require_observed_receiver_in;
 use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
 };
 use crate::workflow_engine::durable::waits::answers::{
     insert_member_answer_in_tx, MemberAnswerRow, MemberPosition,
 };
+use crate::workflow_engine::durable::waits::observe_members::WaitingStep;
 use crate::workflow_engine::durable::waits::store::{
     durable_step_kind, insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
     resolve_stored_members, run_leaves, write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep,
@@ -320,9 +319,10 @@ impl DurableContext {
         }
     }
 
-    /// Checks the run that a change member observes against the version's
-    /// `observed_definitions`: the watched run of an observe member, and the
-    /// receiver of the signal of a reply member. Other members observe no run.
+    /// Checks the receiver of the signal of a reply member against the
+    /// version's `observed_definitions`. The run of an observe member was
+    /// checked when it was found ([`super::observe_members`]), and the other
+    /// members observe no run.
     async fn require_stored_member_observed_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -332,10 +332,6 @@ impl DurableContext {
     ) -> Result<(), DurableBodyError> {
         let version = self.version_meta.workflow_version_id;
         match member {
-            StoredMember::Observe { watched, .. } => {
-                require_observed_target_in(tx, self.log, version, step_seq, *watched, deadline)
-                    .await
-            }
             StoredMember::Reply(sent) => {
                 require_observed_receiver_in(
                     tx,
@@ -347,7 +343,8 @@ impl DurableContext {
                 )
                 .await
             }
-            StoredMember::AbsentChange { .. }
+            StoredMember::Observe { .. }
+            | StoredMember::AbsentChange { .. }
             | StoredMember::Step { .. }
             | StoredMember::Signal { .. } => Ok(()),
         }
@@ -364,9 +361,14 @@ impl DurableContext {
             .fence_with_targets(tx, &plan.workflow_targets(), deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(tx, self.log, deadline).await?;
-        let stored =
-            resolve_stored_members(tx, self.log, self.version_meta.workflow_id, plan, deadline)
-                .await?;
+        let of = WaitingStep {
+            registry: &self.registry_cache,
+            log: self.log,
+            workflow_version_id: self.version_meta.workflow_version_id,
+            step_seq,
+        };
+        let workflow_id = self.version_meta.workflow_id;
+        let stored = resolve_stored_members(tx, of, workflow_id, plan, deadline).await?;
         for member in &stored.members {
             self.require_stored_member_observed_in(tx, member, step_seq, deadline)
                 .await?;

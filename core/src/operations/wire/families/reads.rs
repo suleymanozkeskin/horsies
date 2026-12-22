@@ -24,7 +24,7 @@
 )]
 
 mod answers;
-mod arguments;
+pub(crate) mod arguments;
 pub(crate) mod codes;
 mod task_records;
 mod workflow_records;

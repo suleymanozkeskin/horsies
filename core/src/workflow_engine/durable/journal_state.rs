@@ -202,10 +202,11 @@ pub(crate) enum StoredRecordedRead {
         stored_value: Vec<u8>,
     },
     NotPublished,
-    /// The definition that the caller's ref names registers no published value
-    /// of this name: the refusal that the body got as an invalid call.
+    /// The definition of the run registers no published value of this name: the
+    /// refusal that the body got as an invalid call.
     ValueNotDeclared {
         value_name: String,
+        definition: String,
     },
     Refused(RecordedReadRefusal),
 }
@@ -503,7 +504,7 @@ impl StoredChangeAnswer {
     ) -> Result<ChangeAnswer, String> {
         Ok(match self {
             Self::Observed(fact) => ChangeAnswer::Observed(fact.decode_public(codec)?),
-            Self::Refused(refusal) => ChangeAnswer::Refused(*refusal),
+            Self::Refused(refusal) => ChangeAnswer::Refused(refusal.clone()),
             Self::Replied {
                 stored_value,
                 codec_root,
@@ -556,9 +557,13 @@ impl StoredRecordedRead {
                 stored_value: stored_value.clone(),
             },
             Self::NotPublished => RecordedRead::NotPublished,
-            Self::ValueNotDeclared { value_name } => {
+            Self::ValueNotDeclared {
+                value_name,
+                definition,
+            } => {
                 return Err(format!(
-                    "the read of the published value {value_name:?} was refused: it has no answer"
+                    "the read of the published value {value_name:?} of {definition:?} was refused: \
+                     it has no answer"
                 ))
             }
             Self::Refused(refusal) => RecordedRead::Refused(refusal.clone()),
@@ -841,6 +846,7 @@ enum RecordedReadMeta {
     NotPublished,
     ValueNotDeclared {
         value_name: String,
+        definition: String,
     },
     Refused {
         refusal: RecordedReadRefusal,
@@ -1417,7 +1423,9 @@ fn pack_change_answer<'a>(
         StoredChangeAnswer::Observed(fact) => ChangeAnswerMeta::Observed {
             fact: Box::new(pack_observed_fact(fact, slots)?),
         },
-        StoredChangeAnswer::Refused(refusal) => ChangeAnswerMeta::Refused { refusal: *refusal },
+        StoredChangeAnswer::Refused(refusal) => ChangeAnswerMeta::Refused {
+            refusal: refusal.clone(),
+        },
         StoredChangeAnswer::Replied {
             stored_value,
             codec_root,
@@ -1505,8 +1513,12 @@ impl StoredRecordedRead {
                 )?,
             },
             Self::NotPublished => RecordedReadMeta::NotPublished,
-            Self::ValueNotDeclared { value_name } => RecordedReadMeta::ValueNotDeclared {
+            Self::ValueNotDeclared {
+                value_name,
+                definition,
+            } => RecordedReadMeta::ValueNotDeclared {
                 value_name: value_name.clone(),
+                definition: definition.clone(),
             },
             Self::Refused(refusal) => RecordedReadMeta::Refused {
                 refusal: refusal.clone(),
@@ -1556,9 +1568,13 @@ impl StoredRecordedRead {
                 )?,
             },
             RecordedReadMeta::NotPublished => Self::NotPublished,
-            RecordedReadMeta::ValueNotDeclared { value_name } => {
-                Self::ValueNotDeclared { value_name }
-            }
+            RecordedReadMeta::ValueNotDeclared {
+                value_name,
+                definition,
+            } => Self::ValueNotDeclared {
+                value_name,
+                definition,
+            },
             RecordedReadMeta::Refused { refusal } => Self::Refused(refusal),
         })
     }
@@ -1653,6 +1669,7 @@ mod pure_tests {
     use crate::operations::reads::public_state::{
         OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd,
     };
+    use crate::workflow_engine::change_waiters::TokenMismatch;
 
     struct XorCodec {
         key: u8,
@@ -1950,9 +1967,37 @@ mod pure_tests {
     }
 
     #[test]
+    fn each_refusal_of_a_wait_member_is_the_same_after_the_journal() {
+        let found = crate::refusal::RegisteredName::new("dur.peer".to_owned()).expect("a name");
+        let mut refusals = vec![
+            ChangeMemberRefusal::RunNotFound,
+            ChangeMemberRefusal::RunNotFoundMayStillCommit,
+            ChangeMemberRefusal::RunDroppedByRetention,
+            ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
+            ChangeMemberRefusal::RunOfAnotherDefinition { found },
+            ChangeMemberRefusal::PublishedValueNotDeclared {
+                value_name: "status".to_owned(),
+                definition: "dur.peer".to_owned(),
+            },
+        ];
+        refusals.extend(
+            TokenMismatch::ALL.map(|cause| ChangeMemberRefusal::TokenOfAnotherRun { cause }),
+        );
+        for refusal in refusals {
+            let refused = StoredChangeAnswer::Refused(refusal);
+            let bytes = refused.encode_member_answer().expect("encode");
+            assert_eq!(
+                StoredChangeAnswer::decode_member_answer(&bytes).expect("decode"),
+                refused
+            );
+        }
+    }
+
+    #[test]
     fn a_refused_value_name_is_the_same_after_the_journal_and_has_no_answer() {
         let refused = StoredRecordedRead::ValueNotDeclared {
             value_name: "status".to_owned(),
+            definition: "dur.peer".to_owned(),
         };
         let bytes = refused.encode().expect("encode");
         assert_eq!(StoredRecordedRead::decode(&bytes).expect("decode"), refused);

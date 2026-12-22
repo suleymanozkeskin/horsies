@@ -772,10 +772,19 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         workflow_name: String,
         workflow_version: u16,
     ) -> DurableRunRef<In, T, E> {
+        DurableRunRef::of_name(id, workflow_name, Some(workflow_version))
+    }
+
+    /// A ref of the durable function `workflow_name` for the run `id`. `None`: the version of the run is not known.
+    pub(crate) fn of_name(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: Option<u16>,
+    ) -> DurableRunRef<In, T, E> {
         DurableRunRef {
             id,
             workflow_name: Some(workflow_name),
-            workflow_version: Some(workflow_version),
+            workflow_version,
             types: PhantomData,
         }
     }
@@ -844,10 +853,19 @@ impl<In, T> GraphRunRef<In, T> {
         workflow_name: String,
         workflow_version: u16,
     ) -> GraphRunRef<In, T> {
+        GraphRunRef::of_name(id, workflow_name, Some(workflow_version))
+    }
+
+    /// A ref of the graph `workflow_name` for the run `id`. `None`: the version of the run is not known.
+    pub(crate) fn of_name(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: Option<u16>,
+    ) -> GraphRunRef<In, T> {
         GraphRunRef {
             id,
             workflow_name: Some(workflow_name),
-            workflow_version: Some(workflow_version),
+            workflow_version,
             types: PhantomData,
         }
     }

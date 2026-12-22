@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use horsies_core::operations::reads::ExpectedForm;
+use horsies_core::operations::wire::context::request_members::RefFormWire;
 
 use crate::calls::BoxedCall;
 use crate::client::ClientShared;
@@ -123,6 +124,13 @@ impl<In, T> WorkflowOps for GraphRunRef<In, T> {
     }
 }
 
+/// The kind of the run that the type of a ref names, with the form of a workflow run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunForm {
+    Task,
+    Workflow(RefFormWire),
+}
+
 /// The code of a run ref that depends on its kind (a task run, a durable-function run, a graph run). The `Ops…`
 /// types equal the types of [`RunRef`](crate::RunRef) (the bounds of `RunRef` say so), so a generic call of the client
 /// answers the types of the ref.
@@ -138,6 +146,9 @@ pub trait RunOps: Sized {
     /// The reasons of `ChangeOf::end` of this kind of run.
     type OpsChangeEnd: FromAnyRefusal;
     type OpsStep;
+
+    /// What the type of the ref says of the run.
+    const RUN_FORM: RunForm;
 
     /// The name of the definition that the ref names; empty for a ref made by `of_id`.
     fn definition_name(&self) -> &str;
@@ -224,6 +235,7 @@ macro_rules! run_ops_impl {
         $ref:ident < $($param:ident),* >,
         bounds: [$($bound:tt)*],
         name: $name:ident,
+        form: $form:expr,
         in: $in:ty, out: $out:ty, fail: $fail:ty, end: $end:ty, code: $code:ty, state: $state:ty,
         how: $how:ty, cancel: $cancel:ty, change_end: $change_end:ty, step: $step:ty,
         named: $named:ident,
@@ -244,6 +256,8 @@ macro_rules! run_ops_impl {
             type OpsCancel = $cancel;
             type OpsChangeEnd = $change_end;
             type OpsStep = $step;
+
+            const RUN_FORM: RunForm = $form;
 
             fn definition_name(&self) -> &str {
                 self.$name()
@@ -311,6 +325,7 @@ run_ops_impl!(
     TaskRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: task_name_str,
+    form: RunForm::Task,
     in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
     how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
     named: task_name_str,
@@ -326,6 +341,7 @@ run_ops_impl!(
     DurableRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: workflow_name_str,
+    form: RunForm::Workflow(RefFormWire::DurableFunction),
     in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
     named: named_workflow,
@@ -341,6 +357,7 @@ run_ops_impl!(
     GraphRunRef<In, T>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned],
     name: workflow_name_str,
+    form: RunForm::Workflow(RefFormWire::Graph),
     in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
     named: named_workflow,

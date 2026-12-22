@@ -42,7 +42,7 @@ use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
     RecordedReadTargetRequest, RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
-    SignalTargetRequest, TaskRunTarget, WorkflowRunTarget,
+    SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
 };
 use crate::workflow_engine::durable::waits::{
     ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitMemberRequest,
@@ -99,17 +99,17 @@ pub enum ContextCall {
         plain_value: Vec<u8>,
     },
     RequestEnd {
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         window: Duration,
         reason: String,
     },
     CommandWorkflowRun {
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         action: WorkflowRunCommandAction,
         reason: String,
     },
     CancelTaskRun {
-        target: TaskRunTarget,
+        target: TaskRunOfRef,
         scope: CancelScope,
         reason: String,
     },

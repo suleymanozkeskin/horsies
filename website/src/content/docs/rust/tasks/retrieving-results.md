@@ -114,7 +114,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
 
-Inside a durable body, a call on an id-only ref lets the core resolve the real retention class of the run. Replays of recorded reads check the journal before locating the target.
+Inside a durable body, a call on an id-only ref lets the core resolve the real retention class of the run. Replays of recorded reads check the journal before locating the target. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing. A command of the app through an id-only ref checks no form.
 
 ```rust
 use horsies::{Client, DurableRunRef, RefFact, TaskRunId, TaskRunRef, WorkflowRunId};

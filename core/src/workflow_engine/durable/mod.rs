@@ -35,6 +35,7 @@ mod end_cause_tests;
 mod end_statement_tests;
 #[cfg(test)]
 mod exactly_once_tests;
+pub mod expected_run;
 pub mod frontier;
 #[cfg(test)]
 mod host_contract_tests;

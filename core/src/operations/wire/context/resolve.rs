@@ -43,19 +43,17 @@ use crate::operations::wire::context::wait_answers::{
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::operation::WireAnswer;
 use crate::operations::wire::run::encode_answer;
-use crate::workflow_engine::change_waiters::{TaskRunFact, TaskRunLocation, WorkflowRunFact};
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     RecordedReadTargetRequest, RecordedReadWhat, RecordedRunRefusal, RecordedSend, RecordedSignal,
-    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart, TaskRunTarget,
-    WorkflowRunTarget,
+    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedStart, TaskRunOfRef,
+    TaskRunTarget, WorkflowRunOfRef, WorkflowRunTarget,
 };
-use crate::workflow_engine::durable::registry_cache::ValueNameOwner;
 use crate::workflow_engine::durable::waits::{
-    ChangeOfMemberRequest, WaitMemberRequest, WatchedFactRequest,
+    ChangeOfMemberRequest, PublishedValueOfMember, TaskFactOfMember, WaitMemberRequest,
+    WatchedFactRequest, WorkflowFactOfMember,
 };
-use crate::workflow_engine::durable::{
-    DurableBodyError, DurableContext, InvalidDurableCall, RecordBegun,
-};
+use crate::workflow_engine::durable::{DurableBodyError, DurableContext, RecordBegun};
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCall, StepCallKind};
 use crate::workflow_engine::signals::SentSignalRef;
 
@@ -223,32 +221,6 @@ pub(super) async fn resolve_retention_wire(
     }
 }
 
-/// The registered id of the published value `name` of a wait member.
-///
-/// Errors: [`InvalidDurableCall::PublishedValueNotDeclared`] for a name that
-/// `owner` does not register.
-async fn resolve_value_name_id(
-    context: &DurableContext,
-    owner: &ValueNameOwner,
-    name: &str,
-) -> Result<i32, DurableBodyError> {
-    let pool = context.pool();
-    let log = context.statement_log();
-    match context
-        .registry_cache()
-        .resolve_value_name_id(&pool, log, owner, name)
-        .await?
-    {
-        Some(id) => Ok(id),
-        None => Err(DurableBodyError::InvalidCall(
-            InvalidDurableCall::PublishedValueNotDeclared {
-                name: name.to_owned(),
-                workflow: owner.name().to_owned(),
-            },
-        )),
-    }
-}
-
 async fn resolve_run_location(
     context: &DurableContext,
     location: RunLocationWire,
@@ -294,15 +266,13 @@ async fn resolve_read_other_run(
     call: ReadOtherRunCall,
 ) -> Result<ContextCall, DurableBodyError> {
     let target = match call.target {
-        ReadTargetWire::WorkflowRun { run, workflow_name } => {
-            RecordedReadTargetRequest::WorkflowRun {
-                run: resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?,
-                workflow_name: workflow_name.0,
-            }
-        }
-        ReadTargetWire::TaskRun { run, task_name } => RecordedReadTargetRequest::TaskRun {
+        ReadTargetWire::WorkflowRun { run, expected } => RecordedReadTargetRequest::WorkflowRun {
+            run: resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?,
+            expected: expected.into(),
+        },
+        ReadTargetWire::TaskRun { run, expected } => RecordedReadTargetRequest::TaskRun {
             run: resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?,
-            task_name: task_name.0,
+            expected: expected.into(),
         },
     };
     let what = match call.what {
@@ -319,47 +289,39 @@ async fn resolve_watched_fact(
     watched: WatchedFactWire,
     call: StepCallKind,
 ) -> Result<WatchedFactRequest, DurableBodyError> {
-    match watched {
-        WatchedFactWire::WorkflowRun { run, fact } => {
-            let resolved_run = resolve_run_location(context, run, call).await?;
-            let resolved_fact = match fact {
-                WorkflowFactWire::End {} => WorkflowRunFact::End,
-                WorkflowFactWire::State {} => WorkflowRunFact::State,
-                WorkflowFactWire::PublishedValue {
-                    workflow_name,
-                    value_name,
-                } => {
-                    let owner = ValueNameOwner::Workflow(workflow_name.0);
-                    let value_name_id =
-                        resolve_value_name_id(context, &owner, &value_name.0).await?;
-                    WorkflowRunFact::PublishedValue { value_name_id }
+    Ok(match watched {
+        WatchedFactWire::WorkflowRun {
+            run,
+            expected,
+            fact,
+        } => WatchedFactRequest::WorkflowRun {
+            run: resolve_run_location(context, run, call).await?,
+            expected: expected.into(),
+            fact: match fact {
+                WorkflowFactWire::End {} => WorkflowFactOfMember::End,
+                WorkflowFactWire::State {} => WorkflowFactOfMember::State,
+                WorkflowFactWire::PublishedValue { value_name } => {
+                    let value = PublishedValueOfMember::Named(value_name.0);
+                    WorkflowFactOfMember::PublishedValue(value)
                 }
-            };
-            Ok(WatchedFactRequest::WorkflowRun {
-                run: resolved_run,
-                fact: resolved_fact,
-            })
-        }
-        WatchedFactWire::TaskRun { run, fact } => {
-            let resolved_run = resolve_task_location(context, run, call).await?;
-            let resolved_fact = match fact {
-                TaskFactWire::End {} => TaskRunFact::End,
-                TaskFactWire::PublishedValue {
-                    task_name,
-                    value_name,
-                } => {
-                    let owner = ValueNameOwner::Task(task_name.0);
-                    let value_name_id =
-                        resolve_value_name_id(context, &owner, &value_name.0).await?;
-                    TaskRunFact::PublishedValue { value_name_id }
+            },
+        },
+        WatchedFactWire::TaskRun {
+            run,
+            expected,
+            fact,
+        } => WatchedFactRequest::TaskRun {
+            run: resolve_task_location(context, run, call).await?,
+            expected: expected.into(),
+            fact: match fact {
+                TaskFactWire::End {} => TaskFactOfMember::End,
+                TaskFactWire::PublishedValue { value_name } => {
+                    let value = PublishedValueOfMember::Named(value_name.0);
+                    TaskFactOfMember::PublishedValue(value)
                 }
-            };
-            Ok(WatchedFactRequest::TaskRun {
-                run: resolved_run,
-                fact: resolved_fact,
-            })
-        }
-    }
+            },
+        },
+    })
 }
 
 async fn resolve_wait_members(
@@ -417,8 +379,8 @@ async fn resolve_wait_all(
     })
 }
 
-/// Resolves any named retention classes and published value names in `call`
-/// into internal registry ids, yielding the typed [`ContextCall`].
+/// Resolves any named retention classes in `call` into internal registry ids,
+/// yielding the typed [`ContextCall`].
 pub(crate) async fn resolve_wire_call(
     context: &DurableContext,
     call: WireContextCall,
@@ -469,18 +431,27 @@ pub(crate) async fn resolve_wire_call(
             ))
         }
         WireContextCall::RequestEnd(c) => Ok(ContextCall::RequestEnd {
-            target: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,
+            target: WorkflowRunOfRef {
+                run: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,
+                expected: c.expected.into(),
+            },
             window: c.window.0,
             reason: c.reason.0,
         }),
         WireContextCall::CommandWorkflowRun(c) => Ok(ContextCall::CommandWorkflowRun {
-            target: resolve_run_location(context, c.target, StepCallKind::CommandWorkflowRun)
-                .await?,
+            target: WorkflowRunOfRef {
+                run: resolve_run_location(context, c.target, StepCallKind::CommandWorkflowRun)
+                    .await?,
+                expected: c.expected.into(),
+            },
             action: c.action.into(),
             reason: c.reason.0,
         }),
         WireContextCall::CancelTaskRun(c) => Ok(ContextCall::CancelTaskRun {
-            target: resolve_task_location(context, c.target, StepCallKind::CancelTaskRun).await?,
+            target: TaskRunOfRef {
+                run: resolve_task_location(context, c.target, StepCallKind::CancelTaskRun).await?,
+                expected: c.expected.into(),
+            },
             scope: c.scope.into(),
             reason: c.reason.0,
         }),

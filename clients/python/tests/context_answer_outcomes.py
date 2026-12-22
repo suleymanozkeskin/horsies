@@ -229,7 +229,6 @@ _ONLY_CALL_OF_REFUSAL: Final[Mapping[str, str]] = {
     'version_not_registered': 'ctx.move_to_version',
     'version_move_changes_run_limit': 'ctx.move_to_version',
     'version_move_drops_buffered_signal': 'ctx.move_to_version',
-    'run_of_another_definition': 'ctx.move_to_version',
 }
 """The refusals of a command that only one command meets (`core/src/workflow_engine/lifecycle/decide.rs`, `version_move.rs`)."""
 
@@ -253,10 +252,13 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
     'replied': frozenset({'REPLY'}),
     'reply_not_coming': frozenset({'REPLY'}),
     'reply_signal_not_found': frozenset({'REPLY'}),
-    'RUN_NOT_FOUND': _CHANGES,
-    'RUN_NOT_FOUND_MAY_STILL_COMMIT': _CHANGES,
-    'RUN_DROPPED_BY_RETENTION': frozenset({*_CHANGES, 'REPLY'}),
-    'WAIT_TARGET_RUNS_INSIDE_WAKE_UP': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
+    'run_not_found': _CHANGES,
+    'run_not_found_may_still_commit': _CHANGES,
+    'run_dropped_by_retention': frozenset({*_CHANGES, 'REPLY'}),
+    'wait_target_runs_inside_wake_up': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
+    'run_of_another_definition': _CHANGES,
+    'published_value_not_declared': frozenset({'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),
+    'token_of_another_run': frozenset({'WORKFLOW_STATE', 'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),
 }
 """The kinds of the wait member that each form of an answer of a wait is for."""
 
@@ -269,7 +271,7 @@ def _members_of(answer: JsonObject) -> frozenset[MemberKind]:
         case 'observed':
             return _members_of(object_of(answer['fact']))
         case 'refused':
-            return _MEMBERS_OF_ANSWER[text_of(answer['refusal'])]
+            return _members_of(object_of(answer['refusal']))
         case kind:
             return _MEMBERS_OF_ANSWER[kind]
 

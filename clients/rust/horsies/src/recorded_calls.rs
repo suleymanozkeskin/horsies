@@ -26,7 +26,8 @@ use horsies_core::operations::wire::context::members::{
     TaskLocationWire,
 };
 use horsies_core::operations::wire::context::request_members::{
-    CommandActionWire, DedupWire, ReadTargetWire, ReadWhatWire,
+    CommandActionWire, DedupWire, ExpectedWorkflowWire, ReadTargetWire, ReadWhatWire,
+    RefDefinitionWire, RefFormWire,
 };
 use horsies_core::operations::wire::context::request_members::{
     DeadlineScopeWire, DueWire as ContextDueWire, KeepWire, OnceWire as ContextOnceWire,
@@ -67,6 +68,7 @@ use crate::outcomes::{
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
 use crate::registry::CallSpecs;
+use crate::run_ops::RunForm;
 use crate::runs::{
     CancelScope, DurableRunRef, QuarantineId, RunEndKind, RunRef, RunStateCode, RunningSteps,
     TaskRunRef, TaskRunState, WorkflowRef, WorkflowRunId, WorkflowRunState,
@@ -420,7 +422,9 @@ fn workflow_id_of_core(id: Uuid) -> WorkflowRunId {
 #[derive(Debug, Clone)]
 pub struct OtherRun {
     id: RunId,
+    /// The name of the definition of the ref; empty for a ref made by `of_id`.
     name: String,
+    form: RunForm,
 }
 
 impl OtherRun {
@@ -428,6 +432,7 @@ impl OtherRun {
         OtherRun {
             id: run.to_run_id(),
             name: run.definition_name().to_owned(),
+            form: R::RUN_FORM,
         }
     }
 
@@ -436,6 +441,7 @@ impl OtherRun {
         OtherRun {
             id: run.run_id(),
             name: run.workflow_name_str().to_owned(),
+            form: RunForm::Workflow(RefFormWire::DurableFunction),
         }
     }
 
@@ -444,6 +450,7 @@ impl OtherRun {
         OtherRun {
             id: RunId::Workflow(workflow_id_of_core(id)),
             name: String::new(),
+            form: RunForm::Workflow(RefFormWire::DurableFunction),
         }
     }
 
@@ -451,8 +458,40 @@ impl OtherRun {
         &self.id
     }
 
-    pub(crate) fn name(&self) -> &str {
-        &self.name
+    /// The kind of the definition of the run.
+    pub(crate) fn name_kind(&self) -> NameKind {
+        match self.id {
+            RunId::Task(_) => NameKind::Task,
+            RunId::Workflow(_) => NameKind::Workflow,
+        }
+    }
+
+    /// The definition that the ref names, for the core to compare it with the run.
+    pub(crate) fn ref_definition(&self, call: CallName) -> Result<RefDefinitionWire, InvalidCall> {
+        match self.name.is_empty() {
+            true => Ok(RefDefinitionWire::NotKnown {}),
+            false => Ok(RefDefinitionWire::Named {
+                name: wire::text(call, "run", &self.name)?,
+            }),
+        }
+    }
+
+    /// The workflow and the form that the ref names, for the core to compare them with the run.
+    pub(crate) fn expected_workflow(
+        &self,
+        call: CallName,
+    ) -> Result<ExpectedWorkflowWire, InvalidCall> {
+        let form = match self.form {
+            RunForm::Workflow(form) => form,
+            RunForm::Task => crate::link::defect(
+                format!("{call:?}"),
+                "a call on a workflow run was given a task run".to_owned(),
+            ),
+        };
+        Ok(ExpectedWorkflowWire {
+            definition: self.ref_definition(call)?,
+            form,
+        })
     }
 
     pub(crate) fn uuid(&self) -> Uuid {
@@ -496,7 +535,7 @@ impl OtherRun {
 }
 
 /// The refusal `RunOfAnotherDefinition`: `found` is the definition that the run has, of the kind of the run.
-fn run_of_another_definition(
+pub(crate) fn run_of_another_definition(
     kind: NameKind,
     found: &horsies_core::refusal::RegisteredName,
     subject: ReasonSubject,
@@ -878,11 +917,11 @@ fn read_target_of(call: CallName, target: &OtherRun) -> Result<ReadTargetWire, I
     match &target.id {
         RunId::Task(_) => Ok(ReadTargetWire::TaskRun {
             run: target.task_location(),
-            task_name: wire::text(call, "run", &target.name)?,
+            expected: target.ref_definition(call)?,
         }),
         RunId::Workflow(_) => Ok(ReadTargetWire::WorkflowRun {
             run: target.workflow_location(),
-            workflow_name: wire::text(call, "run", &target.name)?,
+            expected: target.expected_workflow(call)?,
         }),
     }
 }
@@ -904,10 +943,7 @@ async fn read_other_run<N: FromAnyRefusal>(
     match read_answer(call, answer) {
         RecordedRead::Refused(refusal) => Err(from_any(read_refusal_any(
             call,
-            match target.id {
-                RunId::Task(_) => NameKind::Task,
-                RunId::Workflow(_) => NameKind::Workflow,
-            },
+            target.name_kind(),
             target.subject(call),
             refusal,
         ))),
@@ -1180,6 +1216,9 @@ async fn command_workflow_run<N: FromAnyRefusal>(
 ) -> Result<CommandAnswer, N> {
     let wire_call = CommandCall {
         target: target.workflow_location(),
+        expected: target
+            .expected_workflow(call)
+            .map_err(reason_of_invalid::<N>)?,
         action,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1374,6 +1413,9 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
     let call = CallName::RequestWorkflowEnd;
     let wire_call = RequestEndCall {
         target: target.workflow_location(),
+        expected: target
+            .expected_workflow(call)
+            .map_err(reason_of_invalid::<N>)?,
         window: window_wire(call, window).map_err(reason_of_invalid::<N>)?,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1448,6 +1490,9 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
     };
     let wire_call = CancelTaskCall {
         target: target.task_location(),
+        expected: target
+            .ref_definition(call)
+            .map_err(reason_of_invalid::<N>)?,
         scope,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
@@ -1483,11 +1528,12 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
                     .to_owned(),
             }),
         )),
-        RecordedTaskRunCancel::Absent => Err(from_any(absence_refusal(
-            call,
-            subject,
-            WorkflowAbsenceReason::RunNotFound,
-        ))),
+        RecordedTaskRunCancel::RunOfAnotherDefinition { found } => Err(from_any(
+            run_of_another_definition(NameKind::Task, &found, subject, call),
+        )),
+        RecordedTaskRunCancel::Absent(absence) => {
+            Err(from_any(absence_refusal(call, subject, absence)))
+        }
     }
 }
 

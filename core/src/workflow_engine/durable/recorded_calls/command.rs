@@ -37,7 +37,7 @@ use uuid::Uuid;
 use super::{
     decode_record, encode_record, locate_task_target_in, locate_workflow_target_in,
     LocatedTaskTarget, LocatedWorkflowTarget, RecordedOutcome, RecordedRefusalCode,
-    RecordedStepWrite, TaskRunTarget, WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
+    RecordedStepWrite, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
@@ -48,9 +48,16 @@ use crate::broker::task_run_cancel::{
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::RunEndKind;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
+use crate::refusal::RegisteredName;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::TaskRunLocation;
+use crate::workflow_engine::durable::expected_run::{
+    DefinitionFit, ExpectedWorkflowRun, RefDefinition,
+};
 use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::observed_definitions::{
+    watched_task_in, WatchedTask, WatchedWorkflow,
+};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -71,10 +78,14 @@ pub enum RecordedWorkflowCommand {
     Absent(WorkflowAbsenceReason),
 }
 
-/// The digest input of a command: its kind, the facts of its action and its
-/// reason. Pure.
-fn command_digest_input(action: WorkflowRunCommandAction, reason: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(16 + reason.len());
+/// The digest input of a command: what its ref names (`expected`, encoded), its
+/// kind, the facts of its action and its reason. Pure.
+fn command_digest_input(
+    expected: Vec<u8>,
+    action: WorkflowRunCommandAction,
+    reason: &str,
+) -> Vec<u8> {
+    let mut bytes = expected;
     match action {
         WorkflowRunCommandAction::Pause => bytes.push(1),
         WorkflowRunCommandAction::Resume => bytes.push(2),
@@ -180,22 +191,23 @@ impl DurableContext {
     }
 
     /// Commands a workflow run whose retention class may be `not_known`.
-    /// Checks replay before locating the target.
+    /// Checks replay before locating the target. A run of another definition
+    /// than the ref names is a recorded refusal, and that run is not changed.
     pub async fn command_workflow_run_at_target(
         &mut self,
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         action: WorkflowRunCommandAction,
         reason: &str,
     ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
         check_command_arguments(action, reason).map_err(|err| {
             DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
         })?;
-        let target_id = target.workflow_run_id();
+        let target_id = target.run.workflow_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
             DurableStepKind::RecordedCommand,
             &target_text,
-            &command_digest_input(action, reason),
+            &command_digest_input(encode_record(&target.expected)?, action, reason),
         );
         let step_seq = match self
             .recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)
@@ -213,15 +225,19 @@ impl DurableContext {
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        let located = locate_workflow_target_in(&mut tx, self.log, target, deadline).await?;
-        self.lock_for_recorded_command(&mut tx, located, deadline)
+        let located = locate_workflow_target_in(&mut tx, self.log, target.run, deadline).await?;
+        let fit = self
+            .lock_for_recorded_command(&mut tx, located, &target.expected, deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        let recorded = match located {
-            LocatedWorkflowTarget::NotFoundAnywhere(reason) => {
+        let recorded = match (located, fit) {
+            (LocatedWorkflowTarget::NotFoundAnywhere(reason), _) => {
                 RecordedWorkflowCommand::Absent(reason)
             }
-            LocatedWorkflowTarget::Located(loc) => {
+            (LocatedWorkflowTarget::Located(_), DefinitionFit::AnotherDefinition { found }) => {
+                RecordedWorkflowCommand::Refused(CommandRefusal::RunOfAnotherDefinition { found })
+            }
+            (LocatedWorkflowTarget::Located(loc), DefinitionFit::Fits) => {
                 let command = WorkflowRunCommand {
                     target: loc,
                     command_id: self.recorded_command_id(step_seq),
@@ -259,26 +275,36 @@ impl DurableContext {
     /// frontier of the target that waits for a lock of this run, hold the
     /// target's row then. A target found nowhere locks this run's row and
     /// fence only.
+    ///
+    /// The answer says whether the target is a run of the definition `expected`.
+    /// A target with no row fits: the command answers its absence.
     pub(super) async fn lock_for_recorded_command(
         &self,
         tx: &mut Transaction<'_>,
         located: LocatedWorkflowTarget,
+        expected: &ExpectedWorkflowRun,
         deadline: WorkDeadline,
-    ) -> Result<(), DurableBodyError> {
-        match located {
+    ) -> Result<DefinitionFit, DurableBodyError> {
+        let definition = match located {
             LocatedWorkflowTarget::Located(loc) => {
-                self.lock_runs_of_command(tx, loc, deadline).await
+                self.lock_runs_of_command(tx, loc, deadline).await?
             }
-            LocatedWorkflowTarget::NotFoundAnywhere(_) => self
-                .fence_resolving_with_run_locks(tx, &[], deadline)
-                .await
-                .map(|_run| ()),
-        }
+            LocatedWorkflowTarget::NotFoundAnywhere(_) => {
+                let _run = self
+                    .fence_resolving_with_run_locks(tx, &[], deadline)
+                    .await?;
+                WatchedWorkflow::NoRow
+            }
+        };
+        Ok(match definition {
+            WatchedWorkflow::Found { name, form } => expected.fit(&name, form)?,
+            WatchedWorkflow::NoRow => DefinitionFit::Fits,
+        })
     }
 }
 
 /// The recorded answer of a cancel from this run to a task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedTaskRunCancel {
     /// The cancel ended the task run (`Applied`), or requested the stop of
     /// its running body (`StopRequested`).
@@ -298,14 +324,17 @@ pub enum RecordedTaskRunCancel {
     /// The task run is a step of a workflow run, which its workflow run
     /// commands; nothing changed.
     TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
-    /// No task run.
-    Absent,
+    /// The task run is a run of `found`, and not of the task that the ref of the
+    /// cancel names; nothing changed.
+    RunOfAnotherDefinition { found: RegisteredName },
+    /// No task run, for the reason that a cancel of a workflow run gives too.
+    Absent(WorkflowAbsenceReason),
 }
 
-/// The digest input of a task run cancel: its own kind byte, its scope and
-/// its reason. Pure.
-fn task_cancel_digest_input(scope: CancelScope, reason: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(2 + reason.len());
+/// The digest input of a task run cancel: what its ref names (`expected`,
+/// encoded), its own kind byte, its scope and its reason. Pure.
+fn task_cancel_digest_input(expected: Vec<u8>, scope: CancelScope, reason: &str) -> Vec<u8> {
+    let mut bytes = expected;
     bytes.push(7);
     bytes.push(scope.digest_code());
     bytes.extend_from_slice(reason.as_bytes());
@@ -317,6 +346,9 @@ fn task_cancel_digest_input(scope: CancelScope, reason: &str) -> Vec<u8> {
 enum TaskCancelRecord {
     /// The step records this answer.
     Record(RecordedTaskRunCancel),
+    /// The run was there when the cancel looked for it and has no row now: the
+    /// step records why.
+    RowGone,
     /// Nothing of the call is recorded: the next wake-up makes it again.
     Defer(DeferredCallCause),
 }
@@ -354,7 +386,7 @@ fn task_cancel_record_of(
         CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id } => {
             RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id }
         }
-        CancelTaskRunOutcome::TaskAbsent => RecordedTaskRunCancel::Absent,
+        CancelTaskRunOutcome::TaskAbsent => return TaskCancelRecord::RowGone,
         CancelTaskRunOutcome::MissingLeaf { .. } => {
             return TaskCancelRecord::Defer(DeferredCallCause::TaskRunEndLeafMissing {
                 task_run_id: cancel.task_run_id,
@@ -386,7 +418,11 @@ fn task_cancel_step_outcome(
             code: RecordedRefusalCode::CommandRefused,
             detail: encode_record(recorded)?,
         },
-        RecordedTaskRunCancel::Absent => RecordedOutcome::Refused {
+        RecordedTaskRunCancel::RunOfAnotherDefinition { .. } => RecordedOutcome::Refused {
+            code: RecordedRefusalCode::RunOfAnotherDefinition,
+            detail: encode_record(recorded)?,
+        },
+        RecordedTaskRunCancel::Absent(_) => RecordedOutcome::Refused {
             code: RecordedRefusalCode::CommandTargetAbsent,
             detail: encode_record(recorded)?,
         },
@@ -433,21 +469,22 @@ impl DurableContext {
     }
 
     /// Cancels a task run whose retention class may be `not_known`.
-    /// Checks replay before locating the target.
+    /// Checks replay before locating the target. A run of another task than the
+    /// ref names is a recorded refusal, and that run is not changed.
     pub async fn cancel_task_run_at_target(
         &mut self,
-        target: TaskRunTarget,
+        target: TaskRunOfRef,
         scope: CancelScope,
         reason: &str,
     ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
         check_cancel_reason(reason)
             .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err)))?;
-        let target_id = target.task_run_id();
+        let target_id = target.run.task_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
             DurableStepKind::RecordedCommand,
             &target_text,
-            &task_cancel_digest_input(scope, reason),
+            &task_cancel_digest_input(encode_record(&target.expected)?, scope, reason),
         );
         let step_seq = match self
             .recorded_call(DurableStepKind::RecordedCommand, &target_text, digest)
@@ -468,31 +505,33 @@ impl DurableContext {
         self.fence_resolving_with_run_locks(&mut tx, &[], deadline)
             .await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
-        let recorded = match locate_task_target_in(&mut tx, self.log, target, deadline).await? {
-            LocatedTaskTarget::NotFoundAnywhere(_) => RecordedTaskRunCancel::Absent,
-            LocatedTaskTarget::Located(loc) => {
-                let cancel = TaskRunCancel {
-                    task_run_id: loc.task_run_id,
-                    retention_class_id: Some(loc.retention_class_id),
-                    scope,
-                    command_id: self.recorded_command_id(step_seq),
-                    operator_reason: reason.to_owned(),
-                    issuer: CommandIssuer::DurableRun {
-                        workflow_run_id: self.wake_up.workflow_run_id(),
-                        step_seq,
-                    },
-                };
-                let (outcome, _writes) =
-                    cancel_task_run_in_tx(&mut tx, self.log, &cancel, deadline)
-                        .await
-                        .map_err(|err| task_cancel_failure(&cancel, err))?;
-                match task_cancel_record_of(&cancel, outcome) {
-                    TaskCancelRecord::Record(recorded) => recorded,
-                    TaskCancelRecord::Defer(cause) => {
-                        roll_back(tx, deadline).await?;
-                        return Err(DurableBodyError::CallDeferred { step_seq, cause });
+        let located = locate_task_target_in(&mut tx, self.log, target.run, deadline).await?;
+        let record = match located {
+            LocatedTaskTarget::NotFoundAnywhere(reason) => {
+                TaskCancelRecord::Record(RecordedTaskRunCancel::Absent(reason.into()))
+            }
+            LocatedTaskTarget::Located(at) => {
+                let cancel = self.recorded_task_cancel(step_seq, at, scope, reason);
+                self.cancel_located_task_run_in(&mut tx, &cancel, at, &target.expected, deadline)
+                    .await?
+            }
+        };
+        let recorded = match record {
+            TaskCancelRecord::Record(recorded) => recorded,
+            TaskCancelRecord::RowGone => {
+                let gone = TaskRunTarget::NotKnown(target_id);
+                match locate_task_target_in(&mut tx, self.log, gone, deadline).await? {
+                    LocatedTaskTarget::NotFoundAnywhere(reason) => {
+                        RecordedTaskRunCancel::Absent(reason.into())
+                    }
+                    LocatedTaskTarget::Located(_) => {
+                        RecordedTaskRunCancel::Absent(WorkflowAbsenceReason::RunNotFound)
                     }
                 }
+            }
+            TaskCancelRecord::Defer(cause) => {
+                roll_back(tx, deadline).await?;
+                return Err(DurableBodyError::CallDeferred { step_seq, cause });
             }
         };
         let write = RecordedStepWrite {
@@ -507,6 +546,60 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+
+    /// The cancel of the task run at `at` as the command of the step `step_seq`.
+    fn recorded_task_cancel(
+        &self,
+        step_seq: i32,
+        at: TaskRunLocation,
+        scope: CancelScope,
+        reason: &str,
+    ) -> TaskRunCancel {
+        TaskRunCancel {
+            task_run_id: at.task_run_id,
+            retention_class_id: Some(at.retention_class_id),
+            scope,
+            command_id: self.recorded_command_id(step_seq),
+            operator_reason: reason.to_owned(),
+            issuer: CommandIssuer::DurableRun {
+                workflow_run_id: self.wake_up.workflow_run_id(),
+                step_seq,
+            },
+        }
+    }
+
+    /// Cancels the task run at `at` when it is a run of the task that the ref
+    /// names.
+    async fn cancel_located_task_run_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        cancel: &TaskRunCancel,
+        at: TaskRunLocation,
+        expected: &RefDefinition,
+        deadline: WorkDeadline,
+    ) -> Result<TaskCancelRecord, DurableBodyError> {
+        match expected {
+            RefDefinition::NotKnown => {}
+            RefDefinition::Named(_) => {
+                let name = match watched_task_in(tx, self.log, at, deadline).await? {
+                    WatchedTask::Found { name } => name,
+                    WatchedTask::NoRow => return Ok(TaskCancelRecord::RowGone),
+                };
+                match expected.fit_of_task(&name)? {
+                    DefinitionFit::Fits => {}
+                    DefinitionFit::AnotherDefinition { found } => {
+                        return Ok(TaskCancelRecord::Record(
+                            RecordedTaskRunCancel::RunOfAnotherDefinition { found },
+                        ))
+                    }
+                }
+            }
+        }
+        let (outcome, _writes) = cancel_task_run_in_tx(tx, self.log, cancel, deadline)
+            .await
+            .map_err(|err| task_cancel_failure(cancel, err))?;
+        Ok(task_cancel_record_of(cancel, outcome))
     }
 }
 
@@ -541,14 +634,33 @@ mod pure_tests {
         ];
         let mut inputs: Vec<Vec<u8>> = actions
             .iter()
-            .map(|action| command_digest_input(*action, "why"))
+            .map(|action| command_digest_input(Vec::new(), *action, "why"))
             .collect();
         inputs.push(command_digest_input(
+            Vec::new(),
             WorkflowRunCommandAction::Pause,
             "other",
         ));
+        inputs.push(command_digest_input(
+            b"\"NotKnown\"".to_vec(),
+            WorkflowRunCommandAction::Pause,
+            "why",
+        ));
         let distinct: std::collections::BTreeSet<&Vec<u8>> = inputs.iter().collect();
         assert_eq!(distinct.len(), inputs.len());
+    }
+
+    #[test]
+    fn a_run_of_another_task_fails_the_step_of_a_cancel_with_its_own_code() {
+        let found = RegisteredName::new("other".to_owned()).expect("a name");
+        let cancel = RecordedTaskRunCancel::RunOfAnotherDefinition { found };
+        assert!(matches!(
+            task_cancel_step_outcome(&cancel),
+            Ok(RecordedOutcome::Refused {
+                code: RecordedRefusalCode::RunOfAnotherDefinition,
+                ..
+            })
+        ));
     }
 
     #[test]
