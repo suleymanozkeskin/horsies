@@ -2619,8 +2619,9 @@ pub enum IncidentSuspects {
 pub enum FeedEvent {
     TaskRun(TaskRunEvent),
     WorkflowRun(WorkflowRunEvent),
-    /// A shared child process died unexpectedly; each suspect attempt runs alone in an isolated child process to find
-    /// the cause.
+    /// A shared child process died without a known culprit. Each suspect attempt ended
+    /// `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
+    /// policy lists that code.
     ChildProcessIncident {
         incident_id: i64,
         worker: WorkerId,

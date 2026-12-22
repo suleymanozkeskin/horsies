@@ -736,9 +736,10 @@ impl Ops {
         self.runtime
             .run("Ops::replay_test", self.inner.replay_test(max_runs))
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         self.inner.on_notice(handler);
     }

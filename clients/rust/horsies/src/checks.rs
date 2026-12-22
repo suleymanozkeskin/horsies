@@ -13,7 +13,7 @@ use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
     DefaultedOption, DefinitionDefaults, UsedDefault,
 };
-use crate::compile::compile;
+use crate::compile::{PanicStrategy, compile};
 use crate::config_data::client_config_data;
 use crate::reasons::{CallName, InvalidConfig, ReasonSubject};
 use crate::registry::Registry;
@@ -147,10 +147,14 @@ fn child_command() -> Result<ChildCommand, InvalidConfig> {
     })
 }
 
-/// Checks `registry` alone, with no worker and no database (`horsies::check`).
-pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed, InvalidConfig> {
+/// Checks `registry` alone, with no worker and no database (`horsies::check`), for a build with the panic strategy
+/// `panic_strategy`.
+pub(crate) fn check_definitions_only(
+    registry: &Registry,
+    panic_strategy: PanicStrategy,
+) -> Result<CheckPassed, InvalidConfig> {
     let cluster = Cluster::new();
-    let compiled = compile(registry, &cluster, None, None);
+    let compiled = compile(registry, &cluster, None, None, panic_strategy);
     let code = AppCode::new(compiled.parts);
     let inputs = DefinitionInputs {
         family: ClientFamily::Rust,
@@ -175,19 +179,27 @@ pub(crate) fn check_definitions_only(registry: &Registry) -> Result<CheckPassed,
     })
 }
 
-/// Checks `config` and the definitions of `registry`: the core's check over what this client declares.
+/// Checks `config` and the definitions of `registry`: the core's check over what this client declares, for a build
+/// with the panic strategy `panic_strategy`.
 ///
 /// Errors: every problem of the check, at once.
 pub(crate) fn check_config(
     registry: &Registry,
     config: &Config,
+    panic_strategy: PanicStrategy,
 ) -> Result<CheckedClient, InvalidConfig> {
     let cluster = config.cluster();
     let child_start = config
         .worker
         .as_ref()
         .and_then(|worker| worker.child_process_start.as_ref());
-    let compiled = compile(registry, &cluster, config.value_codec.as_ref(), child_start);
+    let compiled = compile(
+        registry,
+        &cluster,
+        config.value_codec.as_ref(),
+        child_start,
+        panic_strategy,
+    );
     let child = child_command()?;
     let codec = crate::bodies::app_codec_of(config.value_codec.as_ref());
     let data = match client_config_data(config, codec, &child) {
@@ -241,7 +253,13 @@ mod tests {
 
     fn union_problems(members: Vec<RecordMemberShape>) -> Vec<CoreCheckCode> {
         let registry = Registry::new();
-        let compiled = compile(&registry, &Cluster::new(), None, None);
+        let compiled = compile(
+            &registry,
+            &Cluster::new(),
+            None,
+            None,
+            PanicStrategy::Unwind,
+        );
         let code = AppCode::new(compiled.parts);
         let record_unions = [RecordUnionDeclaration {
             subject: "task rust_union".to_owned(),

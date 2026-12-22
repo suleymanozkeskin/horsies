@@ -924,6 +924,81 @@ fn compile_workflows(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The panic strategy of the build
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What a panic does in the build of the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanicStrategy {
+    /// A panic unwinds the stack: horsies catches the panic of a body, and a blocking durable body suspends by
+    /// unwinding.
+    Unwind,
+    /// A panic ends the process (`panic = "abort"`).
+    Abort,
+}
+
+impl PanicStrategy {
+    /// The panic strategy of this build. Pure.
+    ///
+    /// `cfg!(panic = ..)` reads the strategy that this crate is compiled with. Cargo compiles every crate of a program
+    /// with the `panic` setting of the profile of the final build (a profile cannot set `panic` for one package), so
+    /// the value is the strategy of the program. A test build unwinds whatever the profile sets (Cargo ignores `panic`
+    /// for tests), so a check that runs in a test reads `Unwind`, and `Client::create` in the program's own binary
+    /// reads the profile of that binary. Every strategy that does not unwind is `Abort`.
+    pub(crate) const fn of_this_build() -> PanicStrategy {
+        match cfg!(panic = "unwind") {
+            true => PanicStrategy::Unwind,
+            false => PanicStrategy::Abort,
+        }
+    }
+}
+
+/// Whether the body of the workflow version `entry` suspends by unwinding: a blocking durable body does; an async
+/// durable body and a graph builder do not. Pure.
+fn suspends_by_unwinding(entry: &WorkflowEntry) -> bool {
+    match &entry.kind {
+        WorkflowKindEntry::Durable { blocking, .. } => *blocking,
+        WorkflowKindEntry::Graph { .. } => false,
+    }
+}
+
+/// The problems of a build with the panic strategy `strategy`. A build that unwinds has none. A build that aborts has
+/// `PANIC_STRATEGY_IS_ABORT` about the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` about each version of
+/// `registry` whose body suspends by unwinding. Pure.
+pub(crate) fn panic_strategy_problems(
+    registry: &Registry,
+    strategy: PanicStrategy,
+) -> Vec<ClientCheckProblem> {
+    match strategy {
+        PanicStrategy::Unwind => Vec::new(),
+        PanicStrategy::Abort => {
+            let program = ClientCheckProblem::new(
+                ClientCheckCode::PanicStrategyIsAbort,
+                CheckSubject::Program,
+                "the build does not unwind a panic (panic = \"abort\"); a panic of a body or a builder ends the \
+                 process instead of failing its call",
+            );
+            let blocking_bodies = registry
+                .workflows
+                .iter()
+                .filter(|entry| suspends_by_unwinding(entry))
+                .map(|entry| {
+                    ClientCheckProblem::new(
+                        ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind,
+                        CheckSubject::WorkflowVersion {
+                            name: entry.name.to_owned(),
+                            version: declared_version(entry.version),
+                        },
+                        "the blocking body suspends by unwinding, and the build does not unwind a panic \
+                         (panic = \"abort\"); each suspend would end the process",
+                    )
+                });
+            std::iter::once(program).chain(blocking_bodies).collect()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Schedules, retention classes and the cluster
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -1319,15 +1394,17 @@ fn call_specs_of(
 }
 
 /// Makes the declared definitions and the code parts of `registry`, under the cluster settings `cluster`, optional
-/// value codec `codec`, and optional child start hook `child_start`.
+/// value codec `codec`, optional child start hook `child_start`, and the panic strategy `panic_strategy` of the build.
 pub(crate) fn compile(
     registry: &Registry,
     cluster: &Cluster,
     codec: Option<&Arc<dyn ValueCodec>>,
     child_start: Option<&ChildProcessStart>,
+    panic_strategy: PanicStrategy,
 ) -> Compiled {
     let mut problems: Vec<CheckProblem> = Vec::new();
-    let mut client_problems: Vec<ClientCheckProblem> = Vec::new();
+    let mut client_problems: Vec<ClientCheckProblem> =
+        panic_strategy_problems(registry, panic_strategy);
     let mut run_limits: Vec<DeclaredRunLimit> = Vec::new();
     let mut value_types: ValueTypes = BTreeMap::new();
 
