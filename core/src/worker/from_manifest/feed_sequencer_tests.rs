@@ -263,7 +263,7 @@ async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_s
 
     assert_eq!(counter_total(&watched, MetricId::FeedSequencerGroups), 4);
     assert_eq!(
-        watched.series(MetricId::FeedEvents),
+        watched.counted_series(MetricId::FeedEvents),
         vec![
             (vec!["TASK_RUN_ENDED".to_owned()], SampleValue::Counter(4)),
             (vec!["TASK_RUN_SENT".to_owned()], SampleValue::Counter(4)),

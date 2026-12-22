@@ -561,15 +561,15 @@ core/src/telemetry/endpoint.rs	61	ENDPOINT_MAX_REQUEST_BYTES	RequestBytes	match 
 core/src/telemetry/endpoint.rs	68	ACCEPT_FAILURE_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/telemetry/endpoint.rs	71	LEAST_REQUEST_BYTES	usize	8 * 1024	no
 core/src/telemetry/exposition.rs	20	PROMETHEUS_TEXT_CONTENT_TYPE	&str	"text/plain; version=0.0.4; charset=utf-8"	no
-core/src/telemetry/fleet.rs	64	FLEET_COUNT_LIMIT	i64	100_000	no
-core/src/telemetry/fleet.rs	68	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
+core/src/telemetry/fleet.rs	68	FLEET_COUNT_LIMIT	i64	100_000	no
+core/src/telemetry/fleet.rs	72	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)	no
 core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
 core/src/telemetry/otlp.rs	62	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/otlp.rs	66	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
-core/src/telemetry/registry.rs	79	MAX_SERIES_PER_METRIC	usize	10_000	no
-core/src/telemetry/registry.rs	82	MAX_LABELS_PER_METRIC	usize	5	no
+core/src/telemetry/registry.rs	109	MAX_SERIES_PER_METRIC	usize	10_000	no
+core/src/telemetry/registry.rs	112	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
 core/src/telemetry/trace_carrier.rs	24	MAX_TRACE_CARRIER_KEY_BYTES	usize	128	no
 core/src/telemetry/trace_carrier.rs	27	MAX_TRACE_CARRIER_VALUE_BYTES	usize	1_024	no
@@ -898,15 +898,15 @@ clients/python/bridge/src/encode/text.rs	117	HEX	&[u8; 16]	b"0123456789abcdef"	n
 clients/python/bridge/src/encode/walk.rs	44	WIDE_CHUNK_CHARS	usize	BLOCK_BYTES / 4	no
 clients/python/bridge/src/encode/walk.rs	72	MAX_SEGMENT_CHARS	usize	40	no
 clients/python/bridge/src/encode/walk.rs	77	MAX_POSITION_CHARS	usize	256	no
-clients/python/bridge/src/logging/forwarder.rs	35	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
-clients/python/bridge/src/logging/forwarder.rs	38	FORWARD_BATCH	usize	256	no
-clients/python/bridge/src/logging/levels.rs	13	DEFAULT_THRESHOLD	u8	30	no
-clients/python/bridge/src/logging/mod.rs	50	LOG_CHANNEL_CAPACITY	usize	8_192	no
-clients/python/bridge/src/logging/mod.rs	54	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
-clients/python/bridge/src/logging/mod.rs	57	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no
-clients/python/bridge/src/logging/mod.rs	65	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
-clients/python/bridge/src/logging/mod.rs	70	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
-clients/python/bridge/src/logging/mod.rs	73	MAX_RECORD_FIELDS	usize	32	no
+clients/python/bridge/src/logging/forwarder.rs	40	LEVEL_REFRESH_INTERVAL	Duration	Duration::from_secs(5)	no
+clients/python/bridge/src/logging/forwarder.rs	43	FORWARD_BATCH	usize	256	no
+clients/python/bridge/src/logging/levels.rs	15	DEFAULT_THRESHOLD	u8	30	no
+clients/python/bridge/src/logging/mod.rs	59	LOG_CHANNEL_CAPACITY	usize	8_192	no
+clients/python/bridge/src/logging/mod.rs	63	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
+clients/python/bridge/src/logging/mod.rs	66	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no
+clients/python/bridge/src/logging/mod.rs	74	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
+clients/python/bridge/src/logging/mod.rs	79	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
+clients/python/bridge/src/logging/mod.rs	82	MAX_RECORD_FIELDS	usize	32	no
 clients/python/bridge/src/logging/names.rs	43	COUNT	usize	18	no
 clients/python/bridge/src/process_core.rs	48	PRODUCER_RUNTIME_WORKER_THREADS	usize	2	no
 clients/python/bridge/src/process_core.rs	52	MAX_BLOCKING_THREADS	usize	16	yes
@@ -934,12 +934,12 @@ clients/typescript/bridge/src/child/exit.rs	58	MAX_CHILD_EXIT_FLUSH_BOUND	Durati
 clients/typescript/bridge/src/child/exit.rs	77	FIRST_DUPLICATE_DESCRIPTOR	RawFd	libc::STDERR_FILENO + 1	no
 clients/typescript/bridge/src/declared_number.rs	26	FLOAT_ABOVE_64_BITS	f64	9_223_372_036_854_775_808.0	no
 clients/typescript/bridge/src/declared_number.rs	31	JAVASCRIPT_FIXED_NOTATION	std::ops::Range<f64>	1e-6..1e21	no
-clients/typescript/bridge/src/logging/bridge.rs	41	LOG_CHANNEL_CAPACITY	usize	8_192	no
-clients/typescript/bridge/src/logging/bridge.rs	45	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
-clients/typescript/bridge/src/logging/bridge.rs	48	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no
-clients/typescript/bridge/src/logging/bridge.rs	56	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
-clients/typescript/bridge/src/logging/bridge.rs	61	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
-clients/typescript/bridge/src/logging/bridge.rs	64	MAX_RECORD_FIELDS	usize	32	no
+clients/typescript/bridge/src/logging/bridge.rs	42	LOG_CHANNEL_CAPACITY	usize	8_192	no
+clients/typescript/bridge/src/logging/bridge.rs	46	HIGH_RECORD_WAIT	Duration	Duration::from_millis(100)	no
+clients/typescript/bridge/src/logging/bridge.rs	49	HIGH_RECORD_RETRY_PAUSE	Duration	Duration::from_millis(1)	no
+clients/typescript/bridge/src/logging/bridge.rs	57	DRAIN_POLL_PAUSE	Duration	Duration::from_millis(5)	no
+clients/typescript/bridge/src/logging/bridge.rs	62	MAX_RECORD_TEXT_BYTES	usize	16 * 1024	no
+clients/typescript/bridge/src/logging/bridge.rs	65	MAX_RECORD_FIELDS	usize	32	no
 clients/typescript/bridge/src/logging/format.rs	41	DELETE	char	'\u{7f}'	no
 clients/typescript/bridge/src/logging/format.rs	44	TEXT_LOGS_CODE	u8	0	no
 clients/typescript/bridge/src/logging/format.rs	47	JSON_LOGS_CODE	u8	1	no

@@ -151,6 +151,12 @@ impl ClientCore {
         self.shared.checked.family()
     }
 
+    /// The format of the log lines that the telemetry settings of this
+    /// client name (`Telemetry.logs`).
+    pub fn log_format(&self) -> crate::client::LogFormat {
+        self.shared.checked.config().telemetry.logs
+    }
+
     /// Whether `close` ran on this client.
     pub(crate) fn is_closed(&self) -> bool {
         self.shared.stage.is_closed()

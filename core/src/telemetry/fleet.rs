@@ -5,10 +5,14 @@
 //! task, the live workers, the classes that no worker serves. The web
 //! handler reads them; no exporter process exists.
 //!
-//! - One read ([`read_fleet`]) runs each query of [`FleetQuery`] once, with
-//!   its own time limit, and times it. A query that fails or passes its limit
-//!   fails alone: its gauges are not set, `horsies.fleet.query.failed{query}`
-//!   is 1, and the other queries answer.
+//! - One read ([`read_fleet`]) runs each of the six database queries of
+//!   [`FleetQuery`] once, with its own time limit, and times it. The seventh
+//!   value, `class_coverage`, is no query: the render derives it from
+//!   `queue_tasks`, `wake_up_backlog` and `workers`. A query that fails or
+//!   passes its limit fails alone: its gauges are not set,
+//!   `horsies.fleet.query.failed{query}` is 1, and the other queries answer.
+//! - An answered `workers` query writes a series for every worker state and
+//!   every execution class: a state or a class with no live worker is 0.
 //! - The labels `queue` and `schedule` take the names that code declared
 //!   (the rows of `horsies_queues` and the code-owned schedules). A schedule
 //!   that data owns counts under `(data_schedule)`.
@@ -29,7 +33,7 @@
 )]
 
 use crate::core::task::ExecutionMode;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -919,7 +923,8 @@ fn worker_state_of(state: WorkerStateOfRow, seats_down: u32) -> Option<FleetWork
 /// The totals of the live workers of one read.
 #[derive(Debug, Default)]
 struct WorkerTotals {
-    states: BTreeMap<u32, (FleetWorkerState, f64)>,
+    /// The live workers in each state, by the position of the state.
+    states: [u64; FleetWorkerState::ALL.len()],
     telemetry_down: f64,
     seats: [u64; 3],
     in_use: [u64; 3],
@@ -928,8 +933,8 @@ struct WorkerTotals {
 
 impl WorkerTotals {
     fn count_state(&mut self, state: FleetWorkerState) {
-        let entry = self.states.entry(state.position()).or_insert((state, 0.0));
-        entry.1 += 1.0;
+        let count = &mut self.states[state.position() as usize];
+        *count = count.saturating_add(1);
     }
 
     fn add_worker(&mut self, facts: &crate::broker::ops::worker_facts::WorkerFacts) {
@@ -977,6 +982,10 @@ impl WorkerTotals {
     }
 }
 
+/// The worker gauges of an answered workers query. Each state and each
+/// execution class has a series at each read: a state with no live worker
+/// is 0, so a read with no live worker gives three series at 0 and not
+/// none. A failed workers query sets no worker gauge.
 fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetReading) {
     let Some(read) = reading.workers.answered() else {
         return;
@@ -990,8 +999,9 @@ fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetRe
             totals.count_state(state);
         }
     }
-    for (state, count) in totals.states.values() {
-        let _set = handles.workers.set((*state,), *count);
+    for state in FleetWorkerState::ALL {
+        let count = totals.states[state.position() as usize];
+        let _set = handles.workers.set((state,), count as f64);
     }
     let _down = handles.telemetry_down.set((), totals.telemetry_down);
     for (index, execution) in ExecutionMode::ALL.into_iter().enumerate() {
@@ -1221,6 +1231,46 @@ mod tests {
         assert!(text.contains("horsies_fleet_workers{state=\"degraded\"} 1\n"));
         assert!(text.contains("horsies_fleet_workers{state=\"draining\"} 1\n"));
         assert!(text.contains("horsies_fleet_seats{execution=\"ISOLATED\"} 6\n"));
+    }
+
+    /// An answered workers query writes every state: a state with no live
+    /// worker is 0, also when no worker is live. A failed workers query
+    /// writes no state.
+    #[test]
+    fn every_worker_state_is_written_and_a_state_with_no_live_worker_is_zero() {
+        let mut no_worker = reading();
+        no_worker.workers = answered(WorkerFactsRead {
+            workers: Vec::new(),
+        });
+        let mut one_serving = reading();
+        one_serving.workers = answered(WorkerFactsRead {
+            workers: vec![WorkerEntry::Reported(worker(
+                WorkerStateOfRow::Live,
+                0,
+                &["default"],
+            ))],
+        });
+        let mut failed = reading();
+        failed.workers = QueryOutcome::Failed {
+            cause: "time limit".to_owned(),
+            took: Duration::from_secs(1),
+        };
+
+        let none_text = text_of(&no_worker);
+        let one_text = text_of(&one_serving);
+        let failed_text = text_of(&failed);
+
+        for state in ["serving", "degraded", "draining"] {
+            let zero = format!("horsies_fleet_workers{{state=\"{state}\"}} 0\n");
+            assert!(none_text.contains(&zero), "{zero}{none_text}");
+        }
+        assert!(one_text.contains("horsies_fleet_workers{state=\"serving\"} 1\n"));
+        assert!(one_text.contains("horsies_fleet_workers{state=\"degraded\"} 0\n"));
+        assert!(one_text.contains("horsies_fleet_workers{state=\"draining\"} 0\n"));
+        assert!(
+            !failed_text.contains("horsies_fleet_workers{"),
+            "{failed_text}"
+        );
     }
 
     #[test]

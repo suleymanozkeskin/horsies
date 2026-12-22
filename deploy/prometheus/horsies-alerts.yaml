@@ -1,9 +1,17 @@
 # Prometheus alert rules for horsies.
 #
-# The series come from two scrape jobs: the worker endpoints
-# (`horsies worker ... --metrics-listen HOST:PORT`) and the `/metrics` route
-# of the web handler, which serves the fleet gauges. Each metric name and
-# label is in core/src/telemetry/catalog_snapshot.txt.
+# The series come from two scrape jobs: the metrics endpoint of each worker
+# (on `localhost`, at the metrics port of the Telemetry setting of its
+# Worker) and the `/metrics` route of the web handler, which serves the
+# fleet gauges. Each metric name and label is in
+# core/src/telemetry/catalog_snapshot.txt.
+#
+# A worker writes each counter series whose labels all take values fixed in
+# the core at 0 from its start, so `increase()` counts the first event of
+# that series. A counter series with a task, queue, workflow or schedule
+# label starts at its first sample, with no 0 before it, and `increase()`
+# does not count a first sample. The fleet collector writes every state of
+# horsies_fleet_workers at each read, 0 for a state with no live worker.
 #
 # The fleet series are aggregated with `max`, so two web processes give
 # one alert. The worker series are added up with `sum` over the workers.
@@ -58,7 +66,7 @@ groups:
           severity: critical
         annotations:
           summary: "Queue {{ $labels.queue }} has waiting {{ $labels.execution }} tasks or wake-ups, and no live worker serves this queue and class."
-          description: "These tasks and wake-ups stay WAITING until a worker whose profile serves the queue and the execution class starts."
+          description: "These tasks and wake-ups stay WAITING until a worker that serves the queue with this execution class starts."
 
       - alert: HorsiesEventsDropped
         expr: increase(horsies_telemetry_events_dropped_total[10m]) > 0

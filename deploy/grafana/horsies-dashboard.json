@@ -1883,7 +1883,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "One row per worker process: its id, version and profile (horsies_worker_info).",
+      "description": "One row per horsies version and Worker name of the running workers: the version and profile labels of horsies_worker_info.",
       "fieldConfig": {
         "defaults": {},
         "overrides": []

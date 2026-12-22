@@ -18,7 +18,7 @@ use crate::telemetry::registry::{
     ProcessFacts, Registry, RegistryLabels, SampleValue, WorkerFacts,
 };
 use crate::telemetry::worker::{EventBatch, SentEventTypes, TelemetryOn, WorkerTelemetry};
-use crate::test_support::telemetry::series_of;
+use crate::test_support::telemetry::counted_series_of;
 use crate::worker::executor::protocol::NoticeBatch;
 use crate::worker::executor::supervisor::notice_route::NoticeSink;
 
@@ -64,9 +64,10 @@ fn telemetry_with_queue_and_registry() -> (
     (WorkerTelemetry::On(Arc::new(on)), queue, registry)
 }
 
-/// The series of `horsies.telemetry.events.dropped`: each cause with its count.
+/// The series of `horsies.telemetry.events.dropped` that counted a drop: each
+/// cause with its count.
 fn dropped_by_cause(registry: &Registry) -> Vec<(String, u64)> {
-    let mut series: Vec<(String, u64)> = series_of(registry, MetricId::EventsDropped)
+    let mut series: Vec<(String, u64)> = counted_series_of(registry, MetricId::EventsDropped)
         .into_iter()
         .map(|(labels, value)| match value {
             SampleValue::Counter(count) => (labels[0].clone(), count),

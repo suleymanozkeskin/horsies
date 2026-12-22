@@ -3,6 +3,13 @@
 #
 # Each alert has a case that fires and a series or a case that stays quiet.
 # promtool compares the firing alerts only: a pending alert is not listed.
+#
+# The inputs follow the exposition. A counter series whose labels all take
+# values fixed in the core starts at 0 when the worker starts. A counter
+# series with a task, queue, workflow or schedule label starts at its first
+# sample (`_` before it). The fleet collector writes every state of
+# horsies_fleet_workers at each read of an answered workers query, 0 for a
+# state with no live worker, and no series while the query fails.
 
 rule_files:
   - horsies-alerts.yaml
@@ -37,24 +44,25 @@ tests:
   - name: HorsiesTaskFailureRatioHigh fires for a task with more than 10% of at least 10 attempts failed
     interval: 1m
     input_series:
+      # An attempt series has a task label: it starts at the count of its
+      # first scrape, with no 0 before it.
       # send_email: 5 completed and 5 failed attempts a minute.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", execution="ISOLATED", outcome="COMPLETED"}'
-        values: '0+5x20'
+        values: '5+5x20'
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="send_email", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
-        values: '0+5x20'
-      # resize: no failed attempt.
+        values: '5+5x20'
+      # resize: no failed attempt, so no FAILED series.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", execution="ISOLATED", outcome="COMPLETED"}'
-        values: '0+10x20'
-      - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="resize", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
-        values: '0x20'
+        values: '10+10x20'
       # report: half of the attempts are cancelled; a cancel is not a failure.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", execution="ISOLATED", outcome="COMPLETED"}'
-        values: '0+5x20'
+        values: '5+5x20'
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="report", execution="ISOLATED", outcome="CANCELLED"}'
-        values: '0+5x20'
-      # rare: every attempt fails, but fewer than 10 attempts in 10 minutes.
+        values: '5+5x20'
+      # rare: every attempt fails, one attempt every 2 minutes: fewer than
+      # 10 attempts in 10 minutes.
       - series: 'horsies_task_attempts_total{job="horsies-worker", instance="worker-1:9464", task="rare", execution="ISOLATED", outcome="FAILED", error_code="UNHANDLED_EXCEPTION"}'
-        values: '0+0.5x20'
+        values: '1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10 11'
     alert_rule_test:
       # send_email is pending from the second minute: not firing before 5 minutes.
       - eval_time: 4m
@@ -83,6 +91,8 @@ tests:
         values: '0x10'
       - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-2:9465", state="degraded"}'
         values: '0x10'
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-2:9465", state="draining"}'
+        values: '0x10'
     alert_rule_test:
       - eval_time: 4m
         alertname: HorsiesNoLiveWorker
@@ -103,10 +113,71 @@ tests:
         values: '0x10'
       - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="degraded"}'
         values: '1x10'
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="draining"}'
+        values: '0x10'
     alert_rule_test:
       - eval_time: 6m
         alertname: HorsiesNoLiveWorker
         exp_alerts: []
+
+  - name: HorsiesNoLiveWorker fires 5 minutes after the last live worker stops
+    interval: 1m
+    input_series:
+      # One serving worker until 3m; from 4m the collector writes every
+      # state at 0.
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="serving"}'
+        values: '1x3 0x10'
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="degraded"}'
+        values: '0x13'
+      - series: 'horsies_fleet_workers{job="horsies-fleet", instance="fleet-1:9465", state="draining"}'
+        values: '0x13'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HorsiesNoLiveWorker
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HorsiesNoLiveWorker
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "No live worker: no worker row is alive."
+              description: "No task is claimed until a worker starts. The fleet collector still answers, so the database is reachable."
+
+  - name: HorsiesNoLiveWorker stays quiet while the workers query fails, and HorsiesFleetQueryFailed fires
+    interval: 1m
+    input_series:
+      # A failed workers query writes no horsies_fleet_workers series; the
+      # class coverage, which reads the workers, fails with it.
+      - series: 'horsies_fleet_query_failed{job="horsies-fleet", instance="fleet-1:9465", query="workers"}'
+        values: '1x10'
+      - series: 'horsies_fleet_query_failed{job="horsies-fleet", instance="fleet-1:9465", query="class_coverage"}'
+        values: '1x10'
+      - series: 'horsies_fleet_query_failed{job="horsies-fleet", instance="fleet-1:9465", query="queue_tasks"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HorsiesNoLiveWorker
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: HorsiesFleetQueryFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: horsies-fleet
+              instance: "fleet-1:9465"
+              query: workers
+            exp_annotations:
+              summary: "The fleet collector query workers failed or passed its time limit at its last run."
+              description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of the web process has the cause."
+          - exp_labels:
+              severity: warning
+              job: horsies-fleet
+              instance: "fleet-1:9465"
+              query: class_coverage
+            exp_annotations:
+              summary: "The fleet collector query class_coverage failed or passed its time limit at its last run."
+              description: "The gauges of this query have no series while it fails, so the alerts on them stay quiet. The log of the web process has the cause."
 
   - name: HorsiesUnservedClass fires for the queue and class that no live worker serves
     interval: 1m
@@ -128,7 +199,7 @@ tests:
               execution: SHARED_THREAD
             exp_annotations:
               summary: "Queue reports has waiting SHARED_THREAD tasks or wake-ups, and no live worker serves this queue and class."
-              description: "These tasks and wake-ups stay WAITING until a worker whose profile serves the queue and the execution class starts."
+              description: "These tasks and wake-ups stay WAITING until a worker that serves the queue with this execution class starts."
 
   - name: HorsiesEventsDropped fires at the first dropped event of a worker and cause
     interval: 1m
@@ -281,6 +352,10 @@ tests:
     input_series:
       - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-1:9464", event="stopped"}'
         values: '0 0 1 1 1 1'
+      - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-1:9464", event="reconnected"}'
+        values: '0x5'
+      - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-2:9464", event="stopped"}'
+        values: '0x5'
       - series: 'horsies_worker_listener_events_total{job="horsies-worker", instance="worker-2:9464", event="reconnected"}'
         values: '0 0 3 3 3 3'
     alert_rule_test:
@@ -294,31 +369,38 @@ tests:
               summary: "The notice listener of worker worker-1:9464 stopped."
               description: "The worker stops with its claim wake listener. Check the database connection of the worker."
 
-  - name: HorsiesScheduleFireRefused fires for the schedule with a refused fire time and stays quiet for the others
+  - name: HorsiesScheduleFireRefused fires when a refused fire adds to its series and stays quiet for the others
     interval: 1m
     input_series:
-      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="nightly", cause="TARGET_NOT_REGISTERED"}'
-        values: '0 0 1 1 1 1'
-      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="hourly", cause="TARGET_NOT_REGISTERED"}'
-        values: '0x5'
+      # A series with a schedule label starts at the first refused fire of
+      # its schedule and cause, at 1 with no 0 before it. increase() does
+      # not count that first sample: the rule fires at the next refusal.
+      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="nightly", cause="RUN_LIMIT_FULL"}'
+        values: '_ _ 1 1 2 2 2'
+      # hourly: refused fires before this window, none in it.
+      - series: 'horsies_schedule_fires_refused_total{job="horsies-worker", instance="worker-1:9464", schedule="hourly", cause="RUN_LIMIT_FULL"}'
+        values: '3x6'
     alert_rule_test:
       - eval_time: 3m
+        alertname: HorsiesScheduleFireRefused
+        exp_alerts: []
+      - eval_time: 5m
         alertname: HorsiesScheduleFireRefused
         exp_alerts:
           - exp_labels:
               severity: warning
               schedule: nightly
-              cause: TARGET_NOT_REGISTERED
+              cause: RUN_LIMIT_FULL
             exp_annotations:
-              summary: "The scheduler refused a fire time of schedule nightly (cause TARGET_NOT_REGISTERED)."
+              summary: "The scheduler refused a fire time of schedule nightly (cause RUN_LIMIT_FULL)."
               description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
   - name: HorsiesReaperPassFailing fires for the step that failed and stays quiet for a step that did not
     interval: 1m
     input_series:
-      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="lost_attempts"}'
+      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="lease_expiry"}'
         values: '0 0 1 1 1 1'
-      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="retention"}'
+      - series: 'horsies_recovery_pass_failures_total{job="horsies-worker", instance="worker-1:9464", step="purge"}'
         values: '0x5'
     alert_rule_test:
       - eval_time: 3m
@@ -326,17 +408,17 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              step: lost_attempts
+              step: lease_expiry
             exp_annotations:
-              summary: "A reaper pass stopped at a failure in lost_attempts."
+              summary: "A reaper pass stopped at a failure in lease_expiry."
               description: "Recovery of lost work waits until a pass finishes. The log of the worker has the cause."
 
   - name: HorsiesSeriesDropped fires for the metric that dropped series and stays quiet for a metric that did not
     interval: 1m
     input_series:
-      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_attempts_total"}'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies.task.attempts"}'
         values: '0 0 5 5 5 5'
-      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies_task_retries_total"}'
+      - series: 'horsies_telemetry_series_dropped_total{job="horsies-worker", instance="worker-1:9464", metric="horsies.task.retries"}'
         values: '0x5'
     alert_rule_test:
       - eval_time: 3m
@@ -344,7 +426,7 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              metric: horsies_task_attempts_total
+              metric: horsies.task.attempts
             exp_annotations:
-              summary: "The metric horsies_task_attempts_total holds its greatest number of series."
+              summary: "The metric horsies.task.attempts holds its greatest number of series."
               description: "A worker drops the samples of new series. Aggregate over the task label or declare fewer names."

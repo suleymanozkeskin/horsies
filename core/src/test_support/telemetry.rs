@@ -52,6 +52,20 @@ pub(crate) fn series_of(registry: &Registry, metric: MetricId) -> Vec<(Vec<Strin
     series
 }
 
+/// The series of `metric` in `registry` that counted something: every
+/// series but a counter series at 0, sorted by label texts. A registry
+/// makes the closed-label series of a counter at 0 when it is built, so
+/// this is the set of series that samples added to.
+pub(crate) fn counted_series_of(
+    registry: &Registry,
+    metric: MetricId,
+) -> Vec<(Vec<String>, SampleValue)> {
+    series_of(registry, metric)
+        .into_iter()
+        .filter(|(_, value)| *value != SampleValue::Counter(0))
+        .collect()
+}
+
 /// A worker telemetry value that records in a fresh worker registry and
 /// queues its events, with the registry and the queue.
 pub(crate) struct WatchedTelemetry {
@@ -94,5 +108,11 @@ impl WatchedTelemetry {
     /// The series of `metric`, sorted by label texts.
     pub(crate) fn series(&self, metric: MetricId) -> Vec<(Vec<String>, SampleValue)> {
         series_of(&self.registry, metric)
+    }
+
+    /// The series of `metric` that counted something
+    /// ([`counted_series_of`]), sorted by label texts.
+    pub(crate) fn counted_series(&self, metric: MetricId) -> Vec<(Vec<String>, SampleValue)> {
+        counted_series_of(&self.registry, metric)
     }
 }
