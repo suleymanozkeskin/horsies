@@ -1097,6 +1097,25 @@ fn a_pool_settings_error_is_unreadable_settings_or_a_defect_of_the_check() {
         ),
         "{unreadable:?}"
     );
+    for cause in [
+        UrlError::EnvironmentDefault {
+            name: "PGSSLMODE",
+            parameter: "sslmode",
+        },
+        UrlError::EnvironmentNotSupported { name: "PGSERVICE" },
+        UrlError::EnvironmentPasswordFile { name: "PGPASSFILE" },
+    ] {
+        let variable = settings_error(PoolSettingsError::of_url(PoolRole::Main, cause));
+        assert!(
+            matches!(
+                variable,
+                ProcessConnectError::ConnectionSettingsUnreadable {
+                    source: ConnectionSettingsSource::LibpqVariable { .. }
+                }
+            ),
+            "{variable:?}"
+        );
+    }
     let refused = settings_error(PoolSettingsError::Sizing {
         role: PoolRole::Main,
         cause: PoolSizingError::SizeZero,

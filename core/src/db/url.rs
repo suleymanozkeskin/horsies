@@ -440,6 +440,37 @@ pub enum UrlError {
     EnvironmentPasswordFile { name: &'static str },
 }
 
+impl UrlError {
+    /// Whether the refusal is about a set libpq variable, and not about the
+    /// text of the URL. Pure.
+    pub(crate) const fn names_a_variable(&self) -> bool {
+        match self {
+            Self::EnvironmentDefault { .. }
+            | Self::EnvironmentNotSupported { .. }
+            | Self::EnvironmentPasswordFile { .. } => true,
+            Self::TooLong { .. }
+            | Self::NotAUrl
+            | Self::UnsupportedScheme { .. }
+            | Self::InvalidPercentEncoding { .. }
+            | Self::NotUtf8 { .. }
+            | Self::HostMissing
+            | Self::TooManyHosts { .. }
+            | Self::UnclosedIpv6Bracket
+            | Self::TextAfterIpv6Host
+            | Self::InvalidPort
+            | Self::PortCountMismatch { .. }
+            | Self::MalformedParameter { .. }
+            | Self::TooManyParameters { .. }
+            | Self::DuplicateParameter { .. }
+            | Self::UnsupportedParameter { .. }
+            | Self::UnsupportedValue { .. }
+            | Self::UnboundedConnectTimeout { .. }
+            | Self::ConnectTimeoutTooLong { .. }
+            | Self::Tls(_) => false,
+        }
+    }
+}
+
 /// Parses a connection URL.
 ///
 /// Inputs: the URL text and the environment (its set libpq variables and
