@@ -36,6 +36,7 @@ use crate::host::{
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
 use crate::workflow_engine::durable::InvalidDurableCall;
+use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
@@ -274,6 +275,52 @@ async fn a_body_that_handles_the_refusal_of_a_second_call_is_quarantined_and_rec
             report.outcome,
             DurableTurnOutcome::Quarantined {
                 reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let recorded = DurableStepKind::RecordedValue.to_db_code();
+    assert_eq!(
+        journal(&fx, run)
+            .await
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![(1, recorded)],
+        "the step of the first call, and no other"
+    );
+}
+
+/// The client keeps a record that it could not read, and the body takes the
+/// panic of that record: it calls again and returns a value. The run
+/// quarantines with the record, and the later call records nothing.
+#[tokio::test]
+async fn a_body_that_goes_on_after_an_unreadable_record_is_quarantined_and_records_no_more() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _recorded = ctx.now().await.expect("the call runs to its end");
+            ctx.keep_unreadable_record(
+                UnreadableRecord::RecordedValue,
+                &BoundedText::new("i64"),
+                &BoundedText::new("the type changed"),
+            );
+            let _again = ctx
+                .new_id()
+                .await
+                .expect_err("a later call gets the unreadable record");
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::RecordUnreadable,
                 ..
             }
         ),

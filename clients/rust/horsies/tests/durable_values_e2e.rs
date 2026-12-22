@@ -7,15 +7,18 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use horsies::{
-    AllOf, AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, EndHook,
-    Execution, FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    NodeOutcome, NodeOutcomeValue, PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal,
-    StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WaitAnswer, WorkflowContext, WorkflowRunStatus,
+    AllOf, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, ChangeOf,
+    Definitions, DurableFunction, DurableFunctionSpec, EndHook, Execution, FirstOf1, Graph,
+    GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError, NodeOutcome, NodeOutcomeValue,
+    PublishedValue, RunDeadline, RunEndHookInput, RunStop, Signal, StartOutcome, StepError, Task,
+    TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext,
+    WorkflowRunStatus, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -237,13 +240,41 @@ impl DurableFunction for Publisher {
     }
 }
 
+/// What a body gives in the place of a value whose panic it took.
+const FALLBACK: i64 = -7;
+
 /// How a run of `Reads` gets the value whose type changes before its replay.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum Reading {
     Recorded,
+    /// Another task makes the call. The body returns the fallback when that task panicked.
+    RecordedInAnotherTask,
     PublishedOfRun(String),
+    /// Another task makes the call. The body goes on to its next call with the fallback when that task panicked.
+    PublishedOfRunInAnotherTask(String),
     WaitForPublished(String),
     WaitForEnd(String),
+}
+
+/// What `call` gives in another task; `None` when that task panicked.
+async fn in_another_task<T: Send + 'static>(
+    call: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn(call).await.ok()
+}
+
+/// What `call` gives; `None` when it panicked.
+fn unless_it_panics<T>(call: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(call)).ok()
+}
+
+/// The published value of a run of `Publisher`.
+async fn published_of(ctx: &WorkflowContext, id: &str) -> Result<i64, RunStop<NoError>> {
+    let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
+    match ctx.published(&run, DRIFTING).await? {
+        horsies::PublishedAnswer::Published(value) => Ok(value.0),
+        horsies::PublishedAnswer::NotPublishedYet => Ok(-1),
+    }
 }
 
 struct Reads;
@@ -262,13 +293,22 @@ impl DurableFunction for Reads {
     }
 
     async fn run(ctx: WorkflowContext, input: Reading) -> Result<i64, RunStop<NoError>> {
+        let ctx = Arc::new(ctx);
         let value = match input {
             Reading::Recorded => ctx.record(|| Drifting(1)).await?.0,
-            Reading::PublishedOfRun(id) => {
-                let run = Publisher::ref_of(id.parse().expect("a workflow run id"));
-                match ctx.published(&run, DRIFTING).await? {
-                    horsies::PublishedAnswer::Published(value) => value.0,
-                    horsies::PublishedAnswer::NotPublishedYet => -1,
+            Reading::RecordedInAnotherTask => {
+                let other = Arc::clone(&ctx);
+                match in_another_task(async move { other.record(|| Drifting(1)).await }).await {
+                    Some(value) => value?.0,
+                    None => return Ok(FALLBACK),
+                }
+            }
+            Reading::PublishedOfRun(id) => published_of(&ctx, &id).await?,
+            Reading::PublishedOfRunInAnotherTask(id) => {
+                let other = Arc::clone(&ctx);
+                match in_another_task(async move { published_of(&other, &id).await }).await {
+                    Some(value) => value?,
+                    None => FALLBACK,
                 }
             }
             Reading::WaitForPublished(id) => {
@@ -290,6 +330,31 @@ impl DurableFunction for Reads {
             }
         };
         ctx.sleep(HOUR).await;
+        Ok(value)
+    }
+}
+
+/// Records the value in a blocking body, and returns the fallback when the call panicked.
+struct ReadsInABlockingBody;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for ReadsInABlockingBody {
+    const NAME: &'static str = "values_reads_in_a_blocking_body";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+
+    fn run(ctx: blocking::WorkflowContext, input: i64) -> Result<i64, RunStop<NoError>> {
+        let value = match unless_it_panics(|| ctx.record(|| Drifting(input))) {
+            Some(value) => value?.0,
+            None => return Ok(FALLBACK),
+        };
+        ctx.sleep(HOUR);
         Ok(value)
     }
 }
@@ -500,6 +565,7 @@ fn definitions() -> Definitions {
         .durable_function::<Writes>()
         .durable_function::<Publisher>()
         .durable_function::<Reads>()
+        .blocking_durable_function::<ReadsInABlockingBody>()
         .durable_function::<NoValue>()
         .graph::<CollectsOutcomes>()
         .graph::<WaitsForARelease>()
@@ -587,23 +653,33 @@ async fn a_value_that_no_longer_reads_as_its_type_is_an_unreadable_record_in_a_b
             let mut readers = Vec::new();
             for reading in [
                 Reading::Recorded,
+                Reading::RecordedInAnotherTask,
                 Reading::PublishedOfRun(id.clone()),
+                Reading::PublishedOfRunInAnotherTask(id.clone()),
                 Reading::WaitForPublished(id.clone()),
                 Reading::WaitForEnd(id.clone()),
             ] {
                 let run = started(runtime.app().start(Reads::call(reading.clone())).await);
                 readers.push((reading, run));
             }
+            let blocking = started(runtime.app().start(ReadsInABlockingBody::call(1)).await);
             idle(runtime).await;
             for (reading, run) in &readers {
                 let state = runtime.app().state(run).await.expect("a state").state;
                 assert_eq!(state.to_string(), "OPEN ACTIVE", "{reading:?}: {state:?}");
             }
+            let state = runtime.app().state(&blocking).await.expect("a state").state;
+            assert_eq!(
+                state.to_string(),
+                "OPEN ACTIVE",
+                "a blocking body: {state:?}"
+            );
 
             TYPE_CHANGED.store(true, Ordering::SeqCst);
             let _now = runtime.clock().advance(HOUR).await.expect("advance");
             idle(runtime).await;
-            let mut found = Vec::new();
+            let state = runtime.app().state(&blocking).await.expect("a state").state;
+            let mut found = vec![format!("a blocking body: {state}")];
             for (reading, run) in &readers {
                 let state = runtime.app().state(run).await.expect("a state").state;
                 found.push(format!("{reading:?}: {state}"));

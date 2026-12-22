@@ -1008,25 +1008,27 @@ pub(crate) async fn published<R: RunRef, V: Value>(
         root,
         role: CoreCodecRole::PublishedValue,
     };
-    match value_of_another_run(
-        inner.codec.as_ref(),
-        &stored,
-        &context,
-        UnreadableRecord::RecordedCall,
-    ) {
-        DecodedValue::Decoded(plain) => match crate::json_values::value_of_json::<V>(&plain) {
-            Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
-            Err(cause) => crate::link::unreadable_record(
-                UnreadableRecord::RecordedCall,
-                std::any::type_name::<V>(),
-                format!("the published value of a recorded read does not decode: {cause}"),
-            ),
-        },
-        DecodedValue::Erased(_) => Err(from_any(AnyRefusal::ValueErased(ValueErased {
-            subject: target.subject(call),
-            detail: "the stored value was erased".to_owned(),
-        }))),
-    }
+    inner.reading(|| {
+        match value_of_another_run(
+            inner.codec.as_ref(),
+            &stored,
+            &context,
+            UnreadableRecord::RecordedCall,
+        ) {
+            DecodedValue::Decoded(plain) => match crate::json_values::value_of_json::<V>(&plain) {
+                Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::RecordedCall,
+                    std::any::type_name::<V>(),
+                    format!("the published value of a recorded read does not decode: {cause}"),
+                ),
+            },
+            DecodedValue::Erased(_) => Err(from_any(AnyRefusal::ValueErased(ValueErased {
+                subject: target.subject(call),
+                detail: "the stored value was erased".to_owned(),
+            }))),
+        }
+    })
 }
 
 /// A stored value of another run, after the value codec of this app: its plain bytes, or that it was erased.

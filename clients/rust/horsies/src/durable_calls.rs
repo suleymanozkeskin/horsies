@@ -33,6 +33,7 @@ use horsies_core::operations::wire::context::scalars::SignedMicros;
 use horsies_core::operations::wire::context::scalars::TextSlot;
 use horsies_core::operations::wire::scalars::instant_of_micros;
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
+use horsies_core::refusal::BoundedText;
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
@@ -46,6 +47,7 @@ use crate::definitions::{
 use crate::error_codec::{EndReasonWire, EndWire};
 use crate::json_values::{json_bytes_of, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
+use crate::panics::UnreadableRecordDefect;
 use crate::reasons::*;
 use crate::registry::{Bound, CallSpecs, EndHookTargetData, RunLimitData, ScopeData};
 use crate::runs::{ChildOutcome, Origin, RunRef};
@@ -205,6 +207,25 @@ impl DurableInner {
         }
     }
 
+    /// What `read` makes of the answer of a call. A record that it cannot read as the declared type ends the wake-up: the
+    /// core keeps it before the panic goes on, because code of the app can take the panic (a call in a spawned task gives
+    /// it as a `JoinError`), and a body that goes on would complete without the record.
+    pub(crate) fn reading<T>(&self, read: impl FnOnce() -> T) -> T {
+        match std::panic::catch_unwind(AssertUnwindSafe(read)) {
+            Ok(value) => value,
+            Err(payload) => {
+                if let Some(unreadable) = payload.downcast_ref::<UnreadableRecordDefect>() {
+                    self.handle.keep_unreadable_record(
+                        unreadable.record,
+                        &BoundedText::new(&unreadable.declared_type),
+                        &BoundedText::new(&unreadable.cause),
+                    );
+                }
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
+
     /// The answer of a call that gives the body no value (`publish`, `reply`, `sleep`, `stop_steps`), as
     /// [`Self::answer`]. `None`: the call failed while a blocking body unwinds, so a destructor of the body made it.
     ///
@@ -271,10 +292,10 @@ enum BodyCallAction {
 /// The action of a body call error. Pure.
 ///
 /// A `Suspend`, a `WakeUpTimeLimit`, a kept wake-up failure (including `DatabaseFailureOfCall`, whose seal already
-/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. A
-/// quarantine of a second call at the same time has a seal, and a client-closed quarantine has none: both raise the
-/// durable-context defect, as the wire clients do. A `WorkflowFailed` error has no seal either: it raises the defect of
-/// the call, as Python does.
+/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. Every other
+/// quarantine (a second call at the same time, a record that does not read) raises the durable-context defect, as the
+/// wire clients do: the seal holds it too, except the quarantine of a closed client. A `WorkflowFailed` error has no
+/// seal: it raises the defect of the call, as Python does.
 fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     let rendered = error.to_string();
     match error {
@@ -628,7 +649,7 @@ pub(crate) async fn run_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(CallName::Send, inner.handle.run_step(request).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 pub(crate) async fn start_step<In: Value, T: Value, E: HorsiesError>(
@@ -673,7 +694,7 @@ pub(crate) async fn run_inline_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(name, inner.handle.run_inline_step(step).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
@@ -705,7 +726,7 @@ pub(crate) async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
     let outcome = inner
         .answer(name, inner.handle.run_database_step(step).await)
         .await;
-    decode_step_end::<T, E, StepEndReason>(outcome)
+    inner.reading(|| decode_step_end::<T, E, StepEndReason>(outcome))
 }
 
 fn build_child_request<S: crate::definitions::StartCall>(
@@ -766,7 +787,7 @@ where
     let outcome = inner
         .answer(CallName::Start, inner.handle.run_child(request).await)
         .await;
-    <S::Run as StartCallRunTypes>::decode_child(outcome)
+    inner.reading(|| <S::Run as StartCallRunTypes>::decode_child(outcome))
 }
 
 pub(crate) async fn start_child<S: crate::definitions::StartCall>(
@@ -886,7 +907,6 @@ pub(crate) async fn stop_steps(inner: &DurableInner, handles: Vec<DurableHandle>
 
 /// What the compute function of `record` gave: its encoded value, or the panic or the encode failure that ends the run.
 fn computed_of<V: Value>(compute: impl FnOnce() -> V + Send) -> RecordComputed {
-    use horsies_core::refusal::BoundedText;
     let raised = |error_type: &str, message: &str| RecordComputed::Raised {
         error_type: BoundedText::new(error_type),
         message: BoundedText::new(message),
@@ -921,14 +941,16 @@ pub(crate) async fn record<V: Value>(
         }
     };
     match outcome {
-        DurableStepOutcome::Succeeded(bytes) => match value_of_json::<V>(&bytes) {
-            Ok(value) => Ok(value),
-            Err(cause) => crate::link::unreadable_record(
-                UnreadableRecord::RecordedValue,
-                std::any::type_name::<V>(),
-                format!("the recorded value does not decode: {cause}"),
-            ),
-        },
+        DurableStepOutcome::Succeeded(bytes) => {
+            inner.reading(|| match value_of_json::<V>(&bytes) {
+                Ok(value) => Ok(value),
+                Err(cause) => crate::link::unreadable_record(
+                    UnreadableRecord::RecordedValue,
+                    std::any::type_name::<V>(),
+                    format!("the recorded value does not decode: {cause}"),
+                ),
+            })
+        }
         DurableStepOutcome::Failed {
             error_code,
             error_message,

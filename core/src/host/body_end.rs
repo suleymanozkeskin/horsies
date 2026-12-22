@@ -238,17 +238,12 @@ pub fn settle_by_seal(
                 cause,
             },
             BodySeal::Open | BodySeal::Suspended { .. },
-        ) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                record,
-                &format!(
-                    "{} does not decode into its declared type {}: {}",
-                    unreadable_subject(record, place),
-                    declared_type.as_str(),
-                    cause.as_str()
-                ),
-            ),
-        )),
+        ) => Err(DurableBodyError::Quarantine(unreadable_record_detail(
+            record,
+            place,
+            &declared_type,
+            &cause,
+        ))),
         (HostBodyEnd::Returned(result), BodySeal::Open) => Ok(result),
         (
             HostBodyEnd::Returned(_) | HostBodyEnd::Raised { .. },
@@ -281,6 +276,25 @@ pub fn settle_by_seal(
             &format!("{}: {}", error_type.as_str(), message.as_str()),
         ))),
     }
+}
+
+/// The quarantine of a record that does not decode into its declared type.
+/// Pure.
+pub(crate) fn unreadable_record_detail(
+    record: UnreadableRecord,
+    place: RecordUnreadablePlace,
+    declared_type: &BoundedText,
+    cause: &BoundedText,
+) -> QuarantineDetail {
+    QuarantineDetail::record_unreadable(
+        record,
+        &format!(
+            "{} does not decode into its declared type {}: {}",
+            unreadable_subject(record, place),
+            declared_type.as_str(),
+            cause.as_str()
+        ),
+    )
 }
 
 /// The record that did not read, in words: the stored input belongs to the

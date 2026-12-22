@@ -2179,7 +2179,9 @@ impl WorkflowContext {
             crate::sealed::BoundSource::to_bound(&until),
         )
         .await;
-        members.decode_wait_first(answer, self.inner.codec.as_ref())
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| members.decode_wait_first(answer, codec))
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
     /// instant). A wait never stops work: the other members stay as they are.
@@ -2199,18 +2201,21 @@ impl WorkflowContext {
             crate::sealed::BoundSource::to_bound(&until),
         )
         .await;
-        decode_wait_first_list(&members, answer, self.inner.codec.as_ref())
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| decode_wait_first_list(&members, answer, codec))
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
         let wires = pending.to_pending_wires();
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => pending.decode_pending_tuple(members),
             other => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("an unbounded wait_all got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
     pub async fn wait_all_until<M: WaitFirstMembers>(
@@ -2222,9 +2227,11 @@ impl WorkflowContext {
             .to_wait_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf1::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+                FirstOf1::First(members.decode_wait_all_tuple(answers, codec))
             }
             WaitAllAnswer::TimeReached { reached_at } => {
                 FirstOf1::TimeReached(TimeReached { reached_at })
@@ -2233,7 +2240,7 @@ impl WorkflowContext {
                 "wait_all_until".to_owned(),
                 format!("wait_all_until got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
@@ -2249,15 +2256,18 @@ impl WorkflowContext {
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await {
+        let answer =
+            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf2::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+                FirstOf2::First(members.decode_wait_all_tuple(answers, codec))
             }
             other => match early.decode_early(other) {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },
-        }
+        })
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
     #[must_use = "each member of the list ended with its own outcome"]
@@ -2266,13 +2276,14 @@ impl WorkflowContext {
             .iter()
             .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
             other => crate::link::defect(
                 "wait_all_list".to_owned(),
                 format!("an unbounded wait_all_list got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// As `wait_all_list`, bounded by `until`.
     pub async fn wait_all_list_until<P: WaitAllMember>(
@@ -2285,7 +2296,8 @@ impl WorkflowContext {
             .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => {
                 FirstOf1::First(decode_pending_list(&pending, members))
             }
@@ -2296,7 +2308,7 @@ impl WorkflowContext {
                 "wait_all_list_until".to_owned(),
                 format!("wait_all_list_until got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
     pub async fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
@@ -2312,7 +2324,9 @@ impl WorkflowContext {
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await {
+        let answer =
+            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => {
                 FirstOf2::First(decode_pending_list(&pending, members))
             }
@@ -2320,7 +2334,7 @@ impl WorkflowContext {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },
-        }
+        })
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.

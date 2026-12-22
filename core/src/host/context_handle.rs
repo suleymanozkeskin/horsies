@@ -23,14 +23,15 @@ use tokio::sync::{Mutex, Notify};
 use uuid::Uuid;
 
 use crate::host::body_end::{
-    settle_by_seal, BodySeal, EndingFailure, HostBodyEnd, Keeping, RecordUnreadablePlace,
+    settle_by_seal, unreadable_record_detail, BodySeal, EndingFailure, HostBodyEnd, Keeping,
+    RecordUnreadablePlace,
 };
 use crate::host::hosted_steps::{CodeAccess, HostServices, HostedCode};
-use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
+use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, RecordSlot, WorkflowRunOrigin,
 };
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
 
 /// A context call began while another call of the same body runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -453,6 +454,34 @@ impl DurableContextHandle {
         self.suspend_is_armed() && !self.call_is_in_flight()
     }
 
+    /// Keeps a record that does not decode into its declared type, as the
+    /// client found it while it read the answer of a call. The run quarantines
+    /// with it, whatever the body does next, and a later call records nothing.
+    ///
+    /// The client tells the body by a panic. Code of the app can take that
+    /// panic (a call in another task gives it to the body as a value), and a
+    /// body that goes on would hide the record behind another value.
+    pub fn keep_unreadable_record(
+        &self,
+        record: UnreadableRecord,
+        declared_type: &BoundedText,
+        cause: &BoundedText,
+    ) {
+        let detail =
+            unreadable_record_detail(record, self.place_of_the_last_call(), declared_type, cause);
+        let _seen_by_the_body = self
+            .inner
+            .observe_failure(DurableBodyError::Quarantine(detail));
+    }
+
+    /// The run and the step of the last context call.
+    fn place_of_the_last_call(&self) -> RecordUnreadablePlace {
+        RecordUnreadablePlace {
+            workflow_run_id: self.workflow_run_id(),
+            step_seq: self.last_step_seq(),
+        }
+    }
+
     /// The context, behind its lock. The methods of the context calls use it.
     pub(crate) fn context(&self) -> &Mutex<DurableContext> {
         &self.inner.context
@@ -501,10 +530,7 @@ impl DurableContextHandle {
         &self,
         end: HostBodyEnd,
     ) -> Result<DurableBodyResult, DurableBodyError> {
-        let place = RecordUnreadablePlace {
-            workflow_run_id: self.workflow_run_id(),
-            step_seq: self.last_step_seq(),
-        };
+        let place = self.place_of_the_last_call();
         settle_by_seal(end, self.seal().await, place)
     }
 
