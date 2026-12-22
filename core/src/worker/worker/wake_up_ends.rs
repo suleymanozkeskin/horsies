@@ -121,7 +121,7 @@ impl WorkerCoordinator {
         match written {
             Ok(settlement) => settlement,
             Err(error) => {
-                log_end_not_written(wake_up.workflow_run_id, verdict.seat_end, &error);
+                log_end_not_written(wake_up, verdict.seat_end, &error);
                 WakeUpSettlement::NotWritten
             }
         }
@@ -634,14 +634,16 @@ fn not_written_end(code: SeatEndCode, steps_recorded: i32) -> NotWrittenEnd {
     }
 }
 
-/// Logs a wake-up end that the worker could not write.
+/// Logs an end of `wake_up` that the worker could not write.
 fn log_end_not_written(
-    workflow_run_id: Uuid,
+    wake_up: &PreparedBegunWakeUp,
     ended_how: SeatEndCode,
     error: &WorkerCoordinatorError,
 ) {
+    let workflow_run_id = wake_up.workflow_run_id;
     tracing::error!(
         workflow_run_id = %workflow_run_id,
+        wake_up_generation = wake_up.claim_generation,
         ended_how = ended_how.as_str(),
         %error,
         "the end {} of the wake-up of workflow run {workflow_run_id} was not written ({error}); \

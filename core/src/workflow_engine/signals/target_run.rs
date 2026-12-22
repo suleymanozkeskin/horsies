@@ -168,6 +168,7 @@ pub(crate) struct WorkflowRunLeaves {
     pub replies: String,
     pub events: String,
     pub published: String,
+    pub wake_ups: String,
 }
 
 /// The leaves of one workflow run. `None`: its class is not registered or its
@@ -193,6 +194,7 @@ pub(crate) async fn workflow_run_leaves_in(
         replies: leaf("horsies_workflow_run_signal_replies")?,
         events: leaf("horsies_workflow_run_events")?,
         published: leaf("horsies_workflow_run_published_values")?,
+        wake_ups: leaf("horsies_workflow_run_wake_ups")?,
     };
     let probe = LEAF_PRESENT.bind().value(&leaves.run).finish();
     let rows = query_in(tx, log, &probe, deadline).await?;

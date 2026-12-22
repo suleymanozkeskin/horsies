@@ -35,6 +35,7 @@ use super::wake_ups::{
     WakeUpDispatch,
 };
 use crate::broker::claims::ClaimedWakeUp;
+use crate::worker::cancel_router::WakeUpFenceKey;
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{
     wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, NotRunCause,
@@ -57,6 +58,11 @@ pub(super) enum Confirmation {
 }
 
 impl Confirmation {
+    /// The run and the generation that name the wake-up.
+    fn key(&self) -> WakeUpFenceKey {
+        WakeUpFenceKey::new(self.workflow_run_id(), self.claim_generation())
+    }
+
     fn workflow_run_id(&self) -> Uuid {
         match self {
             Self::Claimed(claimed) => claimed.workflow_run_id,
@@ -133,7 +139,7 @@ fn begin_on_ready(
     confirmation: Confirmation,
     cell: BegunCell,
 ) -> BeginOnReady {
-    let run = confirmation.workflow_run_id();
+    let key = confirmation.key();
     let begin = move || -> ConfirmationBeginFuture {
         Box::pin(async move {
             match confirmation.begin(&coordinator).await {
@@ -150,20 +156,21 @@ fn begin_on_ready(
                 }
                 Ok(KeptWakeUpBegin::NothingToRun(outcome)) => {
                     tracing::info!(
-                        workflow_run_id = %run,
+                        workflow_run_id = %key.workflow_run_id,
+                        wake_up_generation = key.claim_generation,
                         outcome = ?outcome,
                         "the fresh-process confirmation has nothing to run"
                     );
                     ConfirmationBegin::NotBegun
                 }
                 Err(error) => {
-                    log_left_to_the_reaper(run, &error);
+                    log_left_to_the_reaper(key, &error);
                     ConfirmationBegin::NotBegun
                 }
             }
         })
     };
-    BeginOnReady::new(run, Box::new(begin))
+    BeginOnReady::new(key.workflow_run_id, Box::new(begin))
 }
 
 /// Waits for the end of the submitted `confirmation` and settles it: a
@@ -200,7 +207,7 @@ async fn settle_confirmation(
                 .coordinator
                 .release_unreached_confirmation(&begun)
                 .await;
-            count_release(&dispatch, run, cause, released);
+            count_release(&dispatch, confirmation.key(), cause, released);
             forget_settled(&dispatch, run);
         }
         (end, Some(begun)) => {
@@ -259,9 +266,10 @@ async fn release_unbegun(
     confirmation: &Confirmation,
     cause: NotRunCause,
 ) {
-    let run = confirmation.workflow_run_id();
+    let key = confirmation.key();
     tracing::info!(
-        workflow_run_id = %run,
+        workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
         cause = ?cause,
         "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its claim \
          is released with no record, and it waits on its ISOLATED route"
@@ -269,10 +277,10 @@ async fn release_unbegun(
     let released = dispatch
         .coordinator
         .release_unbegun_claim(
-            run,
+            key.workflow_run_id,
             confirmation.retention_class_id(),
-            confirmation.claim_generation(),
+            key.claim_generation,
         )
         .await;
-    count_release(dispatch, run, cause, released);
+    count_release(dispatch, key, cause, released);
 }

@@ -422,6 +422,13 @@ async fn scenario(mode: Mode) {
         QuarantineReason::StepInputChanged,
         "{r5_quarantine:?}"
     );
+    // The detail names the changed field, and no value of it.
+    // guarantee: D31p
+    assert_eq!(
+        r5_quarantine.detail,
+        "step 2: the task step \"ver02_assess\" has another input than in the record. Changed: rules.",
+        "{r5_quarantine:?}"
+    );
     let cancelled = app
         .cancel(
             runs.get(R5).expect("R5 run"),
@@ -714,7 +721,7 @@ async fn early_return(mode: Mode) {
     assert_eq!(held.reason, QuarantineReason::JournalMismatch, "{held:?}");
     assert_eq!(
         held.detail,
-        "step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed",
+        "step 2: the code returned at step 2, where the record has the task step \"ver02_assess\"",
         "{}",
         held.detail
     );

@@ -15,12 +15,14 @@ mod ops_routes;
 mod refusal_answer;
 mod routes;
 mod run_filters;
+mod run_parts;
 mod schema;
 mod spa;
 mod time_text;
 mod trace_link;
 mod view;
 mod worker_facts;
+mod worker_load;
 
 pub use auth::{INTENT_HEADER, INTENT_VALUE};
 /// The body type of the handler's request and response parts, from the
@@ -55,4 +57,10 @@ mod schema_gate_tests;
 mod fleet_tests;
 
 #[cfg(test)]
+mod page_contract_tests;
+
+#[cfg(test)]
 mod read_suite_tests;
+
+#[cfg(test)]
+mod run_detail_tests;

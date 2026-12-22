@@ -137,10 +137,13 @@ impl WorkerEndedSpans {
                 match worker_ended_span_frame(task, worker_id, end) {
                     Ok(frame) => SpanSent::Offered(link.offer(frame)),
                     Err(refusal) => {
+                        let log = task.log();
                         tracing::error!(
                             task_run_id = %task.task_id,
-                            attempt = task.retry.attempt().get(),
-                            trace_id = task.trace_id.log_field(),
+                            attempt = log.attempt.get(),
+                            workflow_run_id = log.step.run_field(),
+                            step_seq = log.step.seq_field(),
+                            trace_id = log.trace_id.log_field(),
                             "the span of an attempt that the worker ended is not sent: {refusal}"
                         );
                         SpanSent::Refused(refusal)

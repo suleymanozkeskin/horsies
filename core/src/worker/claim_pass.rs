@@ -50,8 +50,10 @@ use crate::core::value_codec::{
 };
 use crate::db::CorePool;
 use crate::telemetry::labels::ClaimReleaseReason;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
+use crate::worker::executor::slots::AttemptLog;
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
@@ -134,6 +136,12 @@ pub struct PreparedBegunAttempt {
 }
 
 impl PreparedBegunAttempt {
+    /// The log fields of this attempt.
+    pub fn log(&self) -> AttemptLog {
+        let step = LoggedStep::of_columns(self.workflow_run_id, self.step_seq);
+        AttemptLog::of_columns(self.attempt, step, self.trace_id)
+    }
+
     /// Whether this attempt runs alone in a fresh isolated child: it is the
     /// fresh-process confirmation of an attempt lost in a reused child
     /// (seat end 16, read from the stored superseded attempt rows behind
@@ -170,6 +178,14 @@ pub struct ReadAttempt {
     /// The attempt that this attempt replaces, as its superseded attempt
     /// row stores it.
     pub replaced_attempt: ReplacedAttempt,
+}
+
+impl ReadAttempt {
+    /// The log fields of this attempt.
+    pub fn log(&self) -> AttemptLog {
+        let step = LoggedStep::of_columns(self.claimed.workflow_run_id, self.step_seq);
+        AttemptLog::of_columns(self.claimed.attempt, step, self.trace_id)
+    }
 }
 
 /// The fresh-process confirmation of an attempt lost in a reused child
@@ -340,7 +356,8 @@ impl DroppedClaimCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DroppedClaim {
     pub task_run_id: Uuid,
-    pub attempt: i16,
+    /// The log fields of the claimed attempt.
+    pub log: AttemptLog,
     pub cause: DroppedClaimCause,
 }
 
@@ -492,9 +509,14 @@ pub(crate) async fn run_claim_and_begin_pass(
             ClaimedInput::Decoded(plain) => Some(plain),
             ClaimedInput::Erased => None,
             ClaimedInput::NotDecoded(err) => {
+                let step = LoggedStep::of_columns(entry.workflow_run_id, input_row.step_seq);
+                let named = AttemptLog::of_columns(entry.attempt, step, input_row.trace_id);
                 tracing::warn!(
                     task_run_id = %entry.task_run_id,
-                    attempt = i64::from(entry.attempt),
+                    attempt = named.attempt.get(),
+                    workflow_run_id = named.step.run_field(),
+                    step_seq = named.step.seq_field(),
+                    trace_id = named.trace_id.log_field(),
                     error = %err,
                     "ValueCodec refused input before begin ({err}); releasing claim unstarted"
                 );
@@ -533,9 +555,13 @@ pub(crate) async fn run_claim_and_begin_pass(
                 decoded_input,
             } => match (decoded_input, begin_room.take(read.claimed.execution_mode)) {
                 (_, PlaceTaken::NotServed) => {
+                    let named = read.log();
                     tracing::warn!(
                         task_run_id = %read.claimed.task_run_id,
-                        attempt = i64::from(read.claimed.attempt),
+                        attempt = named.attempt.get(),
+                        workflow_run_id = named.step.run_field(),
+                        step_seq = named.step.seq_field(),
+                        trace_id = named.trace_id.log_field(),
                         execution_mode = %read.claimed.execution_mode,
                         "claimed attempt mode has no serving budget on this worker; releasing claim unstarted"
                     );
@@ -710,7 +736,7 @@ fn route_begin_answer(
         BeginAnswer::Answered(BeginAttemptOutcome::SourceStateConflict) => {
             outcome.dropped_claims.push(DroppedClaim {
                 task_run_id: id,
-                attempt: item.read.claimed.attempt,
+                log: item.read.log(),
                 cause: DroppedClaimCause::SourceStateConflict,
             });
             outcome.reconciled_without_dispatch += 1;
@@ -718,7 +744,7 @@ fn route_begin_answer(
         BeginAnswer::Answered(BeginAttemptOutcome::TaskAbsent) => {
             outcome.dropped_claims.push(DroppedClaim {
                 task_run_id: id,
-                attempt: item.read.claimed.attempt,
+                log: item.read.log(),
                 cause: DroppedClaimCause::TaskAbsent,
             });
             outcome.reconciled_without_dispatch += 1;

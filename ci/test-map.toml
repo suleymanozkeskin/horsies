@@ -357,6 +357,11 @@ groups = ["docs-python", "docs-typescript"]
 paths = ["website/src/content/docs/**"]
 groups = ["docs-python"]
 
+# The web page and its committed build.
+[[rules]]
+paths = ["webui/**", "core/webui-dist/**"]
+groups = ["webui"]
+
 [[rules]]
 paths = ["website/**", "**/*.md"]
 groups = ["docs-python"]
@@ -807,6 +812,15 @@ targets = []
 
 [groups.docs-typescript]
 command = "cd clients/typescript && bun tests/docs-check/run.ts"
+timeout_seconds = 300
+runner = "shell"
+targets = []
+
+# The page: its tests, its type check, and that the committed build of the core
+# is the build of its sources (`check-core-dist.sh` runs the last two). The
+# install writes the packages of the lock file; it downloads a package once.
+[groups.webui]
+command = "cd webui && bun install --frozen-lockfile && bun run test && scripts/check-core-dist.sh"
 timeout_seconds = 300
 runner = "shell"
 targets = []

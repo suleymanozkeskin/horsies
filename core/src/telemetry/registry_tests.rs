@@ -436,16 +436,16 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     let worker = closed_label_counters(Recorder::Worker);
     let fleet = closed_label_counters(Recorder::FleetCollector);
 
-    assert_eq!(worker.len(), 23);
+    assert_eq!(worker.len(), 25);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        177
+        181
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),
         Some(&(MetricId::ChildrenReplaced, 54))
     );
-    assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 7)]);
+    assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 8)]);
     for (metric, product) in worker.iter().chain(&fleet) {
         assert!(*product <= MAX_SERIES_PER_METRIC, "{}", metric.spec().name);
     }
