@@ -34,8 +34,10 @@ use crate::workflow_engine::hooks::target_ids::{
 };
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
-    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, RunLimitDefinition,
-    ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
+    compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
+    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, stored_wait_edge,
+    RunLimitDefinition, ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
+    READ_VERSION_WAIT_EDGES_SQL,
 };
 use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 
@@ -3153,14 +3155,7 @@ async fn write_workflows_and_schedules_in_tx(
         let workflow_id = match existing {
             Some(row) => {
                 let id: i32 = row.get(0);
-                let stored_form = WorkflowForm::from_i16(row.get(1))?;
-                if stored_form != wf.form {
-                    return Err(RegistrationError::WorkflowFormConflict {
-                        workflow_name: wf.name.clone(),
-                        stored: stored_form,
-                        declared: wf.form,
-                    });
-                }
+                compare_workflow_form(&wf.name, WorkflowForm::from_i16(row.get(1))?, wf.form)?;
                 id
             }
             None => {
@@ -3402,16 +3397,13 @@ async fn write_workflows_and_schedules_in_tx(
                 )
                 .await?;
             }
-        } else if state.existing_hook_target_ids != resolved_opt {
-            return Err(RegistrationError::VersionDefinitionConflict {
-                workflow_name: wv.workflow_name.clone(),
-                version: wv.version,
-                field: "hook_target_ids",
-                detail: format!(
-                    "stored {:?}, declared {:?}",
-                    state.existing_hook_target_ids, resolved_opt
-                ),
-            });
+        } else {
+            compare_version_hooks(
+                &wv.workflow_name,
+                wv.version,
+                state.existing_hook_target_ids.as_deref(),
+                resolved_opt.as_deref(),
+            )?;
         }
     }
 
@@ -3488,25 +3480,26 @@ async fn write_workflows_and_schedules_in_tx(
         } else {
             let rows = tx
                 .query(
-                    "SELECT edge_kind, target_kind, target_id \
-                     FROM horsies.horsies_workflow_version_waits \
-                     WHERE workflow_version_id = $1 \
-                     ORDER BY edge_kind, target_kind, target_id",
-                    &[&state.workflow_version_id],
+                    READ_VERSION_WAIT_EDGES_SQL,
+                    &[&vec![state.workflow_version_id]],
                 )
                 .await?;
-            let stored_edges: BTreeSet<(i16, i16, i32)> = rows
-                .into_iter()
-                .map(|r| (r.get(0), r.get(1), r.get(2)))
-                .collect();
-            if stored_edges != declared_edges {
-                return Err(RegistrationError::VersionDefinitionConflict {
-                    workflow_name: wv.workflow_name.clone(),
-                    version: wv.version,
-                    field: "wait_edges",
-                    detail: format!("stored {stored_edges:?}, declared {declared_edges:?}"),
-                });
-            }
+            let stored_edges = rows
+                .iter()
+                .map(|row| {
+                    stored_wait_edge(
+                        row.try_get("edge_kind")?,
+                        row.try_get("target_kind")?,
+                        row.try_get("target")?,
+                    )
+                })
+                .collect::<Result<BTreeSet<WaitEdgeSpec>, RegistrationError>>()?;
+            compare_version_wait_edges(
+                &wv.workflow_name,
+                wv.version,
+                &stored_edges,
+                &wv.wait_edges().into_iter().collect(),
+            )?;
         }
 
         served_version_ids.insert(state.workflow_version_id);

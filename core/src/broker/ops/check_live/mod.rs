@@ -10,6 +10,10 @@
 //!   does not declare;
 //! - a graph version with runs that wait to be built, which this build does
 //!   not declare as a graph;
+//! - a definition that a registration of this build would refuse, so that no
+//!   worker of it could start: a changed run limit, a task with another limit,
+//!   a workflow of another form, a workflow version with other settings, run
+//!   hooks or wait edges, a schedule name that data owns;
 //! - a run limit whose live `max_open` differs from this build's seed;
 //! - a stored task result that the app's codec cannot decode (a bounded
 //!   sample);

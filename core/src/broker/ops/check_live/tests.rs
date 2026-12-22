@@ -24,11 +24,11 @@ use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
 use crate::broker::registries::{
-    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
-    RegistrationRequest, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
-    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_DEATH_SPAN,
+    register_worker, test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode,
+    HookTargetSpec, QueueDeclaration, RegistrationError, RegistrationRequest, RunLimitDeclaration,
+    RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
+    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -70,8 +70,26 @@ fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     ]
 }
 
+/// The steps of a graph of the harness: every task and every graph.
+fn every_step(tasks: &[&str], workflows: &[(&str, &[&str])]) -> Vec<WaitTarget> {
+    let mut steps = task_steps(tasks);
+    steps.extend(
+        workflows
+            .iter()
+            .map(|(name, _signals)| WaitTarget::Workflow((*name).to_owned())),
+    );
+    steps
+}
+
+fn task_steps(tasks: &[&str]) -> Vec<WaitTarget> {
+    tasks
+        .iter()
+        .map(|name| WaitTarget::Task((*name).to_owned()))
+        .collect()
+}
+
 /// A declaration of this build: the named tasks, and the named graph
-/// workflows (version 1) with their signals.
+/// workflows (version 1) with their signals and with [`every_step`].
 fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationRequest {
     RegistrationRequest {
         worker: WorkerIdentity {
@@ -127,7 +145,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 run_deadline: WorkflowRunDeadline::NoDeadline,
                 body: WorkflowVersionBody::Graph,
                 run_hooks: Vec::new(),
-                step_definitions: Vec::new(),
+                step_definitions: every_step(tasks, workflows),
                 signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
                 retention: Some(RetentionKind::Period { days: 14 }),
             })
@@ -1365,6 +1383,184 @@ async fn a_changed_version_definition_is_the_version_definition_conflict() {
     harness.teardown().await;
 }
 
+fn end_hook(task: &str, deadline: EndHookDeadline) -> HookTargetSpec {
+    HookTargetSpec::Task {
+        task_name: task.to_owned(),
+        deadline,
+    }
+}
+
+/// The names of [`own_registry`] with the durable function `dur.live`: two steps,
+/// one observed workflow and two end hooks.
+fn registry_with_a_durable_function() -> RegistrationRequest {
+    let mut request = declared(
+        &["t.live", "t.live2"],
+        &[("wf.live", &[]), ("dur.live", &[])],
+    );
+    request.workflows[1].form = WorkflowForm::DurableFunction;
+    let version = &mut request.workflow_versions[1];
+    version.body = test_durable_body();
+    *version.observed_definitions_mut() = vec![WaitTarget::Workflow("wf.live".to_owned())];
+    version.step_definitions = task_steps(&["t.live", "t.live2"]);
+    version.run_hooks = ["t.live", "t.live2"]
+        .map(|task| end_hook(task, EndHookDeadline::NoDeadline))
+        .to_vec();
+    request
+}
+
+/// The field of the refusal of a registration of `request`, which writes nothing;
+/// `form` for another form of a workflow.
+async fn refused_field(harness: &GraphTestHarness, request: &RegistrationRequest) -> &'static str {
+    let mut client = crate::test_support::connect(harness.db.url()).await;
+    match register_worker(&mut client, request).await {
+        Err(RegistrationError::VersionDefinitionConflict { field, .. }) => field,
+        Err(RegistrationError::WorkflowFormConflict { .. }) => "form",
+        Err(other) => panic!("another refusal than of a definition: {other}"),
+        Ok(ids) => panic!("worker {} registered the changed build", ids.worker_id),
+    }
+}
+
+/// The fields of the workflow conflicts that the live check of `request` finds.
+async fn conflict_fields(
+    harness: &GraphTestHarness,
+    request: &RegistrationRequest,
+) -> Vec<&'static str> {
+    let config = config_of(harness.db.url());
+    let found = run(harness, request, &config, None, &[]).await;
+    conflicts_of(&found)
+        .into_iter()
+        .map(|conflict| match conflict {
+            RegistryConflict::VersionDefinition { field, .. } => *field,
+            RegistryConflict::WorkflowForm { .. } => "form",
+            other @ (RegistryConflict::RunLimitDefinition { .. }
+            | RegistryConflict::TaskRunLimit { .. }
+            | RegistryConflict::ScheduleNameOwnedByData { .. }
+            | RegistryConflict::EndHookTargetMaximum { .. }) => {
+                panic!("another conflict than of a workflow: {other:?}")
+            }
+        })
+        .collect()
+}
+
+/// A change of a build, in words, and how to make it.
+type BuildChange = (&'static str, fn(&mut RegistrationRequest));
+
+/// Each change of the registered build is refused at the start of each worker on
+/// `field`, and the live check says the same before the deploy.
+async fn assert_live_check_finds_what_a_start_refuses(changes: &[BuildChange], field: &str) {
+    let harness = GraphTestHarness::default_harness().await;
+    let stored = registry_with_a_durable_function();
+    register(&harness, &stored).await;
+    for (what, change) in changes {
+        let mut changed = stored.clone();
+        change(&mut changed);
+        assert_eq!(conflict_fields(&harness, &changed).await, [field], "{what}");
+        assert_eq!(refused_field(&harness, &changed).await, field, "{what}");
+    }
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn changed_steps_and_observed_runs_of_a_version_are_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 5] = [
+        ("one step less", |build| {
+            build.workflow_versions[1].step_definitions = task_steps(&["t.live"]);
+        }),
+        ("a step of a new task", |build| {
+            let mut sent = build.tasks[0].clone();
+            sent.name = "t.live3".to_owned();
+            build.tasks.push(sent);
+            build.workflow_versions[1].step_definitions =
+                task_steps(&["t.live", "t.live2", "t.live3"]);
+        }),
+        ("a child instead of a step", |build| {
+            build.workflow_versions[1].step_definitions[1] =
+                WaitTarget::Workflow("wf.live".to_owned());
+        }),
+        ("no observed workflow", |build| {
+            build.workflow_versions[1]
+                .observed_definitions_mut()
+                .clear();
+        }),
+        ("a step less of a graph", |build| {
+            let _step = build.workflow_versions[0].step_definitions.pop();
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "wait_edges").await;
+}
+
+#[tokio::test]
+async fn changed_end_hooks_of_a_version_are_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 4] = [
+        ("no hook", |build| {
+            build.workflow_versions[1].run_hooks.clear();
+        }),
+        ("the hooks in the other order", |build| {
+            build.workflow_versions[1].run_hooks.reverse();
+        }),
+        ("a hook with a deadline", |build| {
+            build.workflow_versions[1].run_hooks[1] = end_hook(
+                "t.live2",
+                EndHookDeadline::AfterEnd(Duration::from_secs(120)),
+            );
+        }),
+        ("a hook of a graph that had none", |build| {
+            build.workflow_versions[0]
+                .run_hooks
+                .push(end_hook("t.live", EndHookDeadline::NoDeadline));
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "hook_target_ids").await;
+}
+
+/// The form belongs to the workflow: a new version number does not change it.
+#[tokio::test]
+async fn another_form_of_a_workflow_is_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 3] = [
+        ("a graph as a durable function", |build| {
+            build.workflows[0].form = WorkflowForm::DurableFunction;
+            build.workflow_versions[0].body = test_durable_body();
+        }),
+        ("a graph as a durable function of a new version", |build| {
+            build.workflows[0].form = WorkflowForm::DurableFunction;
+            build.workflow_versions[0].body = test_durable_body();
+            build.workflow_versions[0].version = 2;
+        }),
+        ("a durable function as a graph of a new version", |build| {
+            build.workflows[1].form = WorkflowForm::Graph;
+            build.workflow_versions[1].body = WorkflowVersionBody::Graph;
+            build.workflow_versions[1].version = 2;
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "form").await;
+}
+
+/// The other side: what a worker start accepts is no conflict. The definition
+/// lists have no order and no repeats, and a new version number may change all.
+#[tokio::test]
+async fn a_build_that_a_worker_start_accepts_has_no_registry_conflict() {
+    let harness = GraphTestHarness::default_harness().await;
+    let stored = registry_with_a_durable_function();
+    register(&harness, &stored).await;
+    let mut other_order = stored.clone();
+    other_order.workflow_versions[1].step_definitions =
+        task_steps(&["t.live2", "t.live", "t.live2"]);
+    let mut new_version = stored.clone();
+    let mut second = stored.workflow_versions[1].clone();
+    second.version = 2;
+    second.step_definitions = task_steps(&["t.live"]);
+    second.run_hooks = vec![end_hook("t.live2", EndHookDeadline::NoDeadline)];
+    second.observed_definitions_mut().clear();
+    new_version.workflow_versions.push(second);
+
+    for accepted in [&stored, &other_order, &new_version] {
+        let found = conflict_fields(&harness, accepted).await;
+        assert!(found.is_empty(), "{found:?}");
+        register(&harness, accepted).await;
+    }
+    harness.teardown().await;
+}
+
 fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeScheduleDeclaration {
     CodeScheduleDeclaration {
         name: name.to_owned(),
@@ -2303,6 +2499,11 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
             task_runs: 2,
         },
         LiveFinding::RegistryConflict(RegistryConflict::EndHookTargetMaximum { rows: 5 }),
+        LiveFinding::RegistryConflict(RegistryConflict::WorkflowForm {
+            workflow: "w".to_owned(),
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+        }),
         LiveFinding::GraphBuilderRemoved {
             workflow: "w".to_owned(),
             version: 1,
