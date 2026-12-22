@@ -856,7 +856,12 @@ pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowDetailView {
     pub run: WorkflowRunView,
+    /// The nodes of a graph, or the steps of the current segment of a durable
+    /// function.
     pub steps: Vec<StepView>,
+    /// Whether ended segments of the run have older steps, which `steps` does
+    /// not hold.
+    pub steps_truncated: bool,
     pub graph: Option<Vec<GraphNodeView>>,
     pub open_waits: Vec<OpenWaitView>,
     /// The newest signals, in the order of their arrival.
