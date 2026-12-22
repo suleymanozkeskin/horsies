@@ -10,12 +10,12 @@ import { ErrorState } from '@/components/views/error-state';
 import { errorText, Key, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, xOf } from '@/lib/load-chart';
+import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { getWorkerHistory } from '@/services/api';
 import { LOAD_WINDOWS, type LoadWindow } from '@/types/server-codes';
 import type { LoadPoint, WorkerLoad } from '@/types/api';
 
-const REFRESH_MS = 15_000;
 const BYTES_PER_MIB = 1_048_576;
 const MILLICORES_PER_PERCENT = 10;
 
@@ -239,7 +239,7 @@ export function WorkerLoadPanel({ workerId }: { workerId: number }): ReactNode {
   const query = useQuery({
     queryKey: ['worker-history', workerId, window],
     queryFn: () => getWorkerHistory(workerId, window),
-    refetchInterval: REFRESH_MS,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
   });
   return (
     <div className="flex flex-col gap-2" aria-label={`Load of worker ${workerId}`} role="group">

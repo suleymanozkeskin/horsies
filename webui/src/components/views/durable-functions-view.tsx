@@ -20,7 +20,8 @@ function WorkflowRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNo
   const pages = usePages<WorkflowEntry>(
     ['workflows'],
     { form: form === '' ? null : form, open_only: openOnly, size: 50 },
-    listWorkflows
+    listWorkflows,
+    run => run.ended_at === null
   );
   return (
     <div className="flex flex-col gap-4">

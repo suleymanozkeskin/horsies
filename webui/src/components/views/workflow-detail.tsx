@@ -22,6 +22,7 @@ import { WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
 import { formatRelative, formatTime } from '@/lib/format-duration';
+import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import { commandWorkflow, getWorkflow } from '@/services/api';
@@ -459,7 +460,12 @@ export function WorkflowDetailPanel({
   runId: string;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
-  const query = useQuery({ queryKey: ['workflow', runId], queryFn: () => getWorkflow(runId) });
+  const query = useQuery({
+    queryKey: ['workflow', runId],
+    queryFn: () => getWorkflow(runId),
+    refetchInterval: ({ state }) =>
+      whileLive(state.data?.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+  });
   if (query.error !== null) {
     return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
   }

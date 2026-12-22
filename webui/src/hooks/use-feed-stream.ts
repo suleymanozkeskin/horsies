@@ -1,7 +1,7 @@
 // The live feed of the page: asks `GET /api/events` window after window and
-// reads again the answers that the events of a window concern. The lists also
-// refresh by their own interval, so a stopped stream makes the page slower,
-// not wrong.
+// reads again the answers that the events of a window concern. A fact with no
+// event has a slow timer (`refresh-timers.ts`), so a stopped stream makes the
+// page slower, not wrong.
 
 import { useEffect, useState } from 'react';
 
