@@ -10,6 +10,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -89,6 +90,9 @@ pub(crate) struct WebState {
     /// The seats of the event windows that wait (one seat per request).
     pub stream_windows: Arc<tokio::sync::Semaphore>,
     pub stream_limits: feed_stream::StreamLimits,
+    /// The declared step limit of each durable function version: the web route
+    /// has no app code, so the client that mounts it supplies the limits.
+    pub segment_limits: Arc<BTreeMap<(String, i16), u32>>,
     /// The first-seen times of the pending feed groups, kept across health reads.
     pub sequencer_watch: Arc<FeedSequencerWatch>,
     /// The last render of the fleet gauges of `/metrics`.

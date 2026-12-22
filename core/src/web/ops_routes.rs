@@ -292,10 +292,17 @@ pub(crate) struct LimitedRunView {
     run: RunSummaryView,
     key_digest: Uuid,
     standing: StandingView,
+    /// The warning line of a limit place that a quarantined run still holds.
+    line: Option<&'static str>,
 }
 
 impl From<&PublicLimitedRun> for LimitedRunView {
     fn from(limited: &PublicLimitedRun) -> Self {
+        let holds = matches!(limited.standing, LimitStanding::HoldsPlace { .. });
+        let line = match holds && limited.summary.quarantine.is_some() {
+            true => Some("limit place held by a quarantined run"),
+            false => None,
+        };
         Self {
             run: RunSummaryView::from(&limited.summary),
             key_digest: limited.key_digest,
@@ -305,6 +312,7 @@ impl From<&PublicLimitedRun> for LimitedRunView {
                     StandingView::WaitsForPlace { arrival_seq }
                 }
             },
+            line,
         }
     }
 }

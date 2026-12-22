@@ -251,6 +251,17 @@ def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
     }
 
 
+def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
+    """The declared step limit of each durable function version: `(name, version, max_steps_per_segment)`."""
+    from horsies._definitions import DurableFunction as _DurableFunction
+
+    return [
+        (w.name, w.version, w._max_steps_per_segment)
+        for w in definitions._workflows
+        if isinstance(w, _DurableFunction)
+    ]
+
+
 def _repeat_verb(maybe: object) -> WriteVerb:
     """The verb of a lost write, by the type of its `Maybe...` outcome."""
     match maybe:
@@ -1066,7 +1077,7 @@ self._notice_handlers.append((name, _wrapped))'''
 APP_BODIES[(_O, 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
-return AsgiWebUi(self._core, allow_commands=allow_commands)'''
+return AsgiWebUi(self._core, allow_commands=allow_commands, segment_limits=self._segment_limits)'''
 
 # ---------------------------------------------------------------------------------------------- extras (constructors)
 
@@ -1177,9 +1188,10 @@ def __init__(
     self._schedules = AsyncSchedules(core_client)
     self._queues = AsyncQueues(core_client)
     forms = _workflow_forms(definitions)
+    segment_limits = _workflow_segment_limits(definitions)
     self._limits = AsyncLimits(core_client, forms)
     self._feed = AsyncFeed(core_client)
-    self._ops = AsyncOps(core_client, worker, self._notice_handlers, forms)
+    self._ops = AsyncOps(core_client, worker, self._notice_handlers, forms, segment_limits)
 
 @staticmethod
 def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncHorsies:
@@ -1208,7 +1220,7 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _core.CoreClient) -> None:
     self._core = core_client''',
     'AsyncOps': '''\
-__slots__ = ('_core', '_worker', '_notice_handlers', '_forms')
+__slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
 
 def __init__(
     self,
@@ -1216,11 +1228,13 @@ def __init__(
     worker: Worker | None,
     notice_handlers: list[tuple[str, Callable[[object], None]]],
     forms: Mapping[str, RunForm],
+    segment_limits: list[tuple[str, int, int]],
 ) -> None:
     self._core = core_client
     self._worker = worker
     self._notice_handlers = notice_handlers
-    self._forms = forms''',
+    self._forms = forms
+    self._segment_limits = segment_limits''',
 }
 
 # the stub repeats the calls of the base class in `AsyncHorsies`; they have the same bodies
@@ -1407,7 +1421,7 @@ BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
 from horsies.core.web import AsgiWebUi
 
-return AsgiWebUi(self._core.client, allow_commands=allow_commands)'''
+return AsgiWebUi(self._core.client, allow_commands=allow_commands, segment_limits=self._segment_limits)'''
 
 BLOCKING_EXTRAS: dict[str, str] = {
     'CallerTransaction': '''\
@@ -1489,9 +1503,10 @@ def __init__(
     self._schedules = Schedules(wire)
     self._queues = Queues(wire)
     forms = _workflow_forms(definitions)
+    segment_limits = _workflow_segment_limits(definitions)
     self._limits = Limits(wire, forms)
     self._feed = Feed(wire)
-    self._ops = Ops(wire, worker, self._notice_handlers, forms)
+    self._ops = Ops(wire, worker, self._notice_handlers, forms, segment_limits)
 
 @staticmethod
 def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
@@ -1520,7 +1535,7 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _ClientWire) -> None:
     self._core = core_client''',
     'Ops': '''\
-__slots__ = ('_core', '_worker', '_notice_handlers', '_forms')
+__slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
 
 def __init__(
     self,
@@ -1528,9 +1543,11 @@ def __init__(
     worker: Worker | None,
     notice_handlers: list[tuple[str, Callable[[object], None]]],
     forms: Mapping[str, RunForm],
+    segment_limits: list[tuple[str, int, int]],
 ) -> None:
     self._core = core_client
     self._worker = worker
     self._notice_handlers = notice_handlers
-    self._forms = forms''',
+    self._forms = forms
+    self._segment_limits = segment_limits''',
 }

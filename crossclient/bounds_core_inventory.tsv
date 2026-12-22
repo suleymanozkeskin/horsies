@@ -115,11 +115,11 @@ core/src/client/give_up.rs	29	RETRY_PAUSE_CEILING	Duration	Duration::from_millis
 core/src/client/give_up.rs	33	RETRY_PAUSE_DOUBLINGS_LIMIT	u32	5	no
 core/src/core/boot_failure.rs	8	MAX_BOOT_FAILURE_DETAIL_CHARS	usize	2400	no
 core/src/core/codec/strict.rs	131	PYTHON_FIXED_EXPONENTS	std::ops::RangeInclusive<i32>	-4..=15	no
-core/src/core/codec/strict_read.rs	41	MAX_JSON_DEPTH	usize	300	yes
-core/src/core/codec/strict_read.rs	45	MAX_INT_DIGITS	usize	4300	no
-core/src/core/codec/strict_read.rs	776	STREAM_READ_BYTES	usize	64 * 1024	no
-core/src/core/codec/user_value.rs	23	MAX_VALUE_JSON_DEPTH	usize	200	yes
-core/src/core/codec/user_value.rs	28	MAX_ENGINE_LEVELS	usize	16	no
+core/src/core/codec/strict_read.rs	42	MAX_JSON_DEPTH	usize	300	yes
+core/src/core/codec/strict_read.rs	46	MAX_INT_DIGITS	usize	4300	no
+core/src/core/codec/strict_read.rs	865	STREAM_READ_BYTES	usize	64 * 1024	no
+core/src/core/codec/user_value.rs	21	MAX_VALUE_JSON_DEPTH	usize	200	yes
+core/src/core/codec/user_value.rs	26	MAX_ENGINE_LEVELS	usize	16	no
 core/src/core/config/app_databases/separate.rs	35	OUTBOX_SCHEMA_MAX_BYTES	usize	63	yes
 core/src/core/config/app_databases/separate.rs	47	RELAY_POLL_EVERY_MICROS_MIN	u64	100_000	yes
 core/src/core/config/app_databases/separate.rs	51	RELAY_POLL_EVERY_MICROS_MAX	u64	u64::MAX	no
@@ -609,10 +609,12 @@ core/src/text_forms/signal.rs	36	MATCH_KEY	u8	1	no
 core/src/web/common.rs	24	DEFAULT_PAGE_SIZE	usize	50	no
 core/src/web/feed_stream.rs	55	STREAM_RETRY_AFTER_GROUPS_MS	u32	100	no
 core/src/web/feed_stream.rs	58	STREAM_RETRY_WHEN_IDLE_MS	u32	1_000	no
-core/src/web/handler.rs	35	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
-core/src/web/handler.rs	42	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
+core/src/web/handler.rs	36	MAX_RESPONSE_BYTES	usize	64 * 1024 * 1024	no
+core/src/web/handler.rs	43	MAX_REQUEST_BODY_BYTES	usize	1024 * 1024	no
 core/src/web/time_text.rs	17	MICROSECONDS_PER_SECOND	i32	1_000_000	no
 core/src/web/trace_link.rs	14	MAX_TRACE_LINK_TEMPLATE_BYTES	usize	2_048	no
+core/src/web/view.rs	544	SEGMENT_FILL_WARNING_NUMERATOR	u32	4	no
+core/src/web/view.rs	545	SEGMENT_FILL_WARNING_DENOMINATOR	u32	5	no
 core/src/worker/connection_fit/app_database_relays.rs	30	RELAY_LISTEN_CONNECTIONS	u32	1	no
 core/src/worker/executor/child_host/deadline_hold.rs	15	HOLD_REACHED_BOUND	Duration	Duration::from_secs(30)	no
 core/src/worker/executor/child_host/handler_host.rs	59	HANDLER_RUNTIME_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
@@ -650,7 +652,7 @@ core/src/worker/executor/child_host/run_work.rs	555	SIGNAL_WORKER_DRAINING	u64	6
 core/src/worker/executor/child_host/run_work.rs	1056	NO_POLL_IN_PROGRESS	u64	0	no
 core/src/worker/executor/child_host/seats.rs	139	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
 core/src/worker/executor/child_host/seats.rs	154	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
-core/src/worker/executor/child_host/wake_up_seat.rs	100	WAKE_UP_CONTROL_SIGNALS	usize	8	no
+core/src/worker/executor/child_host/wake_up_seat.rs	101	WAKE_UP_CONTROL_SIGNALS	usize	8	no
 core/src/worker/executor/handler_child/forward.rs	56	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/handler_child/spans.rs	33	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/placement.rs	35	MAX_CPU_ID	u32	65_535	no
@@ -786,14 +788,14 @@ core/src/worker/probes.rs	45	LIVEZ_TURN_ALLOWANCE	Duration	Duration::from_secs(3
 core/src/worker/recovery/failure_log.rs	22	RECOVERY_FAILURE_LOG_EVERY	u32	10	no
 core/src/worker/recovery/retention_ports.rs	38	DAY	Duration	Duration::from_secs(86_400)	no
 core/src/worker/recovery/step.rs	21	RECOVERY_STEP_COUNT	usize	17	no
-core/src/worker/retry/stored_policy.rs	33	DEFAULT_POLICY_MAX_RETRIES	u32	3	no
-core/src/worker/retry/stored_policy.rs	35	DEFAULT_POLICY_INTERVALS_MICROS	[u64; 3]	[60_000_000, 300_000_000, 900_000_000]	no
-core/src/worker/retry/stored_policy.rs	37	DEFAULT_POLICY_JITTER_PERCENT	u8	0	no
-core/src/worker/retry/stored_policy.rs	41	MIN_POLICY_LIST_ITEMS	usize	1	no
-core/src/worker/retry/stored_policy.rs	43	MAX_VALIDATION_ERRORS_IN_TEXT	usize	10	no
-core/src/worker/retry.rs	34	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
-core/src/worker/retry.rs	36	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
-core/src/worker/retry.rs	59	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
+core/src/worker/retry/stored_policy.rs	30	DEFAULT_POLICY_MAX_RETRIES	u32	3	no
+core/src/worker/retry/stored_policy.rs	32	DEFAULT_POLICY_INTERVALS_MICROS	[u64; 3]	[60_000_000, 300_000_000, 900_000_000]	no
+core/src/worker/retry/stored_policy.rs	34	DEFAULT_POLICY_JITTER_PERCENT	u8	0	no
+core/src/worker/retry/stored_policy.rs	38	MIN_POLICY_LIST_ITEMS	usize	1	no
+core/src/worker/retry/stored_policy.rs	40	MAX_VALIDATION_ERRORS_IN_TEXT	usize	10	no
+core/src/worker/retry.rs	33	MIN_TASK_TIMEOUT_MICROS	u64	1_000_000	no
+core/src/worker/retry.rs	35	MAX_TASK_TIMEOUT_MICROS	u64	4_294_967_295_000	yes
+core/src/worker/retry.rs	58	RECLAIM_FLOOR	Duration	Duration::from_secs(1)	no
 core/src/worker/runner_beats/suspend.rs	23	NANOSECONDS_PER_SECOND	u32	1_000_000_000	no
 core/src/worker/scheduler/calculator.rs	23	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
 core/src/worker/scheduler/calculator.rs	464	MAX_CRON_SCAN_DAYS	i64	146097	no

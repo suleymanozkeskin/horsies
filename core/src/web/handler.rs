@@ -9,6 +9,7 @@
 //! routes, guards, caches and page of its internal router. Its guards read
 //! the verdicts of the grant.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -198,17 +199,29 @@ impl WebHandler {
     /// A client that was closed is a defect when a request reaches it, as for
     /// any call of a closed client.
     pub fn from_client(client: Arc<ClientCore>, allow_commands: bool) -> Self {
+        Self::from_client_with_segment_limits(client, allow_commands, BTreeMap::new())
+    }
+
+    /// The web UI of `client` with the declared step limit of each durable
+    /// function version. A version without a limit uses the API default.
+    pub fn from_client_with_segment_limits(
+        client: Arc<ClientCore>,
+        allow_commands: bool,
+        segment_limits: BTreeMap<(String, i16), u32>,
+    ) -> Self {
         let actions = match allow_commands {
             true => Actions::Enabled,
             false => Actions::Disabled,
         };
-        Self::new(
+        Self::with_stream_limits_and_segment_limits(
             client,
             WebHandlerConfig {
                 actions,
                 ui: WebUiConfig::default(),
                 client_version: CORE_VERSION.to_owned(),
             },
+            StreamLimits::DESIGN,
+            segment_limits,
         )
     }
 
@@ -223,6 +236,15 @@ impl WebHandler {
         config: WebHandlerConfig,
         stream_limits: StreamLimits,
     ) -> Self {
+        Self::with_stream_limits_and_segment_limits(client, config, stream_limits, BTreeMap::new())
+    }
+
+    pub(crate) fn with_stream_limits_and_segment_limits(
+        client: Arc<ClientCore>,
+        config: WebHandlerConfig,
+        stream_limits: StreamLimits,
+        segment_limits: BTreeMap<(String, i16), u32>,
+    ) -> Self {
         let state = WebState {
             client,
             authorization_policy: Arc::new(GrantedAccess),
@@ -232,6 +254,7 @@ impl WebHandler {
             client_version: config.client_version,
             stream_windows: Arc::new(tokio::sync::Semaphore::new(stream_limits.windows_maximum)),
             stream_limits,
+            segment_limits: Arc::new(segment_limits),
             sequencer_watch: Arc::default(),
             fleet: Arc::default(),
         };
