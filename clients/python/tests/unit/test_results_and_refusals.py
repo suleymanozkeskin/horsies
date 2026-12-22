@@ -13,6 +13,7 @@ import pytest
 import horsies
 from horsies import (
     ApplyRefused,
+    BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
     CallName,
@@ -301,6 +302,11 @@ def test_decode_refusal_every_no_payload_class(cls_name: str, expected_cls: type
             {'class': 'BatchItemRefused', 'code': 'BATCH_ITEM_REFUSED', 'retry': 'NEVER', 'subject': {'call': 'SEND_BATCH', 'target': None}, 'detail': 'bad item', 'item': 1, 'cause': {'class': 'InvalidCall', 'code': 'INPUT_REFUSED', 'field': 'input'}},
             BatchItemRefused,
             id='BatchItemRefused',
+        ),
+        pytest.param(
+            {'class': 'BatchItemKeyConflict', 'code': 'BATCH_ITEM_KEY_CONFLICT', 'retry': 'NEVER', 'subject': {'call': 'SEND_BATCH', 'target': None}, 'detail': 'key conflict', 'item': 0, 'existing': {'kind': 'task', 'id': str(_UID)}},
+            BatchItemKeyConflict,
+            id='BatchItemKeyConflict',
         ),
         pytest.param(
             {'class': 'BatchItemRunLimitFull', 'code': 'BATCH_ITEM_RUN_LIMIT_FULL', 'retry': 'LATER', 'subject': {'call': 'SEND_BATCH', 'target': None}, 'detail': 'limit', 'item': 0, 'limit': 'per_customer'},

@@ -314,6 +314,13 @@ def _decode_payload_refusal_part2(
             return FireTimeTakenByAnotherRun(run=_parse_run_id(payload['run']), subject=subject, detail=detail)
         case 'BatchItemRefused':
             return _parse_batch_item_refusal(_req_int(payload['item']), payload['cause'], subject, detail)
+        case 'BatchItemKeyConflict':
+            return BatchItemKeyConflict(
+                item=_req_int(payload['item']),
+                existing=_parse_run_id(payload['existing']),
+                subject=subject,
+                detail=detail,
+            )
         case 'BatchItemRunLimitFull':
             return BatchItemRunLimitFull(
                 item=_req_int(payload['item']),
