@@ -160,7 +160,7 @@ pub(crate) async fn quarantine_by_wake_up(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded: 0,
+        steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h

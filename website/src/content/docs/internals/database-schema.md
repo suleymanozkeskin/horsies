@@ -6,7 +6,7 @@ related: [performance, operational-indexes, serialization, ../concepts/architect
 tags: [internals, database, schema, PostgreSQL, partitions, retention]
 ---
 
-The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 59 functions.
+The 0.9.0 schema is one baseline. It has no migration history before it. All objects live in the PostgreSQL schema `horsies`. The baseline installs 69 tables and 61 functions.
 
 The columns, types and indexes in the [table reference](#table-groups) are read from the baseline SQL files (`core/baseline/`). The text in the Meaning column is the comment of the baseline SQL.
 
@@ -1280,7 +1280,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `state` | `smallint` | no | 1 active, 2 paused, 3 quarantined, 4 ending, 5 quarantined while ending, 6 quarantined while paused, 7 completed, 8 failed, 9 cancelled, 10 expired |
 | `state_change_seq` | `integer` | no | 1 at the start (each insert names it); + 1 in the statement of each state change (and in no other statement): the token of a state wait |
 | `pause_reason` | `smallint` | yes | states 2 and 6: 1 operator pause, 2 a run's pause, 3 the parent's pause reached this child (the pause event names the parent in its data) |
-| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6: 4, 7 and 9 only |
+| `quarantine_reason` | `smallint` | yes | states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3 STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5 STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9 WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11 GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13 END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15 OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17 DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies for this run, in as many wake-ups in a row as the crash limit). States 5 and 6: 4, 7, 9 and 17 only |
 | `intended_end` | `smallint` | yes | states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8 failed, 9 cancelled, 10 expired |
 | `form` | `smallint` | no | 1 graph, 2 durable function |
 | `depth` | `smallint` | no |  |
@@ -1737,7 +1737,7 @@ A tried lock never waits, so it stays outside this order.
 
 ## Functions
 
-The schema has 59 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 61 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1751,6 +1751,7 @@ The schema has 59 functions. A function that a client calls is part of the insta
 - `horsies_end_task_run_batch`
 - `horsies_end_workflow_run`
 - `horsies_enter_workflow_ending`
+- `horsies_failed_wake_ups_in_a_row`
 - `horsies_feed_drop_decision`
 - `horsies_feed_event`
 - `horsies_feed_make_leaf`

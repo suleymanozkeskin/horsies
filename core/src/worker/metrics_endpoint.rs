@@ -17,7 +17,6 @@
 //! so the last scrape sees the attempts of the drain.
 
 use std::future::{poll_fn, Future};
-use std::pin::pin;
 use std::time::Duration;
 
 #[cfg(feature = "metrics-endpoint")]
@@ -60,18 +59,21 @@ impl WorkerEndpoint {
     /// next turn each time that the step goes on: at its start, and after each
     /// of its waits. No wait of the step takes longer than `longest_wait`. So a
     /// step of many database steps keeps the loop live however long they take
-    /// together, and one of them that passes its bound makes the loop late.
-    pub(crate) async fn turning_while<F: Future>(
-        &self,
+    /// together, and one of them that passes its bound makes the loop late. The
+    /// step is on the heap: the returned future is small.
+    pub(crate) fn turning_while<'step, F>(
+        &'step self,
         longest_wait: Duration,
         step: F,
-    ) -> F::Output {
-        let mut step = pin!(step);
-        poll_fn(|context| {
+    ) -> impl Future<Output = F::Output> + 'step
+    where
+        F: Future + 'step,
+    {
+        let mut step = Box::pin(step);
+        poll_fn(move |context| {
             self.claim_turn_within(longest_wait);
             step.as_mut().poll(context)
         })
-        .await
     }
 
     /// The claim loop starts: the probes read `facts` from now on. `facts`

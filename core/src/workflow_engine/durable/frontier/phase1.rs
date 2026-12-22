@@ -1707,8 +1707,7 @@ async fn write_run_counters(
 
 #[cfg(test)]
 mod tests {
-    use super::stop_steps_remaining;
-    use crate::broker::error::BrokerError;
+    use super::*;
 
     #[test]
     fn stop_steps_remaining_returns_an_error_above_i32_max_instead_of_panicking() {
@@ -1724,11 +1723,6 @@ mod tests {
             "{err:?}"
         );
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     const HELD: [HeldRunState; 3] = [
         HeldRunState::Active,

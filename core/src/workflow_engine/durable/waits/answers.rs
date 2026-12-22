@@ -31,7 +31,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
-    column, execute_in, execute_unnamed_in, query_in, query_on, RowDecodeError, StatementLog,
+    column, execute_in, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -339,9 +339,10 @@ pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
              WHERE e.workflow_run_id = $4 AND e.step_seq = u.reply_step \
                AND e.retention_class_id = $5 \
              OFFSET 0 \
-         ) AS o"
+         ) AS o \
+         RETURNING member"
     );
-    let inserted = execute_unnamed_in(
+    let inserted = query_unnamed_in(
         tx,
         log,
         INSERT_REPLY_ANSWERS,
@@ -369,11 +370,12 @@ pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
         deadline,
     )
     .await?;
-    match usize::try_from(inserted) {
-        Ok(inserted) if inserted == replies.len() => Ok(()),
-        Ok(_) | Err(_) => Err(BrokerError::HistoryReadContract(format!(
-            "{inserted} of {} reply steps of workflow run {} have an outcome: a reply writes both \
-             in one transaction",
+    match inserted.len() == replies.len() {
+        true => Ok(()),
+        false => Err(BrokerError::HistoryReadContract(format!(
+            "{} of {} reply steps of workflow run {} have an outcome: a reply writes both in one \
+             transaction",
+            inserted.len(),
             replies.len(),
             receiver.workflow_run_id
         ))),

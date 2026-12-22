@@ -910,6 +910,7 @@ fn signal_send_failure(
 ) -> DurableBodyError {
     match error {
         SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
+        SignalSendError::OutcomeUnknown { source, .. } => BrokerError::from(source).into(),
         deployment @ (SignalSendError::NotEncodable(_)
         | SignalSendError::ClusterSettingsNotRegistered) => deployment_quarantine(
             step_seq,
@@ -920,11 +921,11 @@ fn signal_send_failure(
                 SignalWorkflowError::Send(deployment),
             ),
         ),
-        other @ (SignalSendError::Refused(_)
-        | SignalSendError::Absent(_)
-        | SignalSendError::OutcomeUnknown { .. }) => DurableBodyError::Broker(
-            BrokerError::HistoryReadContract(format!("recorded signal: {other}")),
-        ),
+        other @ (SignalSendError::Refused(_) | SignalSendError::Absent(_)) => {
+            DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
+                "recorded signal: {other}"
+            )))
+        }
     }
 }
 
@@ -1462,6 +1463,9 @@ fn recorded_end_request(
         Err(EndRequestError::Refused(refusal)) => Ok(RecordedEndRequest::Refused(refusal)),
         Err(EndRequestError::Absent(reason)) => Ok(RecordedEndRequest::Absent(reason)),
         Err(EndRequestError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
+        Err(EndRequestError::OutcomeUnknown { source, .. }) => {
+            Err(BrokerError::from(source).into())
+        }
         Err(EndRequestError::Signal(error)) => Err(signal_send_failure(
             step_seq,
             StepCallKind::RequestEnd,
@@ -1471,8 +1475,7 @@ fn recorded_end_request(
             other @ (EndRequestError::Invalid(_)
             | EndRequestError::CommandIdReused { .. }
             | EndRequestError::ReservedSignalNotRegistered { .. }
-            | EndRequestError::SignalRefused(_)
-            | EndRequestError::OutcomeUnknown { .. }),
+            | EndRequestError::SignalRefused(_)),
         ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
             format!("recorded end request: {other}"),
         ))),

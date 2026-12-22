@@ -53,10 +53,10 @@ use crate::worker::executor::protocol::{
 };
 use crate::workflow_engine::durable::{LingerWait, LingerWindow};
 use crate::workflow_engine::wake_up::{
-    is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
-    record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
-    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    rearm_wake_up, reconcile_lost_wake_up_reply, record_wake_up_crash_or_quarantine,
+    suspend_wake_up, yield_wake_up, LostReplyResolution, RearmWakeUpRequest, StepsRecorded,
+    SuspendWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
+    WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -825,12 +825,8 @@ async fn commit_with_reconciliation(
                 | LostReplyResolution::MissingLeaf { .. } => Ok((None, true)),
             }
         }
-        Err(WakeUpCommitError::Broker(err)) => {
-            // If a non-transient DB error occurred, surface cleanly; if transient
-            // during final commit, caller/worker parent handles retry without blaming!
-            let _ = is_transient_wake_up_db_error(&err);
-            Err(WakeUpHostError::CommitFailed(err))
-        }
+        // The worker writes the end that this process could not write.
+        Err(WakeUpCommitError::Broker(err)) => Err(WakeUpHostError::CommitFailed(err)),
     }
 }
 

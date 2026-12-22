@@ -1116,9 +1116,7 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 
 use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
 use super::{SynchronousCommit, SynchronousReplicationGap};
-use crate::broker::registries::{
-    register_worker, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-};
+use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
 use crate::check::CheckText;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
 use crate::refusal::RegisteredName;

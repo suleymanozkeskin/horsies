@@ -87,7 +87,7 @@ use crate::workflow_engine::join_tree::JoinEval;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
-use crate::workflow_engine::wake_up::BegunWakeUp;
+use crate::workflow_engine::wake_up::{BegunWakeUp, StepsRecorded};
 
 /// The stored states of a graph run that a slice tells apart.
 pub(super) const RUN_ACTIVE: i16 = WorkflowRunState::Active.to_db_code();
@@ -595,7 +595,7 @@ async fn quarantine_in_slice(
             worker_id: begun.worker_id,
             claim_generation: begun.claim_generation,
         },
-        steps_recorded,
+        steps_recorded: StepsRecorded::Known(steps_recorded),
     };
     match Box::pin(quarantine_run_in(tx, log, &request, deadline)).await? {
         QuarantineWrite::Quarantined(current) => Ok(PostSliceAction::Quarantined {

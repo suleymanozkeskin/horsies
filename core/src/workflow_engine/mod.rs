@@ -7,6 +7,7 @@ pub(crate) mod child_failure;
 pub mod durable;
 pub mod engine;
 pub(crate) mod engine_clock;
+pub(crate) mod engine_failure;
 pub mod error;
 pub mod graph_blueprint_data;
 pub mod graph_runtime;

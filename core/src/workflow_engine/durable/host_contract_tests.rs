@@ -35,7 +35,7 @@ use crate::host::{
 };
 use crate::refusal::{BoundedText, DefectCause, HorsiesDefect};
 use crate::workflow_engine::durable::InvalidDurableCall;
-use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
+use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The way that a Rust host turns a suspend into a body that never ends: the
 /// future of the call stays pending, and the engine drops the body.
@@ -800,7 +800,7 @@ async fn a_body_that_stays_pending_after_a_broker_failure_ends_the_wake_up_at_on
         "the wake-up ends with the error of the failed statement, not a rebuilt one: {error:?}"
     );
     assert!(
-        !is_transient_wake_up_db_error(&error),
+        !error.is_retryable(),
         "a closed pool is a failure that the same call meets again: the engine does not retry"
     );
     assert_eq!(
@@ -917,7 +917,7 @@ async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next
         "expected SQLSTATE 40001 server failure, got {first_err:?}"
     );
     assert!(
-        is_transient_wake_up_db_error(&first_err),
+        first_err.is_retryable(),
         "SQLSTATE 40001 must classify as retryable: {first_err:?}"
     );
 

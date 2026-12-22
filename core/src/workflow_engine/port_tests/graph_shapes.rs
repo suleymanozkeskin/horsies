@@ -131,7 +131,7 @@ async fn recovery_pass(h: &GraphTestHarness) {
         relay_inputs: ReaperRelayInputs { codec: None },
         stop: &never_stopped,
     };
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
     let _report = Box::pin(run_reaper_pass(
         context,

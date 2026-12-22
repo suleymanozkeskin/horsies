@@ -413,7 +413,7 @@ impl StepsRecorded {
 
     /// The parameter `p_steps_recorded` of the statements that write a wake-up
     /// record: none asks the server to count. Pure.
-    fn parameter(self) -> Option<i32> {
+    pub(crate) fn parameter(self) -> Option<i32> {
         match self {
             Self::Known(steps) => Some(steps.max(0)),
             Self::CountFromJournal => None,
@@ -657,17 +657,6 @@ pub struct ReconciledWorkerWakeUps {
     /// The claims of the rows in `released_unhosted`. One that had begun has a
     /// wake-up record, whose steps the server counted.
     pub(crate) released: Vec<WakeUpRecordKey>,
-}
-
-// ---------------------------------------------------------------------------
-// Transient DB error classification
-// ---------------------------------------------------------------------------
-
-/// Returns `true` when `err` is a transient database, connection, lock-wait,
-/// serialization, or statement-timeout failure that MUST NOT increment
-/// `wake_up_crash_count`.
-pub fn is_transient_wake_up_db_error(err: &BrokerError) -> bool {
-    err.is_retryable()
 }
 
 // ---------------------------------------------------------------------------
@@ -2745,7 +2734,7 @@ mod tests {
                 cause: RefusalCause::Server(Box::new(db_err)),
             });
             assert!(
-                is_transient_wake_up_db_error(&broker_err),
+                broker_err.is_retryable(),
                 "SQLSTATE {code} must be classified as transient"
             );
         }

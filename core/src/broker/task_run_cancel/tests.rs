@@ -10,6 +10,7 @@ use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::AttemptFence;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::cancel_router::CANCEL_CHANNEL;
 
 const STOP: CancelScope = CancelScope::StopIfRunning;
 const NOT_RUNNING: CancelScope = CancelScope::OnlyIfNotRunning;

@@ -141,7 +141,8 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::StepStartDeploymentProblem
         | QuarantineReason::ObservedRunNotInDefinitions
-        | QuarantineReason::SentRunNotInDefinitions => {
+        | QuarantineReason::SentRunNotInDefinitions
+        | QuarantineReason::DatabaseStatementRefused => {
             if journal_replayed {
                 MismatchInReplay::AfterReplay
             } else {

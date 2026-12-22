@@ -52,7 +52,7 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::{
     quarantine_run_in, QuarantineDetail, QuarantineRequest, QuarantineWrite, WakeUpFence,
 };
-use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome};
+use crate::workflow_engine::wake_up::{decode_release_outcome, CleanReleaseOutcome, StepsRecorded};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_segments_lock_workflow_run_excl",
@@ -432,7 +432,7 @@ async fn commit_new_segment_in_tx(
                         worker_id: req.worker_id,
                         claim_generation: req.claim_generation,
                     },
-                    steps_recorded: req.steps_recorded,
+                    steps_recorded: StepsRecorded::Known(req.steps_recorded),
                 };
                 let written = quarantine_run_in(tx, log, &request, deadline).await?;
                 if let QuarantineWrite::StateKept(state) = written {

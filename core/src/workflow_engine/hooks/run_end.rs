@@ -342,7 +342,7 @@ async fn end_event_data_in(
 /// The SQLSTATE that `horsies_end_workflow_run` raises for an end to cancelled
 /// or expired that names no ending cause on a run that is not ending. Nothing of
 /// the call is written.
-const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
+pub(crate) const ENDING_CAUSE_MISSING_SQLSTATE: &str = "22H01";
 
 /// Whether the server refused the end with [`ENDING_CAUSE_MISSING_SQLSTATE`].
 fn is_ending_cause_missing(failure: &StatementFailure) -> bool {
