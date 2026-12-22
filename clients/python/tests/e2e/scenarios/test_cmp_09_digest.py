@@ -21,6 +21,7 @@ from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys,
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.digest import (
     DIGEST_GATE,
+    EMAIL3_GATE,
     EMAILS,
     Archived,
     CleanedUp,
@@ -233,3 +234,50 @@ def child_run_ref[In, T, E](
     """The ref of the run that a step made (the step must have made it)."""
     assert run_id is not None, f'the step of {definition} made no run'
     return definition.ref(run_id)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_09_a_sent_run_is_untouched_when_the_sender_returns(scenario: Scenario, mode: Mode) -> None:
+    prog: Program = program(mode)
+    day = 'email3_held'
+    locator = f'tests.e2e.scenarios.programs.digest:app_{mode.value}'
+    worker = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.nightly_digest, DigestIn(day=day)))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+        email_keys = {f'{day}:{n}' for n in SEND_STEPS}
+        await wait_body_keys(scenario.url, 'email', email_keys)
+        await wait_body_keys(scenario.url, 'mark_sent', {day})
+        ledger.open_gate(scenario.url, DIGEST_GATE)
+        end = await app.wait(root, max_wait=STEP_BOUND)
+        assert end == horsies.Completed(Digested(day=day)), end
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+
+        email3 = child_run_ref(await inv.step_run_id(app, root, EMAILS, prog.send_email), prog.send_email)
+        email3_state = await app.state(email3)
+        # guarantee: D16p
+        assert (
+            isinstance(email3_state, horsies.Found)
+            and isinstance(email3_state.value.state, horsies.TaskRunOpen)
+            and email3_state.value.state.code is horsies.TaskRunStateCode.RUNNING
+        ), email3_state
+        # guarantee: D16p
+        assert isinstance(await app.wait(email3, max_wait=timedelta(0)), horsies.StillOpen)
+        open_attempts = await inv.attempts(app, email3)
+        # guarantee: D16p
+        assert len(open_attempts) == 1 and isinstance(open_attempts[0], horsies.AttemptOpen), open_attempts
+
+        ledger.open_gate(scenario.url, EMAIL3_GATE)
+        done = await app.wait(email3, max_wait=STEP_BOUND)
+        # guarantee: D16p
+        assert done == horsies.Completed(Emailed(day=day, number=EMAILS)), done
+        # guarantee: D16p
+        assert {e.key for e in ledger.effects(scenario.url) if e.effect == 'email3_stop'} == {f'{day}|none'}, ledger.effects(scenario.url)
+        attempts = await inv.attempts(app, email3)
+        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
+        assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts[0]
+        await inv.check_no_stuck_run(app)

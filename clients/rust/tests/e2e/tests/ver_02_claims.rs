@@ -6,14 +6,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, Reason,
-    ReasonCode, ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome,
-    StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId,
-    WorkflowRunEvent, WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
+    CommandOutcome, DurableRunEndReason, EndHooksAnswer, LiveCheckAnswer, PageRequest, PauseReason,
+    Quarantine, QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline,
+    RunEndKind, RunFilter, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
+    StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
+    WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
-    AttemptsOfBody, check_attempts_match_ledger, wait_body_keys, wait_for_end,
+    AttemptsOfBody, check_attempts_match_ledger, wait_body_keys, wait_effect_keys, wait_for_end,
 };
 use horsies_e2e::invariants::{self, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
@@ -827,6 +829,8 @@ async fn changed_outcome_check_live(mode: Mode) {
         LiveCheckAnswer::LiveCheckPassed { .. } => None,
     };
     let problem = problem.unwrap_or_else(|| panic!("no stored outcome finding: {live:?}"));
+    // guarantee: C19p
+    assert_eq!(problem.severity, CheckSeverity::Problem, "{live:?}");
     assert_eq!(
         problem.subject.text,
         "workflow ver02_claim_flow version 1 step ver02_assess"
@@ -1276,6 +1280,21 @@ async fn ending_poison_flow(mode: Mode) {
         Vec::new(),
         "the run end hook started while quarantined while ending"
     );
+    // A hook that starts in the quarantine transaction is a task run at once, before any body starts.
+    let held_hooks = app
+        .ops()
+        .list_runs(
+            RunFilter::task_runs().name("ver02_ending_hook"),
+            PageRequest::first(invariants::PAGE_SIZE),
+        )
+        .await
+        .unwrap_or_else(|reason| panic!("list runs: {reason}"));
+    // guarantee: R29p
+    assert!(
+        held_hooks.items.is_empty(),
+        "end hook of the held run: {:?}",
+        held_hooks.items
+    );
     let unblocked = app
         .unblock(&run, &status.quarantine.id, "unblock the ending")
         .await;
@@ -1316,6 +1335,19 @@ async fn ending_poison_flow(mode: Mode) {
     let keys: Vec<String> = starts.into_iter().map(|start| start.key).collect();
     // guarantee: D66p
     assert_eq!(keys, vec![ending_poison::LABEL.to_owned()], "{keys:?}");
+    let ended_at: Vec<_> = invariants::history(&app, &run)
+        .await
+        .into_iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::Ended { .. }))
+        .map(|row| row.at)
+        .collect();
+    assert_eq!(ended_at.len(), 1, "{ended_at:?}");
+    let hooks = match app.end_hooks(&run).await {
+        Ok(EndHooksAnswer::Found(hooks)) => hooks,
+        other => panic!("the end hooks: {other:?}"),
+    };
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    let hook_run = ending_poison::hook_ref(invariants::task_id(hooks[0].clone(), "the end hook"));
     wait_until(
         async || {
             let effects = ledger::effects(&url).await.expect("the ledger effects");
@@ -1328,6 +1360,16 @@ async fn ending_poison_flow(mode: Mode) {
         "the end hook effect after the final end",
     )
     .await;
+    let hook_attempts = invariants::attempts(&app, &hook_run).await;
+    // guarantee: R29p
+    assert!(
+        matches!(
+            hook_attempts.as_slice(),
+            [AttemptFacts::Ended(ended)] if ended.began_at.is_some_and(|began| began > ended_at[0])
+        ),
+        "{hook_attempts:?}, run ended at {:?}",
+        ended_at[0]
+    );
     invariants::check_effects_once(
         &url,
         &effect_set(&[("ending_hook", &[ending_poison::LABEL])]),
@@ -1364,4 +1406,600 @@ scenario_per_mode!(
 scenario_per_mode!(
     changed_outcome_quarantines,
     [Isolated => ver_02_changed_outcome_unreadable_isolated, SharedAsync => ver_02_changed_outcome_unreadable_shared_async]
+);
+
+async fn unreadable_run_input(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_run_input")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let first = Selection {
+        program: Program::ClaimFlow,
+        mode,
+        build: Build::ClaimFirst,
+    };
+    let bad = Selection {
+        program: Program::ClaimFlow,
+        mode,
+        build: Build::ClaimBadRunInput,
+    };
+    // Build 1 installs the schema and registers the version, then stops: the run is started while no worker runs.
+    let w1 = scenario
+        .workers
+        .start(first, "build1", &[])
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "R9".to_owned(),
+        },
+    );
+    let run = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim R9: {other:?}"),
+    };
+    let w9 = scenario
+        .workers
+        .start(bad, "build9", &[])
+        .expect("the bad-input build starts");
+    let w9_pid = scenario.workers.pid(w9);
+    let _build9_id = live_worker_id(&app, w9_pid).await;
+    let held = wait_quarantined(
+        &app,
+        &run,
+        "R9 quarantined by the build that cannot read its input",
+    )
+    .await;
+    // guarantee: D39p
+    assert_eq!(held.reason, QuarantineReason::RecordUnreadable, "{held:?}");
+    // guarantee: D39p
+    assert!(invariants::steps(&app, &run).await.is_empty(), "{held:?}");
+    let intake_starts = ledger::body_starts(&url, Some("intake"))
+        .await
+        .expect("the body starts");
+    // guarantee: D39p
+    assert!(intake_starts.is_empty(), "{intake_starts:?}");
+
+    let _exit = scenario.workers.get(w9).terminate().expect("build 9 stops");
+    let again = scenario
+        .workers
+        .start(first, "build1-again", &[])
+        .expect("build 1 starts again");
+    let again_pid = scenario.workers.pid(again);
+    let _again_id = live_worker_id(&app, again_pid).await;
+    let unblocked = app
+        .unblock(&run, &held.id, "a build that reads the input")
+        .await;
+    assert!(
+        matches!(&unblocked, CommandOutcome::Applied { .. }),
+        "{unblocked:?}"
+    );
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "R9 waiting for its decision",
+    )
+    .await;
+    let sent = app
+        .signal(
+            &run,
+            DECISION
+                .with(Decision {
+                    adjuster: "reread".to_owned(),
+                })
+                .match_key("R9"),
+        )
+        .await;
+    assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    let end = wait_for_end(&app, &run, END_BOUND).await;
+    let expected = Paid {
+        claim_id: "R9".to_owned(),
+        adjuster: "reread".to_owned(),
+    };
+    match end {
+        Ok(paid) => {
+            // guarantee: D39p
+            assert_eq!(paid, expected)
+        }
+        Err(failure) => panic!("R9 end: {failure}"),
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    unreadable_run_input,
+    [
+        Isolated => ver_02_an_unreadable_run_input_quarantines_a_durable_run_isolated,
+        SharedAsync => ver_02_an_unreadable_run_input_quarantines_a_durable_run_shared_async,
+    ]
+);
+
+async fn compatible_output(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_compatible")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "R8".to_owned(),
+        },
+    );
+    let run = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim R8: {other:?}"),
+    };
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "R8 waiting for its decision",
+    )
+    .await;
+    wait_body_keys(&url, "assess", &["R8"], 1).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w7 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimCompatibleOutput,
+            },
+            "build7",
+            &[],
+        )
+        .expect("the compatible build starts");
+    let w7_pid = scenario.workers.pid(w7);
+    let _build7_id = live_worker_id(&app, w7_pid).await;
+    let sent = app
+        .signal(
+            &run,
+            DECISION
+                .with(Decision {
+                    adjuster: "compat".to_owned(),
+                })
+                .match_key("R8"),
+        )
+        .await;
+    assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    let expected = Paid {
+        claim_id: "R8".to_owned(),
+        adjuster: "compat".to_owned(),
+    };
+    let end = wait_for_end(&app, &run, END_BOUND).await;
+    // guarantee: D39p
+    assert!(matches!(&end, Ok(paid) if *paid == expected), "{end:?}");
+    let notes: Vec<String> = ledger::effects(&url)
+        .await
+        .expect("the effects")
+        .into_iter()
+        .filter(|effect| effect.effect == "assess_note")
+        .map(|effect| effect.key)
+        .collect();
+    // guarantee: D39p
+    assert_eq!(notes, vec![format!("R8|{}", claim_flow::DEFAULT_NOTE)]);
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    compatible_output,
+    [
+        Isolated => ver_02_a_compatible_output_change_decodes_in_the_new_type_isolated,
+        SharedAsync => ver_02_a_compatible_output_change_decodes_in_the_new_type_shared_async,
+    ]
+);
+
+async fn unreadable_step_input(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_step_input")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let paused = app
+        .queues()
+        .pause(INTAKE_QUEUE_NAME, "hold S1 before the intake claim")
+        .await;
+    assert!(
+        matches!(&paused, CommandOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "S1".to_owned(),
+        },
+    );
+    let run = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim S1: {other:?}"),
+    };
+    wait_suspended_in(&app, &run, StepKind::Task, "S1 waiting in front of intake").await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w8 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimBadStepInput,
+            },
+            "build8",
+            &[],
+        )
+        .expect("the bad step input build starts");
+    let w8_pid = scenario.workers.pid(w8);
+    let _build8_id = live_worker_id(&app, w8_pid).await;
+    let resumed = app
+        .queues()
+        .resume(INTAKE_QUEUE_NAME, "let build 8 claim S1")
+        .await;
+    assert!(
+        matches!(&resumed, CommandOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    let refs = task_run_refs(&app, &run, &[1], claim_flow::intake_ref).await;
+    wait_until(
+        async || {
+            let made = invariants::attempts(&app, &refs[0]).await;
+            matches!(made.first(), Some(AttemptFacts::Ended(_))).then_some(())
+        },
+        STEP_BOUND,
+        "the intake attempt ended on build 8",
+    )
+    .await;
+    let attempts = invariants::attempts(&app, &refs[0]).await;
+    // guarantee: B07
+    assert!(
+        matches!(
+            attempts.as_slice(),
+            [AttemptFacts::Ended(ended)]
+                if matches!(&ended.end, AttemptEnd::EndedByHorsies { code, .. } if *code == AttemptEndCode::BuiltIn(BuiltInCode::StoredInputUnreadable))
+        ),
+        "end for an unreadable step input: {attempts:?}"
+    );
+    let starts = ledger::body_starts(&url, Some("intake"))
+        .await
+        .expect("the body starts");
+    assert!(starts.is_empty(), "{starts:?}");
+
+    // Build 1 reads the failed outcome of the step: it has the wake-up that build 8 could not run.
+    let _exit = scenario.workers.get(w8).terminate().expect("build 8 stops");
+    let again = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1-again",
+            &[],
+        )
+        .expect("build 1 starts again");
+    let again_pid = scenario.workers.pid(again);
+    let _again_id = live_worker_id(&app, again_pid).await;
+    let end = app.wait(&run, END_BOUND).await;
+    // guarantee: B07
+    assert!(
+        matches!(
+            &end,
+            Err(WaitError::NotCompleted(not_completed))
+                if matches!(
+                    &not_completed.reason,
+                    DurableRunEndReason::FailedOutcomeReturned(returned) if matches!(
+                        &returned.cause,
+                        ReturnedOutcome::FailedOutcome(cause) if cause.code == ReasonCode::StoredInputUnreadable
+                    )
+                )
+        ),
+        "end for an unreadable step input: {end:?}"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    unreadable_step_input,
+    [
+        Isolated => ver_02_a_step_input_that_a_newer_build_cannot_decode_ends_the_run_isolated,
+        SharedAsync => ver_02_a_step_input_that_a_newer_build_cannot_decode_ends_the_run_shared_async,
+    ]
+);
+
+async fn paused_quarantine(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_paused")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection {
+        program: Program::EndingPoison,
+        mode,
+        build: Build::Standard,
+    };
+    let w1 = scenario
+        .workers
+        .start(selection, "build1", &[])
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let app = producer(ending_poison::definitions(mode), &url).expect("the app");
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let call = ending_poison::poison_call(
+        mode,
+        PoisonLabel {
+            label: "paused".to_owned(),
+        },
+    );
+    let run = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start paused poison: {other:?}"),
+    };
+    // The inline step stands at its gate, so the wake-up is open when the pause is applied.
+    wait_body_keys(&url, "ending_poison", &["paused"], 1).await;
+    let paused = app.pause(&run, "pause before the inline crash").await;
+    assert!(
+        matches!(&paused, CommandOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+    ledger::open_gate(&url, ending_poison::GATE)
+        .await
+        .expect("the gate opens");
+    let held = wait_until(
+        async || match app.state(&run).await {
+            Ok(state) => match state.state {
+                WorkflowRunStatus::QuarantinedWhilePaused(held) => Some(held),
+                _ => None,
+            },
+            Err(_) => None,
+        },
+        STEP_BOUND,
+        "the paused run quarantined while paused",
+    )
+    .await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(selection, "build2", &[(ending_poison::FIX_VARIABLE, "1")])
+        .expect("build 2 starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let _build2_id = live_worker_id(&app, w2_pid).await;
+    let unblocked = app
+        .unblock(&run, &held.quarantine.id, "build 2 fixed")
+        .await;
+    assert!(
+        matches!(&unblocked, CommandOutcome::Applied { .. }),
+        "{unblocked:?}"
+    );
+    let state = app.state(&run).await;
+    // guarantee: R41p
+    assert!(
+        matches!(&state, Ok(found) if matches!(&found.state, WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator)),
+        "state after the unblock of a paused run: {state:?}"
+    );
+    // Waits of a paused run may still resolve, so wake-ups are allowed. New work is not: the inline step that
+    // crashed must not start again. 2 s is many wake-ups of an idle worker.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let still = app.state(&run).await;
+    assert!(
+        matches!(&still, Ok(found) if matches!(&found.state, WorkflowRunStatus::Paused(_))),
+        "{still:?}"
+    );
+    let starts = ledger::body_starts(&url, Some("ending_poison"))
+        .await
+        .expect("the body starts");
+    // guarantee: R41p
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    let resumed = app.resume(&run, "let the paused run finish").await;
+    assert!(
+        matches!(&resumed, CommandOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    let end = app.wait(&run, END_BOUND).await;
+    assert!(matches!(&end, Err(WaitError::NotCompleted(_))), "{end:?}");
+    wait_effect_keys(&url, "ending_hook", &["paused"]).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    paused_quarantine,
+    [
+        Isolated => ver_02_unblock_returns_a_run_quarantined_while_paused_to_paused_isolated,
+        SharedAsync => ver_02_unblock_returns_a_run_quarantined_while_paused_to_paused_shared_async,
+    ]
+);
+
+async fn unreported_run(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_unreported")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let app_reordered = producer(claim_flow::definitions(mode, Build::ClaimReordered), &url)
+        .expect("the reordered producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("build 1 starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _build1_id = live_worker_id(&app, w1_pid).await;
+    let start = async |claim: &str| {
+        let call = claim_flow::claim_flow_call(
+            mode,
+            Build::ClaimFirst,
+            Claim {
+                claim_id: claim.to_owned(),
+            },
+        );
+        match when_range_open(async || app.start(call.clone()).await).await {
+            StartOutcome::Started(started) => started.run,
+            other => panic!("start claim {claim}: {other:?}"),
+        }
+    };
+    // R1 is past steps 2 and 3, so replay_test reports it. R6 stands in front of intake: its journal ends at step 1.
+    let reported = start(R1).await;
+    wait_suspended_in(
+        &app,
+        &reported,
+        StepKind::WaitForFirst,
+        "R1 waiting for its decision",
+    )
+    .await;
+    let paused = app
+        .queues()
+        .pause(INTAKE_QUEUE_NAME, "hold R6 in front of intake")
+        .await;
+    assert!(
+        matches!(&paused, CommandOutcome::Applied { .. }),
+        "{paused:?}"
+    );
+    let unreported = start("R6").await;
+    wait_suspended_in(
+        &app,
+        &unreported,
+        StepKind::Task,
+        "R6 waiting for its intake step",
+    )
+    .await;
+    match app_reordered.ops().replay_test(100).await {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
+            // guarantee: C27p
+            assert!(
+                groups
+                    .iter()
+                    .all(|group| !group.runs.contains(unreported.id())),
+                "{groups:?}"
+            );
+        }
+        other => panic!("replay_test: {other:?}"),
+    }
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimReordered,
+            },
+            "build2",
+            &[],
+        )
+        .expect("build 2 starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let build2_id = live_worker_id(&app, w2_pid).await;
+    let resumed = app
+        .queues()
+        .resume(INTAKE_QUEUE_NAME, "R6 may run on build 2")
+        .await;
+    assert!(
+        matches!(&resumed, CommandOutcome::Applied { .. }),
+        "{resumed:?}"
+    );
+    wait_suspended_in(
+        &app,
+        &unreported,
+        StepKind::WaitForFirst,
+        "R6 waiting on build 2",
+    )
+    .await;
+    let sent = app
+        .signal(
+            &unreported,
+            DECISION
+                .with(Decision {
+                    adjuster: "adjuster-R6".to_owned(),
+                })
+                .match_key("R6"),
+        )
+        .await;
+    assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");
+    let expected = Paid {
+        claim_id: "R6".to_owned(),
+        adjuster: "adjuster-R6".to_owned(),
+    };
+    let end = wait_for_end(&app, &unreported, END_BOUND).await;
+    assert!(matches!(&end, Ok(paid) if *paid == expected), "{end:?}");
+    let history = invariants::history(&app, &unreported).await;
+    // guarantee: C27p
+    assert!(
+        history
+            .iter()
+            .all(|row| !matches!(row.event, WorkflowRunEvent::Quarantined { .. })),
+        "run that replay test did not report: {history:?}"
+    );
+    // guarantee: C27p
+    assert!(
+        history.iter().any(|row| matches!(
+            &row.event,
+            WorkflowRunEvent::WakeUpEnded { worker, .. } if *worker == build2_id
+        )),
+        "run that replay test did not report: {history:?}"
+    );
+    app.close().await;
+    app_reordered.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    unreported_run,
+    [
+        Isolated => ver_02_a_run_that_replay_test_did_not_report_is_not_quarantined_isolated,
+        SharedAsync => ver_02_a_run_that_replay_test_did_not_report_is_not_quarantined_shared_async,
+    ]
 );
