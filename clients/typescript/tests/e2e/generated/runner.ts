@@ -36,6 +36,11 @@ export interface SignatureJson {
   readonly difference: string | null;
 }
 
+export interface TargetSignature {
+  readonly signature: SignatureJson;
+  readonly text: string;
+}
+
 export interface CorpusInfo {
   readonly name: string;
   readonly status: "open" | "fixed";
@@ -81,6 +86,7 @@ export interface Verdict {
   readonly names: readonly string[];
   readonly broken: readonly string[];
   readonly signatures: readonly string[];
+  readonly target?: TargetSignature | null;
   readonly message: string;
 }
 
@@ -383,6 +389,202 @@ async function runItem(
   });
 }
 
+interface SignatureList {
+  readonly passed: boolean;
+  readonly signatures: readonly SignatureJson[];
+}
+
+interface MovesResult {
+  readonly candidates: readonly string[];
+  readonly runs_limit: number;
+}
+
+function sameSignature(first: SignatureJson, second: SignatureJson): boolean {
+  return (
+    first.invariant === second.invariant &&
+    first.subject_kind === second.subject_kind &&
+    first.engine_code === second.engine_code &&
+    first.difference === second.difference
+  );
+}
+
+function writeCaseFile(dir: string, label: string, caseText: string): string {
+  const casePath = path.join(dir, `${safeName(label)}.case.json`);
+
+  writeFileSync(casePath, caseText, "utf8");
+
+  return casePath;
+}
+
+function movesOf(options: RunnerOptions, dir: string, label: string, caseText: string): MovesResult {
+  const casePath = writeCaseFile(dir, label, caseText);
+  const outPath = path.join(dir, `${safeName(label)}.moves.json`);
+
+  runGeneratedBridge(options, ["moves", "--case", casePath, "--out", outPath]);
+
+  return readJsonFile(outPath, "moves") as MovesResult;
+}
+
+function signaturesOfCase(
+  options: RunnerOptions,
+  dir: string,
+  label: string,
+  caseText: string,
+  observationPath: string,
+): readonly SignatureJson[] {
+  const casePath = writeCaseFile(dir, label, caseText);
+  const outPath = path.join(dir, `${safeName(label)}.signatures.json`);
+
+  runGeneratedBridge(options, [
+    "signatures",
+    "--case",
+    casePath,
+    "--observation",
+    observationPath,
+    "--out",
+    outPath,
+  ]);
+
+  const parsed = readJsonFile(outPath, "signatures") as SignatureList;
+
+  return parsed.signatures;
+}
+
+async function shrinkFailedItem(
+  options: RunnerOptions,
+  item: PlanItem,
+  originalObservationPath: string,
+  target: TargetSignature,
+): Promise<string> {
+  const dir = path.join(options.outDir, "shrink", safeName(item.id));
+
+  mkdirSync(dir, { recursive: true });
+
+  const tried = new Set<string>([item.case_text]);
+  let currentText = item.case_text;
+  let currentObservationPath = originalObservationPath;
+  let runs = 1;
+  let rounds = 0;
+  let runsLimit: number | null = null;
+  let stop: "fixed_point" | "runs_limit" = "fixed_point";
+
+  while (true) {
+    rounds += 1;
+
+    const moves = movesOf(options, dir, `round-${String(rounds)}`, currentText);
+
+    runsLimit ??= moves.runs_limit;
+
+    let accepted: { readonly caseText: string; readonly observationPath: string } | null = null;
+    let limitHit = false;
+
+    for (const [position, candidateText] of moves.candidates.entries()) {
+      if (tried.has(candidateText)) {
+        continue;
+      }
+
+      if (runs >= runsLimit) {
+        limitHit = true;
+        break;
+      }
+
+      tried.add(candidateText);
+      runs += 1;
+
+      const candidate = parseCase(candidateText);
+      const result = await runCase(candidate);
+
+      if (result.kind !== "observed") {
+        continue;
+      }
+
+      const observationPath = path.join(dir, `candidate-${String(rounds)}-${String(position)}.json`);
+
+      writeFileSync(observationPath, observationText(result.observation), "utf8");
+      const signatures = signaturesOfCase(options, dir, `candidate-${String(rounds)}-${String(position)}`, candidateText, observationPath);
+
+      if (signatures.some((signature) => sameSignature(signature, target.signature))) {
+        accepted = { caseText: candidateText, observationPath };
+        break;
+      }
+    }
+
+    if (limitHit) {
+      stop = "runs_limit";
+      break;
+    }
+
+    if (accepted === null) {
+      stop = "fixed_point";
+      break;
+    }
+
+    currentText = accepted.caseText;
+    currentObservationPath = accepted.observationPath;
+  }
+
+  const originalCasePath = writeCaseFile(dir, "original", item.case_text);
+  const shrunkCasePath = writeCaseFile(dir, "shrunk", currentText);
+  const reportPath = path.join(dir, "report.txt");
+
+  runGeneratedBridge(options, [
+    "describe-failure",
+    "--original-case",
+    originalCasePath,
+    "--original-observation",
+    originalObservationPath,
+    "--shrunk-case",
+    shrunkCasePath,
+    "--shrunk-observation",
+    currentObservationPath,
+    "--target-text",
+    target.text,
+    "--runs",
+    String(runs),
+    "--rounds",
+    String(rounds),
+    "--stop",
+    stop,
+    "--out",
+    reportPath,
+  ]);
+
+  return readFileSync(reportPath, "utf8");
+}
+
+async function enrichFailures(
+  options: RunnerOptions,
+  plan: Plan,
+  manifest: readonly ManifestItem[],
+  verdicts: readonly Verdict[],
+): Promise<Verdict[]> {
+  const results: Verdict[] = [];
+
+  for (const [index, verdict] of verdicts.entries()) {
+    const item = plan.items[index];
+    const manifestItem = manifest[index];
+    const firstRun = manifestItem?.runs[0];
+    const target = verdict.target ?? null;
+
+    if (
+      verdict.outcome !== "failed" ||
+      target === null ||
+      item === undefined ||
+      firstRun === undefined ||
+      firstRun.kind !== "observed"
+    ) {
+      results.push(verdict);
+      continue;
+    }
+
+    const report = await shrinkFailedItem(options, item, firstRun.observation, target);
+
+    results.push({ ...verdict, message: `${verdict.message}\n\n${report}` });
+  }
+
+  return results;
+}
+
 export async function runBatch(options: RunnerOptions, plan: Plan): Promise<BatchReport> {
   const observationsDir = path.join(options.outDir, "observations");
   const manifestPath = path.join(options.outDir, "manifest.json");
@@ -409,7 +611,9 @@ export async function runBatch(options: RunnerOptions, plan: Plan): Promise<Batc
     verdictsPath,
   ]);
 
-  return { results: parseVerdicts(verdictsPath, plan), seconds };
+  const verdicts = parseVerdicts(verdictsPath, plan);
+
+  return { results: await enrichFailures(options, plan, manifest, verdicts), seconds };
 }
 
 export function summaryLine(report: BatchReport): string {

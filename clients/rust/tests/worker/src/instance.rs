@@ -173,15 +173,15 @@ impl Instance {
 /// The telemetry of the worker from the environment of the test process.
 fn telemetry_from_env() -> Telemetry {
     let mut telemetry = Telemetry::new();
-    if let Ok(port) = std::env::var(METRICS_PORT_ENV) {
-        if let Ok(port) = port.parse::<u16>() {
-            telemetry = telemetry.metrics_port(port);
-        }
+    if let Ok(port) = std::env::var(METRICS_PORT_ENV)
+        && let Ok(port) = port.parse::<u16>()
+    {
+        telemetry = telemetry.metrics_port(port);
     }
-    if let Ok(endpoint) = std::env::var(OTLP_ENDPOINT_ENV) {
-        if !endpoint.is_empty() {
-            telemetry = telemetry.otlp_trace_endpoint(endpoint);
-        }
+    if let Ok(endpoint) = std::env::var(OTLP_ENDPOINT_ENV)
+        && !endpoint.is_empty()
+    {
+        telemetry = telemetry.otlp_trace_endpoint(endpoint);
     }
     telemetry
 }

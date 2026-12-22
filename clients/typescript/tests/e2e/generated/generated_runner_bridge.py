@@ -91,17 +91,22 @@ def install_python_snapshot() -> None:
 
 install_python_snapshot()
 
+from tests.e2e.generated.bounds import REPORT_SHRINK_RUNS_MAXIMUM
 from tests.e2e.generated.bulk import repeat_difference
 from tests.e2e.generated.case import Case, canonical_json, parse_case
 from tests.e2e.generated.checks import CheckReport, format_report, judge
 from tests.e2e.generated.corpus import CorpusEntry, known_open_signatures, load_corpus, parse_entry, signature_from, signature_json
+from tests.e2e.generated.failure import draft_entry, format_failure, target_of
 from tests.e2e.generated.generate import generate
 from tests.e2e.generated.listing import listing
 from tests.e2e.generated.live_filter import LivePlan, NotLive, plan_live
+from tests.e2e.generated.live_pins import read_pinned_seeds
+from tests.e2e.generated.moves import candidates as case_candidates, case_size
 from tests.e2e.generated.runner import KnownFindings, classify
 from tests.e2e.generated.selection import CorpusItem, FileItem, Item, RepeatItem, SeedItem, item_id, select_items
-from tests.e2e.generated.signature import Signature, signatures_of
 from tests.e2e.generated.sets import SetName, load_sets, parse_shard
+from tests.e2e.generated.shrink import Shrunk
+from tests.e2e.generated.signature import Signature, signatures_of
 
 JsonObject = dict[str, Any]
 PYTHON_CORPUS_REPO_PATH = 'clients/python/tests/e2e/generated/corpus'
@@ -220,10 +225,10 @@ def select_command(args: argparse.Namespace) -> int:
 
 
 def passed_verdict(item: JsonObject) -> JsonObject:
-    return {'id': item['id'], 'outcome': 'passed', 'names': [], 'broken': [], 'signatures': [], 'message': ''}
+    return {'id': item['id'], 'outcome': 'passed', 'names': [], 'broken': [], 'signatures': [], 'target': None, 'message': ''}
 
 
-def failed_verdict(item: JsonObject, report: CheckReport, message: str) -> JsonObject:
+def failed_verdict(item: JsonObject, report: CheckReport, message: str, target: Signature | None = None) -> JsonObject:
     signatures = signatures_of(report)
     return {
         'id': item['id'],
@@ -231,6 +236,7 @@ def failed_verdict(item: JsonObject, report: CheckReport, message: str) -> JsonO
         'names': [],
         'broken': list(report.broken),
         'signatures': [signature.text() for signature in signatures],
+        'target': None if target is None else {'signature': signature_json(target), 'text': target.text()},
         'message': message,
     }
 
@@ -278,7 +284,12 @@ def judge_report(item: JsonObject, case: Case, report: CheckReport, corpus: tupl
     if isinstance(metadata, dict) and metadata['status'] == 'fixed':
         if report.passed:
             return passed_verdict(item)
-        return failed_verdict(item, report, f'corpus {metadata["name"]} is fixed but fails:\n{format_report(report)}\n{listing(case)}')
+        return failed_verdict(
+            item,
+            report,
+            f'corpus {metadata["name"]} is fixed but fails:\n{format_report(report)}\n{listing(case)}',
+            target_of(signatures_of(report), corpus),
+        )
     if report.passed:
         return passed_verdict(item)
     signatures = signatures_of(report)
@@ -298,12 +309,13 @@ def judge_report(item: JsonObject, case: Case, report: CheckReport, corpus: tupl
                 item,
                 report,
                 f'corpus {corpus_name(item)}: a new finding [{new_text}]:\n{format_report(report)}\n{listing(case)}',
+                target_of(new, corpus),
             )
     match classify(signatures, corpus):
         case KnownFindings(names=names):
             return known_verdict(item, names, report)
         case _:
-            return failed_verdict(item, report, f'{format_report(report)}\n{listing(case)}')
+            return failed_verdict(item, report, f'{format_report(report)}\n{listing(case)}', target_of(signatures, corpus))
 
 
 def observation_of(run: JsonObject) -> JsonObject:
@@ -343,6 +355,57 @@ def judge_command(args: argparse.Namespace) -> int:
     results = [judge_item(item, corpus) for item in cast('list[JsonObject]', manifest['items'])]
     payload = {'results': results}
     pathlib.Path(args.out).write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=True) + '\n', encoding='utf-8')
+    return 0
+
+
+def live_pins_command(args: argparse.Namespace) -> int:
+    pins = [{'mode': mode, 'seed': seed} for mode, seed in read_pinned_seeds()]
+    pathlib.Path(args.out).write_text(json.dumps({'pins': pins}, sort_keys=True, ensure_ascii=True), encoding='utf-8')
+    return 0
+
+
+def moves_command(args: argparse.Namespace) -> int:
+    case = parse_case(pathlib.Path(args.case).read_text(encoding='utf-8'))
+    candidates = [canonical_json(candidate) for candidate in case_candidates(case)]
+    pathlib.Path(args.out).write_text(
+        json.dumps({'candidates': candidates, 'runs_limit': REPORT_SHRINK_RUNS_MAXIMUM}, sort_keys=True, ensure_ascii=True),
+        encoding='utf-8',
+    )
+    return 0
+
+
+def signatures_command(args: argparse.Namespace) -> int:
+    case = parse_case(pathlib.Path(args.case).read_text(encoding='utf-8'))
+    observation = cast('JsonObject', json.loads(pathlib.Path(args.observation).read_text(encoding='utf-8')))
+    report = judge(case, observation)
+    payload = {'passed': report.passed, 'signatures': [signature_json(signature) for signature in signatures_of(report)]}
+    pathlib.Path(args.out).write_text(json.dumps(payload, sort_keys=True, ensure_ascii=True), encoding='utf-8')
+    return 0
+
+
+def describe_failure_command(args: argparse.Namespace) -> int:
+    original_case = parse_case(pathlib.Path(args.original_case).read_text(encoding='utf-8'))
+    original_observation = cast('JsonObject', json.loads(pathlib.Path(args.original_observation).read_text(encoding='utf-8')))
+    original_report = judge(original_case, original_observation)
+    target = next((signature for signature in signatures_of(original_report) if signature.text() == args.target_text), None)
+    if target is None:
+        print(f'describe-failure: no signature {args.target_text!r} in the report of {args.original_case}', file=sys.stderr)
+        return 1
+    shrunk_case = parse_case(pathlib.Path(args.shrunk_case).read_text(encoding='utf-8'))
+    shrunk_observation = cast('JsonObject', json.loads(pathlib.Path(args.shrunk_observation).read_text(encoding='utf-8')))
+    known = signatures_of(judge(shrunk_case, shrunk_observation))
+    saved_on = datetime.datetime.now(datetime.timezone.utc).date()
+    entry = draft_entry(shrunk_case, target, known, saved_on)
+    result = Shrunk(
+        case=shrunk_case,
+        size_before=case_size(original_case),
+        size_after=case_size(shrunk_case),
+        runs=args.runs,
+        rounds=args.rounds,
+        stop=args.stop,
+    )
+    text = format_failure(original_case, original_report, result, target, entry)
+    pathlib.Path(args.out).write_text(text, encoding='utf-8')
     return 0
 
 
@@ -401,6 +464,29 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     live_parser.add_argument('--seed', action='append', type=int, default=[])
     live_parser.add_argument('--out', required=True)
     live_parser.set_defaults(handler=live_plan_command)
+    pins_parser = commands.add_parser('live-pins')
+    pins_parser.add_argument('--out', required=True)
+    pins_parser.set_defaults(handler=live_pins_command)
+    moves_parser = commands.add_parser('moves')
+    moves_parser.add_argument('--case', required=True)
+    moves_parser.add_argument('--out', required=True)
+    moves_parser.set_defaults(handler=moves_command)
+    signatures_parser = commands.add_parser('signatures')
+    signatures_parser.add_argument('--case', required=True)
+    signatures_parser.add_argument('--observation', required=True)
+    signatures_parser.add_argument('--out', required=True)
+    signatures_parser.set_defaults(handler=signatures_command)
+    describe_parser = commands.add_parser('describe-failure')
+    describe_parser.add_argument('--original-case', required=True)
+    describe_parser.add_argument('--original-observation', required=True)
+    describe_parser.add_argument('--shrunk-case', required=True)
+    describe_parser.add_argument('--shrunk-observation', required=True)
+    describe_parser.add_argument('--target-text', required=True)
+    describe_parser.add_argument('--runs', type=int, required=True)
+    describe_parser.add_argument('--rounds', type=int, required=True)
+    describe_parser.add_argument('--stop', choices=['fixed_point', 'runs_limit'], required=True)
+    describe_parser.add_argument('--out', required=True)
+    describe_parser.set_defaults(handler=describe_failure_command)
     return parser.parse_args(argv)
 
 

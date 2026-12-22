@@ -103,3 +103,9 @@ RUN_TO_IDLE_REAL_SECONDS_MAXIMUM: Final[int] = 30
 # Source: the step cap of one run to idle in FLT-07 (`scenarios/test_faults.py`, `IDLE_STEPS`): far above the steps of the
 # program (about 150). A run that needs more is a harness failure.
 IDLE_STEPS: Final[int] = 5_000
+
+# Source: measured. The report of one unknown finding must end inside the landing set shard bound: the measured maximum
+# case time is 8.30 s (200 landing cases on the test runtime), so 16 shrink runs take at most 133 s. Raising it spends
+# more time per failure; lowering it stops the shrink sooner. It changes no verdict: the report prints the smallest
+# case found inside the bound.
+REPORT_SHRINK_RUNS_MAXIMUM: Final[int] = 16
