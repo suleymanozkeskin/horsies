@@ -589,7 +589,7 @@ export interface RunPage extends Page<RunSummary> {
 }
 
 export type LimitStanding =
-  | { kind: 'holds_place'; place: number }
+  | { kind: 'holds_place'; place: number; taken_at: Instant }
   | { kind: 'waits_for_place'; arrival_seq: number };
 
 export interface LimitedRun {

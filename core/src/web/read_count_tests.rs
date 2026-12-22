@@ -112,3 +112,14 @@ async fn the_worker_list_sends_two_statements_and_measures_the_second() {
     let round_trip = body["database_round_trip_ms"].as_f64();
     assert!(round_trip.is_some_and(|ms| ms > 0.0), "{body}");
 }
+
+/// The holders and the line of a run limit: one statement for each page.
+#[tokio::test]
+async fn a_page_of_the_runs_of_a_limit_sends_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (statements, _) = web.count("/api/run-limits/wait_whole/runs").await;
+
+    assert_eq!(statements, 1);
+}

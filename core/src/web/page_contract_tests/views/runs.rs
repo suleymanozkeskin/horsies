@@ -289,7 +289,10 @@ fn limit_runs() -> LimitRunsView {
             LimitedRunView {
                 run: listed_quarantined_run(),
                 key_digest: run_id(80),
-                standing: StandingView::HoldsPlace { place: 1 },
+                standing: StandingView::HoldsPlace {
+                    place: 1,
+                    taken_at: at_second(5),
+                },
                 line: Some("limit place held by a quarantined run"),
             },
             LimitedRunView {

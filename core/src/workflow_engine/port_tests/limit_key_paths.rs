@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::ops::limits::{
-    list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRunsRead, LimitRunsRequest, LimitStanding,
+    list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRunsRead, LimitRunsRequest, MemberStanding,
 };
 use crate::broker::ops::list_runs::RunSubject;
 use crate::broker::registries::{
@@ -553,7 +553,7 @@ async fn listed(h: &GraphTestHarness, value: &str) -> Vec<(RunSubject, bool)> {
     page.runs
         .into_iter()
         .map(|run| {
-            let holds = matches!(run.standing, LimitStanding::HoldsPlace { .. });
+            let holds = matches!(run.standing, MemberStanding::HoldsPlace { .. });
             (run.summary.subject, holds)
         })
         .collect()

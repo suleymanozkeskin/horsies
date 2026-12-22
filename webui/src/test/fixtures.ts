@@ -365,7 +365,7 @@ export const runSummary: RunSummary = {
 };
 
 export const limitedRuns: LimitedRun[] = [
-  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1 }, line: null },
+  { run: runSummary, key_digest: RUN_ID, standing: { kind: 'holds_place', place: 1, taken_at: EARLIER }, line: null },
   {
     run: { ...runSummary, run_id: '0190a3c0-0000-7000-8000-000000000002', state: 'CLAIMED' },
     key_digest: RUN_ID,

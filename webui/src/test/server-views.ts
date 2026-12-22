@@ -387,7 +387,8 @@ export const limitRunsPage = {
       "key_digest": "0190a3c0-0000-7000-8000-000000000050",
       "standing": {
         "kind": "holds_place",
-        "place": 1
+        "place": 1,
+        "taken_at": "2026-12-23T04:26:45Z"
       },
       "line": "limit place held by a quarantined run"
     },

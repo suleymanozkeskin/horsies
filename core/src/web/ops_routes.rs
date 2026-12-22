@@ -26,7 +26,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
 use crate::broker::ops::limits::{
-    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitStanding,
+    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitedRun, MemberStanding,
 };
 use crate::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunListRequest, RunPageScan, RunState, RunSubject,
@@ -34,8 +34,8 @@ use crate::broker::ops::list_runs::{
 use crate::broker::ops::worker_facts::read_worker_facts;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
-use crate::operations::commands::ListLimitRuns;
-use crate::operations::ops::public_runs::{PublicLimitedRun, PublicRunPage, PublicRunSummary};
+use crate::operations::commands::ListLimitMembers;
+use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};
 
 use super::app::WebState;
@@ -294,8 +294,15 @@ async fn runs(
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum StandingView {
-    HoldsPlace { place: i64 },
-    WaitsForPlace { arrival_seq: i64 },
+    HoldsPlace {
+        place: i64,
+        /// The time from which the run may run in this place.
+        #[serde(serialize_with = "utc")]
+        taken_at: DateTime<Utc>,
+    },
+    WaitsForPlace {
+        arrival_seq: i64,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -307,19 +314,21 @@ pub(crate) struct LimitedRunView {
     pub(super) line: Option<&'static str>,
 }
 
-impl From<&PublicLimitedRun> for LimitedRunView {
-    fn from(limited: &PublicLimitedRun) -> Self {
-        let holds = matches!(limited.standing, LimitStanding::HoldsPlace { .. });
+impl From<&LimitedRun> for LimitedRunView {
+    fn from(limited: &LimitedRun) -> Self {
+        let holds = matches!(limited.standing, MemberStanding::HoldsPlace { .. });
         let line = match holds && limited.summary.quarantine.is_some() {
             true => Some("limit place held by a quarantined run"),
             false => None,
         };
         Self {
-            run: RunSummaryView::from(&limited.summary),
+            run: RunSummaryView::from(&PublicRunSummary::from(&limited.summary)),
             key_digest: limited.key_digest,
             standing: match limited.standing {
-                LimitStanding::HoldsPlace { place } => StandingView::HoldsPlace { place },
-                LimitStanding::WaitsForPlace { arrival_seq } => {
+                MemberStanding::HoldsPlace { place, taken_at } => {
+                    StandingView::HoldsPlace { place, taken_at }
+                }
+                MemberStanding::WaitsForPlace { arrival_seq } => {
                     StandingView::WaitsForPlace { arrival_seq }
                 }
             },
@@ -357,7 +366,7 @@ async fn limit_runs(
         .map_err(|error| page_error(&error))?;
     let request = LimitRunsRequest::new(&limit_name, wanted.key, wanted.role, size, after)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
-    let page = state.run(ListLimitRuns { request }).await?;
+    let page = state.run(ListLimitMembers { request }).await?;
     let next_cursor = page
         .next
         .map(|cursor| text_of("page cursor", cursor.to_text()))
