@@ -130,19 +130,26 @@ fn read_sql(leaves: &RunLeaves) -> String {
          LEFT JOIN horsies.{published} pv \
            ON pv.workflow_run_id = r.id AND pv.value_name_id = vn.value_name_id \
           AND pv.retention_class_id = $2 \
-         LEFT JOIN horsies.{steps} s \
-           ON s.workflow_run_id = r.id AND s.step_seq = pv.step_seq AND s.retention_class_id = $2 \
-         LEFT JOIN horsies.{outcomes} o \
-           ON o.workflow_run_id = r.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
-         LEFT JOIN horsies.{signals} sg \
-           ON sg.workflow_run_id = r.id AND sg.signal_seq = o.signal_seq \
-          AND sg.retention_class_id = $2 \
+         {publishing_step} \
          WHERE r.id = $1 AND r.retention_class_id = $2",
         runs = leaves.runs,
         published = leaves.published,
-        steps = leaves.steps,
-        outcomes = leaves.outcomes,
-        signals = leaves.signals,
+        publishing_step = publishing_step_joins(&leaves.steps, &leaves.outcomes, &leaves.signals),
+    )
+}
+
+/// The joins from the published value row `pv` to the step `s` that published
+/// it and to the stored value: the outcome `o` of the step, or the signal `sg`
+/// that its outcome names. The leaves are of the run `$1` in the class `$2`.
+pub(super) fn publishing_step_joins(steps: &str, outcomes: &str, signals: &str) -> String {
+    format!(
+        "LEFT JOIN horsies.{steps} s \
+           ON s.workflow_run_id = $1 AND s.step_seq = pv.step_seq AND s.retention_class_id = $2 \
+         LEFT JOIN horsies.{outcomes} o \
+           ON o.workflow_run_id = $1 AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
+         LEFT JOIN horsies.{signals} sg \
+           ON sg.workflow_run_id = $1 AND sg.signal_seq = o.signal_seq \
+          AND sg.retention_class_id = $2"
     )
 }
 
@@ -316,7 +323,7 @@ fn published_of_row(
 /// that it published: a recorded published value, a signal wait's payload,
 /// or the output of a task or a child step. Errors: any other kind, which
 /// publishes no value (a contract error).
-fn stored_role(
+pub(super) fn stored_role(
     workflow_run_id: Uuid,
     step_seq: i32,
     kind_code: i16,

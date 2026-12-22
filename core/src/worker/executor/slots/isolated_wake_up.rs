@@ -206,6 +206,7 @@ async fn run_wake_up(
         Err(RegistryClosed) => {
             tracing::error!(
                 workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 pid = channel.pid().get(),
                 "the runner heartbeats failed closed; the wake-up is not sent",
             );
@@ -227,7 +228,7 @@ async fn run_wake_up(
         })
         .await;
     if let Err(failure) = sent {
-        return after_unsent(channel, failure, answer).await;
+        return after_unsent(channel, key, failure, answer).await;
     }
     let signals = HeldSignals {
         held: &held,
@@ -248,17 +249,24 @@ fn report_bound(frame: &WakeUpFrame) -> Duration {
         .saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 
-/// After a run frame that did not reach the child: an encode failure is a
-/// defect of the slot; a write that failed or timed out kills the child,
-/// an exit that no frame of the wake-up caused: an unexplained death.
+/// After the run frame of the wake-up `key` did not reach the child: an
+/// encode failure is a defect of the slot; a write that failed or timed out
+/// kills the child, an exit that no frame of the wake-up caused: an
+/// unexplained death.
 async fn after_unsent(
     channel: &mut ChildChannel,
+    key: WakeUpFenceKey,
     failure: SendFailure,
     answer: &mut WakeUpSeatAnswer,
 ) -> AfterRun {
     match failure {
         SendFailure::Encode(error) => {
-            tracing::error!(%error, "the wake-up frame could not be encoded: {error}");
+            tracing::error!(
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
+                %error,
+                "the wake-up frame could not be encoded: {error}",
+            );
             let lost = defect_kill(channel).await;
             answer.lost_at(
                 channel,
@@ -269,7 +277,12 @@ async fn after_unsent(
             AfterRun::Defect(SlotDefect::frame_not_encoded(&error))
         }
         failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
-            tracing::warn!(%failure, "the wake-up frame could not be sent");
+            tracing::warn!(
+                workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
+                %failure,
+                "the wake-up frame could not be sent",
+            );
             let lost = lost_after_kill(channel).await;
             let trigger = ChildExitTrigger::UnexpectedDeath {
                 exit_facts: exit_facts_of(&lost),
@@ -350,6 +363,7 @@ async fn send_cancel(channel: &mut ChildChannel, key: WakeUpFenceKey) {
     if let Err(failure) = channel.send(&cancel).await {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
             %failure,
             "the cancel of the wake-up at the worker's stop could not be sent ({failure}); the \
              drain deadline ends its child"
@@ -369,6 +383,7 @@ pub(super) async fn send_linger_signal(channel: &mut ChildChannel, held: &HeldWa
     if let Err(failure) = channel.send(&frame).await {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
+            wake_up_generation = key.claim_generation,
             %failure,
             "the linger signal {signal:?} of the wake-up could not be sent ({failure})"
         );
@@ -415,6 +430,7 @@ async fn end_of(
         WakeUpWait::BoundPassed => {
             tracing::error!(
                 workflow_run_id = %key.workflow_run_id,
+                wake_up_generation = key.claim_generation,
                 "the child sent no end of the wake-up within its time limit, its cancel grace and \
                  the report margin; the child is killed and the wake-up is stuck"
             );
@@ -516,6 +532,7 @@ async fn stuck_by_child(
 ) -> AfterRun {
     tracing::error!(
         workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
         phase = stuck.phase.as_str(),
         "the wake-up did not stop within its cancel grace; its child is killed"
     );
@@ -533,6 +550,7 @@ async fn frame_out_of_turn(
 ) -> AfterRun {
     tracing::error!(
         workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
         frame = ?frame,
         "an isolated child sent a frame out of turn while it ran a wake-up"
     );

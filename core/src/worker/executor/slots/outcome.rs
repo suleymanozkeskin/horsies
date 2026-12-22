@@ -596,9 +596,13 @@ enum ReleaseStep {
 
 /// Log a failed release of the claim of `task` at its `send`-th send.
 fn log_release_failure(task: &ClaimedTask, send: u32, err: &BrokerError, after: &str) {
+    let log = task.log();
     tracing::warn!(
         task_run_id = %task.task_id,
-        attempt = task.retry.attempt().get(),
+        attempt = log.attempt.get(),
+        workflow_run_id = log.step.run_field(),
+        step_seq = log.step.seq_field(),
+        trace_id = log.trace_id.log_field(),
         send,
         error = %err,
         "the release of the claim of task run {} failed ({err}); {after}",
@@ -614,33 +618,41 @@ pub(crate) fn settlement_of(
     completed_requested: bool,
 ) -> Settlement {
     let task_id = task.task_id;
-    let attempt = task.retry.attempt().get();
+    let log = task.log();
     match written {
         HeldEndWrite::Written(outcome) => map_item_outcome(&outcome, completed_requested),
         HeldEndWrite::Refused { error, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, sends, ?left, error = %error,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, error = %error,
                 "the end write of task run {task_id} was refused ({error}); the row waits for recovery",
             );
             Settlement::WriteFailed
         }
         HeldEndWrite::ReachedSelfStop { stop, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, sends, ?left, cause = %stop,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, cause = %stop,
                 "the end of task run {task_id} was not written within self_stop_after; the worker stops ({stop})",
             );
             Settlement::EndWriteSpanEnded(left)
         }
         HeldEndWrite::BatcherClosed { sends, left } => {
             tracing::warn!(
-                task_run_id = %task_id, attempt, sends, ?left,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left,
                 "the end batcher closed before the end of task run {task_id} was written; the row waits for recovery",
             );
             Settlement::EndBatcherClosed(left)
         }
         HeldEndWrite::StoreAtBound(stop) => {
             tracing::error!(
-                task_run_id = %task_id, attempt, cause = %stop,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                cause = %stop,
                 "the end of task run {task_id} was not held; the worker stops ({stop})",
             );
             Settlement::HeldEndsAtBound

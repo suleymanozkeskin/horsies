@@ -77,6 +77,7 @@ With the worker of the Overview running:
 200 text/plain; version=0.0.4; charset=utf-8
 horsies_fleet_query_failed{query="class_coverage"} 0
 horsies_fleet_query_failed{query="oldest_waiting"} 0
+horsies_fleet_query_failed{query="open_waits"} 0
 horsies_fleet_query_failed{query="queue_tasks"} 0
 horsies_fleet_query_failed{query="schedules"} 0
 horsies_fleet_query_failed{query="wake_up_backlog"} 0
@@ -127,6 +128,7 @@ The metrics, their labels and their values are on the [Metric Reference](/horsie
 | `horsies.fleet.seats.in_use{execution}` | The seats that hold a task or a workflow wake-up |
 | `horsies.fleet.unserved_classes{queue, execution}` | 1 for each queue and class with `WAITING` tasks or due wake-ups and no live worker that serves it |
 | `horsies.workflows{status}` | The workflow runs that have not ended: `ACTIVE`, `PAUSED`, `QUARANTINED`, `QUARANTINED_WHILE_PAUSED`, `ENDING`, `QUARANTINED_WHILE_ENDING` |
+| `horsies.workflow.open_waits{kind}` | The open waits of the workflow runs, by the kind of the step that waits: `SLEEP`, `SIGNAL_WAIT` (a graph node that waits for a signal), `WAIT_FOR_FIRST`, `WAIT_FOR_ALL`, `STOP_STEPS`. A durable function has at most one open wait, a graph one for each node that waits. Each kind has a series: a kind with no open wait has the value 0 |
 | `horsies.schedule.last_run.age{schedule}` | The time since the last run of a schedule, in seconds |
 | `horsies.fleet.query.duration`, `horsies.fleet.query.errors`, `horsies.fleet.query.failed` | The time, the failures and the last result of each query. See below |
 
@@ -138,7 +140,7 @@ Use the age of the oldest waiting task to measure a backlog. It has no bound.
 
 ### A Query That Fails
 
-The route runs six queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `workflows` and `schedules`. It derives a seventh result, `class_coverage`, from three of them: `queue_tasks`, `wake_up_backlog` and `workers`. `class_coverage` fails when one of the three fails. A query that fails or passes its time limit fails alone. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200.
+The route runs seven queries: `queue_tasks`, `oldest_waiting`, `wake_up_backlog`, `workers`, `workflows`, `open_waits` and `schedules`. It derives an eighth result, `class_coverage`, from three of them: `queue_tasks`, `wake_up_backlog` and `workers`. `class_coverage` fails when one of the three fails. A query that fails or passes its time limit fails alone. The gauges of that query have no series: never the value of an earlier read, and never 0. The other queries still answer, and the route answers 200.
 
 | Metric | Value |
 |--------|-------|

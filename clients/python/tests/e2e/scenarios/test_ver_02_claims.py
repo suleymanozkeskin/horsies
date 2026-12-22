@@ -203,6 +203,11 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         assert isinstance(sent, horsies.Signaled), sent
         r5_quarantine = await wait_quarantined(app, runs[R5], what='R5 quarantined by build 4')
         assert r5_quarantine.reason is horsies.QuarantineReason.STEP_INPUT_CHANGED, r5_quarantine
+        # The detail names the changed field, and no value of it.
+        # guarantee: D31p
+        assert r5_quarantine.detail == (
+            'step 2: the task step "ver02_assess" has another input than in the record. Changed: rules.'
+        ), r5_quarantine
         cancelled = await app.cancel(runs[R5], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='the input changed')
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(runs[R5], max_wait=END_BOUND), horsies.NotCompleted)
@@ -291,7 +296,9 @@ async def test_ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_j
         # guarantee: D37p
         assert held.reason is horsies.QuarantineReason.JOURNAL_MISMATCH, held
         # guarantee: D37p
-        assert held.detail == 'step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed', held.detail
+        assert held.detail == (
+            'step 2: the code returned at step 2, where the record has the task step "ver02_assess"'
+        ), held.detail
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(run, max_wait=END_BOUND), horsies.NotCompleted)

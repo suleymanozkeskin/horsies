@@ -3,6 +3,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::core::task::result::TaskResult;
 
 mod any_format_text;
+mod exact_number;
 mod json_text;
 mod object_members;
 pub(crate) mod python_loads;
@@ -10,6 +11,7 @@ mod strict;
 mod strict_read;
 pub mod user_value;
 pub(crate) use any_format_text::optional_json_text_of_any_format;
+pub(crate) use exact_number::ExactNumber;
 pub use json_text::{JsonText, JsonTextRefused};
 pub(crate) use object_members::array_items;
 pub use object_members::object_members;
