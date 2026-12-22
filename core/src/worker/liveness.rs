@@ -205,8 +205,9 @@ impl WorkerLivenessTiming {
 /// reaper recovers the row strictly after the stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndPathStop {
-    /// The end of `subject` was held for `held_for`, at least
-    /// `self_stop_after` (`T_self`), and no send of it applied.
+    /// The end of `subject` was held for `held_for`, no send of it applied,
+    /// and the database gave no answer about it for `self_stop_after`
+    /// (`T_self`).
     PastSelfStop {
         subject: EndSubject,
         held_for: Duration,
@@ -240,8 +241,8 @@ impl std::fmt::Display for EndPathStop {
                 self_stop_after,
             } => write!(
                 formatter,
-                "the end of {subject} was held for {:.3}s, past self_stop_after {:.3}s, and no \
-                 send of it applied",
+                "the end of {subject} was held for {:.3}s and no send of it applied; the \
+                 database gave no answer about it for self_stop_after {:.3}s",
                 held_for.as_secs_f64(),
                 self_stop_after.as_secs_f64(),
             ),

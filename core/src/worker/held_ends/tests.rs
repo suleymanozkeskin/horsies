@@ -399,6 +399,36 @@ async fn a_held_end_reaches_its_self_stop_bound_after_t_self_and_asks_the_stop()
     assert_eq!(ends.claim_gate(), ClaimGate::LivenessClosed);
 }
 
+/// A send that waited in the database starts the self-stop time again, and the
+/// hold says each time that it passed one more `T_self`.
+#[tokio::test(start_paused = true)]
+async fn a_send_that_waited_in_the_database_starts_the_self_stop_time_again() {
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), Duration::from_secs(10));
+    let held_end = held(&ends, 64);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert_eq!(held_end.send_waited(Instant::now()), LongHold::NoneMore);
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::Left(Duration::from_secs(10))
+    );
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert_eq!(
+        held_end.send_waited(Instant::now()),
+        LongHold::PassedOneMore {
+            held_for: Duration::from_secs(18),
+        }
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(held_end.send_waited(Instant::now()), LongHold::NoneMore);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert_eq!(
+        held_end.time_left(Instant::now()),
+        HoldTimeLeft::ReachedSelfStop
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
 /// The gauges follow each hold and each release of an end, also of ends in
 /// their first send, and a refusal at a bound counts under that bound
 /// (`horsies.end_path.held_ends`, `horsies.end_path.held_bytes`,

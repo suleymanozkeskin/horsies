@@ -48,6 +48,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::broker::terminalization::{
@@ -230,6 +231,23 @@ impl EndBatchWriteError {
             Self::OutcomeUnknown { .. } | Self::CancelledAtDeadline => true,
             Self::RowUnstorable { fault, .. } => fault.may_clear(),
             Self::Validation(_) | Self::ContractBroken { .. } => false,
+        }
+    }
+
+    /// Whether the server said that the send waited until it was cancelled, or
+    /// gave up its wait for a lock (`55P03`): the database works, and a lock or a
+    /// slow statement holds the rows back. Pure.
+    pub fn send_waited(&self) -> bool {
+        match self {
+            Self::CancelledAtDeadline => true,
+            Self::Refused { sqlstate, .. } => {
+                sqlstate.as_deref() == Some(SqlState::LOCK_NOT_AVAILABLE.code())
+            }
+            Self::NotSent { .. }
+            | Self::OutcomeUnknown { .. }
+            | Self::RowUnstorable { .. }
+            | Self::Validation(_)
+            | Self::ContractBroken { .. } => false,
         }
     }
 

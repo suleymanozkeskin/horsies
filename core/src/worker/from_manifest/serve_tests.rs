@@ -154,6 +154,11 @@ impl RunningWorker {
             .expect("the worker started")
     }
 
+    /// Whether the liveness rule asked the worker to stop.
+    pub(super) fn has_self_stopped(&self) -> bool {
+        self.self_stopped.load(Ordering::Acquire)
+    }
+
     /// Asks the worker to stop, and does not wait for its end.
     pub(super) fn request_stop(&self) {
         self.stop.cancel();

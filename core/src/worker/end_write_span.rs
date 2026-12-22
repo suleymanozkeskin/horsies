@@ -34,9 +34,15 @@
 //!   at once, except for a value that the codec of the app refuses: such a
 //!   codec may work again, so the end is sent again as it is, by the waits
 //!   above, for one half of `T_self`.
-//! - An end held for `T_self` with no send applied asks the worker to stop
-//!   by the liveness rule ([`HeldEndWrite::ReachedSelfStop`]): it is never
-//!   dropped silently, and the reaper recovers its row after the stop.
+//! - An end about which the database gave no answer for `T_self` asks the
+//!   worker to stop by the liveness rule ([`HeldEndWrite::ReachedSelfStop`]):
+//!   it is never dropped silently, and the reaper recovers its row after the
+//!   stop.
+//! - A send that waited in the database until it was cancelled, or that gave up
+//!   its wait for a lock, is an answer: the time of `T_self` starts again
+//!   ([`HeldEnd::send_waited`]). A transaction that holds the workflow run of a
+//!   step, or a DDL statement on the table of the ends, stops no worker: the
+//!   end is written once the lock is gone.
 //! - A batcher that closed (the worker stops) ends the sends
 //!   ([`HeldEndWrite::BatcherClosed`]); the row waits for recovery.
 //! - Once a send of the end may have committed, the state the sends left
@@ -50,8 +56,9 @@
 //! same store ([`EndSubject::WakeUp`], [`STATEMENT_HELD_BYTES`]) and sent
 //! again by the same waits, with a place in the store from the first of them:
 //! a send whose error may clear is sent again; an error that no resend can
-//! clear ends the sends; an end held for `T_self` asks the worker to stop by
-//! the liveness rule. Each wake-up statement is fenced by the claim
+//! clear ends the sends; an end with no answer of the database for `T_self`
+//! asks the worker to stop by the liveness rule. Each wake-up statement is
+//! fenced by the claim
 //! generation of its entry, so a send after one that committed with a lost
 //! reply finds the entry moved and writes nothing.
 //! The begin of a fresh-process confirmation of an attempt and the release of
@@ -80,7 +87,7 @@ use crate::worker::finalize_batch::{
     SubmitOutcome,
 };
 use crate::worker::held_ends::{
-    held_bytes_of, EndSubject, HeldEnd, HeldEnds, HeldEndsAtBound, HoldTimeLeft, KeptEnd,
+    held_bytes_of, EndSubject, HeldEnd, HeldEnds, HeldEndsAtBound, HoldTimeLeft, KeptEnd, LongHold,
 };
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
@@ -123,7 +130,7 @@ pub enum HeldEndWrite {
         sends: u32,
         left: SpanEndState,
     },
-    /// The end was held for `T_self` and no send applied: the worker stops
+    /// The database gave no answer about the end for `T_self`: the worker stops
     /// by the liveness rule for `stop`. `left` is the state that the `sends`
     /// left.
     ReachedSelfStop {
@@ -182,6 +189,15 @@ impl ResendCause {
         match self {
             Self::Failed(_) => crate::telemetry::labels::ResendCause::SendFailed,
             Self::QueueFull => crate::telemetry::labels::ResendCause::QueueFull,
+        }
+    }
+
+    /// Whether the last send waited in the database until it was cancelled. A
+    /// full queue sent nothing. Pure.
+    fn send_waited(&self) -> bool {
+        match self {
+            Self::Failed(error) => error.send_waited(),
+            Self::QueueFull => false,
         }
     }
 
@@ -418,6 +434,9 @@ impl HeldSends<'_> {
         self.so_far.left = left_after(self.so_far.left, this_send);
         self.so_far.sends = self.so_far.sends.saturating_add(cause.sends_taken());
         self.so_far.may_clear = self.so_far.may_clear.saturating_add(1);
+        if cause.send_waited() {
+            note_send_waited(self.held);
+        }
         match self.place.take(self.held, cause) {
             Ok(()) => {}
             Err(at_bound) => {
@@ -480,8 +499,28 @@ fn note_replaced(held: &HeldEnd, replacement: &EndTaskRunItem, detail: &str) {
     );
 }
 
-/// The end was held for `T_self`: ask the worker to stop by the liveness
-/// rule.
+/// The last send of `held` waited in the database until it was cancelled: its
+/// self-stop time starts again ([`HeldEnd::send_waited`]). Each time that the
+/// hold passed one more `T_self`, one warning names what can hold it back.
+fn note_send_waited(held: &HeldEnd) {
+    match held.send_waited(Instant::now()) {
+        LongHold::NoneMore => {}
+        LongHold::PassedOneMore { held_for } => {
+            let subject = held.subject();
+            tracing::warn!(
+                subject = %subject,
+                held_seconds = held_for.as_secs(),
+                "the end of {subject} waits in the database for {}s: another transaction holds \
+                 its workflow run, or a DDL statement holds the table of the ends; the worker \
+                 keeps the end and writes it once the lock is gone",
+                held_for.as_secs(),
+            );
+        }
+    }
+}
+
+/// The database gave no answer about the end for `T_self`: ask the worker to
+/// stop by the liveness rule.
 fn reached_self_stop(held: &HeldEnd, so_far: SendsSoFar) -> HeldEndWrite {
     held.telemetry().end_write_span_ended();
     HeldEndWrite::ReachedSelfStop {
@@ -508,7 +547,7 @@ fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std:
             subject = %subject,
             cause = %cause,
             "the end write of {subject} failed ({cause}); the end is held and sent again until \
-             a send applies or it was held for self_stop_after",
+             a send applies, or until the database gave no answer about it for self_stop_after",
         ),
         _ => tracing::debug!(
             subject = %subject,
@@ -532,7 +571,7 @@ pub enum HeldStatementWrite<T> {
     /// A send failed with an error that no resend can clear. `sends`
     /// counts every send of the statement.
     Refused { error: BrokerError, sends: u32 },
-    /// The write was held for `T_self` and no send applied: the worker stops
+    /// The database gave no answer about the write for `T_self`: the worker stops
     /// by the liveness rule for `stop`, and the reaper recovers the entry.
     ReachedSelfStop { stop: EndPathStop, sends: u32 },
     /// The last send did not write it, and the held end store cannot keep it
@@ -592,15 +631,20 @@ where
         sends = sends.saturating_add(1);
         match send().await {
             Ok(answer) => return HeldStatementWrite::Written(answer),
-            Err(error) if error.is_retryable() => match place.take(&held, &error) {
-                Ok(()) => note_failed_send(&held, sends, sends, &error),
-                Err(at_bound) => {
-                    return HeldStatementWrite::StoreAtBound {
-                        stop: at_bound.stop_of(subject),
-                        sends,
+            Err(error) if error.is_retryable() => {
+                if error.waited_in_the_server() {
+                    note_send_waited(&held);
+                }
+                match place.take(&held, &error) {
+                    Ok(()) => note_failed_send(&held, sends, sends, &error),
+                    Err(at_bound) => {
+                        return HeldStatementWrite::StoreAtBound {
+                            stop: at_bound.stop_of(subject),
+                            sends,
+                        }
                     }
                 }
-            },
+            }
             Err(error) => return HeldStatementWrite::Refused { error, sends },
         }
         since_regain = match wait_before_resend(&held, since_regain).await {

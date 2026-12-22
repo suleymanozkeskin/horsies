@@ -22,8 +22,11 @@
 //!   writes each end at its first send stops no worker, however many bytes of
 //!   results are in flight at once. The seats that run bound these ends, and
 //!   the claim gate counts them.
-//! - An end held for `T_self` with no send applied asks the same stop
-//!   ([`HeldEnd::stop_past_self_stop`]). No end is dropped silently.
+//! - An end about which the database gave no answer for `T_self` asks the
+//!   same stop ([`HeldEnd::stop_past_self_stop`]). No end is dropped silently.
+//!   A send that waited in the database until it was cancelled is an answer
+//!   ([`HeldEnd::send_waited`]): a transaction that holds the workflow run of
+//!   the end, or a DDL statement on the table of the ends, stops no worker.
 //! - The claim gate ([`HeldEnds::claim_gate`]) lets no claim start while
 //!   the liveness gate of the worker is closed, while the held ends and the
 //!   ends in transit reach the seat count of the worker
@@ -228,8 +231,19 @@ impl HeldEndsAtBound {
 pub enum HoldTimeLeft {
     /// The bound is this far ahead.
     Left(Duration),
-    /// The end was held for `T_self`.
+    /// The database gave no answer about the end for `T_self`.
     ReachedSelfStop,
+}
+
+/// Whether a hold passed one more `T_self` since the last send that waited in
+/// the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongHold {
+    NoneMore,
+    /// It did, and it is this long now.
+    PassedOneMore {
+        held_for: Duration,
+    },
 }
 
 /// The count and the bytes of the held ends and of those kept for a resend,
@@ -269,7 +283,7 @@ enum HandOverStage {
 struct Shared {
     capacity: HeldEndsCapacity,
     bounds: HeldEndsBounds,
-    /// `T_self`: how long an end may be held with no send applied.
+    /// `T_self`: how long the database may give no answer about an end.
     self_stop_after: Duration,
     liveness: LivenessGate,
     regains: LockRegains,
@@ -304,6 +318,9 @@ pub struct HeldEnd {
     subject: EndSubject,
     bytes: ByteSize,
     held_at: Instant,
+    /// The start of the self-stop time: the hold, or the last time that a
+    /// send waited in the database ([`Self::send_waited`]).
+    counted_from: Mutex<Instant>,
 }
 
 impl fmt::Debug for HeldEnd {
@@ -436,11 +453,13 @@ impl HeldEnds {
         self.0
             .telemetry
             .held_ends_changed(ledger.held_count, ledger.held_bytes);
+        let held_at = Instant::now();
         HeldEnd {
             ends: self.clone(),
             subject,
             bytes,
-            held_at: Instant::now(),
+            held_at,
+            counted_from: Mutex::new(held_at),
         }
     }
 
@@ -492,7 +511,7 @@ impl HeldEnds {
         &self.0.telemetry
     }
 
-    /// `T_self`: how long an end may be held with no send applied.
+    /// `T_self`: how long the database may give no answer about an end.
     pub fn self_stop_after(&self) -> Duration {
         self.0.self_stop_after
     }
@@ -550,10 +569,43 @@ impl HeldEnd {
         self.ends.telemetry()
     }
 
+    /// A send of the end waited in the database until it was cancelled, and the
+    /// server said so at `now`: the self-stop time counts from `now` again. The
+    /// database works, so a stop of the worker would lose the end and all other
+    /// work of the worker, and no other worker could write the end sooner. Says
+    /// whether the hold passed one more `T_self`.
+    pub fn send_waited(&self, now: Instant) -> LongHold {
+        let mut counted_from = self.lock_counted_from();
+        let self_stop_times = |until: Instant| {
+            self.held_for(until).as_nanos() / self.ends.0.self_stop_after.as_nanos().max(1)
+        };
+        let passed_before = self_stop_times(*counted_from);
+        *counted_from = now;
+        match self_stop_times(now) > passed_before {
+            true => LongHold::PassedOneMore {
+                held_for: self.held_for(now),
+            },
+            false => LongHold::NoneMore,
+        }
+    }
+
+    fn lock_counted_from(&self) -> MutexGuard<'_, Instant> {
+        // A poisoned lock means a panic while the instant was held; it is
+        // still a valid value, so it is used as it is.
+        self.counted_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The time since the hold.
+    pub fn held_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.held_at)
+    }
+
     /// The instant at which the end reaches its self-stop bound: `T_self`
-    /// after its hold.
+    /// after its hold, or after the last send that waited in the database.
     pub fn self_stop_at(&self) -> Instant {
-        self.held_at + self.ends.0.self_stop_after
+        *self.lock_counted_from() + self.ends.0.self_stop_after
     }
 
     /// The time left before the self-stop bound at `now`. Pure.
@@ -597,7 +649,7 @@ impl HeldEnd {
         Err(refused)
     }
 
-    /// The end was held for `T_self` and no send of it applied: ask the
+    /// The database gave no answer about the end for `T_self`: ask the
     /// worker to stop by the liveness rule (the claim gate closes at once).
     /// Returns the cause it asked with. Never waits.
     pub fn stop_past_self_stop(&self) -> EndPathStop {
@@ -646,6 +698,7 @@ impl Drop for KeptEnd<'_> {
             subject,
             bytes,
             held_at: _,
+            counted_from: _,
         } = self.held;
         let mut ledger = ends.lock();
         // Only `keep_for_resend` charges, and only its kept end gives back
