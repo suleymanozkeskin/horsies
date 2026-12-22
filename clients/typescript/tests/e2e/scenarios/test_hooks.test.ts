@@ -6,15 +6,18 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersG from "./helpers_g.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as helpersL from "./helpers_l.ts";
 import * as harness from "./harness.ts";
+import { feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import type { Mode } from "./programs/common.ts";
 import * as hookProgram from "./programs/notifications.ts";
 import {
   HOOK_GATE,
+  LATE_QUEUE,
   Release,
   hookKey,
 } from "./programs/notifications.ts";
@@ -96,6 +99,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const killedWorker = await helpersH.liveWorkerId(app, first.pid);
+          const feedStart = await watchFeed(app, "hok01");
 
           // Two graph runs: one completes, one fails (its label node ends with a declared error).
           const startedG1 = await harness.whenRangeOpen(() =>
@@ -148,7 +152,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
           // Two order runs: o1 is released and completes; o2 is cancelled. Both charge first.
           const startedO1 = await harness.whenRangeOpen(() =>
-            app.start(prog.orderFlow, { orderId: "o1" })
+            app.start(prog.orderFlow, { orderId: "o1", holdPack: false })
           );
 
           assert.equal(startedO1.kind, "STARTED", JSON.stringify(startedO1));
@@ -160,6 +164,10 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           const o1 = startedO1.run;
 
           await helpersL.waitWaitOpen(app, o1, "o1: the Release wait open");
+          await helpersH.waitUntil(
+            async () => ((await ledger.effects(url)).some((e) => e.effect === "pack" && e.key === "o1") ? true : undefined),
+            { bound: harness.STEP_BOUND, what: "o1: pack finished before release" },
+          );
 
           const chargeHooks: Record<string, readonly HookRunId[]> = {
             o1: await hookRuns(app, o1, 1, 1, "o1: the charge step hook"),
@@ -186,7 +194,7 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           );
 
           const startedO2 = await harness.whenRangeOpen(() =>
-            app.start(prog.orderFlow, { orderId: "o2" })
+            app.start(prog.orderFlow, { orderId: "o2", holdPack: true })
           );
 
           assert.equal(startedO2.kind, "STARTED", JSON.stringify(startedO2));
@@ -198,6 +206,10 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           const o2 = startedO2.run;
 
           await helpersL.waitWaitOpen(app, o2, "o2: the Release wait open");
+          await helpersH.waitUntil(
+            async () => ((await ledger.bodyStarts(url, "pack")).some((s) => s.key === "o2") ? true : undefined),
+            { bound: harness.STEP_BOUND, what: "o2: pack standing at its gate" },
+          );
           chargeHooks["o2"] = await hookRuns(app, o2, 1, 1, "o2: the charge step hook");
 
           const cancelled = await app.cancel(o2, {
@@ -212,6 +224,18 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           assert.equal(o2Read.kind, "NOT_COMPLETED", JSON.stringify(endO2));
           assert.equal(o2Read.reason?.kind, "CANCELLED", JSON.stringify(endO2));
           orderHooks["o2"] = await hookRuns(app, o2, undefined, 1, "o2: the one run end hook that started");
+          let packHooksO2: readonly HookRunId[] = [];
+
+          // guarantee: R18p
+          assert.ok((packHooksO2 = await hookRuns(app, o2, 2, 1, "o2: the cancelled pack step hook")).length > 0);
+          const packDone = { kind: "COMPLETED", value: { hook: "pack" } };
+
+          assert.deepEqual(
+            await helpers.waitForEnd(app, prog.notifyPack.ref(hookRunAt(packHooksO2, 0, "o2 pack hook") as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            }),
+            packDone,
+          );
 
           // Every hook run except slow_hook ends before the kill.
           for (const [orderId, runs] of Object.entries(orderHooks)) {
@@ -305,6 +329,13 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             invariants.eventsOf(await invariants.history(app, o1), "END_HOOK_NOT_STARTED_EVENT"),
             [],
           );
+
+          const notStarted = (await feedSince(app, "hok01", feedStart)).flatMap((event) =>
+            event.kind === "END_HOOK_NOT_STARTED_EVENT" ? [[event.run.toText(), event.step, event.code]] : []
+          );
+
+          // guarantee: E11p
+          assert.deepEqual(notStarted, [[o2.id.toText(), undefined, "RUN_LIMIT_FULL"]], `feed end hooks not started: ${JSON.stringify(notStarted)}`);
 
           // The attempts of the hooks: the graph end hook retried after its first attempt raised; the label hook
           // failed with the unhandled exception; the charge and audit hooks each completed in one attempt.
@@ -441,6 +472,125 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
 
           await invariants.checkOrigin(app, slow, { kind: "END_HOOK_OF", run: o1.id });
 
+          // o3: its deadline passes at the Release wait; its run end hooks start on DEADLINE_PASSED.
+          const startedO3 = await app.start(prog.orderFlow, { orderId: "o3", holdPack: false }, { deadline: H.Duration.seconds(2) });
+
+          assert.equal(startedO3.kind, "STARTED", JSON.stringify(startedO3));
+
+          if (startedO3.kind !== "STARTED") {
+            throw new Error(JSON.stringify(startedO3));
+          }
+
+          const o3 = startedO3.run;
+          const endO3 = await helpers.waitForEnd(app, o3, { bound: harness.STEP_BOUND });
+
+          await invariants.checkWorkflowNotCompleted(app, o3, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
+          assert.equal((endO3 as { readonly kind: string }).kind, "NOT_COMPLETED", JSON.stringify(endO3));
+          let o3Hooks: readonly HookRunId[] = [];
+
+          // guarantee: R27p
+          assert.ok((o3Hooks = await hookRuns(app, o3, undefined, 2, "o3: the run end hooks on DEADLINE_PASSED")).length > 0);
+          const o3Audit = prog.auditTrail.ref(hookRunAt(o3Hooks, 0, "o3 audit hook") as H.WorkflowRunId);
+
+          assert.deepEqual(await helpers.waitForEnd(app, o3Audit, { bound: harness.STEP_BOUND }), {
+            kind: "COMPLETED",
+            value: { orderId: "o3" },
+          });
+          await invariants.checkOrigin(app, o3Audit, { kind: "END_HOOK_OF", run: o3.id });
+
+          // late_label ends DEADLINE_PASSED while its queue is paused; boom_label raises.
+          const pausedLate = await app.queues.pause(LATE_QUEUE.name, { reason: "hok01: hold late_label past its deadline" });
+
+          assert.equal(pausedLate.kind, "APPLIED", JSON.stringify(pausedLate));
+          const startedG3 = await app.start(prog.lateGraph, { orderId: "g3", labelFails: false });
+          const startedG4 = await app.start(prog.boomGraph, { orderId: "g3", labelFails: false });
+
+          assert.ok(startedG3.kind === "STARTED" && startedG4.kind === "STARTED", JSON.stringify({ startedG3, startedG4 }));
+          const g3 = startedG3.run;
+          const g4 = startedG4.run;
+          let boomHooks: readonly HookRunId[] = [];
+
+          // guarantee: R18p
+          assert.ok((boomHooks = await hookRuns(app, g4, "boom_label", 1, "g4: boom_label node hook")).length > 0);
+
+          assert.deepEqual(
+            await helpers.waitForEnd(app, prog.notifyBoom.ref(hookRunAt(boomHooks, 0, "boom hook") as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            }),
+            { kind: "COMPLETED", value: { hook: "boom" } },
+          );
+
+          // Read the deadline of the waiting late_label run, and wait until the database clock is past it.
+          const deadline = await helpersH.waitUntil(
+            async () => {
+              const runId = await invariants.stepRunId(app, g3, "late_label", prog.lateLabelTask);
+
+              if (runId === undefined) {
+                return undefined;
+              }
+
+              const state = await app.state(prog.lateLabelTask.ref(runId as H.TaskRunId));
+
+              assert.equal(state.kind, "FOUND", JSON.stringify(state));
+
+              return state.kind === "FOUND" ? state.value.deadline : undefined;
+            },
+            { bound: harness.STEP_BOUND, what: "g3: late_label waiting with its deadline" },
+          );
+
+          await helpersH.waitUntil(
+            async () => ((await helpersG.databaseTime(app)).getTime() > deadline.getTime() ? true : undefined),
+            { bound: harness.STEP_BOUND, what: "g3: the database clock past the late_label deadline" },
+          );
+          const resumedLate = await app.queues.resume(LATE_QUEUE.name, { reason: "hok01: let late_label expire" });
+
+          assert.equal(resumedLate.kind, "APPLIED", JSON.stringify(resumedLate));
+          let lateHooks: readonly HookRunId[] = [];
+
+          // guarantee: R18p
+          assert.ok((lateHooks = await hookRuns(app, g3, "late_label", 1, "g3: late_label node hook")).length > 0);
+
+          assert.deepEqual(
+            await helpers.waitForEnd(app, prog.notifyLate.ref(hookRunAt(lateHooks, 0, "late hook") as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            }),
+            { kind: "COMPLETED", value: { hook: "late" } },
+          );
+
+          for (const [run, what] of [[g3, "g3"], [g4, "g4"]] as const) {
+            const ended = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+            assert.equal((ended as { readonly kind: string }).kind, "NOT_COMPLETED", `${what}: ${JSON.stringify(ended)}`);
+          }
+
+          // Every hook of o3 and every pack hook ends before the effects are read.
+          const o3Charge = await hookRuns(app, o3, 1, 1, "o3: the charge step hook");
+
+          assert.deepEqual(
+            await helpers.waitForEnd(app, prog.notifyCharge.ref(hookRunAt(o3Charge, 0, "o3 charge hook") as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            }),
+            { kind: "COMPLETED", value: { hook: "charge" } },
+          );
+
+          for (const [run, what] of [[o3, "o3"], [o1, "o1"]] as const) {
+            const packRuns = await hookRuns(app, run, 2, 1, `${what}: the pack step hook`);
+
+            assert.deepEqual(
+              await helpers.waitForEnd(app, prog.notifyPack.ref(hookRunAt(packRuns, 0, `${what} pack hook`) as H.TaskRunId), {
+                bound: harness.STEP_BOUND,
+              }),
+              packDone,
+            );
+          }
+
+          assert.deepEqual(
+            await helpers.waitForEnd(app, prog.slowHook.ref(hookRunAt(o3Hooks, 1, "o3 slow hook") as H.TaskRunId), {
+              bound: harness.STEP_BOUND,
+            }),
+            { kind: "COMPLETED", value: { hook: "slow" } },
+          );
+
           // effects_once: each hook saw the run, the input and the end of its subject (typed); a hook runs once per end.
           const graphKey: Record<string, string> = {
             g1: hookKey(g1.id, "g1", "COMPLETED", "completed"),
@@ -455,17 +605,43 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
           const chargeKey: Record<string, string> = {
             o1: `${o1.id.toText()}|1|o1|COMPLETED|completed`,
             o2: `${o2.id.toText()}|1|o2|COMPLETED|completed`,
+            o3: `${o3.id.toText()}|1|o3|COMPLETED|completed`,
           };
 
+          const effects = await ledger.effects(url);
+          const keysOf = (effect: string): Set<string> => new Set(effects.filter((e) => e.effect === effect).map((e) => e.key));
+
+          // guarantee: R27p
+          assert.ok(keysOf("audit").has("o2:CANCELLED:cancelled:CANCELLED_BY_OPERATOR"), JSON.stringify([...keysOf("audit")]));
+          // guarantee: R27p
+          assert.ok(keysOf("audit").has("o3:DEADLINE_PASSED:deadline_passed:WORKFLOW_RUN_DEADLINE_PASSED"), JSON.stringify([...keysOf("audit")]));
+          // guarantee: R18p
+          assert.ok(keysOf("pack_hook").has("o2|CANCELLED|cancelled"), JSON.stringify([...keysOf("pack_hook")]));
+          // guarantee: R18p
+          assert.ok(keysOf("late_hook").has("g3|DEADLINE_PASSED|deadline_passed"), JSON.stringify([...keysOf("late_hook")]));
+          // guarantee: R18p
+          assert.ok(keysOf("boom_hook").has("g3|FAILED|UNHANDLED_EXCEPTION"), JSON.stringify([...keysOf("boom_hook")]));
+          // effects_once: no effect beyond these, and none applied twice. The held pack of o2 applies no effect.
           await invariants.checkEffectsOnce(url, {
             label: new Set(["g1"]),
             dispatch: new Set(["g1"]),
-            charge: new Set(["o1", "o2"]),
+            charge: new Set(["o1", "o2", "o3"]),
+            pack: new Set(["o1", "o3"]),
             graph_hook: new Set(Object.values(graphKey)),
             label_hook: new Set(Object.values(labelKey)),
             charge_hook: new Set(Object.values(chargeKey)),
-            audit: new Set(["o1:COMPLETED", "o2:CANCELLED"]),
-            slow_hook: new Set([hookKey(o1.id, "o1", "COMPLETED", "completed")]),
+            pack_hook: new Set(["o1|COMPLETED|completed", "o2|CANCELLED|cancelled", "o3|COMPLETED|completed"]),
+            late_hook: new Set(["g3|DEADLINE_PASSED|deadline_passed"]),
+            boom_hook: new Set(["g3|FAILED|UNHANDLED_EXCEPTION"]),
+            audit: new Set([
+              "o1:COMPLETED:completed:completed",
+              "o2:CANCELLED:cancelled:CANCELLED_BY_OPERATOR",
+              "o3:DEADLINE_PASSED:deadline_passed:WORKFLOW_RUN_DEADLINE_PASSED",
+            ]),
+            slow_hook: new Set([
+              hookKey(o1.id, "o1", "COMPLETED", "completed"),
+              hookKey(o3.id, "o3", "DEADLINE_PASSED", "deadline_passed"),
+            ]),
           });
           await invariants.checkBodyStarts(url, {
             [invariants.pairKey("label", "g1")]: 1,
@@ -482,6 +658,19 @@ describe("HOK-01 end hooks on every trigger with typed inputs, a failing hook, a
             [invariants.pairKey("audit", "o1")]: 1,
             [invariants.pairKey("audit", "o2")]: 1,
             [invariants.pairKey("slow_hook", "o1")]: 2,
+            [invariants.pairKey("charge", "o3")]: 1,
+            [invariants.pairKey("charge_hook", "o3")]: 1,
+            [invariants.pairKey("pack", "o1")]: 1,
+            [invariants.pairKey("pack", "o2")]: 1,
+            [invariants.pairKey("pack", "o3")]: 1,
+            [invariants.pairKey("pack_hook", "o1")]: 1,
+            [invariants.pairKey("pack_hook", "o2")]: 1,
+            [invariants.pairKey("pack_hook", "o3")]: 1,
+            [invariants.pairKey("late_hook", "g3")]: 1,
+            [invariants.pairKey("boom_label", "g3")]: 1,
+            [invariants.pairKey("boom_hook", "g3")]: 1,
+            [invariants.pairKey("audit", "o3")]: 1,
+            [invariants.pairKey("slow_hook", "o3")]: 1,
           });
 
           const total =

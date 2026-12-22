@@ -10,15 +10,19 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, live_worker_id
-from tests.e2e.scenarios.programs.checkout import Charged, OrderIn, Program, effect_key, program
+from tests.e2e.scenarios.helpers_g import database_time, pass_database_time
+from tests.e2e.scenarios.programs.checkout import Charged, OrderIn, Program, effect_key, hold_gate, program
 from tests.e2e.scenarios.programs.common import Mode
+from tests.ss_support import uuid_of
 
 KEEP: Final = timedelta(seconds=12)
 """The keep window of the timed keys: above the time that a run of this program needs to end and be read, below the
@@ -95,20 +99,36 @@ async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set
     def timed(suffix: str) -> horsies.Once:
         return horsies.Once(f'{name}-{suffix}', keep=KEEP)
 
-    def order(suffix: str) -> OrderIn:
-        return OrderIn(ref=f'{name}-{suffix}')
+    def order(suffix: str, *, hold: bool = False) -> OrderIn:
+        return OrderIn(ref=f'{name}-{suffix}', hold=hold)
     runs: list[tuple[str, Any]] = []
 
+    # A key that was never used answers NoRunForKey.
+    unused = await app.run_for_key(form.definition, f'{name}-never-used')
+    # guarantee: R05p
+    assert isinstance(unused, horsies.NoRunForKey), unused
+
     # key_where replay and conflict: the same request gives the first run; another input names the first run.
-    first = made(await form.call(order('main'), timed('main')))
+    first = made(await form.call(order('main', hold=True), timed('main')))
     # guarantee: S6
     assert first.already is False, first
-    again = made(await form.call(order('main'), timed('main')))
+
+    async def main_at_gate() -> bool | None:
+        return True if any(s.key.startswith(f'{name}-main:') for s in ledger.body_starts(url, form.effect)) else None
+
+    await wait_until(main_at_gate, bound=STEP_BOUND, what=f'{name}: first main run at its gate')
+    # run_for_key names the open run while it runs.
+    open_key = await app.run_for_key(form.definition, f'{name}-main')
+    # guarantee: R05p
+    assert isinstance(open_key, horsies.Found) and open_key.value == horsies.KeyedRunOpen(run=first.run), open_key
+
+    again = made(await form.call(order('main', hold=True), timed('main')))
     # guarantee: R03p
     assert again.already is True and again.run == first.run, (first, again)
     conflict = await form.call(order('other'), timed('main'))
     # guarantee: R05p
     assert conflict == Conflict(run=first.run), conflict
+    ledger.open_gate(url, hold_gate(f'{name}-main'))
     runs.append(('main', first.run))
 
     # key_where concurrent: ten callers of one key make one run.
@@ -136,17 +156,41 @@ async def exercise(app: horsies.AsyncHorsies, form: Form, url: str) -> tuple[set
     # key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
     # guarantee: R06p
     assert isinstance(await app.wait(first.run, max_wait=STEP_BOUND), horsies.Completed)
-    inside = made(await form.call(order('main'), timed('main')))
-    assert inside.already is True and inside.run == first.run, (first, inside)
+    # Read the key row's real expires_at once; a replay 2 s before it must still return the first run,
+    # and the first new run's creation time must be >= that keep end.
+    with psycopg.connect(url, autocommit=True) as connection:
+        row = connection.execute(
+            'SELECT expires_at FROM horsies.horsies_idempotency_keys WHERE subject_id = %s',
+            (uuid_of(first.run),),
+        ).fetchone()
+    assert row is not None and row[0] is not None, (name, first.run, row)
+    keep_end = row[0]
+    # The replay is made 2 s before the keep end: a margin for the call itself, far under the 12 s window.
+    late_replay_at = keep_end - timedelta(seconds=2)
+    now_db = await database_time(app)
+    if now_db < late_replay_at:
+        await pass_database_time(app, late_replay_at - now_db, f'{name}: inside the last 2 s of keep')
+    inside = made(await form.call(order('main', hold=True), timed('main')))
+    # guarantee: P8-9
+    assert inside.already is True and inside.run == first.run, (first, inside, keep_end)
     kept = await app.run_for_key(form.definition, f'{name}-main')
     assert isinstance(kept, horsies.Found) and kept.value == horsies.KeyedRunEnded(run=first.run, end=horsies.RunEndKind.COMPLETED), kept
 
     async def new_run() -> Made | None:
-        answer = made(await form.call(order('main'), timed('main')))
+        answer = made(await form.call(order('main', hold=True), timed('main')))
         return answer if not answer.already else None
 
     second = await wait_until(new_run, bound=KEEP + STEP_BOUND, what=f'{name}: a new run after the keep window')
     assert second.run != first.run, second
+    second_state = await app.state(second.run)
+    assert isinstance(second_state, horsies.Found), second_state
+    second_created = (
+        second_state.value.sent_at
+        if isinstance(second_state.value, horsies.TaskRunState)
+        else second_state.value.started_at
+    )
+    # guarantee: P8-9
+    assert second_created >= keep_end, (second_created, keep_end)
     runs.append(('main', second.run))
     newest = await app.run_for_key(form.definition, f'{name}-main')
     assert isinstance(newest, horsies.Found) and newest.value.run == second.run, newest
