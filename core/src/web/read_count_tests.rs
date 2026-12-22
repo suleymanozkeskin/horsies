@@ -71,7 +71,7 @@ impl CountedWeb {
 fn four_steps_and_a_new_segment(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         for value in [b"1", b"2", b"3", b"4"] {
-            let _published = ctx.publish("stage", value).await?;
+            ctx.publish("stage", value).await?;
         }
         ctx.new_segment(b"{}".to_vec(), None)
     })
