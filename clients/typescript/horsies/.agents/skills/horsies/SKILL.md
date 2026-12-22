@@ -167,7 +167,7 @@ Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deploym
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
 - Use a graph for a shape that the input decides. Make every node id unique. Give `checkInputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crashAt`, a lost worker, a lost reply (`loseNextReply`), a retry after `clock.advance`.
-- Run `horsies check ./setup.ts` in CI, and `app.ops.checkLive()` before a deploy.
+- Run `horsies check ./setup.ts` in CI, and `horsies check ./setup.ts --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 - Turn on `horsies/no-dropped-result` and `@typescript-eslint/switch-exhaustiveness-check` (`@horsies/eslint-plugin`): a dropped outcome and a `switch` that misses an outcome are errors.
 
 ## Deployment facts
@@ -178,6 +178,6 @@ Reasons are `INVALID_CALL` (change the call), `DEPLOY_ERROR` (change the deploym
 - A stored value is read strictly. Add a field with `h.optional`. Never rename a stored field, a task name, a signal name or a declared error code.
 - A transaction pooler is not usable for listeners. Give `database: { poolerSessionUrl }` a direct session URL.
 - Keep the clock of each sender within 5 minutes of the database clock. A send outside that range is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
-- Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. A send before it is refused (`RETENTION_CLASS_NOT_REGISTERED` and others). The `FUTURE_ID_RANGES` check of `app.ops.health()` passes when the app is ready.
+- Start a worker with the same `Definitions` before the first send. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NOT_SENT` with a `DEPLOY_ERROR`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TRANSIENT_ERROR` with `ID_RANGE_NOT_OPEN`: repeat it later. The `FUTURE_ID_RANGES` check of `app.ops.health()` passes when the app is ready.
 - The docs site is https://suleymanozkeskin.github.io/horsies/ . The TypeScript section is https://suleymanozkeskin.github.io/horsies/typescript/ .
 - `npx horsies get-docs [--output DIR]` fetches the docs pages of this release. `npx horsies skills install --target DIR` copies these skill files into `DIR/horsies/`.

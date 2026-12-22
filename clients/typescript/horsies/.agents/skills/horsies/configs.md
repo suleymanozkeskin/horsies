@@ -63,11 +63,11 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 }
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
+- `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`), each with its place in the code.
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
-- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.
-  `logStatements: true` logs each SQL statement of the client as one INFO record on the `horsies.sql` logger.
+- `database`: `{ url, poolSize: 5, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required. The pool opens at most `poolSize` + 10 connections.
+  `logStatements: true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The worker process and a process that only sends do not write INFO records to stderr (see `monitoring.md`, `Telemetry`).
   Behind a transaction pooler, give `poolerSessionUrl`: a direct session URL for listeners.
 - Other `create` options: `scheduler`, `appDatabases`, `telemetry`, `valueCodec`, `refuseSendsAndStarts` (a rolling deploy), `giveUpAfter` (5 s).
 - `await app.close()` closes the connections. `await using app = ...` closes them at the end of the block. A call after close is a defect.
@@ -79,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 
 | Group | Runs | Settings |
 |---|---|---|
-| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (default 0: a durable function on this group runs no database step; at most `database.poolSize`) |
+| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (default 0, at most `database.poolSize`: a number that `horsies check --live` adds to the connections of each child) |
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
 | `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
@@ -99,7 +99,7 @@ const FULL_WORKER: Worker = {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
-  A worker that runs a `runDatabaseStep` needs `databaseStepConnections` of 1 or more. The test runtime needs no setting, and a default worker refuses the step.
+  A `runDatabaseStep` uses the pool of its child process with every value of `databaseStepConnections`, also with 0.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wakeUpTimeLimit` 60 s,
@@ -129,10 +129,12 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING]
 - A pattern is `interval(every)`, `hourly({ minute, second })`, `daily({ hour, minute })`, `weekly({ days: ["MONDAY"], hour, minute })`,
   `monthly({ day, hour, minute })` or `cron("5-field expression")`. It fires in the IANA zone that you give.
 - `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted.
-- A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`.
+- A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`. A workflow target starts the version that the schedule names.
 - Run schedules by giving the app `scheduler: {}` (or `{ checkInterval }`). Several schedulers never fire one slot twice.
+- Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`.
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
+  A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
   `change` and `remove` work only on data schedules. `pause`, `resume`, `fire(name, { fireTime, reason })`, `state(name)` and `fires(name, { pageSize })` work on both.
 - `pattern.fireTimes({ timezone, start, end, limit })` gives the fire times in `[start, end)`, at most `limit` (1 to 10,000), with no database. It is a method of a pattern value:
 
@@ -162,7 +164,7 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 
 | Option | Purpose |
 |---|---|
-| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
+| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` | Logs, a Prometheus-format metrics port, OTLP traces. The default is text logs, no port and no traces. The log levels are in `monitoring.md`, `Telemetry`. |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
 | `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
 | `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
@@ -191,6 +193,16 @@ The CLI has no installation reset.
 | 3 | A live check that a transient fault stopped. Run it again. |
 | 5 | The module raised on import, or exports no `definitions`. |
 | 64 | The command line is wrong. |
+
+Each problem and finding is three lines on stderr: the code with its subject and detail, the place in the code, and a suggested fix:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.ts:5:16
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
 
 `horsies worker` exit codes:
 
@@ -243,11 +255,11 @@ export async function runCheckExample(_url: string): Promise<void> {
 ```
 
 - `OK` holds `{ definitions, buildersRun, findings, defaults }`: the counts that the check covered, the findings, and the options that took their default. The CLI prints each default as a `[DEFAULT]` line.
-- `ERR` holds `InvalidConfig` with `problems`, all at once. A `ConfigProblem` has `severity` (`"PROBLEM"` or `"FINDING"`), `code`, `subject.text` and `detail`.
+- `ERR` holds `InvalidConfig` with `problems`, all at once. A `ConfigProblem` has `severity` (`"PROBLEM"` or `"FINDING"`), `code`, `subject.text`, `detail` and `location`: a `SourceLocation` (`file`, `line`, `column`) or a `NoSourceLocation` (`cause`).
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
   `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
 - A dropped outcome is a lint error, not a check problem: turn on `horsies/no-dropped-result` of `@horsies/eslint-plugin`, and `@typescript-eslint/switch-exhaustiveness-check` for a `switch` that misses an outcome.
-- `await app.ops.checkLive()` reads the database: connection budget, workers that disagree on settings or modes, waiting work on an unserved route,
+- `await app.ops.checkLive()` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LIVE_CHECK_PASSED`, `LIVE_CHECK_FOUND_PROBLEMS` (with `problems`) or `NOT_CHECKED`.
 - `await app.ops.replayTest({ maxRuns: 1_000 })` replays the open durable-function runs on this build with no side effects. It gives `REPLAY_CLEAN`, `REPLAY_FOUND_PROBLEMS` (runs that would quarantine, grouped by first difference), `REPLAY_INCOMPLETE` or `NOT_TESTED`. Run it before a deploy.
 
