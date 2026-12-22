@@ -39,8 +39,9 @@ use crate::core::mask_database_url;
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::CodecRoot;
-use crate::events::StepNumber;
-use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::events::{
+    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it

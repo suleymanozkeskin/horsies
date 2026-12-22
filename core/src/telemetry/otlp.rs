@@ -464,8 +464,7 @@ mod tests {
     use crate::catalog::{BuiltInCode, SeatEndCode};
     use crate::core::task::error::{OperationalCode, TaskErrorCode};
     use crate::core::task::ExecutionMode;
-    use crate::events::AttemptNumber;
-    use crate::events::StepNumber;
+    use crate::events::{AttemptNumber, StepNumber};
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
 
     /// The API text of a workflow run id, as a span attribute and a log line show it.
