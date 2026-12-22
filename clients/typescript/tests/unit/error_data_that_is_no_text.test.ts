@@ -64,7 +64,7 @@ function failedRun(kind: "task_ended" | "workflow_ended"): ScriptedAnswer {
       kind: "observed",
       fact:
         kind === "task_ended"
-          ? { kind, outcome: "FAILED", ...ended, failure: { ...failure, stored_error_data: slot(SEALED) }, stored_result: null }
+          ? { kind, outcome: "FAILED", ...ended, failure: { ...failure, stored_error_data: slot(SEALED) }, stored_result: null, codec_root: { kind: "task_run", id: RUN_UUID } }
           : { kind, state: "FAILED", ...ended, failure, stored_result: slot(SEALED), codec_root: RUN_UUID },
     },
   });

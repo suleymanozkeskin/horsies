@@ -277,7 +277,7 @@ A value codec transforms stored values, for example to encrypt or to compress th
 | `decode` | `data: bytes`, `context: CodecContext` | The canonical bytes, or `None` when the key of the run tree was destroyed |
 
 - `data` is the canonical bytes without the header.
-- `context.role` is the role of the value. `context.root` is the root of its run tree.
+- `context.role` is the role of the value. `context.root` is the root of its run tree. Every reader gives the codec the role and the root that the writer gave: also a durable body that reads or awaits a value of another run.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
 - A codec that raises while a worker applies a [held call](/horsies/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
