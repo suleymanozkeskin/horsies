@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import * as otel from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { test } from "bun:test";
 import { Client } from "pg";
@@ -1317,6 +1318,7 @@ async function withTracing<T>(
   });
 
   otel.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
+  otel.propagation.setGlobalPropagator(new W3CTraceContextPropagator());
   otel.trace.setGlobalTracerProvider(provider);
   const tracer = otel.trace.getTracer("surface-reasons-test");
 
@@ -1334,6 +1336,7 @@ async function withTracing<T>(
     });
   } finally {
     otel.trace.disable();
+    otel.propagation.disable();
     otel.context.disable();
   }
 }
