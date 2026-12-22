@@ -11,25 +11,32 @@
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::database_step::{DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTx};
 use super::invalid_call::InvalidDurableCall;
 use super::segments::NewSegmentError;
-use super::tests::DurableFixture;
+use super::tests::{flaky_retry_options, DurableFixture};
 use super::{
     run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult, DurableRunOptions,
-    DurableTaskRequest, DurableTurnOutcome,
+    DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome, InlineStepConfig, StepRetry,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
 use crate::client::{Connected, FaultSeam};
 use crate::core::registry::task::TaskRegistry;
+use crate::core::task::fn_trait::{AsyncTaskFn, TaskMetadata};
+use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks, TaskError};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{
-    AppCode, AppCodeParts, DurableBody, DurableBodyFuture, DurableContextHandle, HostedCode,
-    WorkflowCode, WorkflowCodeKey,
+    AppCode, AppCodeParts, DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody,
+    DurableBodyFuture, DurableContextHandle, HostedCode, InlineStepCall, WorkflowCode,
+    WorkflowCodeKey,
 };
 use crate::operations::ops::replay_test::{
     ReplayCouldNotTestReason, ReplayReachedStep, ReplayReport, ReplayTest, REPLAY_RUNS_MAXIMUM,
@@ -42,6 +49,8 @@ use crate::worker::from_manifest::AppCodec;
 const PARENT: &str = "dur.parent";
 const RECORDED_TASK: &str = "work.echo";
 const CHANGED_TASK: &str = "work.inline";
+const INLINE_TASK: &str = "work.inline";
+const DATABASE_TASK: &str = "work.db";
 
 /// A body that runs `task` as a queued step, then completes.
 fn step_body(task: &'static str) -> Arc<dyn DurableBody> {
@@ -54,7 +63,86 @@ fn step_body(task: &'static str) -> Arc<dyn DurableBody> {
     })
 }
 
+/// How each attempt of a registered step body ends.
+#[derive(Debug, Clone, Copy)]
+enum AttemptEnd {
+    Succeeds,
+    /// The declared failure `FLAKY`, which the steps of these tests retry
+    /// after 60 s.
+    IsFlaky,
+}
+
+/// The registered bodies of `work.inline` and `work.db`. Each run of one of
+/// them adds 1 to `runs`.
+#[derive(Clone)]
+struct StepBodies {
+    runs: Arc<AtomicUsize>,
+    end: AttemptEnd,
+}
+
+impl StepBodies {
+    fn that_end(end: AttemptEnd) -> Self {
+        Self {
+            runs: Arc::new(AtomicUsize::new(0)),
+            end,
+        }
+    }
+
+    fn runs(&self) -> usize {
+        self.runs.load(Ordering::SeqCst)
+    }
+}
+
+impl AsyncTaskFn for StepBodies {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let _before = self.runs.fetch_add(1, Ordering::SeqCst);
+        let result = match self.end {
+            AttemptEnd::Succeeds => RawTaskResult::Ok(ResultBlocks::from_vec(b"1".to_vec())),
+            AttemptEnd::IsFlaky => RawTaskResult::Err(
+                TaskError::custom("FLAKY", "the attempt failed").expect("a custom code"),
+            ),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+impl DatabaseStepBody for StepBodies {
+    fn run<'a, 'tx>(
+        &self,
+        _tx: DatabaseStepTx<'a, 'tx>,
+        _plain_input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        let _before = self.runs.fetch_add(1, Ordering::SeqCst);
+        let result = match self.end {
+            AttemptEnd::Succeeds => Ok(b"1".to_vec()),
+            AttemptEnd::IsFlaky => Err(DatabaseStepBodyError::Declared {
+                error_code: "FLAKY".to_owned(),
+                error_message: None,
+                error_data: None,
+            }),
+        };
+        Box::pin(async move { result })
+    }
+}
+
 fn code_with(body: Option<Arc<dyn DurableBody>>) -> Arc<AppCode> {
+    code_with_steps(body, None)
+}
+
+fn code_with_steps(body: Option<Arc<dyn DurableBody>>, steps: Option<&StepBodies>) -> Arc<AppCode> {
+    let mut tasks = TaskRegistry::new();
+    let mut database_steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    if let Some(steps) = steps {
+        let inline = RegisteredTask::Async {
+            task: Arc::new(steps.clone()),
+            metadata: TaskMetadata::default(),
+        };
+        tasks
+            .register(INLINE_TASK, inline)
+            .expect("the task registers");
+        let name = RegisteredName::new(DATABASE_TASK.to_owned()).expect("a name");
+        let _none = database_steps.insert(name, Arc::new(steps.clone()));
+    }
     let mut workflows = WorkflowCode::new();
     if let Some(body) = body {
         workflows
@@ -68,8 +156,8 @@ fn code_with(body: Option<Arc<dyn DurableBody>>) -> Arc<AppCode> {
             .expect("the body registers");
     }
     Arc::new(AppCode::new(AppCodeParts {
-        tasks: TaskRegistry::new(),
-        database_steps: BTreeMap::new(),
+        tasks,
+        database_steps,
         workflows,
         value_types: BTreeMap::new(),
         child_start: ChildStartHook::NoHook,
@@ -80,8 +168,13 @@ fn code_with(body: Option<Arc<dyn DurableBody>>) -> Arc<AppCode> {
 /// Starts a parent run and runs its first wake-up with the recorded body, so
 /// that it is live with one recorded step.
 async fn live_run(fx: &DurableFixture) -> Uuid {
+    live_run_of(fx, code_with(None), step_body(RECORDED_TASK).as_ref()).await
+}
+
+/// Starts a parent run and runs its first wake-up with `body` on the code
+/// `recorded`, so that it is live with the steps that the body recorded.
+async fn live_run_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn DurableBody) -> Uuid {
     let run = fx.start_parent(b"{}").await;
-    let recorded = code_with(None);
     let options = DurableRunOptions::for_test_url(fx.db.url());
     let report = run_hosted_wake_up(
         Arc::clone(&fx.pool),
@@ -93,11 +186,18 @@ async fn live_run(fx: &DurableFixture) -> Uuid {
             database_app: super::database_step_app_database(),
             ids: crate::client::IdClock::Wall,
         },
-        step_body(RECORDED_TASK).as_ref(),
+        body,
     )
     .await
     .expect("the first wake-up runs");
-    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Suspend { .. } | DurableTurnOutcome::Yield { .. }
+        ),
+        "{:?}",
+        report.outcome
+    );
     run
 }
 
@@ -202,6 +302,216 @@ async fn a_changed_body_gives_a_group_with_the_first_difference() {
     );
     assert!(report.could_not_test.is_empty());
     assert_eq!(journal_size(&fx).await, before, "the replay wrote a row");
+}
+
+/// The kind of a step that runs inside its wake-up.
+#[derive(Debug, Clone, Copy)]
+enum StepInWakeUp {
+    Inline,
+    Database,
+}
+
+/// Runs the registered step body of `kind` as a step.
+async fn run_step_in_wake_up(
+    ctx: &DurableContextHandle,
+    kind: StepInWakeUp,
+) -> Result<DurableStepOutcome, DurableBodyError> {
+    let retry = StepRetry::from_stored_options(&flaky_retry_options(1, 60));
+    match kind {
+        StepInWakeUp::Inline => {
+            ctx.run_inline_step(InlineStepCall {
+                task_name: INLINE_TASK.to_owned(),
+                plain_input: b"{}".to_vec(),
+                config: InlineStepConfig {
+                    retry,
+                    ..InlineStepConfig::default()
+                },
+                end_hooks: Vec::new(),
+            })
+            .await
+        }
+        StepInWakeUp::Database => {
+            ctx.run_database_step(DatabaseStepCall {
+                task_name: DATABASE_TASK.to_owned(),
+                plain_input: b"{}".to_vec(),
+                config: DatabaseStepConfig {
+                    retry,
+                    ..DatabaseStepConfig::default()
+                },
+                end_hooks: Vec::new(),
+            })
+            .await
+        }
+    }
+}
+
+/// A body that runs a step of `kind`, then a queued step.
+fn body_with_a_step_in_its_wake_up(kind: StepInWakeUp) -> Arc<dyn DurableBody> {
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _ended = run_step_in_wake_up(&ctx, kind).await?;
+            ctx.run_step(DurableTaskRequest::new(RECORDED_TASK, b"\"x\"".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+        })
+    })
+}
+
+/// Asserts that the replay of the one live run with `code` is clean, runs no
+/// step body and writes no row.
+async fn assert_replays_clean_without_a_step(
+    fx: &DurableFixture,
+    code: Arc<AppCode>,
+    steps: &StepBodies,
+    kind: StepInWakeUp,
+) {
+    let (rows, runs) = (journal_size(fx).await, steps.runs());
+    let report = replay(fx, code, 10).await.expect("the replay runs");
+    assert!(report.clean(), "{kind:?}: {report:?}");
+    assert_eq!(report.tested, 1, "{kind:?}");
+    assert_eq!(steps.runs(), runs, "{kind:?}: the replay ran a step body");
+    assert_eq!(
+        journal_size(fx).await,
+        rows,
+        "{kind:?}: the replay wrote a row"
+    );
+}
+
+/// An inline step and a database step that ended are read from their record,
+/// as every other recorded step.
+#[tokio::test]
+async fn a_step_that_ended_inside_its_wake_up_replays_clean() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let steps = StepBodies::that_end(AttemptEnd::Succeeds);
+        let body = body_with_a_step_in_its_wake_up(kind);
+        let code = code_with_steps(Some(Arc::clone(&body)), Some(&steps));
+        let _run = live_run_of(&fx, Arc::clone(&code), body.as_ref()).await;
+        assert_eq!(steps.runs(), 1, "{kind:?}");
+        assert_replays_clean_without_a_step(&fx, code, &steps, kind).await;
+    }
+}
+
+/// The next attempt of an open step belongs to a wake-up: the replay ends at
+/// the step.
+#[tokio::test]
+async fn a_step_that_waits_for_its_next_attempt_replays_clean_and_starts_no_attempt() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let steps = StepBodies::that_end(AttemptEnd::IsFlaky);
+        let body = body_with_a_step_in_its_wake_up(kind);
+        let code = code_with_steps(Some(Arc::clone(&body)), Some(&steps));
+        let _run = live_run_of(&fx, Arc::clone(&code), body.as_ref()).await;
+        assert_eq!(steps.runs(), 1, "{kind:?}");
+        assert_replays_clean_without_a_step(&fx, code, &steps, kind).await;
+    }
+}
+
+/// A body that records the time and yields.
+fn records_the_time() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _now = ctx.now().await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    })
+}
+
+/// A deploy that adds an inline step or a database step after the recorded
+/// steps quarantines no run.
+#[tokio::test]
+async fn a_new_step_inside_the_wake_up_after_the_recorded_steps_replays_clean() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let _run = live_run_of(&fx, code_with(None), records_the_time().as_ref()).await;
+        let steps = StepBodies::that_end(AttemptEnd::Succeeds);
+        let body: Arc<dyn DurableBody> =
+            Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+                Box::pin(async move {
+                    let _now = ctx.now().await?;
+                    let _ended = run_step_in_wake_up(&ctx, kind).await?;
+                    Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+                })
+            });
+        let code = code_with_steps(Some(body), Some(&steps));
+        assert_replays_clean_without_a_step(&fx, code, &steps, kind).await;
+    }
+}
+
+/// A build that has no body for a recorded step quarantines the run at that
+/// step.
+#[tokio::test]
+async fn a_recorded_step_whose_body_the_build_does_not_have_is_a_difference() {
+    let fx = DurableFixture::new().await;
+    let steps = StepBodies::that_end(AttemptEnd::Succeeds);
+    let body = body_with_a_step_in_its_wake_up(StepInWakeUp::Inline);
+    let recorded = code_with_steps(None, Some(&steps));
+    let _run = live_run_of(&fx, recorded, body.as_ref()).await;
+    let report = replay(&fx, code_with(Some(body)), 10)
+        .await
+        .expect("the replay runs");
+    let [group] = report.groups.as_slice() else {
+        panic!("one group of one difference, got {report:?}");
+    };
+    assert!(
+        group.first_difference.contains(INLINE_TASK),
+        "{}",
+        group.first_difference
+    );
+}
+
+/// Whether a body asks for a new segment while its queued step is open.
+#[derive(Debug, Clone, Copy)]
+enum EarlySegment {
+    NotAsked,
+    Asked,
+}
+
+/// A body that starts a queued step, asks for a new segment or not, and
+/// records the time.
+fn starts_a_step_and_records_the_time(early: EarlySegment) -> Arc<dyn DurableBody> {
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let _open = ctx
+                .start_step(DurableTaskRequest::new(RECORDED_TASK, b"\"x\"".to_vec()))
+                .await?;
+            match early {
+                EarlySegment::NotAsked => {}
+                EarlySegment::Asked => match ctx.new_segment(b"{}".to_vec(), None) {
+                    Err(DurableBodyError::NewSegment(_)) => {}
+                    ended => return ended,
+                },
+            }
+            let _now = ctx.now().await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    })
+}
+
+/// A refused `new_segment` is a recorded call. A deploy that adds one before a
+/// recorded step quarantines the run, so the replay reports it.
+#[tokio::test]
+async fn a_refused_new_segment_that_a_build_adds_before_a_recorded_step_is_a_difference() {
+    let fx = DurableFixture::new().await;
+    let recorded = starts_a_step_and_records_the_time(EarlySegment::NotAsked);
+    let _run = live_run_of(&fx, code_with(None), recorded.as_ref()).await;
+    let unchanged = replay(&fx, code_with(Some(recorded)), 10)
+        .await
+        .expect("the replay runs");
+    assert!(unchanged.clean(), "{unchanged:?}");
+
+    let changed = starts_a_step_and_records_the_time(EarlySegment::Asked);
+    let report = replay(&fx, code_with(Some(changed)), 10)
+        .await
+        .expect("the replay runs");
+    let [group] = report.groups.as_slice() else {
+        panic!("one group of one difference, got {report:?}");
+    };
+    assert!(
+        group.first_difference.starts_with("step 2:"),
+        "{}",
+        group.first_difference
+    );
 }
 
 /// A version with no body in the app code is listed as one that could not be

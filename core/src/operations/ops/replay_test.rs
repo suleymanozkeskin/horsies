@@ -3,10 +3,12 @@
 //! runs, with no side effect.
 //!
 //! - Each live durable run (active or paused) runs the body of its version
-//!   once over its recorded steps, in dry replay mode: the first call beyond
-//!   the journal ends the replay and nothing is written. The body is the one
-//!   that the [`AppCode`] of the client registers for the version, with the
-//!   segment step limit of the version's declaration.
+//!   once over its recorded steps, in dry replay mode: the first call that
+//!   starts work (a call beyond the journal, or the next attempt of an open
+//!   inline or database step) ends the replay, no step body runs and nothing
+//!   is written. The body is the one that the [`AppCode`] of the client
+//!   registers for the version, with the segment step limit of the version's
+//!   declaration; its step calls find the step bodies in the same [`AppCode`].
 //! - The first difference (a journal mismatch, a changed step input, a body
 //!   that raises) is the difference of the run. The report groups the runs
 //!   that differ by workflow, version and text.
@@ -33,10 +35,11 @@ use crate::broker::core_rows::{column, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::InvalidCallCode;
-use crate::client::Connected;
+use crate::client::{Connected, IdClock};
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::db::{CheckoutClass, CorePool, ParameterType, TypedStatement};
-use crate::host::{AppCode, WorkflowCodeKey};
+use crate::host::hosted_steps::CodeAccess;
+use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::operations::commands::refusal_sets::{refusal_set, INFRASTRUCTURE_CODES};
 use crate::operations::commands::support::{invalid_call, open_pools, read_site};
 use crate::operations::{
@@ -44,6 +47,7 @@ use crate::operations::{
 };
 use crate::refusal::{CallField, Failure, RefusalCode, RefusalOf, RegisteredName, SubjectTarget};
 use crate::worker::from_manifest::AppDefinitions;
+use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::frontier::dry_replay::{
     dry_replay_hosted, DryReplayEnd, DryReplayFailure, DryReplayInputs, NotReplayableKind,
 };
@@ -236,6 +240,11 @@ impl CoreOperation for ReplayTest {
             let (live, total) = read_live_durable_runs(&pool, self.max_runs)
                 .await
                 .map_err(|error| error.failure(&site))?;
+            let step_code = CodeAccess::Hosted(Arc::new(HostedCode {
+                code: Arc::clone(&self.code),
+                database_app: database_step_app_database(),
+                ids: IdClock::Wall,
+            }));
             let mut tally = Tally::default();
             for run in &live {
                 let inputs = DryReplayInputs {
@@ -246,6 +255,7 @@ impl CoreOperation for ReplayTest {
                     max_steps_per_segment: crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT
                         as i32,
                     run: run.run,
+                    code: step_code.clone(),
                 };
                 tally.note(
                     run,

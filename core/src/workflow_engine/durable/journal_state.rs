@@ -14,9 +14,11 @@
 //!   slots through its `ValueCodec` on live calls and on replays, preserving
 //!   key erasure (`ValueErased`).
 //! - Every slot obeys its existing value-store limit (`KEY_TEXT_STORED_MAXIMUM`,
-//!   `STORED_VALUE_MAXIMUM`, or `STORED_WRAPPER_MAXIMUM`), metadata obeys
-//!   `STORED_VALUE_WRAPPER_MARGIN`, and every encoded frame obeys
-//!   `STORED_WRAPPER_MAXIMUM` on both encode and decode.
+//!   `STORED_VALUE_MAXIMUM`, or `STORED_WRAPPER_MAXIMUM`), the metadata of one
+//!   run obeys `STORED_VALUE_WRAPPER_MARGIN` (the answer of a wait for all
+//!   holds the metadata of many runs: only the bound of the frame applies to
+//!   their sum), and every encoded frame obeys `STORED_WRAPPER_MAXIMUM` on both
+//!   encode and decode.
 //! - Pre-release: no pre-change journals are kept; foreign headers fail closed.
 
 #![deny(
@@ -557,13 +559,42 @@ impl StoredRecordedRead {
 // Binary frame codec (`magic || meta_len || meta_json || slot_count || slots`)
 // ---------------------------------------------------------------------------
 
-fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u8>, String> {
+/// The form of one kind of frame: its header, and the most bytes that its
+/// metadata has.
+struct FrameForm {
+    magic: &'static [u8; 4],
+    metadata_maximum: usize,
+}
+
+/// A recorded read: the metadata of one run.
+const READ_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_READ_MAGIC,
+    metadata_maximum: STORED_VALUE_WRAPPER_MARGIN,
+};
+
+/// The stored answer of one member of an open wait for all: the metadata of
+/// one run.
+const MEMBER_ANSWER_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_OPEN_WAIT_MEMBER_MAGIC,
+    metadata_maximum: STORED_VALUE_WRAPPER_MARGIN,
+};
+
+/// A recorded wait answer: a wait for all holds the metadata of each of its
+/// other-run members, so only the bound of the whole frame applies to their
+/// sum.
+const WAIT_ANSWER_FRAME: FrameForm = FrameForm {
+    magic: JOURNAL_WAIT_ANSWER_MAGIC,
+    metadata_maximum: STORED_WRAPPER_MAXIMUM,
+};
+
+fn encode_framed(form: &FrameForm, meta: &Value, slots: &[&[u8]]) -> Result<Vec<u8>, String> {
     let meta_bytes = serde_json::to_vec(meta)
         .map_err(|err| format!("journal metadata did not encode: {err}"))?;
-    if meta_bytes.len() > STORED_VALUE_WRAPPER_MARGIN {
+    if meta_bytes.len() > form.metadata_maximum {
         return Err(format!(
-            "journal metadata size {} exceeds margin {STORED_VALUE_WRAPPER_MARGIN}",
-            meta_bytes.len()
+            "journal metadata size {} exceeds its maximum {}",
+            meta_bytes.len(),
+            form.metadata_maximum
         ));
     }
     let slot_count = u8::try_from(slots.len())
@@ -581,7 +612,7 @@ fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u
         ));
     }
     let mut out = Vec::with_capacity(total_len);
-    out.extend_from_slice(magic);
+    out.extend_from_slice(form.magic);
     let meta_len = u32::try_from(meta_bytes.len())
         .map_err(|_| "journal metadata length exceeds u32".to_owned())?;
     out.extend_from_slice(&meta_len.to_be_bytes());
@@ -596,23 +627,21 @@ fn encode_framed(magic: &[u8; 4], meta: &Value, slots: &[&[u8]]) -> Result<Vec<u
     Ok(out)
 }
 
-fn decode_framed<'a>(
-    expected_magic: &[u8; 4],
-    bytes: &'a [u8],
-) -> Result<(Value, Vec<&'a [u8]>), String> {
+fn decode_framed<'a>(form: &FrameForm, bytes: &'a [u8]) -> Result<(Value, Vec<&'a [u8]>), String> {
     if bytes.len() > STORED_WRAPPER_MAXIMUM {
         return Err(format!(
             "journal frame size {} exceeds STORED_WRAPPER_MAXIMUM ({STORED_WRAPPER_MAXIMUM})",
             bytes.len()
         ));
     }
-    if bytes.len() < 9 || &bytes[..4] != expected_magic {
+    if bytes.len() < 9 || &bytes[..4] != form.magic {
         return Err("missing or foreign journal frame header".to_owned());
     }
     let meta_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    if meta_len > STORED_VALUE_WRAPPER_MARGIN {
+    if meta_len > form.metadata_maximum {
         return Err(format!(
-            "journal metadata size {meta_len} exceeds margin {STORED_VALUE_WRAPPER_MARGIN}"
+            "journal metadata size {meta_len} exceeds its maximum {}",
+            form.metadata_maximum
         ));
     }
     let meta_end = 8usize
@@ -1495,12 +1524,12 @@ impl StoredRecordedRead {
         };
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("recorded read metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_READ_MAGIC, &meta_val, &slots)
+        encode_framed(&READ_FRAME, &meta_val, &slots)
     }
 
     /// Decodes an `HJR1` binary-framed journal envelope.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_READ_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&READ_FRAME, bytes)?;
         let meta: RecordedReadMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("recorded read metadata did not decode: {err}"))?;
         Ok(match meta {
@@ -1549,12 +1578,12 @@ impl StoredChangeAnswer {
         let meta = pack_change_answer(self, &mut slots)?;
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("wait member metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_OPEN_WAIT_MEMBER_MAGIC, &meta_val, &slots)
+        encode_framed(&MEMBER_ANSWER_FRAME, &meta_val, &slots)
     }
 
     /// Decodes one `HWR2` open `WaitAll` member answer.
     pub(crate) fn decode_member_answer(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_OPEN_WAIT_MEMBER_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&MEMBER_ANSWER_FRAME, bytes)?;
         let meta: ChangeAnswerMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("wait member metadata did not decode: {err}"))?;
         unpack_change_answer(meta, &slots)
@@ -1584,12 +1613,12 @@ impl StoredRecordedWaitAnswer {
         };
         let meta_val = serde_json::to_value(&meta)
             .map_err(|err| format!("wait answer metadata did not serialize: {err}"))?;
-        encode_framed(JOURNAL_WAIT_ANSWER_MAGIC, &meta_val, &slots)
+        encode_framed(&WAIT_ANSWER_FRAME, &meta_val, &slots)
     }
 
     /// Decodes an `HWA2` recorded wait outcome.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, String> {
-        let (meta_val, slots) = decode_framed(JOURNAL_WAIT_ANSWER_MAGIC, bytes)?;
+        let (meta_val, slots) = decode_framed(&WAIT_ANSWER_FRAME, bytes)?;
         let meta: RecordedWaitAnswerMeta = serde_json::from_value(meta_val)
             .map_err(|err| format!("wait answer metadata did not decode: {err}"))?;
         Ok(match meta {
@@ -1624,6 +1653,7 @@ mod pure_tests {
     use super::*;
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunStateCode};
+    use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
     use crate::core::history::reads::detail::RunQueue;
     use crate::core::lifecycle::attempt::AttemptQueueState;
     use crate::core::task::info::{InvocationKind, TaskRunOrigin};
@@ -1631,6 +1661,7 @@ mod pure_tests {
     use crate::operations::reads::public_state::{
         OperationKey, PublicLiveAttempt, PublicRunOrigin, PublicTaskRunEnd,
     };
+    use crate::workflow_engine::change_waiters::FailureMessage;
 
     struct XorCodec {
         key: u8,
@@ -1952,6 +1983,52 @@ mod pure_tests {
                 answer
             );
         }
+    }
+
+    /// The answer of a member whose run failed with `message`.
+    fn failed_with(message: &str) -> StoredChangeAnswer {
+        StoredChangeAnswer::Observed(StoredObservedFact::WorkflowEnded {
+            state: WorkflowRunState::Failed,
+            ended_at: ts(9_000_000),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: "MY_ERROR".to_owned(),
+                message: FailureMessage::Given(message.to_owned()),
+            }),
+            stored_result: None,
+            codec_root: Uuid::from_u128(10),
+        })
+    }
+
+    /// The longest messages of 17 runs together pass the bound of the metadata
+    /// of one run. A control character has the longest JSON text of all
+    /// characters: 6 bytes for its one byte.
+    #[test]
+    fn the_answer_of_a_wait_for_all_holds_the_longest_failure_message_of_each_run() {
+        const RUNS: usize = 64;
+        for character in ["x", "\u{1}"] {
+            let failed = failed_with(&character.repeat(ERROR_MESSAGE_MAXIMUM));
+            let answer = StoredRecordedWaitAnswer::AllEnded {
+                changes: (0..RUNS).map(|member| (member, failed.clone())).collect(),
+            };
+            let encoded = answer.encode().expect("the answer fits its record");
+            let decoded = StoredRecordedWaitAnswer::decode(&encoded).expect("the answer reads");
+            assert!(
+                decoded == answer,
+                "{character:?}: the replay reads the answer"
+            );
+        }
+    }
+
+    /// The answer of one member has the metadata of one run, so its bound is
+    /// the bound of one run.
+    #[test]
+    fn the_answer_of_one_member_refuses_metadata_over_the_bound_of_one_run() {
+        let refused = failed_with(&"x".repeat(STORED_VALUE_WRAPPER_MARGIN))
+            .encode_member_answer()
+            .expect_err("the metadata is over the bound of one run");
+        assert!(refused.contains("journal metadata size"), "{refused}");
     }
 
     #[test]

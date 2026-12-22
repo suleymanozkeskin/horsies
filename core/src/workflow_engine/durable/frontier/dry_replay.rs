@@ -7,12 +7,15 @@
 //! - every recorded call that the body makes again must match its recorded
 //!   step (the replay cursor classifies a difference as a journal mismatch or
 //!   a changed step input);
-//! - the first call beyond the recorded steps ends the replay with a suspend
-//!   before it writes anything ([`DurableContext`] in dry replay mode);
+//! - the first call that starts work (a call beyond the recorded steps, or
+//!   the next attempt of an open inline or database step) ends the replay with
+//!   a suspend before it runs or writes anything ([`DurableContext`] in dry
+//!   replay mode);
 //! - the body that returns must have consumed every recorded step.
 //!
-//! The caller gives a pool whose sessions are read only, so a write that a
-//! replayed call still owes fails at the database instead of changing a row.
+//! The step calls of the body find the registered step bodies of the build, as
+//! in a wake-up: a step whose body the build does not have is a difference,
+//! because the build would quarantine the run at that call. No step body runs.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,6 +42,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
+use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
@@ -117,6 +121,9 @@ pub(crate) struct DryReplayInputs<'a> {
     pub(crate) notice_pump: Arc<OpenPools>,
     pub(crate) max_steps_per_segment: i32,
     pub(crate) run: WorkflowRunLocation,
+    /// The registered code of the build: the step calls of a hosted body find
+    /// their step bodies there.
+    pub(crate) code: CodeAccess,
 }
 
 /// The leaf names of the run's retention class.
@@ -453,7 +460,7 @@ pub(crate) async fn dry_replay_hosted(
         Ok(loaded) => loaded,
         Err(not_replayable) => return Ok(not_replayable.end()),
     };
-    let handle = DurableContextHandle::new(loaded.context);
+    let handle = DurableContextHandle::with_code(loaded.context, inputs.code.clone());
     let raw_end = CaughtBody::watching(body.run(handle.clone()), handle.clone()).await;
     let result = settle_raw_body_end(&handle, raw_end).await;
     let context = handle.context().lock().await;

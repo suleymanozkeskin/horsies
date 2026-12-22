@@ -31,7 +31,7 @@ use super::deadline::WorkDeadline;
 use super::failure::{NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
 use super::pool::PooledConnection;
-use super::statement::{BoundStatement, ParameterType, SqlScript};
+use super::statement::{BoundStatement, FirstRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
 
@@ -246,6 +246,26 @@ impl Transaction<'_> {
         let result = self
             .connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Runs a statement in the transaction as [`Transaction::query_unnamed`]
+    /// and keeps the first `most` rows of its answer. It reads the answer to
+    /// its end and counts every row, so the transaction stays open.
+    pub(crate) async fn query_first_rows_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        most: usize,
+        deadline: WorkDeadline,
+    ) -> Result<FirstRows<Row>, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .query_first_rows_unnamed(name, sql, parameters, most, deadline)
             .await;
         self.observe(name, &result);
         result

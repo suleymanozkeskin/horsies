@@ -85,8 +85,9 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CheckoutFailure, CorePool, DiscardReason, IsolationLevel, NotSentCause, ParameterType,
-    RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    CheckoutFailure, CorePool, DiscardReason, FirstRows, IsolationLevel, NotSentCause,
+    ParameterType, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
@@ -486,6 +487,21 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         let deadline = self.statement_deadline(name)?;
         self.tx
             .query_unnamed(name, sql, param_types, params, deadline)
+            .await
+    }
+
+    /// Runs an arbitrary SQL query inside the database step transaction and
+    /// keeps the first `most` rows of its answer, with the count of all rows.
+    pub(crate) async fn query_first_rows_sql(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        most: usize,
+    ) -> Result<FirstRows<tokio_postgres::Row>, StatementFailure> {
+        let deadline = self.statement_deadline(name)?;
+        self.tx
+            .query_first_rows_unnamed(name, sql, parameters, most, deadline)
             .await
     }
 

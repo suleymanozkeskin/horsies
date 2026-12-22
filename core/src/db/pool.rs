@@ -72,9 +72,9 @@ use super::notice::{ConnectionNotices, NoticeSlot};
 use super::payload::{OversizedEvictions, OversizedPayload, Payload, PayloadFit, PAYLOAD_LIMIT};
 use super::pooling_check::{run_pooling_check, PoolingCheckPassed};
 use super::statement::{
-    execute_count, execute_count_unnamed, query_rows, query_rows_unnamed, run_command,
-    AttemptError, BoundStatement, LargestRow, ParameterBytes, ParameterType, SqlScript, Stage,
-    StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    execute_count, execute_count_unnamed, query_first_rows_unnamed, query_rows, query_rows_unnamed,
+    run_command, AttemptError, BoundStatement, FirstRows, LargestRow, ParameterBytes,
+    ParameterType, SqlScript, Stage, StatementProtocol, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 use super::transaction::TransactionCommand;
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
@@ -1543,6 +1543,34 @@ impl PooledConnection {
                 &sent,
                 &read,
             ),
+            bounding,
+        )
+        .await;
+        self.carried(name, Payload::SentParameters(sent.encoded()));
+        self.carried(name, Payload::ReadRow(read.bytes()));
+        self.settle(name, outcome)
+    }
+
+    /// Runs a statement as [`PooledConnection::query_unnamed`] and keeps the
+    /// first `most` rows of its answer. It reads the answer to its end and
+    /// counts every row.
+    pub(crate) async fn query_first_rows_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        most: usize,
+        deadline: WorkDeadline,
+    ) -> Result<FirstRows<Row>, StatementFailure> {
+        self.ensure_usable(name)?;
+        #[cfg(test)]
+        self.wait_at_step_gate(name).await;
+        let bounding = self.bounding(name, deadline)?;
+        self.start_run();
+        let sent = ParameterBytes::default();
+        let read = LargestRow::default();
+        let outcome = run_bounded(
+            query_first_rows_unnamed(&self.pooled().client, sql, parameters, most, &sent, &read),
             bounding,
         )
         .await;

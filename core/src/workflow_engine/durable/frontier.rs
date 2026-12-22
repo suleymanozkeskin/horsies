@@ -153,8 +153,12 @@ use crate::workflow_engine::wake_up::{
     WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
+mod deferred_call;
 pub(crate) mod dry_replay;
 mod phase1;
+#[cfg(test)]
+mod work_after_stop_tests;
+use deferred_call::end_wake_up_of_deferred_call;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, Phase1Input, Phase1Output, Phase1Result,
 };
@@ -1278,9 +1282,11 @@ impl DurableContext {
         &self.registry_cache
     }
 
-    /// The step sequence number that the next newly written step will take.
+    /// The step number that the next recorded call of the body takes: the
+    /// number after the last call of this wake-up, also inside the replay of
+    /// the recorded steps.
     pub(crate) fn next_step_seq(&self) -> i32 {
-        self.cursor.last_recorded_seq().saturating_add(1)
+        self.cursor.next_seq()
     }
 }
 
@@ -4448,31 +4454,27 @@ impl DurableContext {
     }
 
     /// Takes the step of a refusal of `new_segment` that met `open_steps`
-    /// open steps, and keeps it for the record. A wake-up that replays a
-    /// pending version move, and a replay test, take no step: the refusal
-    /// is not recorded there.
+    /// open steps, and keeps it for the record. Every wake-up takes the step,
+    /// also one that replays a pending version move: the calls after the
+    /// refusal have the same step numbers in each replay. A replay test takes
+    /// the step and keeps nothing, because it writes no record.
     ///
     /// Errors: a journal that holds another step at the cursor, or a full
-    /// segment, quarantines the run.
+    /// segment: it quarantines the run, or refuses the version move that the
+    /// wake-up replays ([`DurableContext::new_segment_mismatch_error`]).
     fn stage_segment_refusal(&mut self, open_steps: i32) -> Result<(), DurableBodyError> {
-        let recorded = !self.wake_up.is_dry_replay()
-            && match self.version_move {
-                MoveReplay::OwnVersion | MoveReplay::Moved => true,
-                MoveReplay::Replaying(_) => false,
-            };
-        if !recorded {
-            return Ok(());
-        }
         match self.cursor.advance(&DurableReplayOp::SegmentRefusal) {
             Ok(ReplayDecision::NewStep { step_seq }) => {
-                self.staged_segment_refusals.push(StagedSegmentRefusal {
-                    step_seq,
-                    open_steps,
-                });
+                if !self.wake_up.is_dry_replay() {
+                    self.staged_segment_refusals.push(StagedSegmentRefusal {
+                        step_seq,
+                        open_steps,
+                    });
+                }
                 Ok(())
             }
             Ok(ReplayDecision::Replayed(row)) => Err(unreadable_segment_refusal(row.step_seq)),
-            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
+            Err(mismatch) => Err(self.new_segment_mismatch_error(mismatch)),
         }
     }
 
@@ -4512,12 +4514,21 @@ impl DurableContext {
 
     /// Writes the records of the refusals that `new_segment` gave and no
     /// record holds yet, each at the step that its call took. It runs before
-    /// the next call writes its own step, and when the body ends.
+    /// the next call writes its own step, and when the body ends. A wake-up
+    /// that replays a version move moves the run before the first record: the
+    /// refusal is a call that the recorded steps do not hold.
     ///
-    /// Errors: as [`Self::record`]. A refusal that was not written stays
-    /// staged.
+    /// Errors: as [`Self::record`], and those of
+    /// [`DurableContext::move_before_work`]. A refusal that was not written
+    /// stays staged.
     pub(super) async fn write_staged_segment_refusals(&mut self) -> Result<(), DurableBodyError> {
         while let Some(refusal) = self.staged_segment_refusals.first().copied() {
+            match self.version_move {
+                MoveReplay::Replaying(pair) => {
+                    self.move_before_work(pair, refusal.step_seq).await?;
+                }
+                MoveReplay::OwnVersion | MoveReplay::Moved => {}
+            }
             let meta = DurableStepMetadata::for_record(
                 SEGMENT_REFUSAL_NAME,
                 DurableRecordSubtype::SegmentRefusal,
@@ -4578,24 +4589,25 @@ impl DurableContext {
         if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }
-        match self.version_move {
-            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
+        let decision = match self.version_move {
+            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await?,
             MoveReplay::OwnVersion | MoveReplay::Moved => {
-                let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
-                self.refuse_new_step_after_stop(decision).await
+                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?
             }
-        }
+        };
+        self.refuse_work_after_stop(decision).await
     }
 
-    /// A new recorded call of a run that accepted a cancel, a fail or its
-    /// deadline creates nothing: the call suspends the body, and the next
+    /// A call that starts work (a new step, or the next attempt of an open
+    /// inline or database step) of a run that accepted a cancel, a fail or its
+    /// deadline starts nothing: the call suspends the body, and the next
     /// wake-up (due at once: the stop is in the inbox) applies the stop. A
-    /// replayed step passes.
-    async fn refuse_new_step_after_stop(
+    /// call that only reads its record passes.
+    async fn refuse_work_after_stop(
         &mut self,
         decision: ReplayDecision,
     ) -> Result<ReplayDecision, DurableBodyError> {
-        let ReplayDecision::NewStep { step_seq } = decision else {
+        let Some(step_seq) = decision.starts_work_at() else {
             return Ok(decision);
         };
         let deadline = self.pool.worker_parent_work_deadline();
@@ -4620,27 +4632,26 @@ impl DurableContext {
         }
     }
 
-    /// The advance of a replay test: a recorded step is replayed, a
-    /// mismatch is the difference, and the first call beyond the journal
-    /// suspends the body before anything is written.
+    /// The advance of a replay test: a call that only reads its record is
+    /// replayed, a mismatch is the difference, and the first call that starts
+    /// work (a call beyond the journal, or the next attempt of an open inline
+    /// or database step) suspends the body before anything runs or is written.
     fn advance_dry_replay(
         &mut self,
         advanced: Result<ReplayDecision, ReplayMismatch>,
     ) -> Result<ReplayDecision, DurableBodyError> {
-        match advanced {
-            Ok(ReplayDecision::NewStep { step_seq }) => {
-                let signal = DurableSuspendSignal {
-                    step_seq,
-                    wake_up_generation: self.wake_up.generation(),
-                    reason: DurableSuspendReason::WaitingOnStep,
-                    next_due_at: None,
-                };
-                self.cursor.arm_suspend(signal.clone());
-                Err(DurableBodyError::Suspend(signal))
-            }
-            Ok(replayed @ ReplayDecision::Replayed(_)) => Ok(replayed),
-            Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
-        }
+        let decision = advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?;
+        let Some(step_seq) = decision.starts_work_at() else {
+            return Ok(decision);
+        };
+        let signal = DurableSuspendSignal {
+            step_seq,
+            wake_up_generation: self.wake_up.generation(),
+            reason: DurableSuspendReason::WaitingOnStep,
+            next_due_at: None,
+        };
+        self.cursor.arm_suspend(signal.clone());
+        Err(DurableBodyError::Suspend(signal))
     }
 
     /// The outcome of the ended step `step_seq` as its record gives it. The
@@ -5686,33 +5697,11 @@ where
             },
             segment: loaded_segment,
         }),
-        Err(DurableBodyError::CallDeferred { .. }) => {
-            // Nothing of the call is recorded: the wake-up yields, and the
-            // next wake-up replays to the call and makes it again.
-            let released = yield_wake_up(
-                &pool,
-                log,
-                &YieldWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
-                    steps_recorded: total_steps_recorded,
-                    next_route_id: None,
-                },
-            )
-            .await?;
-            Ok(DurableWakeUpReport {
-                outcome: turn_outcome_of_release(
-                    begun,
-                    released,
-                    DurableTurnOutcome::Yield {
-                        steps_recorded: total_steps_recorded,
-                    },
-                )?,
-                segment: loaded_segment,
-            })
-        }
+        Err(DurableBodyError::CallDeferred { cause, .. }) => Ok(DurableWakeUpReport {
+            outcome: end_wake_up_of_deferred_call(&pool, log, begun, cause, total_steps_recorded)
+                .await?,
+            segment: loaded_segment,
+        }),
         Err(DurableBodyError::RunNotActive { state }) => Ok(DurableWakeUpReport {
             outcome: settle_run_not_active(&ctx, state, total_steps_recorded).await?,
             segment: loaded_segment,

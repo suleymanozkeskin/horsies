@@ -1,0 +1,285 @@
+//! Live PostgreSQL tests of a call that starts work after its run accepted a
+//! stop: nothing starts, the body suspends, and the next wake-up, which
+//! applies the stop, is due at once. The stop is a deadline that passes while
+//! the body runs, after the wake-up read the run.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use crate::broker::registries::WorkflowForm;
+use crate::workflow_engine::durable::claim_fence_tests::database_target;
+use crate::workflow_engine::durable::database_step::{
+    DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
+};
+use crate::workflow_engine::durable::step_attempt_tests::turn;
+use crate::workflow_engine::durable::tests::{flaky_retry_options, DurableFixture};
+use crate::workflow_engine::durable::{
+    DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions, DurableStepOutcome,
+    DurableTurnOutcome, InlineStepBodyError, InlineStepConfig, StepRetry,
+};
+use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
+
+/// The seconds between the failure of an attempt of [`flaky_step`] and the
+/// next attempt.
+const RETRY_DELAY_SECONDS: u32 = 60;
+
+/// Lets the deadline of `run` pass.
+async fn pass_the_deadline(url: &str, run: Uuid) {
+    let client = crate::test_support::connect(url).await;
+    let changed = client
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs \
+             SET deadline = horsies.horsies_now() - interval '1 second' WHERE id = $1",
+            &[&run],
+        )
+        .await
+        .expect("set the deadline");
+    assert_eq!(changed, 1);
+}
+
+/// Whether the next wake-up of `run` waits and is due.
+async fn next_wake_up_is_due(url: &str, run: Uuid) -> bool {
+    let client = crate::test_support::connect(url).await;
+    client
+        .query_one(
+            "SELECT due_at <= horsies.horsies_now() FROM horsies.horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+            &[&run],
+        )
+        .await
+        .expect("the waiting wake-up entry of the run")
+        .get(0)
+}
+
+// ---------------------------------------------------------------------------
+// The first new step after a version move
+// ---------------------------------------------------------------------------
+
+const MOVED_WORKFLOW: &str = "dur.stop";
+
+/// `dur.stop` versions 1 and 2.
+async fn two_versions() -> GraphTestHarness {
+    let version = |version: i16| WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        version,
+        ..WorkflowSpecConfig::graph(MOVED_WORKFLOW)
+    };
+    let config = HarnessConfig::default()
+        .with_workflow(version(1))
+        .with_workflow(version(2));
+    GraphTestHarness::new(config).await
+}
+
+fn records_the_time(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _now = ctx.now().await?;
+        Ok(DurableBodyResult::Yield)
+    })
+}
+
+/// Replays the recorded time, lets the deadline of `run` pass, and records a
+/// new time.
+fn passes_its_deadline_before_a_new_step(
+    url: String,
+    run: Uuid,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    move |ctx| {
+        Box::pin(async move {
+            let _recorded = ctx.now().await?;
+            pass_the_deadline(&url, run).await;
+            let _new = ctx.now().await?;
+            Ok(DurableBodyResult::Yield)
+        })
+    }
+}
+
+/// The wake-up that replays a version move moves the run at its first new
+/// step, and does not start the step of a run that accepted a stop.
+#[tokio::test]
+async fn a_moved_run_that_accepted_a_stop_starts_no_new_step() {
+    let h = two_versions().await;
+    let run = h.start_graph(MOVED_WORKFLOW, 1, b"{}").await;
+    let _first = h.durable_turn_of(MOVED_WORKFLOW, records_the_time).await;
+    let recorded = h
+        .command(run, WorkflowRunCommandAction::MoveToVersion { version: 2 })
+        .await;
+    assert!(recorded.is_ok(), "{recorded:?}");
+
+    let body = passes_its_deadline_before_a_new_step(h.db.url().to_owned(), run);
+    let report = h.durable_turn_of(MOVED_WORKFLOW, body).await;
+
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "the new step suspends the body: {:?}",
+        report.outcome
+    );
+    let steps: i64 =
+        h.db.client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_workflow_run_steps \
+                 WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("count the steps")
+            .get(0);
+    assert_eq!(steps, 1, "no new step is recorded");
+    assert_eq!(
+        h.read_run(run, None).await.run.workflow_version_id,
+        h.ids.workflow_versions[&(MOVED_WORKFLOW.to_owned(), 2)],
+        "the replay matched: the run moved"
+    );
+    assert!(next_wake_up_is_due(h.db.url(), run).await);
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
+// The next attempt of a step that runs in its wake-up
+// ---------------------------------------------------------------------------
+
+/// The kind of a step that runs inside its wake-up.
+#[derive(Debug, Clone, Copy)]
+enum StepInWakeUp {
+    Inline,
+    Database,
+}
+
+/// Runs one step of `kind`: each attempt adds 1 to `attempts` and fails with
+/// `FLAKY`, which its policy retries once, [`RETRY_DELAY_SECONDS`] later.
+async fn flaky_step(
+    ctx: &mut DurableContext,
+    kind: StepInWakeUp,
+    target: &DatabaseStepTarget,
+    attempts: Arc<AtomicUsize>,
+) -> Result<DurableStepOutcome, DurableBodyError> {
+    let retry = StepRetry::from_stored_options(&flaky_retry_options(1, RETRY_DELAY_SECONDS));
+    let input = b"{}".to_vec();
+    match kind {
+        StepInWakeUp::Inline => {
+            let config = InlineStepConfig {
+                retry,
+                ..InlineStepConfig::default()
+            };
+            ctx.inline_step("work.inline", input, config, &[], move |_input| {
+                let _before = attempts.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Err::<Vec<u8>, _>(InlineStepBodyError::Declared {
+                        error_code: "FLAKY".to_owned(),
+                        error_message: None,
+                        error_data: None,
+                        retryable: true,
+                    })
+                }
+            })
+            .await
+        }
+        StepInWakeUp::Database => {
+            let config = DatabaseStepConfig {
+                retry,
+                ..DatabaseStepConfig::default()
+            };
+            ctx.database_step(target, "work.db", input, config, &[], move |_db_tx| {
+                let _before = attempts.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Err::<Vec<u8>, _>(DatabaseStepBodyError::Declared {
+                        error_code: "FLAKY".to_owned(),
+                        error_message: None,
+                        error_data: None,
+                    })
+                })
+            })
+            .await
+        }
+    }
+}
+
+/// When the deadline of the run passes, for the wake-up that runs the step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deadline {
+    Stays,
+    PassesBeforeTheStep,
+}
+
+/// Runs the next wake-up of `run`, whose code is one [`flaky_step`].
+async fn step_turn(
+    fx: &DurableFixture,
+    run: Uuid,
+    kind: StepInWakeUp,
+    deadline: Deadline,
+    attempts: &Arc<AtomicUsize>,
+) -> DurableTurnOutcome {
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let target = database_target(fx);
+    let url = fx.db.url().to_owned();
+    let attempts = Arc::clone(attempts);
+    turn(fx, &options, move |ctx| {
+        Box::pin(async move {
+            match deadline {
+                Deadline::Stays => {}
+                Deadline::PassesBeforeTheStep => pass_the_deadline(&url, run).await,
+            }
+            let _ended = flaky_step(ctx, kind, &target, attempts).await?;
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    })
+    .await
+    .expect("the wake-up runs")
+}
+
+/// A step waits for its next attempt, and the attempt is due. The run accepts
+/// a stop before the body comes to the step: the attempt does not run.
+#[tokio::test]
+async fn a_run_that_accepted_a_stop_starts_no_next_attempt_of_its_step() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let failed = step_turn(&fx, run, kind, Deadline::Stays, &attempts).await;
+        assert!(
+            matches!(
+                failed,
+                DurableTurnOutcome::Suspend {
+                    next_due_at: Some(_),
+                    ..
+                }
+            ),
+            "{kind:?}: the step waits for its next attempt: {failed:?}"
+        );
+        let _moved = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies.horsies_test_clock_advance(make_interval(secs => $1::int + 1))",
+                &[&i32::try_from(RETRY_DELAY_SECONDS).expect("a small delay")],
+            )
+            .await
+            .expect("the next attempt is due");
+
+        let stopped = step_turn(&fx, run, kind, Deadline::PassesBeforeTheStep, &attempts).await;
+
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "{kind:?}: no attempt runs after the stop: {stopped:?}"
+        );
+        assert!(
+            matches!(stopped, DurableTurnOutcome::Suspend { .. }),
+            "{kind:?}: {stopped:?}"
+        );
+        assert!(next_wake_up_is_due(fx.db.url(), run).await, "{kind:?}");
+    }
+}

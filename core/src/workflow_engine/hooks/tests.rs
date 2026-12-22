@@ -939,10 +939,22 @@ async fn an_absent_id_in_a_dropped_range_answers_dropped_by_retention_on_the_sig
     h.teardown().await;
 }
 
+/// The database time.
+async fn database_time(client: &tokio_postgres::Client) -> chrono::DateTime<chrono::Utc> {
+    client
+        .query_one("SELECT horsies.horsies_now()", &[])
+        .await
+        .expect("the database time")
+        .get(0)
+}
+
+/// The id range opens at a later pass of the partition maintenance, so the run
+/// is not due at once: a wake-up in between would only defer the call again.
 #[tokio::test]
-async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_the_wake_up_yields_with_nothing_recorded(
+async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_for_a_time_with_nothing_recorded(
 ) {
     use crate::core::history::enqueue::TaskSendItem;
+    use crate::worker::claim_pass::UNHOSTED_OR_CODEC_RELEASE_DELAY;
     use crate::workflow_engine::durable::DurableTurnOutcome;
     let h = harness().await;
     let run = h.start_graph("dur.main", 1, b"{}").await;
@@ -966,6 +978,7 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
             Ok(DurableBodyResult::Completed(b"null".to_vec()))
         })
     });
+    let before = database_time(&client).await;
     let report = run_durable_wake_up(
         Arc::clone(&h.pool),
         StatementLog::Off,
@@ -975,14 +988,29 @@ async fn a_recorded_send_into_a_task_range_that_is_not_open_defers_the_call_and_
     )
     .await
     .expect("durable wake-up");
+    let after = database_time(&client).await;
+    let DurableTurnOutcome::Suspend {
+        steps_recorded: 0,
+        next_due_at: Some(next_due_at),
+    } = report.outcome
+    else {
+        panic!("the call is deferred for a time: {:?}", report.outcome);
+    };
     assert!(
-        matches!(
-            report.outcome,
-            DurableTurnOutcome::Yield { steps_recorded: 0 }
-        ),
-        "the call is deferred: {:?}",
-        report.outcome
+        next_due_at >= before + UNHOSTED_OR_CODEC_RELEASE_DELAY
+            && next_due_at <= after + UNHOSTED_OR_CODEC_RELEASE_DELAY,
+        "{next_due_at} is the release delay after a time between {before} and {after}"
     );
+    let entry_due_at: chrono::DateTime<chrono::Utc> = client
+        .query_one(
+            "SELECT due_at FROM horsies.horsies_wake_up_queue \
+             WHERE workflow_run_id = $1 AND state = 1",
+            &[&run],
+        )
+        .await
+        .expect("the waiting wake-up entry")
+        .get(0);
+    assert_eq!(entry_due_at, next_due_at);
     let steps: i64 = client
         .query_one(
             "SELECT count(*) FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
