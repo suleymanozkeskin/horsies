@@ -889,7 +889,8 @@ pub enum CallAnswer<O> {
     CallNotCommittedYet,
     /// The caller's transaction committed, and horsies has not applied the call yet.
     CallNotYetApplied,
-    /// The caller's transaction rolled back. The call never applies.
+    /// The caller's transaction rolled back, or a failover lost it before it
+    /// reached the new primary. The call never applies.
     CallNotCommitted,
 }
 

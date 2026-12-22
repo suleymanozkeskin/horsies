@@ -253,7 +253,7 @@ meaning = "The caller transaction committed; horsies has not applied the held ca
 [outcome.CallNotCommitted]
 verb = "call_answer"
 fact = "answer"
-meaning = "The caller transaction rolled back; the held call never applies."
+meaning = "The caller transaction rolled back, or was lost by a failover before it reached the new primary; the held call never applies."
 
 [outcome.Applied]
 verb = "command"

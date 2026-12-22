@@ -169,7 +169,7 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 |--------|---------|
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
-| `CALL_NOT_COMMITTED` | The transaction rolled back. The call never applies. |
+| `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 | The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.

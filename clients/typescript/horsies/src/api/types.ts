@@ -2249,7 +2249,8 @@ export interface RerunHeld<
 export interface CallNotCommittedYet extends Outcome<"CALL_NOT_COMMITTED_YET"> {}
 /** (`callAnswer`) The caller transaction committed; horsies has not applied the held call yet. */
 export interface CallNotYetApplied extends Outcome<"CALL_NOT_YET_APPLIED"> {}
-/** (`callAnswer`) The caller transaction rolled back; the held call never applies. */
+/** (`callAnswer`) The caller transaction rolled back, or a failover lost it before it reached the new primary; the held
+ * call never applies. */
 export interface CallNotCommitted extends Outcome<"CALL_NOT_COMMITTED"> {}
 
 // ── app.inTransaction (TypeScript only: horsies owns BEGIN and COMMIT) ───────────────────────────────────────────────

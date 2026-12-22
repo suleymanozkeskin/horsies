@@ -470,7 +470,8 @@ class CallNotYetApplied:
 
 @final
 class CallNotCommitted:
-    """`call_answer`: the caller transaction rolled back; the held call never applies."""
+    """`call_answer`: the caller transaction rolled back, or a failover lost it before it reached the new primary; the held
+    call never applies."""
 
 # --- Commands
 
