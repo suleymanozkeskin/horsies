@@ -1,17 +1,19 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of the recorded calls of a durable function on another run: the
 //! commands (`pause`, `resume`, `fail`, `cancel`, `request_end`, `move_to_version`), `signal`, `signal_or_start`,
-//! `reply`, `state`, `published`, and the waits of `ChangeOf` (`published`, `published_after`, `reply`, `end`).
+//! `reply`, `state`, `published`, and the waits of `ChangeOf` (`published`, `published_after`, `reply`, `end`). A keyed
+//! send to a named queue is the same request from a body and from a client.
 //!
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3m_`) and drops it at the end.
+//! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
 use horsies::{
-    ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError,
-    Once, PublishedAnswer, PublishedValue, ReplyAnswer, RunEndAnswer, RunStop, RunningSteps,
-    Signal, SignaledOrStarted, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WorkflowContext, WorkflowRunId,
+    AttemptStop, ChangeOf, Definitions, DurableFunction, DurableFunctionSpec, Execution, FirstOf1,
+    KeyedSendOutcome, KeyedSent, NoError, Once, PublishedAnswer, PublishedValue, Queue,
+    ReplyAnswer, RunEndAnswer, RunStop, RunningSteps, Signal, SignaledOrStarted, Task, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, WorkflowRunId,
 };
+use horsies_test_support::database::TestDatabase;
 
 /// The started run of a start that must have started: any other outcome fails the test with its facts.
 fn started<R, N: std::fmt::Debug, M: std::fmt::Debug>(
@@ -27,52 +29,9 @@ where
     }
 }
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const DAY: Duration = Duration::from_secs(86_400);
 const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 const GREET: Signal<String, String> = Signal::new("greet", 10);
-
-/// A scratch database of one test; dropped when it goes out of scope.
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| "horsies_l3m_".to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
 
 /// A run that publishes a value, then sleeps; the target of the commands and the reads.
 struct Sleeper;
@@ -298,8 +257,72 @@ impl DurableFunction for Pinger {
     }
 }
 
+/// A queue whose runs wait behind the runs of the default queue, which has the priority 50.
+const BULK: Queue = Queue::new("recorded_bulk", 90);
+
+/// A task of the default queue.
+struct Resize;
+
+#[horsies::task]
+impl Task for Resize {
+    const NAME: &'static str = "recorded_resize";
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+    }
+    async fn run(_attempt: horsies::Attempt, input: i64) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
+/// The task that declares the queue [`BULK`].
+struct Sweep;
+
+#[horsies::task]
+impl Task for Sweep {
+    const NAME: &'static str = "recorded_sweep";
+    type Input = i64;
+    type Output = i64;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30)).queue(BULK)
+    }
+    async fn run(_attempt: horsies::Attempt, input: i64) -> Result<i64, AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
+/// Sends [`Resize`] to [`BULK`] with its input as the key, and names no priority. Its output is the id of the run.
+struct SendsToBulk;
+
+#[horsies::workflow]
+impl DurableFunction for SendsToBulk {
+    const NAME: &'static str = "recorded_sends_to_bulk";
+    const VERSION: u16 = 1;
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, DAY)
+    }
+    async fn run(ctx: WorkflowContext, key: String) -> Result<String, RunStop<NoError>> {
+        match ctx
+            .send_keyed(Resize::call(1).queue(BULK), Once::keep(key, DAY))
+            .await?
+        {
+            KeyedSent::Sent(sent) => Ok(sent.run.id().to_string()),
+            KeyedSent::KeyConflict(conflict) => Ok(format!("a conflict: {conflict:?}")),
+        }
+    }
+}
+
 fn definitions() -> Definitions {
     Definitions::new()
+        .task::<Resize>()
+        .task::<Sweep>()
+        .durable_function::<SendsToBulk>()
         .durable_function::<Sleeper>()
         .durable_function::<SleeperTwo>()
         .durable_function::<Commander>()
@@ -327,10 +350,10 @@ async fn text_of(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_commands_another_run() {
-    let database = ScratchDatabase::create("recorded_commands");
+    let database = TestDatabase::create().await;
     let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let target = started(
@@ -376,10 +399,10 @@ async fn a_durable_function_commands_another_run() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_reads_the_state_and_the_published_value_of_another_run() {
-    let database = ScratchDatabase::create("recorded_reads");
+    let database = TestDatabase::create().await;
     let summary: Result<String, TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let target = started(
@@ -412,10 +435,10 @@ async fn a_durable_function_reads_the_state_and_the_published_value_of_another_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_durable_function_signals_another_run_and_waits_for_the_reply() {
-    let database = ScratchDatabase::create("recorded_signals");
+    let database = TestDatabase::create().await;
     let summary: Result<(String, String), TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let greeter = started(
@@ -444,4 +467,37 @@ async fn a_durable_function_signals_another_run_and_waits_for_the_reply() {
     let (by_key, by_run) = summary.expect("scope");
     assert_eq!(by_key, "hello a|hello b|same_run=true");
     assert_eq!(by_run, "hello ping");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_keyed_send_of_a_body_to_a_named_queue_is_the_same_request_as_the_send_of_a_client() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        definitions(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let app = runtime.app();
+            let key = "resize-1".to_owned();
+            let sender = started(
+                app.start(SendsToBulk::call(key.clone())).await,
+                "start the sender",
+            );
+            let sent_by_the_body = text_of(runtime, &sender.run).await;
+            match app
+                .send_keyed(Resize::call(1).queue(BULK), Once::keep(key, DAY))
+                .await
+            {
+                KeyedSendOutcome::Sent(again) => {
+                    assert!(again.already_sent, "{again:?}");
+                    assert_eq!(again.run.id().to_string(), sent_by_the_body);
+                    let state = app.state(&again.run).await.expect("a state");
+                    assert_eq!(state.priority, 90, "the priority of the named queue");
+                }
+                other => panic!("the client makes the same request: {other:?}"),
+            }
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
 }
