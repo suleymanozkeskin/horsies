@@ -49,43 +49,43 @@ async fn create_schedule(fx: &TaskSendFixture, name: &str) {
 /// The definition of one of two due schedules breaks its CHECK. The tick
 /// reports the failure of that schedule with the broken fact, and fires the
 /// other one.
+async fn a_tick_fails_only_the_schedule_broken_by(broken: &str, text: &str) {
+    let fx = TaskSendFixture::new().await;
+    create_schedule(&fx, "broken").await;
+    create_schedule(&fx, "healthy").await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let checks = ["horsies_schedule_definitions_shape"];
+    lift_checks(&client, "horsies_schedule_definitions", &checks).await;
+    let update = format!(
+        "UPDATE horsies.horsies_schedule_definitions SET {broken} WHERE schedule_name_id = \
+         (SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'broken')"
+    );
+    change_one_row(&client, &update, &[]).await;
+    let _now = fx.advance_clock(Duration::from_secs(65)).await;
+
+    let config = SchedulerConfig::default();
+    let report = run_scheduler_tick(&fx.core, StatementLog::Off, None, &config)
+        .await
+        .expect("a tick");
+
+    assert_eq!(report.slots_fired, 1, "{report:?}");
+    let [failure] = report.failures.as_slice() else {
+        panic!("one schedule is broken: {report:?}");
+    };
+    assert!(failure.error.starts_with(text), "{}", failure.error);
+}
+
 #[tokio::test]
-async fn a_broken_definition_is_the_failure_of_its_own_schedule_in_a_tick() {
-    for (change, text) in [
-        (
-            "target_kind = 9",
-            "schedule \"broken\" has the target kind 9, outside its CHECK",
-        ),
-        (
-            "target_kind = 2",
-            "schedule \"broken\" breaks its contract: its target kind Workflow comes with the \
-             task Some(",
-        ),
-    ] {
-        let fx = TaskSendFixture::new().await;
-        create_schedule(&fx, "broken").await;
-        create_schedule(&fx, "healthy").await;
-        let client = crate::test_support::connect(fx.pool.url()).await;
-        let checks = ["horsies_schedule_definitions_shape"];
-        lift_checks(&client, "horsies_schedule_definitions", &checks).await;
-        let update = format!(
-            "UPDATE horsies.horsies_schedule_definitions SET {change} WHERE schedule_name_id = \
-             (SELECT schedule_name_id FROM horsies.horsies_schedule_names WHERE name = 'broken')"
-        );
-        change_one_row(&client, &update, &[]).await;
-        let _now = fx.advance_clock(Duration::from_secs(65)).await;
+async fn a_definition_outside_its_check_is_the_failure_of_its_own_schedule_in_a_tick() {
+    let text = "schedule \"broken\" has the target kind 9, outside its CHECK";
+    a_tick_fails_only_the_schedule_broken_by("target_kind = 9", text).await;
+}
 
-        let config = SchedulerConfig::default();
-        let report = run_scheduler_tick(&fx.core, StatementLog::Off, None, &config)
-            .await
-            .expect("a tick");
-
-        assert_eq!(report.slots_fired, 1, "{report:?}");
-        let [failure] = report.failures.as_slice() else {
-            panic!("one schedule is broken: {report:?}");
-        };
-        assert!(failure.error.starts_with(text), "{}", failure.error);
-    }
+#[tokio::test]
+async fn a_definition_with_the_wrong_target_is_the_failure_of_its_own_schedule_in_a_tick() {
+    let text = "schedule \"broken\" breaks its contract: its target kind Workflow comes with the \
+                task Some(";
+    a_tick_fails_only_the_schedule_broken_by("target_kind = 2", text).await;
 }
 
 /// The cause of a refused fire is outside its CHECK. The list says which fire is

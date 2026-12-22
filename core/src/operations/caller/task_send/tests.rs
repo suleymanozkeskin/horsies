@@ -137,8 +137,8 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
 }
 
 /// A class that is kept for ever takes no inline send before its partitions
-/// exist: the call is refused as not open, before a write that would fail the
-/// caller's transaction, so the caller goes on with it.
+/// exist. The refusal is the one of a horsies database fault in the caller's
+/// transaction. It comes before a write, so the transaction itself still works.
 #[tokio::test]
 async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_not_open() {
     let fixture = TaskSendFixture::new().await;
@@ -162,7 +162,9 @@ async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_n
     .await;
     assert_eq!(
         refused_kind(refused),
-        RefusalKind::Transient(TransientCode::IdRangeNotOpen)
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::IdRangeNotOpen),
+        }
     );
 
     let other = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())

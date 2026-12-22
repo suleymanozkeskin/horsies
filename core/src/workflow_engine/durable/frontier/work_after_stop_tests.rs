@@ -43,7 +43,7 @@ async fn pass_the_deadline(url: &str, run: Uuid) {
     let changed = client
         .execute(
             "UPDATE horsies.horsies_workflow_runs \
-             SET deadline = horsies.horsies_now() - interval '1 second' WHERE id = $1",
+             SET deadline = due_at + interval '1 millisecond' WHERE id = $1",
             &[&run],
         )
         .await

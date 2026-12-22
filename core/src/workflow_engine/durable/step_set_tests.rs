@@ -272,10 +272,11 @@ async fn the_ends_of_task_steps_run_the_same_statements_for_three_and_for_three_
 #[tokio::test]
 async fn a_stop_and_the_replay_of_its_steps_run_the_same_statements_for_three_and_for_three_hundred(
 ) {
-    let h = harness().await;
     let mut stops = Vec::new();
     let mut replays = Vec::new();
     for steps in STEPS {
+        // The clock of the database moves on, so each round has a database of its own.
+        let h = harness().await;
         let run = h.start_graph(PARENT, 1, b"{}").await;
         let code = || stops_tasks_between_two_sleeps(steps);
         let _started = counted_turn(&h, PARENT, code()).await;

@@ -89,8 +89,9 @@ use crate::worker::relay::{
 /// PostgreSQL writes this frame strictly after committing the transaction to WAL.
 const PG_COMMIT_COMPLETE_FRAME: &[u8] = b"C\x00\x00\x00\x0bCOMMIT\0";
 
-/// Client-sent `COMMIT` keyword appearing in Simple Query (`Q`) or Parse (`P`) frames.
-const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT";
+/// Client-sent `COMMIT` with the zero byte that ends the text of a Simple Query
+/// (`Q`) or Parse (`P`) frame: `BEGIN ISOLATION LEVEL READ COMMITTED` is no commit.
+const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT\0";
 
 /// One-shot wire-level fault rule armed on [`TaskFaultProxy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -264,15 +264,19 @@ async fn run_with_four_ended_tasks(h: &GraphTestHarness, repeats: usize) -> Uuid
     run
 }
 
-/// Runs a run with four ended tasks whose inbox fits into one slice.
-async fn uncut_run(h: &GraphTestHarness) -> Uuid {
-    let run = run_with_four_ended_tasks(h, 0).await;
-    let outcomes = outcomes_up_to_the_last(h, sleeps_and_waits_for_four_tasks).await;
+/// The journal of a run with four ended tasks whose inbox fits into one slice. The
+/// run has a database of its own, because it moves the clock.
+async fn journal_of_an_uncut_run() -> Vec<JournalStep> {
+    let h = harness().await;
+    let run = run_with_four_ended_tasks(&h, 0).await;
+    let outcomes = outcomes_up_to_the_last(&h, sleeps_and_waits_for_four_tasks).await;
     assert!(
         matches!(outcomes.as_slice(), [DurableTurnOutcome::Completed { .. }]),
         "{outcomes:?}"
     );
-    run
+    let journal = journal_of(&h, run).await;
+    h.teardown().await;
+    journal
 }
 
 /// The sleep of the run is due in the first slice. It ends after the ends that came
@@ -280,7 +284,7 @@ async fn uncut_run(h: &GraphTestHarness) -> Uuid {
 #[tokio::test]
 async fn an_inbox_above_the_bound_of_a_slice_takes_more_than_one_wake_up() {
     let h = harness().await;
-    let uncut = uncut_run(&h).await;
+    let uncut = journal_of_an_uncut_run().await;
     let cut = run_with_four_ended_tasks(&h, REPEATS).await;
     let outcomes = outcomes_up_to_the_last(&h, sleeps_and_waits_for_four_tasks).await;
     assert!(
@@ -294,7 +298,7 @@ async fn an_inbox_above_the_bound_of_a_slice_takes_more_than_one_wake_up() {
         ),
         "{outcomes:?}"
     );
-    assert_eq!(journal_of(&h, cut).await, journal_of(&h, uncut).await);
+    assert_eq!(journal_of(&h, cut).await, uncut);
     h.teardown().await;
 }
 
@@ -302,7 +306,7 @@ async fn an_inbox_above_the_bound_of_a_slice_takes_more_than_one_wake_up() {
 async fn a_death_after_the_first_slice_of_the_inbox_leaves_the_journal_of_an_uncut_run() {
     let h = harness().await;
     let code = sleeps_and_waits_for_four_tasks;
-    let uncut = uncut_run(&h).await;
+    let uncut = journal_of_an_uncut_run().await;
     let cut = run_with_four_ended_tasks(&h, REPEATS).await;
     let lost = h.begin_next_wake_up_of(WORKFLOW).await;
     dies_after_commit(PHASE_1, wake_up(&h, &lost, code)).await;
@@ -325,7 +329,7 @@ async fn a_death_after_the_first_slice_of_the_inbox_leaves_the_journal_of_an_unc
         ),
         "{outcomes:?}"
     );
-    assert_eq!(journal_of(&h, cut).await, journal_of(&h, uncut).await);
+    assert_eq!(journal_of(&h, cut).await, uncut);
     let after = dry_replay(&h, cut, code).await;
     assert!(matches!(after, DryReplayEnd::Matched { .. }), "{after:?}");
     h.teardown().await;
@@ -397,14 +401,14 @@ async fn next_wake_up_reads_the_outcomes(h: &GraphTestHarness, code: Code) -> bo
 /// The outcomes of a run can be large, and only its body needs them.
 #[tokio::test]
 async fn a_wake_up_that_leaves_items_in_the_inbox_reads_no_outcome() {
-    let h = harness().await;
-    let code = sleeps_and_waits_for_four_tasks;
-    let _uncut = run_with_four_ended_tasks(&h, 0).await;
-    let with_the_body = next_wake_up_reads_the_outcomes(&h, code).await;
-    let _cut = run_with_four_ended_tasks(&h, REPEATS).await;
-    let with_items_left = next_wake_up_reads_the_outcomes(&h, code).await;
-    assert_eq!((with_the_body, with_items_left), (true, false));
-    h.teardown().await;
+    for (repeats, reads_them) in [(0, true), (REPEATS, false)] {
+        // The clock of the database moves on, so each round has a database of its own.
+        let h = harness().await;
+        let _run = run_with_four_ended_tasks(&h, repeats).await;
+        let reads = next_wake_up_reads_the_outcomes(&h, sleeps_and_waits_for_four_tasks).await;
+        assert_eq!(reads, reads_them, "{repeats} repeated ends");
+        h.teardown().await;
+    }
 }
 
 // ---------------------------------------------------------------------------

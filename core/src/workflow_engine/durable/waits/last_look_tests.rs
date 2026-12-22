@@ -36,9 +36,10 @@ async fn open_wait_for_all(h: &GraphTestHarness, members: &[WaitMemberRequest]) 
 
 #[tokio::test]
 async fn a_wait_for_all_whose_runs_ended_before_its_time_answers_with_their_ends() {
-    let h = harness().await;
-    h.install_test_clock().await;
     for other_runs in [2, MANY] {
+        // The clock of the database moves on, so each round has a database of its own.
+        let h = harness().await;
+        h.install_test_clock().await;
         let runs = send_tasks(&h, "t.echo", other_runs).await;
         let members: Vec<WaitMemberRequest> = runs.iter().copied().map(end_of).collect();
         let seen = open_wait_for_all(&h, &members).await;
@@ -80,9 +81,10 @@ async fn a_wait_for_first_whose_run_ended_before_its_time_answers_with_its_end()
 /// time answers in the first wake-up.
 #[tokio::test]
 async fn the_time_answers_a_wait_for_all_while_one_of_its_runs_is_open() {
-    let h = harness().await;
-    h.install_test_clock().await;
     for other_runs in [2, MANY] {
+        // The clock of the database moves on, so each round has a database of its own.
+        let h = harness().await;
+        h.install_test_clock().await;
         let runs = send_tasks(&h, "t.echo", other_runs).await;
         let members: Vec<WaitMemberRequest> = runs.iter().copied().map(end_of).collect();
         let seen = open_wait_for_all(&h, &members).await;

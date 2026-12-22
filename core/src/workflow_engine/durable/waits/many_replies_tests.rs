@@ -44,9 +44,10 @@ async fn receiver_of(h: &GraphTestHarness, signals: i32) -> WorkflowRunLocation 
         h.db.client()
             .execute(
                 "INSERT INTO horsies.horsies_workflow_run_signals \
-                     (workflow_run_id, dedup_digest, signal_seq, arrived_at, retention_class_id, \
-                      payload) \
-                 SELECT $1, lpad(to_hex(n), 32, '0')::uuid, n, now(), $2, '\\x0031'::bytea \
+                     (workflow_run_id, dedup_digest, request_id, payload_digest, signal_seq, \
+                      arrived_at, signal_name_id, retention_class_id, accept_answer, payload) \
+                 SELECT $1, lpad(to_hex(n), 32, '0')::uuid, uuidv7(), md5('1')::uuid, n, now(), \
+                        1, $2, 1, '\\x0031'::bytea \
                  FROM generate_series(1, $3::integer) AS n",
                 &[
                     &receiver.workflow_run_id,

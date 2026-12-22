@@ -307,11 +307,11 @@ async fn a_recorded_value_read_whose_task_run_is_purged_between_its_reads_is_ref
         .client()
         .execute(
             "INSERT INTO horsies.horsies_value_names (value_name_id, task_name_id, owner_kind, name) \
-             SELECT 1, task_name_id, 1, 'progress' FROM horsies.horsies_task_names",
-            &[],
+             SELECT 1, task_name_id, 1, 'progress' FROM horsies.horsies_task_runs WHERE id = $1",
+            &[&run.task_run_id],
         )
         .await
-        .expect("register the value of the one task");
+        .expect("register the value of the task of the run");
 
     let read = recorded_read_beside_a_purge(
         &h,
