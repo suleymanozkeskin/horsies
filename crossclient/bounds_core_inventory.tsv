@@ -659,7 +659,7 @@ core/src/worker/executor/child_host/run_work.rs	1194	NO_POLL_IN_PROGRESS	u64	0	n
 core/src/worker/executor/child_host/seats.rs	140	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
 core/src/worker/executor/child_host/seats.rs	155	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/child_host/wake_up_body_scope.rs	57	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
-core/src/worker/executor/child_host/wake_up_seat.rs	108	WAKE_UP_CONTROL_SIGNALS	usize	8	no
+core/src/worker/executor/child_host/wake_up_seat.rs	110	WAKE_UP_CONTROL_SIGNALS	usize	8	no
 core/src/worker/executor/handler_child/forward.rs	56	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/handler_child/spans.rs	33	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/placement.rs	35	MAX_CPU_ID	u32	65_535	no
@@ -774,8 +774,8 @@ core/src/worker/executor/wake_up_host.rs	89	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	28	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/src/worker/from_manifest/boot.rs	114	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/from_manifest/boot.rs	117	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
-core/src/worker/from_manifest/feed_sequencer.rs	63	PASSES_PER_TURN	u32	32	no
-core/src/worker/from_manifest/feed_sequencer.rs	69	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/feed_sequencer.rs	66	PASSES_PER_TURN	u32	32	no
+core/src/worker/from_manifest/feed_sequencer.rs	72	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no
 core/src/worker/from_manifest/serve.rs	124	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	76	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no

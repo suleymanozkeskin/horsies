@@ -25,22 +25,40 @@ pub trait NoticeSink: Send + Sync {
     fn offer(&self, batch: NoticeBatch);
 }
 
-/// What a channel does with a `notice_events` frame of its child.
+/// The doorbell of the feed sequencer of the worker.
+pub trait FeedBell: Send + Sync {
+    /// Tell the sequencer that a child committed. Never waits and makes no
+    /// statement.
+    fn ring(&self);
+}
+
+/// What a channel does with the news of its child about the feed: its
+/// `notice_events` frames and its `feed_written` frames.
 #[derive(Clone)]
 pub enum NoticeRoute {
-    /// The worker has no event handler, and told its children so: a frame
-    /// that comes anyway is dropped and logged once per child.
+    /// Nothing takes them: a child that serves no wake-up, or a test.
     Dropped,
-    /// The batches go to the sink.
-    To(Arc<dyn NoticeSink>),
+    /// The worker has no event handler, and told its children so: a
+    /// `notice_events` frame that comes anyway is dropped. The bell rings.
+    Bell(Arc<dyn FeedBell>),
+    /// The batches go to the sink. The bell rings.
+    SinkAndBell(Arc<dyn NoticeSink>, Arc<dyn FeedBell>),
 }
 
 impl NoticeRoute {
     /// Give `batch` to the route.
     pub(super) fn deliver(&self, batch: NoticeBatch) {
         match self {
+            Self::Dropped | Self::Bell(_) => {}
+            Self::SinkAndBell(sink, _) => sink.offer(batch),
+        }
+    }
+
+    /// Ring the bell of the route: a wake-up of the child committed.
+    pub(super) fn ring_feed(&self) {
+        match self {
             Self::Dropped => {}
-            Self::To(sink) => sink.offer(batch),
+            Self::Bell(bell) | Self::SinkAndBell(_, bell) => bell.ring(),
         }
     }
 }
@@ -49,7 +67,8 @@ impl std::fmt::Debug for NoticeRoute {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Dropped => formatter.write_str("NoticeRoute::Dropped"),
-            Self::To(_) => formatter.write_str("NoticeRoute::To"),
+            Self::Bell(_) => formatter.write_str("NoticeRoute::Bell"),
+            Self::SinkAndBell(..) => formatter.write_str("NoticeRoute::SinkAndBell"),
         }
     }
 }
