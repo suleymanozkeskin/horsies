@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use horsies::{
-    Client, GraphRunEndReason, Origin, RunEndKind, RunId, SignalDelivery, SignalOutcome,
-    StartOutcome, StepError, StepFacts, StepKind, WaitError,
+    AttemptEnd, AttemptFacts, Client, GraphRunEndReason, Origin, RunEndKind, RunId, SignalDelivery,
+    SignalOutcome, StartOutcome, StepError, StepFacts, StepKind, WaitError, WorkflowFailureCause,
+    WorkflowRunEndCause,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{last_wake_up_suspended, wait_for_end};
@@ -15,8 +16,8 @@ use horsies_e2e::invariants::{
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::programs::fulfilment::{
-    self as program, Approved, Batch, BatchReport, FulfilOrderRef, Order, OrderError, PACK_GATE,
-    Plan, Shipment,
+    self as program, Approved, Batch, BatchReport, FulfilOrderRef, ItemDamaged, Order, OrderError,
+    PACK_GATE, Packed, Plan, Shipment,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
 
@@ -191,15 +192,24 @@ async fn scenario(plan: Plan) {
         .descendants()
         .expect("the children of the first worker");
     let _inserted = killed_pids.insert(first_pid);
+    let gated_before_kill: Vec<ledger::BodyStart> = invariants::ledger_starts(&url, Some("pack"))
+        .await
+        .into_iter()
+        .filter(|start| killed_pids.contains(&start.pid))
+        .collect();
+    // guarantee: G06p
+    assert!(
+        gated_before_kill.len() >= GATED_BODIES_AT_KILL,
+        "{} pack bodies are in the killed tree, expected at least {GATED_BODIES_AT_KILL}: {gated_before_kill:?}",
+        gated_before_kill.len()
+    );
     let _exit = scenario
         .workers
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
-    let gated_at_kill: BTreeSet<String> = invariants::ledger_starts(&url, Some("pack"))
-        .await
+    let gated_at_kill: BTreeSet<String> = gated_before_kill
         .into_iter()
-        .filter(|start| killed_pids.contains(&start.pid))
         .map(|start| start.key)
         .collect();
 
@@ -279,25 +289,149 @@ async fn scenario(plan: Plan) {
     assert!(
         matches!(
             node.outcome,
-            Some(Err(StepError::Failed(OrderError::PackFailed { .. })))
+            Some(Err(StepError::Failed(ref actual))) if *actual == failed
         ),
         "o3: node outcome {:?}",
         node.outcome
     );
-    let o3_graph_id = invariants::step_run_id(&app, &orders["o3"], StepAddress::Number(2))
+    let mut pack_graphs: BTreeMap<&str, program::PackOrderRef> = BTreeMap::new();
+    for order in batch().orders {
+        let graph_id = invariants::step_run_id(
+            &app,
+            &orders[order.order_id.as_str()],
+            StepAddress::Number(2),
+        )
         .await
-        .unwrap_or_else(|| panic!("o3 made no child graph"));
-    let o3_graph = program::pack_order_ref(workflow_id(o3_graph_id, "o3 child graph"));
-    let o3_end = app.wait(&o3_graph, std::time::Duration::ZERO).await;
+        .unwrap_or_else(|| panic!("{} made no child graph", order.order_id));
+        let _previous = pack_graphs.insert(
+            match order.order_id.as_str() {
+                "o1" => "o1",
+                "o2" => "o2",
+                "o3" => "o3",
+                other => panic!("the scenario has no order {other}"),
+            },
+            program::pack_order_ref(workflow_id(graph_id, "pack_order")),
+        );
+    }
+    for order in batch().orders {
+        if order.damaged_item.is_some() {
+            continue;
+        }
+        let packed = Packed {
+            order_id: order.order_id.clone(),
+            items: order.items.clone(),
+        };
+        let graph = pack_graphs
+            .get(order.order_id.as_str())
+            .expect("the pack graph of an order");
+        invariants::check_workflow_end(
+            &app,
+            graph,
+            RunEndKind::Completed,
+            &completed_text(&packed),
+        )
+        .await;
+    }
+    let o3_graph = pack_graphs.get("o3").expect("the o3 pack graph").clone();
+    let o3_end = invariants::check_end_reads(
+        &app,
+        &o3_graph,
+        RunEndKind::Failed,
+        |waited| {
+            matches!(
+                waited,
+                Err(WaitError::NotCompleted(not_completed))
+                    if matches!(&not_completed.reason, GraphRunEndReason::EndJoinNotMet(_))
+            )
+        },
+        "pack_order(o3)",
+    )
+    .await;
     // guarantee: D64p
     // guarantee: G06p
     assert!(
         matches!(
-            o3_end,
-            Err(WaitError::NotCompleted(ref not_completed))
-                if matches!(not_completed.reason, GraphRunEndReason::EndJoinNotMet(_))
+            &o3_end,
+            Err(WaitError::NotCompleted(not_completed))
+                if matches!(&not_completed.reason, GraphRunEndReason::EndJoinNotMet(_))
         ),
         "o3 graph end: {o3_end:?}"
+    );
+    let (_o3_end_at, o3_event) = invariants::end_event(&app, &o3_graph).await;
+    // guarantee: RR4
+    assert!(
+        matches!(
+            o3_event.cause,
+            Some(WorkflowRunEndCause::Failure(
+                WorkflowFailureCause::EndJoinNotMet
+            ))
+        ),
+        "pack_order(o3) end event: {o3_event:?}"
+    );
+    let pack_g = app
+        .step(&o3_graph, "pack_g", program::pack_item_definition())
+        .await
+        .expect("the pack_g step");
+    match &pack_g.outcome {
+        Some(Err(StepError::Failed(ItemDamaged::ItemDamaged { item }))) => {
+            // guarantee: D62p
+            assert_eq!(item, "g", "pack_g outcome: {:?}", pack_g.outcome)
+        }
+        other => panic!("pack_g outcome: {other:?}"),
+    }
+    let pack_g_run = match &pack_g.facts {
+        StepFacts::Ended(ended) => {
+            // guarantee: D64p
+            assert_eq!(ended.end, RunEndKind::Failed, "pack_g facts: {ended:?}");
+            match &ended.run {
+                horsies::StepRun::StepHasRun(made) => made.run.clone(),
+                other => panic!("pack_g run: {other:?}"),
+            }
+        }
+        other => panic!("pack_g facts: {other:?}"),
+    };
+    let pack_g_attempts =
+        invariants::attempts(&app, &program::pack_item_ref(task_id(pack_g_run, "pack_g"))).await;
+    assert_eq!(pack_g_attempts.len(), 1, "{pack_g_attempts:?}");
+    match &pack_g_attempts[0] {
+        AttemptFacts::Ended(ended) => match &ended.end {
+            AttemptEnd::Failed { error, .. } => {
+                assert_eq!(error.code, "ITEM_DAMAGED", "{ended:?}")
+            }
+            other => panic!("pack_g attempt end: {other:?}"),
+        },
+        other => panic!("pack_g attempt: {other:?}"),
+    }
+    let seal = app
+        .step(&o3_graph, "seal", program::seal_box_definition())
+        .await
+        .expect("the seal step");
+    assert!(
+        matches!(seal.facts, StepFacts::Skipped(_)),
+        "seal: {:?}",
+        seal.facts
+    );
+    let price_run = invariants::step_run_id(&app, &root, StepAddress::Node("price"))
+        .await
+        .expect("the price step made a run");
+    let price_ref = program::price_batch_ref(task_id(price_run, "price"));
+    let price_attempts = invariants::attempts(&app, &price_ref).await;
+    assert_eq!(price_attempts.len(), 2, "{price_attempts:?}");
+    match &price_attempts[0] {
+        AttemptFacts::Ended(ended) => match &ended.end {
+            AttemptEnd::Failed { error, .. } => {
+                assert_eq!(error.code, "PRICING_BUSY", "{ended:?}")
+            }
+            other => panic!("first price attempt end: {other:?}"),
+        },
+        other => panic!("first price attempt: {other:?}"),
+    }
+    assert!(
+        matches!(
+            &price_attempts[1],
+            AttemptFacts::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. })
+        ),
+        "{price_attempts:?}"
     );
 
     // effects_once, bodies_bounded, no_overlap.
@@ -312,43 +446,37 @@ async fn scenario(plan: Plan) {
             let _previous = expected_starts.insert(body_key("ship", &order.order_id), 1);
         }
     }
-    let mut pack_task_runs: BTreeMap<String, program::PackItemRef> = BTreeMap::new();
+    let mut pack_task_runs: BTreeMap<String, (program::PackItemRef, bool)> = BTreeMap::new();
     for order in batch().orders {
-        let graph_id = invariants::step_run_id(
-            &app,
-            &orders[order.order_id.as_str()],
-            StepAddress::Number(2),
-        )
-        .await
-        .unwrap_or_else(|| panic!("{} made no child graph", order.order_id));
-        let graph = program::pack_order_ref(workflow_id(graph_id, "pack_order"));
+        let graph = pack_graphs
+            .get(order.order_id.as_str())
+            .expect("the pack graph of an order");
         for item in &order.items {
             let node = format!("pack_{item}");
-            let found = invariants::step_run_id(&app, &graph, StepAddress::Node(&node))
+            let found = invariants::step_run_id(&app, graph, StepAddress::Node(&node))
                 .await
                 .unwrap_or_else(|| panic!("{node} of {} made no run", order.order_id));
             let id = task_id(found, &node);
             let key = format!("{}:{item}", order.order_id);
-            let _previous = pack_task_runs.insert(key, program::pack_item_ref(id));
+            let damaged = order.damaged_item.as_deref() == Some(item.as_str());
+            let _previous = pack_task_runs.insert(key, (program::pack_item_ref(id), damaged));
         }
     }
-    for (key, run) in &pack_task_runs {
+    for (key, (run, damaged)) in &pack_task_runs {
         let facts = invariants::attempts(&app, run).await;
         let lost = invariants::check_lost_then_retried(
             &facts,
             &killed_worker,
             &format!("pack {key}"),
-            true,
+            !*damaged,
         );
-        if gated_at_kill.contains(key) {
-            // guarantee: G07p
-            assert_eq!(
-                lost, 1,
-                "pack {key} stood at the gate at the kill and lost {lost} attempts"
-            );
-        }
-        let extra = usize::from(gated_at_kill.contains(key));
-        let _previous = expected_starts.insert(body_key("pack", key), 1 + extra);
+        let expected_lost = usize::from(gated_at_kill.contains(key));
+        // guarantee: G07p
+        assert_eq!(
+            lost, expected_lost,
+            "pack {key}: {lost} lost attempts, expected {expected_lost}: {facts:?}"
+        );
+        let _previous = expected_starts.insert(body_key("pack", key), 1 + expected_lost);
     }
     invariants::check_body_starts(&url, &expected_starts).await;
     invariants::check_tokens_grow(&url, "pack", &[]).await;

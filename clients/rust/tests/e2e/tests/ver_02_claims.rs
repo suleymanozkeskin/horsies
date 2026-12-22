@@ -139,7 +139,7 @@ async fn scenario(mode: Mode) {
     // build 2 reorders steps 2 and 3: replay_test names the three runs whose journals reach step 2, with the first
     // difference, and not R3, whose journal ends in step 1.
     match app_reordered.ops().replay_test(100).await {
-        Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
+        Ok(ReplayAnswer::ReplayFoundProblems { groups, report }) => {
             // guarantee: D32p
             assert_eq!(groups.len(), 1, "{groups:?}");
             let group = &groups[0];
@@ -164,8 +164,16 @@ async fn scenario(mode: Mode) {
                     group.first_difference
                 );
             }
-            // GAP: the Rust `ReplayFoundProblems` variant carries only `groups`; the Python report facts
-            // (`report.tested == 4`, `report.not_tested == 0`, `report.could_not_test == ()`) are not exposed here.
+            // guarantee: X12p
+            assert_eq!(
+                (
+                    report.tested,
+                    report.not_tested,
+                    report.could_not_test.len()
+                ),
+                (4, 0, 0),
+                "{report:?}"
+            );
         }
         other => panic!("replay_test of the reordered build: {other:?}"),
     }

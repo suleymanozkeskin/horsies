@@ -440,3 +440,39 @@ pub fn shard_ref(id: horsies::WorkflowRunId) -> ShardRef {
 pub fn normalize_definition() -> DefinitionRef<NormalizeRef> {
     isolated::NormalizeItem::definition()
 }
+
+pub fn shard_definition() -> DefinitionRef<ShardRef> {
+    isolated::ShardIndex::definition()
+}
+
+pub fn normalize_step_ref(id: horsies::TaskRunId) -> NormalizeTaskRef {
+    isolated::NormalizeStep::ref_of(id)
+}
+
+pub fn normalize_step_definition() -> DefinitionRef<NormalizeTaskRef> {
+    isolated::NormalizeStep::definition()
+}
+
+pub fn shard_task_ref(id: horsies::TaskRunId) -> ShardTaskRef {
+    isolated::ShardTask::ref_of(id)
+}
+
+pub fn shard_task_definition() -> DefinitionRef<ShardTaskRef> {
+    isolated::ShardTask::definition()
+}
+
+pub fn collect_task_ref(id: horsies::TaskRunId) -> CollectTaskRef {
+    isolated::CollectTask::ref_of(id)
+}
+
+pub fn collect_task_definition() -> DefinitionRef<CollectTaskRef> {
+    isolated::CollectTask::definition()
+}
+
+pub fn report_task_ref(id: horsies::TaskRunId) -> ReportTaskRef {
+    isolated::ReportTask::ref_of(id)
+}
+
+pub fn report_task_definition() -> DefinitionRef<ReportTaskRef> {
+    isolated::ReportTask::definition()
+}
