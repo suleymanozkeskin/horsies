@@ -160,6 +160,9 @@ def _marked(case: Case) -> ParameterSet:
 def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathlib.Path, case: Case) -> None:
     few = transactions(reports, case.operation, FEW, case.kind)
     many = transactions(reports, case.operation, MANY, case.kind)
+    if case.budget > 0 and many == 0:
+        # No AssertionError: a marked case must not take a changed statement text for its known gap.
+        pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
     assert many - few == case.budget * (MANY - FEW), (
         f'{case.kind.value}: {(many - few) / (MANY - FEW)} for each unit of {case.operation}; '
         f'the budget is {case.budget}, because {case.reason}'
@@ -167,8 +170,5 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason='each worker tries to order the feed at a fixed interval, also when no event waits',
-)
 def test_an_idle_worker_does_not_order_an_empty_feed(reports: pathlib.Path) -> None:
     assert transactions(reports, 'idle', FEW, Kind.FEED_ORDER) == 0

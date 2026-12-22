@@ -1610,11 +1610,8 @@ def _declared_step(declared: object, part: object, held: object) -> _DeclaredSte
         tp = unwrap_type(members[0])
     cls, args = _class_of(tp), get_args(tp)
     if cls is dict or cls is Mapping:
-        match args:
-            case (_, value_type):
-                return _declared_entry(value_type, part, held)
-            case _:
-                return _declared_entry(object, part, held)
+        _, value_type = args or (object, object)
+        return _declared_entry(value_type, part, held)
     if cls in _ARRAY_CLASSES and isinstance(part, int):
         has_places = cls is tuple and Ellipsis not in args
         types_from_here = args[part:] if has_places else args
