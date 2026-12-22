@@ -354,13 +354,7 @@ impl RunWorld {
             RunEvent::LateBegin => self.begin(subject, GONE_GENERATION).await,
             RunEvent::Turn(does) => {
                 let begun = self.begun_of(subject);
-                match subject.workflow {
-                    WalkWorkflow::Function | WalkWorkflow::Parent => {
-                        self.turn(subject, begun, does, None).await
-                    }
-                    // The node of the graph is the call.
-                    WalkWorkflow::Graph(_) => self.graph_turn(subject, &begun).await,
-                }
+                self.turn_of_its_form(subject, begun, does).await
             }
             RunEvent::TurnMeets(command, does) => {
                 let begun = self.begun_of(subject);
@@ -369,12 +363,7 @@ impl RunWorld {
             }
             RunEvent::LateTurn => {
                 let begun = self.gone_wake_up(subject);
-                match subject.workflow {
-                    WalkWorkflow::Function | WalkWorkflow::Parent => {
-                        self.turn(subject, begun, Does::Return, None).await
-                    }
-                    WalkWorkflow::Graph(_) => self.graph_turn(subject, &begun).await,
-                }
+                self.turn_of_its_form(subject, begun, Does::Return).await
             }
             RunEvent::Crash => self.crash(subject, FAR_CRASH_LIMIT).await,
             RunEvent::CrashAtLimit => self.crash(subject, FIRST_CRASH_LIMIT).await,
@@ -673,6 +662,21 @@ impl RunWorld {
             run_trace_id: Uuid::nil(),
             run_span_id: 0,
             wake_up_span_id: 0,
+        }
+    }
+
+    async fn turn_of_its_form(
+        &self,
+        subject: &mut RunSubject,
+        begun: BegunWakeUp,
+        does: Does,
+    ) -> RunAnswer {
+        match subject.workflow {
+            WalkWorkflow::Function | WalkWorkflow::Parent => {
+                self.turn(subject, begun, does, None).await
+            }
+            // The node of the graph is the call.
+            WalkWorkflow::Graph(_) => self.graph_turn(subject, &begun).await,
         }
     }
 

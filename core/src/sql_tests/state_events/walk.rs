@@ -150,6 +150,9 @@ struct StateIndex(usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct EventIndex(usize);
 
+/// A way from a start of a machine and the state after it.
+type WayFromStart<M> = Way<(<M as Machine>::Start, <M as Machine>::State), EventIndex>;
+
 /// The table of a machine, with an index for each state that it reaches and for each
 /// event.
 struct TableOf<M: Machine> {
@@ -157,7 +160,7 @@ struct TableOf<M: Machine> {
     states: Vec<M::State>,
     events: Vec<M::Event>,
     /// A shortest way to each state, from a start and the state after it.
-    ways: Vec<Way<(M::Start, M::State), EventIndex>>,
+    ways: Vec<WayFromStart<M>>,
     /// The state after each event of each state.
     next_states: Vec<Vec<StateIndex>>,
 }
@@ -321,7 +324,7 @@ impl<M: Machine> TableOf<M> {
     }
 }
 
-fn index_in<State: Ord + Debug>(states: &[State], state: State) -> StateIndex {
+fn index_in<State: Copy + Ord + Debug>(states: &[State], state: State) -> StateIndex {
     match states.binary_search(&state) {
         Ok(index) => StateIndex(index),
         Err(_) => unreachable!("the table reaches {state:?}"),

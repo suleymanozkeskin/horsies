@@ -16,7 +16,8 @@
 
 use super::run_starts::RunStart;
 use super::run_table::{
-    run_table, Body, Does, OpenRun, ParentCommand, RunAnswer, RunEvent, RunState,
+    run_table, Body, Does, Entry, OpenRun, ParentCommand, RunAnswer, RunEvent, RunState, TimedEnd,
+    Timer,
 };
 use super::standing::{Command, End, RunningSteps};
 use super::walk::Gives;
@@ -93,7 +94,12 @@ pub(super) fn graph_table(state: GraphState, event: GraphEvent) -> Row {
             Stage::Built => Does::Return,
         }),
     };
-    let gives = run_table(run, event);
+    let gives = match (run, event) {
+        (RunState::Open(open), RunEvent::Turn(call)) if builds_after_its_deadline(stage, open) => {
+            built_after_its_deadline(open, call)
+        }
+        (run, event) => run_table(run, event),
+    };
     let next = match gives.next {
         RunState::Ended(end) => GraphState::Ended { node, end },
         RunState::Open(run) => GraphState::Open {
@@ -106,6 +112,32 @@ pub(super) fn graph_table(state: GraphState, event: GraphEvent) -> Row {
         answer: answer_of_a_graph(gives.answer),
         next,
     }
+}
+
+fn builds_after_its_deadline(stage: Stage, run: OpenRun) -> bool {
+    stage == Stage::NotBuilt
+        && run.entry == Entry::Begun
+        && run.timer == Timer::Passed(TimedEnd::Deadline)
+}
+
+/// A durable function whose deadline has passed starts no work. A graph does not look
+/// at the deadline when it is built: it starts its node, and the next wake-up, due at
+/// once, ends the run and cancels the node.
+fn built_after_its_deadline(run: OpenRun, call: Does) -> Gives<RunState, RunAnswer> {
+    let before_the_deadline = OpenRun {
+        timer: Timer::Ahead(TimedEnd::Deadline),
+        ..run
+    };
+    let gives = run_table(RunState::Open(before_the_deadline), RunEvent::Turn(call));
+    let next = match gives.next {
+        RunState::Open(built) => RunState::Open(OpenRun {
+            timer: run.timer,
+            entry: Entry::Due,
+            ..built
+        }),
+        ended @ RunState::Ended(_) => ended,
+    };
+    Gives { next, ..gives }
 }
 
 /// An ended graph run answers as an ended durable function run does. Only its turn
