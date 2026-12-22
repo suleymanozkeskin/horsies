@@ -8,19 +8,18 @@
 //!   record: the default stderr sink, a batch that the JavaScript sink did
 //!   not take, and a record that cannot enter the channel. A JavaScript sink
 //!   gets the records, not the lines, so the format does not apply to it.
-//! - A JSON line has the keys of Python's `JsonLogsFormatter`, in its order,
-//!   and the same keys in every record ([`json_line`]). The output is
-//!   ASCII: each other character is a `\u` escape, as Python's `json.dumps`
-//!   writes it.
+//! - A JSON line is the core line of the core renderer ([`json_line`]): the
+//!   keys of the core in their order, the API text form of each id, and the
+//!   same keys in every record.
 
-use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::SystemTime;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
+use horsies_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
 use napi_derive::napi;
 
-use super::bridge::{CoreLogRecord, FieldValue};
+use super::bridge::CoreLogRecord;
 use super::levels::RecordLevel;
 use crate::call::guard::sync_call;
 use crate::call::thrown::Envelope;
@@ -35,10 +34,6 @@ pub enum LogFormatKind {
     /// One JSON object per line, with the keys of [`json_line`].
     JsonLogs,
 }
-
-/// U+007F, the one ASCII character that Python's `json.dumps` escapes and
-/// `serde_json` does not.
-const DELETE: char = '\u{7f}';
 
 /// The stored code of [`LogFormatKind::TextLogs`].
 const TEXT_LOGS_CODE: u8 = 0;
@@ -67,11 +62,6 @@ impl LogFormatKind {
 
 /// The format of this process. Text until the package sets another.
 static FORMAT: AtomicU8 = AtomicU8::new(TEXT_LOGS_CODE);
-
-/// The keys of a JSON line that take the value of the record field of the
-/// same name, or `null` when the record has no such field (Python's
-/// `JSON_LOG_CONTEXT_FIELDS`).
-const CONTEXT_KEYS: [&str; 5] = ["task_id", "task_name", "attempt", "trace_id", "span_id"];
 
 /// Set the format of the stderr lines of later core log records. Starts
 /// nothing.
@@ -139,183 +129,39 @@ pub fn spill_text(format: LogFormatKind, record: &CoreLogRecord, counts: String)
 }
 
 /// The JSON line of `record`, written by the process `process`, with no
-/// newline: the keys `ts`, `level`, `logger`, `message`, `process`, then
-/// the context keys ([`CONTEXT_KEYS`]), then `exc`. A context key holds the
-/// value of the first record field of its name: a text as a JSON string, an
-/// integer as a JSON number, a flag as a JSON flag, and a float as the
-/// string of Python's `str` of the float ([`python_float_text`]). `exc` is
-/// always `null`: a core record carries no exception. Pure.
+/// newline: the line of the core ([`render_json`]) with the logger name of
+/// the record and the API text form of each id field. Pure.
 pub fn json_line(record: &CoreLogRecord, process: u32) -> String {
-    let mut line = String::with_capacity(256);
-    line.push('{');
-    push_member(&mut line, "ts", &json_text(&ts_text(record.created)));
-    push_member(&mut line, "level", &json_text(record.level.text()));
-    push_member(&mut line, "logger", &json_text(record.logger.dotted_name()));
-    push_member(&mut line, "message", &json_text(&record.message));
-    push_member(&mut line, "process", &process.to_string());
-    for key in CONTEXT_KEYS {
-        push_member(&mut line, key, &context_value(record, key));
-    }
-    push_member(&mut line, "exc", "null");
-    line.push('}');
-    line
-}
-
-/// Append `"key":value` to the object text `line`, after a comma when the
-/// object has a member already. Pure.
-fn push_member(line: &mut String, key: &str, value: &str) {
-    if !line.ends_with('{') {
-        line.push(',');
-    }
-    line.push_str(&json_text(key));
-    line.push(':');
-    line.push_str(value);
-}
-
-/// The time of a record, ISO 8601 in UTC with microseconds and the offset
-/// `+00:00`, as Python's `datetime.isoformat` writes it. Pure.
-fn ts_text(created: SystemTime) -> String {
-    DateTime::<Utc>::from(created).to_rfc3339_opts(SecondsFormat::Micros, false)
-}
-
-/// The JSON value of the context key `key` of `record`. Pure.
-fn context_value(record: &CoreLogRecord, key: &str) -> String {
-    match record.fields.iter().find(|field| field.name == key) {
-        None => "null".to_owned(),
-        Some(field) => match &field.value {
-            FieldValue::Text(text) => json_text(text),
-            FieldValue::Signed(value) => value.to_string(),
-            FieldValue::Unsigned(value) => value.to_string(),
-            FieldValue::Bool(value) => value.to_string(),
-            FieldValue::Float(value) => json_text(&python_float_text(*value)),
-        },
-    }
-}
-
-/// The exponent of a decimal point at or below which, and the one above
-/// which, Python's `repr` of a float takes the exponent form
-/// (`float_repr_style` `short`).
-const PYTHON_EXPONENT_FORM_LOW: i32 = -4;
-const PYTHON_EXPONENT_FORM_HIGH: i32 = 16;
-
-/// The text of `value` as Python's `str` writes it: the shortest digits that
-/// read back as `value`; the exponent form (`1e+16`, `2.5e-07`: a sign and at
-/// least two exponent digits) when the decimal point is at or below
-/// [`PYTHON_EXPONENT_FORM_LOW`] or above [`PYTHON_EXPONENT_FORM_HIGH`]; else
-/// the fixed form with at least one fraction digit (`1.0`, `-0.0`). `nan`,
-/// `inf` and `-inf` for the values that are no number. Pure.
-fn python_float_text(value: f64) -> String {
-    match (
-        value.is_nan(),
-        value.is_infinite(),
-        value.is_sign_negative(),
-    ) {
-        (true, _, _) => "nan".to_owned(),
-        (false, true, true) => "-inf".to_owned(),
-        (false, true, false) => "inf".to_owned(),
-        (false, false, _) => finite_float_text(value),
-    }
-}
-
-/// The text of a finite `value` ([`python_float_text`]). Pure.
-fn finite_float_text(value: f64) -> String {
-    let shortest = format!("{value:e}");
-    let (mantissa, exponent) = shortest
-        .split_once('e')
-        .expect("the exponent form of a finite float has an exponent");
-    let exponent: i32 = exponent
-        .parse()
-        .expect("the exponent of a finite float is a small integer");
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(unsigned) => ("-", unsigned),
-        None => ("", mantissa),
+    let forms: Vec<(&'static str, FieldForm)> = record
+        .fields
+        .iter()
+        .map(|field| (field.name, field.value.form()))
+        .collect();
+    let line = LogRecord {
+        at: DateTime::<Utc>::from(record.created),
+        level: record.level.line_level(),
+        logger: record.logger.dotted_name().to_owned(),
+        message: record.message.clone(),
+        correlation: Correlation::of_fields(forms.iter().map(|(name, form)| (*name, form))),
     };
-    let point = exponent + 1;
-    match point <= PYTHON_EXPONENT_FORM_LOW || point > PYTHON_EXPONENT_FORM_HIGH {
-        true => {
-            let exponent_sign = match exponent < 0 {
-                true => '-',
-                false => '+',
-            };
-            format!(
-                "{sign}{mantissa}e{exponent_sign}{:02}",
-                exponent.unsigned_abs()
-            )
-        }
-        false => format!("{sign}{}", fixed_digits(&mantissa.replace('.', ""), point)),
-    }
-}
-
-/// The digits `digits` with the decimal point after `point` digits, and at
-/// least one digit on each side of the point. Pure.
-fn fixed_digits(digits: &str, point: i32) -> String {
-    let count = i32::try_from(digits.len()).expect("a float has at most 17 digits");
-    match (point <= 0, point >= count) {
-        (true, _) => format!("0.{}{digits}", "0".repeat(point.unsigned_abs() as usize)),
-        (false, true) => format!(
-            "{digits}{}.0",
-            "0".repeat((point - count).unsigned_abs() as usize)
-        ),
-        (false, false) => {
-            let (whole, fraction) = digits.split_at(point.unsigned_abs() as usize);
-            format!("{whole}.{fraction}")
-        }
-    }
-}
-
-/// `text` as an ASCII JSON string, as Python's `json.dumps` writes it: the
-/// escapes of `serde_json` (the short escapes and `\u00xx` below U+0020), and
-/// U+007F and each character outside ASCII as one `\u` escape per UTF-16
-/// unit, in lowercase hex. Pure.
-fn json_text(text: &str) -> String {
-    let escaped = serde_json::to_string(text).expect("a str always writes as a JSON string");
-    match escaped
-        .chars()
-        .all(|character| character.is_ascii() && character != DELETE)
-    {
-        true => escaped,
-        false => {
-            let mut ascii = String::with_capacity(escaped.len() + 16);
-            for character in escaped.chars() {
-                match character.is_ascii() && character != DELETE {
-                    true => ascii.push(character),
-                    false => {
-                        let mut units = [0_u16; 2];
-                        for unit in character.encode_utf16(&mut units) {
-                            write!(ascii, "\\u{unit:04x}")
-                                .expect("a write to a String never fails");
-                        }
-                    }
-                }
-            }
-            ascii
-        }
-    }
+    render_json(&line, process)
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use horsies_core::telemetry::logs::JSON_KEYS;
+    use horsies_core::text_forms::{TaskRunIdText, WorkerIdText};
+    use uuid::Uuid;
+
     use super::*;
-    use crate::logging::bridge::RecordField;
+    use crate::logging::bridge::{FieldValue, RecordField};
     use crate::logging::names::LoggerName;
 
-    /// The keys of a JSON line, in order: the keys of Python's
-    /// `JsonLogsFormatter`.
-    const JSON_LOG_KEYS: [&str; 11] = [
-        "ts",
-        "level",
-        "logger",
-        "message",
-        "process",
-        "task_id",
-        "task_name",
-        "attempt",
-        "trace_id",
-        "span_id",
-        "exc",
-    ];
+    fn task_run() -> Uuid {
+        Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002)
+    }
 
     fn record(message: &str, fields: Vec<RecordField>) -> CoreLogRecord {
         let mut record = CoreLogRecord::bridge(RecordLevel::Info, message.to_owned());
@@ -335,40 +181,66 @@ mod tests {
             .collect()
     }
 
+    /// A JSON line has the keys of the core, in their order, the Python
+    /// logger name, the process id, the API text form of each id and null
+    /// for an absent field and for `exc`.
     #[test]
-    fn a_record_with_no_context_field_has_every_key_with_null_context_values() {
-        let line = json_line(&record("worker ready", Vec::new()), 4242);
-        assert_eq!(
-            line,
-            r#"{"ts":"2026-11-25T12:00:00.123456+00:00","level":"INFO","logger":"horsies.worker","message":"worker ready","process":4242,"task_id":null,"task_name":null,"attempt":null,"trace_id":null,"span_id":null,"exc":null}"#
-        );
-    }
-
-    #[test]
-    fn a_context_field_takes_its_key_and_another_field_has_no_key() {
+    fn a_json_line_has_the_keys_and_the_value_forms_of_the_line_of_the_core() {
         let fields = vec![
             RecordField {
-                name: "task_id",
-                value: FieldValue::Text("0b6e6d1c-6f53-4c5e-9d0a-1f1b2c3d4e5f".to_owned()),
+                name: "task_run_id",
+                value: FieldValue::Text(task_run().to_string()),
             },
             RecordField {
                 name: "attempt",
                 value: FieldValue::Unsigned(2),
             },
             RecordField {
+                name: "worker_id",
+                value: FieldValue::Signed(3),
+            },
+            RecordField {
                 name: "settlement",
                 value: FieldValue::Text("held".to_owned()),
             },
         ];
-        let line = json_line(&record("attempt end settled", fields), 1);
+        let line = json_line(&record("attempt ended", fields), 4242);
         let value: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
-        assert_eq!(value["task_id"], "0b6e6d1c-6f53-4c5e-9d0a-1f1b2c3d4e5f");
+        assert_eq!(keys_of(&line), JSON_KEYS.map(str::to_owned).to_vec());
+        assert_eq!(value["ts"], "2026-11-25T12:00:00.123456+00:00");
+        assert_eq!(value["level"], "INFO");
+        assert_eq!(value["logger"], "horsies.worker");
+        assert_eq!(value["message"], "attempt ended");
+        assert_eq!(value["process"], 4242);
+        assert_eq!(
+            value["task_run_id"],
+            TaskRunIdText(task_run())
+                .to_text()
+                .expect("a task run id has a text form")
+        );
         assert_eq!(value["attempt"], 2);
-        assert_eq!(keys_of(&line), JSON_LOG_KEYS.map(str::to_owned).to_vec());
+        assert_eq!(
+            value["worker_id"],
+            WorkerIdText(3)
+                .to_text()
+                .expect("a worker id has a text form")
+        );
+        assert_eq!(value["workflow_run_id"], serde_json::Value::Null);
+        assert_eq!(value["exc"], serde_json::Value::Null);
+        assert!(!line.contains("held"), "{line}");
     }
 
     #[test]
-    fn a_flag_stays_a_flag_and_a_float_is_its_text() {
+    fn a_record_with_no_context_field_has_every_key_with_null_context_values() {
+        let line = json_line(&record("worker ready", Vec::new()), 4242);
+        assert_eq!(
+            line,
+            r#"{"ts":"2026-11-25T12:00:00.123456+00:00","level":"INFO","logger":"horsies.worker","message":"worker ready","process":4242,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}"#
+        );
+    }
+
+    #[test]
+    fn a_flag_and_a_float_are_text_and_another_field_has_no_key() {
         let fields = vec![
             RecordField {
                 name: "trace_id",
@@ -379,28 +251,26 @@ mod tests {
                 value: FieldValue::Float(1.5),
             },
             RecordField {
-                name: "task_name",
-                value: FieldValue::Signed(-3),
+                name: "settlement",
+                value: FieldValue::Text("held".to_owned()),
             },
         ];
         let value: serde_json::Value =
             serde_json::from_str(&json_line(&record("m", fields), 1)).expect("the line is JSON");
-        assert_eq!(value["trace_id"], false);
+        assert_eq!(value["trace_id"], "false");
         assert_eq!(value["span_id"], "1.5");
-        assert_eq!(value["task_name"], -3);
+        assert_eq!(
+            keys_of(&json_line(&record("m", Vec::new()), 1)),
+            JSON_KEYS.map(str::to_owned).to_vec()
+        );
     }
 
     #[test]
-    fn the_line_is_ascii_with_lowercase_unicode_escapes_and_one_line() {
-        let line = json_line(&record("caf\u{e9} \u{1f40e}\nnext", Vec::new()), 1);
-        assert!(line.is_ascii(), "{line}");
+    fn the_line_is_one_line_and_keeps_its_text() {
+        let line = json_line(&record("caf\u{e9}\nnext", Vec::new()), 1);
         assert!(!line.contains('\n'), "{line}");
-        assert!(
-            line.contains(r#""message":"caf\u00e9 \ud83d\udc0e\nnext""#),
-            "{line}"
-        );
         let value: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
-        assert_eq!(value["message"], "caf\u{e9} \u{1f40e}\nnext");
+        assert_eq!(value["message"], "caf\u{e9}\nnext");
     }
 
     #[test]
@@ -416,45 +286,7 @@ mod tests {
         );
         assert_eq!(
             keys_of(&line_in(LogFormatKind::JsonLogs, &logged)),
-            JSON_LOG_KEYS.map(str::to_owned).to_vec()
-        );
-    }
-
-    /// Python's `str` of each float, from `json.dumps(str(value))` of
-    /// CPython 3.
-    #[test]
-    fn a_float_is_the_text_of_python_str() {
-        let vectors: [(f64, &str); 18] = [
-            (1.0, "1.0"),
-            (1.5, "1.5"),
-            (-0.0, "-0.0"),
-            (0.1, "0.1"),
-            (100.0, "100.0"),
-            (1e15, "1000000000000000.0"),
-            (1e16, "1e+16"),
-            (1.5e16, "1.5e+16"),
-            (1e-4, "0.0001"),
-            (1e-5, "1e-05"),
-            (123_456_789.123, "123456789.123"),
-            (5e-324, "5e-324"),
-            (f64::MAX, "1.7976931348623157e+308"),
-            (f64::NAN, "nan"),
-            (f64::INFINITY, "inf"),
-            (f64::NEG_INFINITY, "-inf"),
-            (2.5e-7, "2.5e-07"),
-            (12_345_678_901_234_567.0, "1.2345678901234568e+16"),
-        ];
-        for (value, text) in vectors {
-            assert_eq!(python_float_text(value), text, "{value:e}");
-        }
-    }
-
-    /// The escapes of `json.dumps` of CPython 3 with `ensure_ascii`.
-    #[test]
-    fn a_text_has_the_escapes_of_python_json_dumps() {
-        assert_eq!(
-            json_text("a\u{7f}b\u{1f}\u{0}\u{8}\u{c}\n\r\t\"\\/\u{e9}\u{1f40e}\u{2028}"),
-            r#""a\u007fb\u001f\u0000\b\f\n\r\t\"\\/\u00e9\ud83d\udc0e\u2028""#
+            JSON_KEYS.map(str::to_owned).to_vec()
         );
     }
 
@@ -472,7 +304,7 @@ mod tests {
             value
                 .as_object()
                 .map(|object| object.keys().cloned().collect::<Vec<_>>()),
-            Some(JSON_LOG_KEYS.map(str::to_owned).to_vec())
+            Some(JSON_KEYS.map(str::to_owned).to_vec())
         );
     }
 

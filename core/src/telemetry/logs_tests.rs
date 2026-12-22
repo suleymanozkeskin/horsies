@@ -497,3 +497,36 @@ fn the_global_subscriber_writes_info_lines_to_stderr_in_the_chosen_format() {
     assert!(stderr.contains("\"message\":\"visible line\""), "{stderr}");
     assert!(!stderr.contains("hidden line"), "{stderr}");
 }
+
+/// The Rust subscriber names each record with the `horsies.*` logger of the
+/// Python and TypeScript clients: a module path goes to its component and a
+/// named target keeps its name.
+#[test]
+fn a_rust_record_carries_the_horsies_logger_name_of_its_target() {
+    let lines = lines_of(LogFormat::Json, Level::INFO, || {
+        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
+        tracing::warn!(target: "horsies_core::broker::postgres", "a broker line");
+        tracing::warn!(target: "horsies.monitoring", "a named line");
+    });
+    assert_eq!(lines.len(), 3);
+    assert_eq!(json_of(&lines[0])["logger"], "horsies.worker");
+    assert_eq!(json_of(&lines[1])["logger"], "horsies.broker");
+    assert_eq!(json_of(&lines[2])["logger"], "horsies.monitoring");
+    let text = lines_of(LogFormat::Text, Level::INFO, || {
+        tracing::warn!(target: "horsies_core::worker::executor", "a worker line");
+    });
+    assert!(
+        text[0].contains(" horsies.worker a worker line"),
+        "{}",
+        text[0]
+    );
+}
+
+/// A target of another crate is not a log record of horsies.
+#[test]
+fn a_target_of_another_crate_writes_no_line() {
+    let lines = lines_of(LogFormat::Text, Level::INFO, || {
+        tracing::warn!(target: "sqlx::query", "not a horsies line");
+    });
+    assert!(lines.is_empty(), "{lines:?}");
+}

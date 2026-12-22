@@ -49,6 +49,17 @@ impl RecordLevel {
         }
     }
 
+    /// The level of the line of the core for a record of this level. Pure.
+    pub const fn line_level(self) -> horsies_core::telemetry::logs::LogLevel {
+        match self {
+            Self::Trace => horsies_core::telemetry::logs::LogLevel::Trace,
+            Self::Debug => horsies_core::telemetry::logs::LogLevel::Debug,
+            Self::Info => horsies_core::telemetry::logs::LogLevel::Info,
+            Self::Warning => horsies_core::telemetry::logs::LogLevel::Warning,
+            Self::Error => horsies_core::telemetry::logs::LogLevel::Error,
+        }
+    }
+
     /// The level as it appears in a stderr line.
     pub const fn text(self) -> &'static str {
         match self {

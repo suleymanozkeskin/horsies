@@ -658,7 +658,12 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(sigReplied.kind === "DEFECT" ? sigReplied.wireCode : "", "SIGNAL_ALREADY_REPLIED");
 
     const qNotCurrent = refusalFromRecord(
-      makeRecord("Domain", "QUARANTINE_NOT_CURRENT", { current: { kind: "quarantine", quarantine_id: qidText } }),
+      makeRecord(
+        "Domain",
+        "QUARANTINE_NOT_CURRENT",
+        { current: { kind: "quarantine", quarantine_id: "9" } },
+        { target: { kind: "run", run: { kind: "workflow", id: SAMPLE_UUID } } },
+      ),
     );
 
     assert.equal(qNotCurrent.kind, "QUARANTINE_NOT_CURRENT");
