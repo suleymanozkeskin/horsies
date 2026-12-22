@@ -14,7 +14,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 
 | Member | Does |
 |--------|------|
-| `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is the bound of the calls of the app: above 0, 5 s by default. |
+| `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is the bound of the calls of the app: 0 or more, 5 s by default. Zero is one try. |
 | `runtime.app` | The `AsyncHorsies` app. Send, start, signal, wait and read through it. |
 | `runtime.run_until_idle(max_steps=)` | Runs every item that is due (an attempt, a wake-up, a timer, a schedule fire) until none is due, and gives the number of steps. `max_steps` is 1 to 1,000,000. `Err(StepLimitReached)` when the limit passes first. |
 | `runtime.step()` | Runs one due item. `Ok(False)` means that nothing was due. |

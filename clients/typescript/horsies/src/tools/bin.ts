@@ -6,8 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
-import type { CheckExits, RenderedCheckReport, ReportDefault, ReportProblem } from "./check-exit.ts";
-import type { DefinitionDefaults } from "../api/types.ts";
+import type { CheckExits, RenderedCheckReport, ReportDefault, ReportLocation, ReportProblem } from "./check-exit.ts";
+import type { ConfigProblem, DefinitionDefaults, ProblemLocation } from "../api/types.ts";
 import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
@@ -81,14 +81,19 @@ const CONFIG_INVALID_EXIT_STATUS = 1;
 /** The exit status of a command line called wrong (`EX_USAGE` of sysexits.h), used before loading the addon. */
 const USAGE_INVALID_EXIT_STATUS = 64;
 
-function toReportProblems(
-  problems: readonly { readonly severity: "PROBLEM" | "FINDING"; readonly code: string; readonly subject: { readonly text: string }; readonly detail: string }[],
-): ReportProblem[] {
+function toReportLocation(location: ProblemLocation): ReportLocation {
+  return "file" in location
+    ? { locationKind: "AT_SOURCE", locationFile: location.file, locationLine: location.line, locationColumn: location.column }
+    : { locationKind: "NO_SOURCE", locationCause: location.cause };
+}
+
+function toReportProblems(problems: readonly ConfigProblem[]): ReportProblem[] {
   return problems.map((p) => ({
     code: p.code,
     severity: p.severity,
     subject: p.subject.text,
     detail: p.detail,
+    ...toReportLocation(p.location),
   }));
 }
 

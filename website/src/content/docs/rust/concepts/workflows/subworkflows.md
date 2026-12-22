@@ -9,7 +9,8 @@ tags: [rust, workflow, child workflow, GraphBuilder, WorkflowContext, ChildAtPar
 
 A workflow can run another workflow as a child. The child is a graph or a durable function. A durable function starts
 a child with `WorkflowContext::run_child` or `ctx.start_child`; a graph makes a node with `GraphBuilder::child` or
-`g.child_after`. Nesting goes in both directions to depth 32.
+`g.child_after`. Nesting goes in both directions to depth 32. A child runs the version of the definition that the call
+names, and it has the retention of the root run of its tree.
 
 ## Define a Child
 

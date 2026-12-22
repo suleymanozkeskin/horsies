@@ -64,9 +64,9 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 }
 ```
 
-- `Client::create` does no I/O. It checks the settings and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once (`invalid.problems`).
+- `Client::create` does no I/O. It checks the settings and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once (`invalid.problems`), each with its place in the code.
 - A client with no `worker` only sends, reads and commands. A client with a `worker` can also `serve()`.
-- `Database::new(url)` has builder calls: `.pool_size(5)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
+- `Database::new(url)` has builder calls: `.pool_size(5)` (the pool opens at most `pool_size` + 10 connections), `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
@@ -104,7 +104,7 @@ pub fn full_worker() -> Worker {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
-- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: 0 (the default) runs no database step on that group, and at most `Database` `pool_size`.
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)` (default 0, at most `Database` `pool_size`): a number that `check --live` adds to the connections of each child. A database step uses the pool of its child with every value, also with 0.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none).
   `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
@@ -149,6 +149,7 @@ fn main() -> ExitCode {
 Exit codes of `worker` (`WorkerExitCode::number()`): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
 64 `UsageInvalid`. Code 6 (`ModuleImportFailed`) is for the Python and TypeScript commands.
 Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem. `check --live` adds 3 for a transient fault, and 2 when the deployment refused the live check. `worker` takes no flag.
+Each problem and finding of `check` is three lines on stderr: the code with its subject and detail, the place in the code (`--> src/tasks.rs:18:1`) and a suggested fix (`= fix: ...`). A problem with no place in the code prints `--> no source:` and its cause.
 
 The `main` of form 2:
 
@@ -202,10 +203,13 @@ pub fn schedule_definitions() -> Definitions {
   `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone that you give (`chrono_tz::Tz`).
 - `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
+  A workflow target starts the version of its type.
   Set the options on the schedule: `Schedule::new(..).priority(n).deadline_after(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
+  A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
+- Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
 - Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`.
   `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 - `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:
@@ -239,7 +243,7 @@ A schedule call whose reply was lost gives a `Maybe...` outcome with `OnlyAsRepe
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops().install_outbox("billing").await` (idempotent): without it each call is refused `DATABASE_SCHEMA_OBJECT_MISSING`. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |
@@ -315,14 +319,14 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 ```
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is a thing that the check could not verify. A finding never refuses `create`.
-- `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject` and `detail`.
+- `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
   `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`, `EXECUTION_MODE_BODY_KIND_MISMATCH`,
   `PANIC_STRATEGY_IS_ABORT` (a build with `panic = "abort"`) and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` (each blocking durable function under it).
   These two follow the panic strategy of the build that runs the check: a test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
   A clock read in a durable body or a graph builder is a compile error in Rust, not a check problem.
 - Outcomes that a body does not look at are not a check problem in Rust: the compiler refuses them. `#[horsies::task]` and `#[horsies::workflow]` deny `unused_must_use` on the body functions they own; the body scan of `#[horsies::workflow]` runs at compile time.
-- `app.ops().check_live().await` reads the database: connection budget, workers that disagree on settings or modes, waiting work on an unserved route,
+- `app.ops().check_live().await` reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckAnswer::LiveCheckPassed` or `LiveCheckFoundProblems { problems }`.
 - `app.ops().replay_test(max_runs).await` replays the open durable-function runs on this build with no side effects. It gives `ReplayClean`, `ReplayFoundProblems` (runs that would quarantine, grouped by first difference) or `ReplayIncomplete`. Run it before a deploy.
 

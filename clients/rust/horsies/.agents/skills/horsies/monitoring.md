@@ -66,7 +66,7 @@ pub async fn describe(app: &Client, run: &TaskRunRef<Job, i64, JobError>) -> Str
 
 | Call | Gives |
 |---|---|
-| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, queue, origin, times, deadline, operation key, limit place; a workflow adds `allowed_commands`, version, form, pending version move. |
+| `app.state(&run)` | `Ok(TaskRunState)` or `Ok(WorkflowRunState)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
 | `app.input(&run)` | `Ok(input)`, typed from the ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended` (`end`, `ended_how`, exit facts). |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
@@ -121,7 +121,7 @@ pub fn run_text(summary: &RunSummary) -> String {
 ```
 
 - Filters: `RunFilter::task_runs()` (open and non-completed task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`,
-  `live_task_runs()` (claimed and running), `children_of(&run)`, `steps_of(&run)`, `reruns_of(&run)`.
+  `live_task_runs()` (claimed, running and cancelling), `children_of(&run)`, `steps_of(&run)`, `reruns_of(&run)`.
   Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`.
 - `.name("x")` matches every registered version of a definition. `.definition(..)` of a workflow matches one version.
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`.
@@ -180,12 +180,12 @@ pub async fn drain_feed(app: &Client, after: Option<FeedPosition>) -> Result<Fee
 - `app.ops().health().await` gives `Ok(HealthReport)`: one entry per worker (`WorkerEntry::Reported(WorkerFacts)`, or `WorkerEntry::WithoutSnapshot`) and a list of named checks
   (`Schema`, `FutureIdRanges`, `FeedReaderLag`, `TaskBodyMissing`, ...), each `HealthCheckStatus::Passing` or `Failing`, with a detail.
 - Worker states: `WorkerStateCode::Live`, `DrainRequested`, `Stopped`, `DeclaredDead`.
-- `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. Its attempts that began are released with no failure and no retry.
+- `app.ops().drain_worker(&worker_id, reason)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WorkerDraining` stop request.
 - `app.ops().check_live()` runs the live checks (see `configs.md`). `app.ops().registered_workflow(name, version)` lists the registered versions of a workflow.
 
 ## Quarantine: a workflow run that cannot go on
 
-The engine quarantines a workflow run when a replay differs from the record, a body panicked, a step input changed, or a wake-up crashed too many times.
+The engine quarantines a workflow run when a replay differs from the record, a body panicked, a step input changed, a recorded value does not decode, or a wake-up crashed too many times.
 A quarantined run is not failed. It waits for an operator. Read the reason, fix the cause, then command the run.
 
 ```rust
@@ -226,8 +226,8 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 
 ## Web UI
 
-`app.ops().web_ui(allow_commands)` gives a `WebUi`. `ui.handle(method, path).await` answers `(status, body)`.
-It takes a method and a path only: it sends no request body and no `x-horsies-intent` header. The Rust client has no router: call `handle` from your own HTTP server route.
+`app.ops().web_ui(false)` gives a `WebUi`. `ui.handle(method, path).await` takes a method and a path with its query, and answers `(status, body)`.
+It serves the reads only. The Rust client has no router: call `handle` from your own HTTP server route.
 
 ```rust
 pub async fn read_web_meta(app: &Client) -> (u16, String) {
@@ -236,14 +236,15 @@ pub async fn read_web_meta(app: &Client) -> (u16, String) {
 }
 ```
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`.
-- `allow_commands: false` is read only: an action route answers 403.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
+- `web_ui(true)` turns no command on: `handle` takes no request header and no body, so each command route answers 403 `INTENT_HEADER_MISSING`. For an action, write your own route that calls the client command.
+- `handle` gives no response header and takes no mount path. Name the content type in your route, and serve the page at the root of a host or a port.
 - Put authentication in front of your route: the handler has none.
 
 ## Telemetry
 
 `Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318")` goes in `Config::telemetry(..)`.
-Logs are text by default. The metrics port binds on localhost. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+Logs are text by default. The worker and its child processes write the records of the levels INFO, WARNING and ERROR to stderr. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops().on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

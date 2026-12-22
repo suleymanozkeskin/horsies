@@ -75,4 +75,6 @@ One span carries at most 128 events. When a run has more signal events than this
 
 ## Clients
 
+The core makes the attempt span. It is not the active span of the OpenTelemetry API in the task body: a span that your body starts begins a trace of its own.
+
 The Python, TypeScript and Rust clients capture the active OpenTelemetry span on sends, starts, reruns and durable context calls. They send its trace id and the carrier that the global propagator injects. The Python client uses the OpenTelemetry API when it is installed. A carrier above 4,096 bytes is refused as an invalid call.

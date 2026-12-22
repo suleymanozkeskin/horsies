@@ -96,7 +96,7 @@ def build_app() -> AsyncHorsies:
 app = build_app()
 ```
 
-- `AsyncHorsies.create` returns `Ok(app)` or `Err(InvalidConfig)`. `error.problems` lists each problem with its code, its subject and its detail. It opens no connection.
+- `AsyncHorsies.create` returns `Ok(app)` or `Err(InvalidConfig)`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. It opens no connection.
 - `Worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 - An app without `worker=` can send and read but cannot serve.
 - The module-level name `app` is what the command line loads: `app:app`.

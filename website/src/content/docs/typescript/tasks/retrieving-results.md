@@ -262,6 +262,15 @@ bun producer.ts
 
 ```text
 check passed: 3 definitions, 0 builders
+[DEFAULT] queue (task copy_files): default (priority 50)
+[DEFAULT] retry (task copy_files): none (at most one attempt)
+[DEFAULT] cancel_grace (task copy_files): 5 s
+[DEFAULT] queue (task divide): default (priority 50)
+[DEFAULT] retry (task divide): none (at most one attempt)
+[DEFAULT] cancel_grace (task divide): 5 s
+[DEFAULT] queue (task explode): default (priority 50)
+[DEFAULT] retry (task explode): none (at most one attempt)
+[DEFAULT] cancel_grace (task explode): 5 s
 open
 last published percent: 100
 output: copied 1 copied 2 copied 3 copied 4
@@ -292,14 +301,14 @@ The type checker knows this list from the ref. A task with no declared error has
 
 ## State
 
-`app.state(run)` reads the state of a run once. `FOUND` carries `value` with `state` (open with a code, or ended with its end), `taskName`, `queue`, `origin`, `sentAt`, `dueAt`, `deadline`, `operationKey` and `priority`. `value.state.text` is the text form, such as `ENDED COMPLETED`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
+`app.state(run)` reads the state of a run once. `FOUND` carries `value` with `state` (open with a code, or ended with its end), `taskName`, `queue`, `origin`, `sentAt`, `dueAt`, `deadline`, `idempotencyKey`, `operationKey`, `priority`, `limitPlace` and `traceId`. `value.state.text` is the text form, such as `ENDED COMPLETED`. The task run codes are `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`.
 
 ## Published Values
 
 A task declares a value with `definePublishedValue({ name, value })`, lists it in `published`, and writes it with `await attempt.publish(declaration, value)`. A reader sees the latest value.
 
 - `app.published(run, declaration)` gives `PUBLISHED`, or `NOT_PUBLISHED_YET` when the run has not written one.
-- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait`, or that the run ended with none.
+- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait`, or that the run ended with none. After the end of the run the answer comes at once, with the `state` `"ENDED"`: leave the loop when you read it.
 - A token belongs to one run. A token of another run gives `NOT_READ` with the code `TOKEN_OF_ANOTHER_RUN`.
 - A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect.
 
@@ -312,11 +321,13 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 ## Input and Attempts
 
 - `app.input(run)` gives `FOUND` with the input. A run whose retention erased its values gives `NOT_READ` with the code `VALUE_ERASED`.
-- `app.attempts(run)` gives `FOUND` with the attempts in attempt order: one entry per attempt, up to 32,767.
+- `app.attempts(run)` gives `FOUND` with the attempts in attempt order: one entry per attempt, up to 32,767. When a claim goes back to the queue before the body begins, the entry of that attempt goes, and the attempt number does not grow. An attempt that a drain released keeps its number, and the next claim shows the same number again.
 
 ## Run Refs Made From an Id
 
-When you only have a run id (for example from a log line or another service), build an id-only ref with `TaskRunRef.ofId`, `DurableRunRef.ofId`, or `GraphRunRef.ofId`. The unknown metadata fields return the exported sentinel `NOT_KNOWN` (type `NotKnown`, value `{ readonly kind: "NOT_KNOWN" }`) instead of throwing or returning `""` or `0`:
+When your code has the definition of the run, make a typed ref from the id: `greet.ref(runId)` for a task, a durable function or a graph. `app.wait` then gives the typed value and the declared errors. `TaskRunId.parse(text)` and `WorkflowRunId.parse(text)` read an id from its text.
+
+When you only have a run id (for example from a log line or another service), build an id-only ref with `TaskRunRef.ofId`, `DurableRunRef.ofId`, or `GraphRunRef.ofId`. The metadata fields that the id does not give return the exported value `NOT_KNOWN` (type `NotKnown`, value `{ readonly kind: "NOT_KNOWN" }`):
 
 - `TaskRunRef.ofId(id).taskName` is `NOT_KNOWN`
 - `DurableRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
@@ -324,12 +335,12 @@ When you only have a run id (for example from a log line or another service), bu
 
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
-- **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, and the context forms `ctx.state`, `ctx.published`, `ctx.waitFirst`, `ctx.waitAll`
+- **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.requestEnd`, `ctx.requestEnd`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-A call by an id-only ref does not check the definition of the run, and it reads the values of the run left encoded. Inside a durable function, the core resolves the real retention class of the target run. Replays of recorded reads check the journal before locating the target.
+A call by an id-only ref does not check the definition of the run, and it reads the values of the run left encoded. Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 
 ```ts
 import {

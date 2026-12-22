@@ -17,8 +17,8 @@ denies `unused_must_use` on the builder or body.
 use std::time::Duration;
 
 use horsies::{
-    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesError, NoError,
-    RunDeadline, Task, TaskSpec,
+    AllOf, Attempt, AttemptStop, Execution, Graph, GraphBuilder, GraphEnd, GraphSpec, NoError, RunDeadline, Task,
+    TaskSpec,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,12 +30,6 @@ pub struct OrderInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Receipt {
     pub receipt_id: String,
-}
-
-#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
-pub enum FulfilmentError {
-    #[horsies(code = "OUT_OF_STOCK")]
-    OutOfStock { sku: String },
 }
 
 pub struct ReserveStock;
@@ -91,11 +85,18 @@ impl Graph for FulfilOrder {
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError, RunDeadline, RunStop,
-    Signal, WorkflowContext,
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop, Signal,
+    WorkflowContext,
 };
+use serde::{Deserialize, Serialize};
 
 pub const APPROVAL: Signal<(), ()> = Signal::new("approval", 5);
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum OrderError {
+    #[horsies(code = "NOT_APPROVED")]
+    NotApproved { order_id: String },
+}
 
 pub struct OrderFlow;
 
@@ -105,23 +106,25 @@ impl DurableFunction for OrderFlow {
     const VERSION: u16 = 1;
     type Input = OrderInput;
     type Output = Receipt;
-    type Error = NoError;
+    type Error = OrderError;
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(3_600)))
             .signal(APPROVAL)
     }
 
-    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<NoError>> {
+    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
+        let order_id = input.order_id.clone();
         let receipt = ctx.run_step(ReserveStock::call(input)).await?;
         match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(600)).await {
-            FirstOf1::First(_approval) => {}
-            FirstOf1::TimeReached(_) => {}
+            FirstOf1::First(_approval) => Ok(receipt),
+            FirstOf1::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
         }
-        Ok(receipt)
     }
 }
 ```
+
+The run waits up to 10 minutes for the signal `approval`. With the signal it completes with the receipt. Without it the run ends with the declared error `NOT_APPROVED`.
 
 - A durable function body is `async fn run(ctx: WorkflowContext, input: Self::Input) -> Result<Self::Output, RunStop<Self::Error>>`. `BlockingDurableFunction` is its blocking twin with `blocking::WorkflowContext`.
 - `ctx.run_step(call).await` returns a `StepOutcome`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. `?` works on a step with no declared error.
@@ -143,6 +146,31 @@ pub async fn start_order(app: &Client) -> Result<Receipt, String> {
         StartOutcome::NotStarted(reason) => return Err(format!("not started: {}", reason.code())),
         StartOutcome::MaybeStarted(maybe) => return Err(format!("start not confirmed: {}", maybe.reason)),
     };
+    match app.wait(&run, Duration::from_secs(30)).await {
+        Ok(WaitAnswer::Completed(receipt)) => Ok(receipt),
+        Ok(WaitAnswer::StillOpen(open)) => Err(format!("still open: {}", open.state)),
+        Err(error) => Err(error.to_string()),
+    }
+}
+```
+
+Start the durable function in the same way, and approve it with a signal:
+
+```rust
+use horsies::SignalOutcome;
+
+pub async fn approve_order(app: &Client) -> Result<Receipt, String> {
+    let call = OrderFlow::call(OrderInput { order_id: "order-2".to_owned() });
+    let run = match app.start(call).await {
+        StartOutcome::Started(started) => started.run,
+        StartOutcome::NotStarted(reason) => return Err(format!("not started: {}", reason.code())),
+        StartOutcome::MaybeStarted(maybe) => return Err(format!("start not confirmed: {}", maybe.reason)),
+    };
+    match app.signal(&run, APPROVAL.with(())).await {
+        SignalOutcome::Signaled(_) => {}
+        SignalOutcome::NotSignaled(reason) => return Err(format!("not signaled: {}", reason.code())),
+        SignalOutcome::MaybeSignaled(maybe) => return Err(format!("signal not confirmed: {}", maybe.reason)),
+    }
     match app.wait(&run, Duration::from_secs(30)).await {
         Ok(WaitAnswer::Completed(receipt)) => Ok(receipt),
         Ok(WaitAnswer::StillOpen(open)) => Err(format!("still open: {}", open.state)),

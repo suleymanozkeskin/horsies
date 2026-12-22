@@ -97,9 +97,19 @@ body. Every call on `ctx` is recorded; a replay returns the recorded answer. The
 ```rust
 use std::time::Duration;
 
-use horsies::{DurableFunction, DurableFunctionSpec, Execution, FirstOf1, NoError, RunDeadline, RunStop, Signal, WorkflowContext};
+use horsies::{
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop, Signal,
+    WorkflowContext,
+};
+use serde::{Deserialize, Serialize};
 
 pub const APPROVAL: Signal<(), ()> = Signal::new("approval", 5);
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum OrderError {
+    #[horsies(code = "NOT_APPROVED")]
+    NotApproved { order_id: String },
+}
 
 pub struct OrderFlow;
 
@@ -109,30 +119,32 @@ impl DurableFunction for OrderFlow {
     const VERSION: u16 = 1;
     type Input = OrderInput;
     type Output = Receipt;
-    type Error = NoError;
+    type Error = OrderError;
 
     fn spec() -> DurableFunctionSpec<Self> {
         DurableFunctionSpec::new(Execution::Shared, RunDeadline::After(Duration::from_secs(3_600)))
             .signal(APPROVAL)
     }
 
-    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<NoError>> {
+    async fn run(ctx: WorkflowContext, input: OrderInput) -> Result<Receipt, RunStop<OrderError>> {
+        let order_id = input.order_id.clone();
         let receipt = ctx.run_step(ReserveStock::call(input)).await?;
         match ctx.wait_first((APPROVAL.arrival(),), Duration::from_secs(600)).await {
-            FirstOf1::First(_approval) => {}
-            FirstOf1::TimeReached(_) => {}
+            FirstOf1::First(_approval) => Ok(receipt),
+            FirstOf1::TimeReached(_) => Err(OrderError::NotApproved { order_id }.into()),
         }
-        Ok(receipt)
     }
 }
 ```
 
 - Required on a durable function: `NAME`, `VERSION` (1 to 32,767), the execution word and the deadline (`DurableFunctionSpec::new(execution, deadline)`; `RunDeadline::NoDeadline` is a written choice). Spec options: `.queue`, `.retention`, `.signal`, `.publish`, `.end_hook`, `.run_limit`, `.patch`, `.max_steps_per_segment` (1,000) and `.waits_on`.
 - `.waits_on(Definition::definition())` declares a possible step or child target that the compile-time body scan cannot name: a call through a helper or a variable, an unreadable body, or a context passed on. `GraphSpec` also takes `.waits_on(..)`. `horsies::check` and `Client::create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `.waits_on`, with `WAIT_TARGETS_NOT_DECLARED`. The wait edges are the named call sites plus `waits_on`; they stay the same when an unrelated definition is added, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+- A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf::end`, `ChangeOf::state`, `ChangeOf::published`, `ChangeOf::reply`) names the definition of that run with `.waits_on(Definition::definition())`. A child of the run is another run too. The body scan does not name these targets, and `horsies::check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 - The compile-time body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `.waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 - A body returns `Result<T, RunStop<E>>`. `Ok(value)` completes the run. `Err(error.into())` ends it with a declared error. `Err(failure.into())` ends it failed with a step or a child that did not complete as the cause. `Err(RunStop::ReturnedDeclaredError(error))` returns the declared error of a step or child as the outcome of the run: the run ends failed with `FailedOutcomeReturned`. `?` does the same for a step with no declared error; it does not compile for a step with a declared error: say what that error means for the run.
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
+- Use ordered collections in the input of a call on `ctx`: `Vec`, `BTreeMap`, `BTreeSet`. A `HashMap` or a `HashSet` writes its entries in another order in each process. A replay then sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
 
 <!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
@@ -172,7 +184,7 @@ impl DurableFunction for SettleOrder {
 | `ctx.run_step(Task::call(input)).await` | Run a queued task and wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
 | `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. |
-| `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction, exactly once. |
+| `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction. Its writes commit once, together with the record of the step. See [Database Steps](#database-steps). |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
@@ -183,14 +195,81 @@ impl DurableFunction for SettleOrder {
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
-| `ctx.patch_applies(PATCH).await` | True in runs that started after the patch was declared. |
+| `ctx.patch_applies(PATCH).await` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
 | `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. |
 
 Wait members are `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`,
 `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)`, `ChangeOf::reply(&signaled)` and a `Pending` of a started
-step or child. Every `ctx` call that makes a run or sends a signal is recorded and gives `Result<answer, reason>`: a
-recorded call has no `Maybe`.
+step or child. A `ChangeOf` member needs `.waits_on(..)` for the definition of its run: without it the run is
+quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. Every `ctx` call that makes a run or sends a signal is recorded and
+gives `Result<answer, reason>`: a recorded call has no `Maybe`.
+
+A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The
+step is tried again only when the policy of `.retry(..)` lists the code. A database step runs again without a policy:
+nothing of it was recorded. An inline step has no live output: horsies records a call of `attempt.output().write` as a
+failure, and the body goes on.
+
+A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
+When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
+gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
+use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.
+
+### Database Steps
+
+A database step writes your own tables and the record of the step in one transaction. Both commit, or neither does. Implement `DatabaseStepTask`, add it with `.database_step_task::<T>()`, and call it with `ctx.run_database_step(T::call(input)).await`:
+
+<!-- rust-check: alone -->
+```rust
+use std::time::Duration;
+
+use horsies::{CallerConnection, CallerTransaction, DatabaseStepSpec, DatabaseStepTask, HorsiesError};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Payment {
+    pub order_id: String,
+    pub cents: i64,
+}
+
+#[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
+pub enum PaymentError {
+    #[horsies(code = "STATEMENT_REFUSED")]
+    StatementRefused { sqlstate: String },
+}
+
+pub struct RecordPayment;
+
+impl DatabaseStepTask for RecordPayment {
+    const NAME: &'static str = "record_payment";
+    type Input = Payment;
+    type Output = u64;
+    type Error = PaymentError;
+
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(10))
+    }
+
+    async fn run(tx: &mut CallerTransaction<'_>, input: Payment) -> Result<u64, PaymentError> {
+        let cents = input.cents.to_string();
+        let paid = "UPDATE orders SET paid_cents = paid_cents + $1::bigint WHERE order_id = $2";
+        tx.connection()
+            .execute(paid, &[cents.as_str(), input.order_id.as_str()])
+            .await
+            .map_err(|refused| PaymentError::StatementRefused { sqlstate: refused.sqlstate })
+    }
+}
+```
+
+- `tx.connection()` has two methods. `execute(sql, params)` gives the number of changed rows. `query(sql, params)` gives the rows, each column as `Option<String>`. Every parameter goes as text: cast it in the SQL (`$1::bigint`). Cast a column that is not a boolean, an integer, a text, a `bytea`, a `uuid` or a `timestamptz` to `text`.
+- `tx` is a [caller transaction](/horsies/rust/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+- `Ok(value)` commits your writes and the record of the step. A returned error, a panic, or a `timeout` that passes rolls your writes back, and the step ends with that error. When the policy of `.retry(..)` lists the code, the body runs again in a new transaction.
+- A lost connection, or the time limit of the wake-up, records nothing. The next wake-up runs the body again. So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
+- PostgreSQL refuses each statement after a failed one, and nothing of the transaction can commit. Return an error after a failed statement, never `Ok`. A deadlock and a serialization failure are failed statements too. The writes rolled back, so a new attempt is safe: list the code of the returned error in `.retry(..)`.
+- A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused.
+- The tables are in the horsies database, and the database role of the worker has the rights to write them.
+- The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its timeout (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the timeout below `.wake_up_time_limit(..)` of the worker, 60 s by default: the check does not compare the two for a database step.
+- `BlockingDatabaseStepTask` is the twin with an `fn` body.
 
 ### Signals and Published Values
 
@@ -207,8 +286,12 @@ recorded call has no `Maybe`.
 A run keeps its version. Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both
 in `Definitions`. Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`). Declare
 `Patch::new("name")` and list it with `.patch(PATCH)` for a small change of an existing body; branch on
-`ctx.patch_applies(PATCH).await`. A replay that finds a different step than the record quarantines the run.
-`app.ops().replay_test(max_runs)` finds such runs before a deploy. `app.move_to_version(&run, version, reason)` moves
+`ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own
+place in the record, so one run can get false at the first place and true at a later place.
+A replay that finds a different step than the record quarantines the run with `JOURNAL_MISMATCH`, and a recorded value
+that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
+`app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of
+a task, a step or a workflow version as `STORED_OUTCOME_TYPE_CHANGED`. A rerun runs the version of its source. `app.move_to_version(&run, version, reason)` moves
 an open durable-function run to another version; a graph run has no version move.
 
 ### End Hooks
@@ -264,7 +347,7 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 
 - Reads: `app.state(&run)` gives `Ok(TaskRunState)` for a task or a workflow run state for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
 - Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen` or `NoNewValueYet`), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
-- Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`.
+- Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).
 
