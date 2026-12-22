@@ -194,9 +194,10 @@ function reasonText(answer: {
   readonly kind: string;
   readonly reason?: { readonly kind: string; readonly found?: { readonly name: string } };
 }): string {
-  const { reason } = answer;
+  // The read of the kind is the look that a body owes to a failed outcome.
+  const { kind, reason } = answer;
 
-  return reason === undefined ? answer.kind : [reason.kind, reason.found?.name ?? ""].join(" ").trim();
+  return reason === undefined ? kind : [reason.kind, reason.found?.name ?? ""].join(" ").trim();
 }
 
 const MISTAKEN_DEFINITIONS = Definitions({
