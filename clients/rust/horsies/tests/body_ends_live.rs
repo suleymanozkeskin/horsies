@@ -2284,7 +2284,7 @@ fn went_on(case: &Case, first: &Body) -> bool {
         // The worker kills a child whose only thread task passed its deadline, at that deadline. The body may see no
         // request before.
         (None, BodyOf::SharedThreadTask) if first.end == BodyEnd::WithItsProcess => {
-            return first.last + micros(TICK * 4) >= first.first + micros(SHORT_TIMEOUT);
+            return first.last - first.first >= micros(SHORT_TIMEOUT / 2);
         }
         (None, _) => return false,
     };

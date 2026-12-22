@@ -107,7 +107,7 @@ describe("the row of a case", () => {
         seen("GOES_ON_FOR_A_TIME", [["SEES_ITS_STOP", 1_000], ["ENDS", 4_000]]),
         seen("GOES_ON_FOR_A_TIME", [["SEES_ITS_STOP", 1_000], ["RUNS", 1_800]]),
         seen("GOES_ON_FOR_A_TIME", [["ENDS", 4_000]], "DATABASE_STEP", "TIMEOUT"),
-        seen("GOES_ON_FOR_A_TIME", [["RUNS", 950]], "SHARED_THREAD_TASK", "TIMEOUT"),
+        seen("GOES_ON_FOR_A_TIME", [["RUNS", 1_900]], "SHARED_THREAD_TASK", "TIMEOUT"),
         seen("LEAVES_WORK", [["ENDS", 1], ["WORK_RUNS", 50], ["WORK_ENDS", 3_000]]),
         seen("LEAVES_WORK", [["WORK_RUNS", 50], ["ENDS", 100]], "DURABLE_BODY", "SUSPEND"),
         seen("LEAVES_WORK", [["WORK_RUNS", 50], ["ENDS", 100]], "DURABLE_BODY", "WAIT_FOR_A_STEP"),

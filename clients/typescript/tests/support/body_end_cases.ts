@@ -95,6 +95,10 @@ export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 /** The timeout that stops a body. */
 export const TIMEOUT_MS = 1_000;
 
+/** The timeout that stops a thread task. The first run of a thread seat starts its thread and loads the program there, and
+ * that time counts. */
+export const THREAD_TIMEOUT_MS = 2_000;
+
 /** The timeouts that no body reaches: of a task, and of a step, which has to be below the limit of its wake-up. */
 const FAR_TIMEOUT_MS = 60_000;
 const FAR_STEP_TIMEOUT_MS = WAKE_UP_TIME_LIMIT_MS - TIMEOUT_MS;
@@ -419,8 +423,10 @@ const RETRY = Retry.fixed({
 });
 
 /** The timeout of a case: the one that stops its body, or `far`, which no body of the case reaches. Pure. */
-function timeoutOf({ stop }: BodyEndCase, far: number): Duration {
-  return Duration.milliseconds(stop === "TIMEOUT" ? TIMEOUT_MS : far);
+function timeoutOf({ body, stop }: BodyEndCase, far: number): Duration {
+  const short = body === "SHARED_THREAD_TASK" ? THREAD_TIMEOUT_MS : TIMEOUT_MS;
+
+  return Duration.milliseconds(stop === "TIMEOUT" ? short : far);
 }
 
 /** The grace between a stop request and the cancel: short for a body that ends at no request. Pure. */
