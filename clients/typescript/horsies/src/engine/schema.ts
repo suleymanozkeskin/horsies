@@ -10,6 +10,7 @@ import {
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
 import { returnedOutcomeEnvelope } from "./body_end.ts";
+import { runEndKindOf } from "./end_kind.ts";
 import {
   encodedValueDefect,
   makeEncodedError,
@@ -54,6 +55,7 @@ import type {
   NotCompleted,
   ReasonSubject,
   ReturnedOutcome,
+  RunEndKind,
   RunEndReason,
   Cancelled,
   ChildStepEndReason,
@@ -1677,47 +1679,39 @@ function reviveNodeOutcome(
   return reviveDeclaredOrSystemError(rawKind, errorMessageOf(obj), obj, errors, nodeEndedFacts(obj).endedAt) as SchemaResult<RevivedOutcome>;
 }
 
-/** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */
+/** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`, which has a reason. */
 interface RevivedOutcome {
   readonly kind: string;
-  readonly reason?: { readonly kind: string };
+  readonly reason?: { readonly kind: RunEndReason["kind"] };
 }
 
-function deriveRunEndKind(
-  end: RevivedOutcome,
-  rawKind: string | undefined,
-  subject: "RunEndHookInput" | "StepEndHookInput",
-): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
-  if (rawKind !== undefined) {
-    switch (rawKind) {
-      case "COMPLETED":
-      case "FAILED":
-      case "CANCELLED":
-      case "DEADLINE_PASSED":
-        return rawKind;
-      default:
-        throw new HorsiesDefect(
-          subject,
-          `the core gave the end kind ${JSON.stringify(rawKind)}, which this client does not know`,
-        );
-    }
-  }
-
+/** The end kind of a step, from its outcome: the input of a step end hook holds no end kind. Defect: a reason that no
+ * step with this input has. A skipped node calls no hook, and a released child step has an input of its own. Pure. */
+function endKindOfStep(end: RevivedOutcome): RunEndKind {
   if (end.kind === "COMPLETED") {
     return "COMPLETED";
   }
 
   if (end.kind !== "NOT_COMPLETED") {
+    // A declared error: the kind is its code.
     return "FAILED";
   }
 
-  switch (end.reason?.kind) {
+  const reason = end.reason?.kind;
+
+  switch (reason) {
     case "CANCELLED":
       return "CANCELLED";
     case "DEADLINE_PASSED":
       return "DEADLINE_PASSED";
-    default:
+    case "SYSTEM_FAILURE":
+    case "FAILED_OUTCOME_RETURNED":
+    case "END_JOIN_NOT_MET":
       return "FAILED";
+    case "NODE_SKIPPED":
+    case "CHILD_STEP_RELEASED":
+    case undefined:
+      throw new HorsiesDefect("StepEndHookInput", `the core gave the end hook of a step the reason ${String(reason)}, which no ended step has`);
   }
 }
 
@@ -1885,7 +1879,7 @@ function reviveRunEndHookInput(
     return hookMalformed("end hook input: member end_kind is not text");
   }
 
-  const endKind = deriveRunEndKind(outcome.value, rawEndKind, "RunEndHookInput");
+  const endKind = runEndKindOf(rawEndKind, "RunEndHookInput");
 
   return schemaOk({
     // SAFETY: the wire text names the form of the workflow run and a hook of either form takes the same input.
@@ -1969,7 +1963,7 @@ function reviveStepEndHookInput(
     step,
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],
-    endKind: deriveRunEndKind(outcome.value, undefined, "StepEndHookInput"),
+    endKind: endKindOfStep(outcome.value),
   });
 }
 

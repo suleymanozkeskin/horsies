@@ -222,9 +222,7 @@ function buildTestRuntimeInstance(
       | ((attempt: Attempt, input: I) => Promise<TaskResult<O, E>>)
       | ((tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>),
   ): void {
-    const kindStr = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as unknown as { readonly kind: string }).kind;
-
-    if (kindStr === "DATABASE_STEP_TASK" || kindStr === "DATABASE_STEP") {
+    if (task.kind === "DATABASE_STEP_TASK") {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = task as unknown as DatabaseStepTaskDefinitionInternal<I, O, E>;
       // SAFETY: runtime discriminant and codec validation match the narrowed result type.

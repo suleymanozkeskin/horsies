@@ -14,12 +14,13 @@ import {
   BODY_SCAN_SOURCE_MAXIMUM_BYTES,
   BUILDER_RULES,
   DURABLE_BODY_RULES,
-  INLINE_STEP_METHODS,
+  isTargetMethod,
   RECORD_IO_RULES,
-  STEP_CALL_METHODS,
+  TARGET_METHODS,
   type BodyFindingCode,
   type PathRule,
   type SiteForm,
+  type TargetMethod,
 } from "./body_rules.ts";
 
 /** An ESTree node: a `type`, optional `loc`, and its other fields. Read through `field`. */
@@ -70,7 +71,7 @@ export type CallTarget =
 
 /** A context call that names a step target by its first argument. */
 export interface ContextTargetCall {
-  readonly method: string;
+  readonly method: TargetMethod;
   readonly target: CallTarget;
   readonly position: SourcePosition;
 }
@@ -497,13 +498,18 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const { node } = frame;
     const method = path.slice(path.indexOf(".") + 1);
     const args = nodesOf(field(node, "arguments"));
-    const target = callTargetOf(args[0], declared.names);
-    const fact: ContextTargetCall = { method, target, position: positionOf(node, parsed.shift) };
 
-    if (STEP_CALL_METHODS.has(method)) {
-      stepCalls.push(fact);
-    } else if (INLINE_STEP_METHODS.has(method)) {
-      inlineStepCalls.push(fact);
+    if (isTargetMethod(method)) {
+      const fact: ContextTargetCall = { method, target: callTargetOf(args[0], declared.names), position: positionOf(node, parsed.shift) };
+
+      switch (TARGET_METHODS[method].form) {
+        case "STEP_CALL":
+          stepCalls.push(fact);
+          break;
+        case "INLINE_STEP":
+          inlineStepCalls.push(fact);
+          break;
+      }
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
     }
@@ -527,7 +533,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const property = field(member, "property");
     const name = isNode(property) ? stringField(property, "name") : undefined;
 
-    return name !== undefined && (STEP_CALL_METHODS.has(name) || INLINE_STEP_METHODS.has(name)) && !callees.has(member);
+    return name !== undefined && isTargetMethod(name) && !callees.has(member);
   };
 
   const visitContextName = (node: AstNode): void => {

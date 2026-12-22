@@ -115,6 +115,23 @@ export const BUILDER_RULES: ReadonlyArray<{ readonly code: BodyFindingCode; read
 
 export { BODY_SCAN_DEPTH_MAXIMUM, BODY_SCAN_SOURCE_MAXIMUM_BYTES } from "../_catalog/defaults.ts";
 
-/** The context methods whose first argument names a step target. */
-export const STEP_CALL_METHODS: ReadonlySet<string> = new Set(["runStep", "startStep", "runChild", "startChild"]);
-export const INLINE_STEP_METHODS: ReadonlySet<string> = new Set(["runInlineStep", "runDatabaseStep"]);
+/** The context methods whose first argument names the target of a step. */
+export type TargetMethod = "runStep" | "startStep" | "runInlineStep" | "runDatabaseStep" | "runChild" | "startChild";
+
+/** For each of these methods, where the target runs (`STEP_CALL`: in a run of its own; `INLINE_STEP`: inside the wake-up)
+ * and what its first argument names. */
+export const TARGET_METHODS: Readonly<
+  Record<TargetMethod, { readonly form: "STEP_CALL" | "INLINE_STEP"; readonly target: "TASK" | "WORKFLOW" }>
+> = {
+  runStep: { form: "STEP_CALL", target: "TASK" },
+  startStep: { form: "STEP_CALL", target: "TASK" },
+  runInlineStep: { form: "INLINE_STEP", target: "TASK" },
+  runDatabaseStep: { form: "INLINE_STEP", target: "TASK" },
+  runChild: { form: "STEP_CALL", target: "WORKFLOW" },
+  startChild: { form: "STEP_CALL", target: "WORKFLOW" },
+};
+
+/** Whether the context method `name` takes the target of a step. Pure. */
+export function isTargetMethod(name: string): name is TargetMethod {
+  return Object.hasOwn(TARGET_METHODS, name);
+}

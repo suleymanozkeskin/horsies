@@ -126,6 +126,8 @@ export interface NativeFireTimesOutcome {
   readonly timesUs?: ReadonlyArray<bigint> | null;
   readonly code?: string | null;
   readonly detail?: string | null;
+  /** The instant that the core cannot hold: only a refusal with the code `DURATION_OUT_OF_RANGE` names one. */
+  readonly field?: "start" | "end" | null;
 }
 
 export interface NativeCheckOutcome {
@@ -527,6 +529,9 @@ export interface NativeWebHeader {
   readonly value: string;
 }
 
+/** What the program says about a request before the core serves it. */
+export type NativeWebVerdict = "ALLOWED" | "REFUSED" | "NOT_ASKED";
+
 export interface NativeWebRequest {
   readonly method: string;
   readonly path: string;
@@ -535,8 +540,8 @@ export interface NativeWebRequest {
   readonly contentType?: string | null;
   readonly body: Uint8Array;
   readonly basePath: string;
-  readonly viewVerdict: string;
-  readonly actVerdict: string;
+  readonly viewVerdict: NativeWebVerdict;
+  readonly actVerdict: NativeWebVerdict;
 }
 
 export interface NativeWebResponse {

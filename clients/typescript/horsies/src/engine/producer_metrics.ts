@@ -28,6 +28,16 @@ import {
   type CallResultValue,
 } from "../_catalog/producer_metrics.ts";
 import { kindOfMadeOutcome } from "../api/outcomes.ts";
+import type {
+  SendBatchKeyedReason,
+  SendBatchReason,
+  SendKeyedReason,
+  SendReason,
+  StartBatchKeyedReason,
+  StartBatchReason,
+  StartKeyedReason,
+  StartReason,
+} from "../api/types.ts";
 import { HorsiesDefect } from "./results.ts";
 
 interface OtelCounter {
@@ -129,9 +139,20 @@ function instruments(): Instruments | undefined {
   }
 }
 
+/** Every reason of a send or a start of the app that wrote nothing. */
+type NotWrittenReason =
+  | SendReason
+  | SendKeyedReason
+  | SendBatchReason
+  | SendBatchKeyedReason
+  | StartReason
+  | StartKeyedReason
+  | StartBatchReason
+  | StartBatchKeyedReason;
+
 type RecordedWriteOutcome =
   | { readonly kind: "SENT" | "STARTED" | "BATCH_SENT" | "BATCH_STARTED" | "KEY_CONFLICT" | "MAYBE_SENT" | "MAYBE_STARTED" | "MAYBE_BATCH_SENT" | "MAYBE_BATCH_STARTED" }
-  | { readonly kind: "NOT_SENT" | "NOT_STARTED"; readonly reason: { readonly kind: string } };
+  | { readonly kind: "NOT_SENT" | "NOT_STARTED"; readonly reason: { readonly kind: NotWrittenReason["kind"] } };
 
 /** The send or start outcome as data: its kind is read without marking it as looked at, so the metric of a call never
  * hides an unlooked failed outcome from the body that made the call. */
@@ -179,7 +200,7 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
         case "BATCH_ITEM_KEY_CONFLICT":
           return "KEY_CONFLICT";
         default:
-          throw new HorsiesDefect("producer_metrics.reasonLabel", `no metric label for reason ${reasonKind}`);
+          throw new HorsiesDefect("producer_metrics.reasonLabel", `no metric label for reason ${String(reasonKind satisfies never)}`);
       }
     }
 

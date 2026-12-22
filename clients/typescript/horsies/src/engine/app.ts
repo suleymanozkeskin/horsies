@@ -112,9 +112,13 @@ import {
 import type {
   CallAnswerAnsAppliedOutcome,
   RepeatAnsRepaired,
+  RerunTaskRunAns,
+  RerunWorkflowRunAnsAnswer,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAnsOutcome,
+  ReadTaskPublishedAns,
   ReadTaskStateAns,
+  ReadWorkflowPublishedAns,
   SendTaskBatchReqItemsItem,
   SendTaskReqItemDeadline,
   SendTaskReqItemDue,
@@ -209,11 +213,14 @@ import type { LedgerSlot } from "../api/outcomes.ts";
 import {
   failedCommand,
   failedWrite,
+  isMaybeWrittenKind,
+  maybeWrittenRuns,
+  notWrittenKindOf,
   onlyRun,
   repeatPlanOf,
   specWithPlan,
 } from "../api/write_outcomes.ts";
-import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import type { FailedWriteSpec, MaybeWrittenKind, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
 import { HorsiesDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
@@ -2440,30 +2447,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-
-function notKindOfVerb(verb: DeferredVerb): string {
-  switch (verb) {
-    case "SEND":
-    case "SEND_KEYED":
-    case "SEND_BATCH":
-    case "SEND_BATCH_KEYED":
-      return "NOT_SENT";
-    case "START":
-    case "START_KEYED":
-    case "START_BATCH":
-    case "START_BATCH_KEYED":
-      return "NOT_STARTED";
-    case "SIGNAL":
-      return "NOT_SIGNALED";
-    case "SIGNAL_OR_START":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "RERUN":
-    case "RERUN_KEYED":
-      return "NOT_RERUN";
-  }
-}
-
-function maybeKindOfVerb(verb: DeferredVerb): string {
+function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2598,24 +2582,15 @@ function heldRefusalOutcome(
   subject: string,
 ): object {
   const verb = call.kind;
+  const maybe = maybeKindOfVerb(verb);
   const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
 
   const spec: FailedWriteSpec = {
-    kinds: { not: notKindOfVerb(verb), maybe: maybeKindOfVerb(verb) },
+    kinds: { not: notWrittenKindOf(maybe), maybe },
     keyed: false,
     subject,
     ledger,
-    maybeFields: (runs) => {
-      switch (maybeKindOfVerb(verb)) {
-        case "MAYBE_BATCH_SENT":
-        case "MAYBE_BATCH_STARTED":
-          return { runs: runs.map(refOf) };
-        case "MAYBE_SIGNALED":
-          return {};
-        default:
-          return { run: refOf(onlyRun(runs, subject)) };
-      }
-    },
+    maybeFields: (runs) => maybeWrittenRuns(maybe, runs, refOf, subject),
     keyConflict: verbHasKeyConflict(verb) ? (run) => ({ run: refOf(run) }) : undefined,
   };
 
@@ -2651,53 +2626,27 @@ function refsOfParsedWrite(maybe: ParsedLostWrite<unknown>): WriteRefs {
 function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): RepeatPlan {
   const subject = "app.repeat";
   const refs = refsOfParsedWrite(maybe);
+  const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
   const maybeKind = maybe.kind;
+
+  // A program with no type check can give an outcome that is no lost write, for example `MAYBE_APPLIED`.
+  if (!isMaybeWrittenKind(maybeKind)) {
+    throw new HorsiesDefect(subject, `${maybeKind} is not a lost write that app.repeat takes`);
+  }
 
   const spec = specWithPlan(
     {
-      kinds: { not: notKindOfMaybe(maybeKind), maybe: maybeKind },
+      kinds: { not: notWrittenKindOf(maybeKind), maybe: maybeKind },
       keyed: false,
       subject,
       ledger,
-      maybeFields: (runs) => {
-        switch (maybeKind) {
-          case "MAYBE_BATCH_SENT":
-          case "MAYBE_BATCH_STARTED":
-            return { runs: runs.map((id) => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id))) };
-          case "MAYBE_SIGNALED":
-            return {};
-          default: {
-            const id = onlyRun(runs, subject);
-
-            return { run: id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id) };
-          }
-        }
-      },
+      maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
 
   // SAFETY: `specWithPlan` always sets the plan.
   return spec.plan as RepeatPlan;
-}
-
-function notKindOfMaybe(maybeKind: string): string {
-  switch (maybeKind) {
-    case "MAYBE_SENT":
-    case "MAYBE_BATCH_SENT":
-      return "NOT_SENT";
-    case "MAYBE_STARTED":
-    case "MAYBE_BATCH_STARTED":
-      return "NOT_STARTED";
-    case "MAYBE_SIGNALED":
-      return "NOT_SIGNALED";
-    case "MAYBE_SIGNALED_OR_STARTED":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "MAYBE_RERUN":
-      return "NOT_RERUN";
-    default:
-      throw new HorsiesDefect("app.repeat", `${maybeKind} is not a lost write that app.repeat takes`);
-  }
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
@@ -3037,9 +2986,17 @@ function batchSentOutcome(answers: readonly object[]): object {
   return makeOutcome("BATCH_SENT", { answers }, undefined, "sent");
 }
 
-/** `true` when the key named a run of an earlier, equal rerun. */
-function rerunReplayed(ans: { readonly kind: string; readonly replayed?: boolean }): boolean {
-  return ans.kind === "key_replayed" ? true : ans.kind === "already_applied" ? ans.replayed === true : false;
+/** `true` when the key named a run of an earlier, equal rerun. Pure. */
+function rerunReplayed(ans: RerunTaskRunAns | RerunWorkflowRunAnsAnswer): boolean {
+  switch (ans.kind) {
+    case "enqueued":
+    case "started":
+      return false;
+    case "key_replayed":
+      return true;
+    case "already_applied":
+      return ans.replayed;
+  }
 }
 
 function signalOrStartOutcome(
@@ -3175,6 +3132,19 @@ const ENCODED_WRITE_REFS: WriteRefs = {
     return locatedForm === "GRAPH" ? GraphRunRefValue.ofId(workflowId) : DurableRunRefValue.ofId(workflowId);
   },
 };
+
+/** What asked the worker to stop. Defect: a cause that this client does not know. Pure. */
+export function workerStopCauseOf(raw: string | null | undefined): WorkerStopCause {
+  switch (raw) {
+    case "STOP_SIGNAL":
+    case "DRAIN_REQUEST":
+      return raw;
+    case null:
+    case undefined:
+    default:
+      throw new HorsiesDefect("app.serve", `core fact unknown: the stop cause ${String(raw)} is neither STOP_SIGNAL nor DRAIN_REQUEST`);
+  }
+}
 
 /** The form of a workflow run on the wire as the client's form literal. */
 function locatedFormOf(form: { readonly kind: "graph" | "durable_function" }): "GRAPH" | "DURABLE_FUNCTION" {
@@ -4617,8 +4587,8 @@ export function createHorsiesApp(
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
       // SAFETY: each branch makes `NOT_PUBLISHED_YET` or `PUBLISHED`, outcomes that `published` gives.
-      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never => {
-        if (ans.kind === "not_published_yet" || ans.value === undefined) {
+      const finish = (ans: ReadTaskPublishedAns | ReadWorkflowPublishedAns): never => {
+        if (ans.kind === "not_published_yet") {
           // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
           return makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never;
         }
@@ -5101,8 +5071,7 @@ export function createHorsiesApp(
             return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
           }
 
-          const cause: WorkerStopCause =
-            outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+          const cause = workerStopCauseOf(outcome.cause);
 
           if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
             throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");

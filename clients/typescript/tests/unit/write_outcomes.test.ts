@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { failedCommand, failedWrite } from "../../horsies/src/api/write_outcomes.ts";
-import type { FailedWriteSpec } from "../../horsies/src/api/write_outcomes.ts";
+import { failedCommand, failedWrite, isMaybeWrittenKind, maybeWrittenRuns, notWrittenKindOf } from "../../horsies/src/api/write_outcomes.ts";
+import type { FailedWriteSpec, MaybeWrittenKind, NotWrittenKind } from "../../horsies/src/api/write_outcomes.ts";
 import { makeLostReply } from "../../horsies/src/engine/results.ts";
 import type { TaskRunId } from "../../horsies/src/index.ts";
 import type { WireRefusal } from "../../horsies/src/engine/results.ts";
+import { appOver } from "../support/wire_answer_calls.ts";
 
 const SUBJECT = { call: "SEND" } as const;
 const RUN = { kind: "TASK_RUN_ID", toText: () => "tr_x" } as unknown as TaskRunId;
@@ -79,5 +80,37 @@ describe("failed writes", () => {
     assert.equal(maybe.kind, "MAYBE_APPLIED");
     assert.equal(maybe.reason.retry, "ONLY_AS_REPEAT");
     assert.equal(not.kind, "NOT_APPLIED");
+  });
+});
+
+describe("the kinds of a write that may have happened", () => {
+  const KINDS: Readonly<Record<MaybeWrittenKind, readonly [not: NotWrittenKind, runs: object]>> = {
+    MAYBE_SENT: ["NOT_SENT", { run: RUN }],
+    MAYBE_BATCH_SENT: ["NOT_SENT", { runs: [RUN] }],
+    MAYBE_STARTED: ["NOT_STARTED", { run: RUN }],
+    MAYBE_BATCH_STARTED: ["NOT_STARTED", { runs: [RUN] }],
+    MAYBE_SIGNALED: ["NOT_SIGNALED", {}],
+    MAYBE_SIGNALED_OR_STARTED: ["NOT_SIGNALED_OR_STARTED", { run: RUN }],
+    MAYBE_RERUN: ["NOT_RERUN", { run: RUN }],
+  };
+
+  for (const [maybe, [not, runs]] of Object.entries(KINDS)) {
+    it(`${maybe} is ${not} when nothing was written, and holds its runs`, () => {
+      assert.ok(isMaybeWrittenKind(maybe));
+      assert.equal(notWrittenKindOf(maybe), not);
+      assert.deepEqual(maybeWrittenRuns(maybe, [RUN], (run) => run, "app.repeat"), runs);
+    });
+  }
+
+  it("a write of one run that names no run is a defect", () => {
+    assert.throws(() => maybeWrittenRuns("MAYBE_SENT", [], (run) => run, "app.repeat"), { name: "HorsiesDefect" });
+  });
+
+  it("app.repeat refuses an outcome that is no lost write", async () => {
+    const app = appOver({ answered: false, meta: new Uint8Array(), values: new Uint8Array() });
+    // The outcome of a program with no type check: the type of `app.repeat` does not take a `MAYBE_APPLIED`.
+    const applied = failedCommand(makeLostReply(SUBJECT, "lost", { keyed: false, text: "t", runs: [] }), "app.pause", undefined);
+
+    await assert.rejects(async () => app.repeat(applied as never), { name: "HorsiesDefect", message: /MAYBE_APPLIED is not a lost write/ });
   });
 });

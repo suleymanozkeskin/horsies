@@ -458,11 +458,15 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
-export function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
+/** The target of a wait that a definition declares. Defect: a value that is no definition (a program with no type check
+ * can give any value). Pure. */
+export function serializeWaitTarget(target: {
+  readonly kind: "TASK" | "DATABASE_STEP_TASK" | "DURABLE_FUNCTION" | "GRAPH";
+  readonly name: string;
+}): WaitTargetDto {
   switch (target.kind) {
     case "TASK":
     case "DATABASE_STEP_TASK":
-    case "DATABASE_STEP":
       return { kind: "TASK", name: target.name };
     case "DURABLE_FUNCTION":
     case "GRAPH":
@@ -852,7 +856,7 @@ export function serializeDefinitions(
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
       }
 
-      const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const explicitWaits = durDef._waitsOn.map((target) => serializeWaitTarget(target));
 
       const sites: SeenCallSites =
         bodyScan?.kind === "SCANNED"
@@ -949,7 +953,7 @@ export function serializeDefinitions(
         version: graphDef.version,
       });
 
-      const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const graphStepTargets = graphDef._waitsOn.map((target) => serializeWaitTarget(target));
 
       if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
         hostProblemsDto.push(

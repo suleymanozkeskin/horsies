@@ -284,7 +284,8 @@ function taskTools(): void {
   });
 
   it("a wait target of an unknown kind is a defect, not a workflow wait", () => {
-    assert.match(defectOf(() => serializeWaitTarget({ kind: "MOON", name: "x" })).message, /wait target kind/);
+    // The target of a program with no type check: `JSON.parse` gives it with no type.
+    assert.match(defectOf(() => serializeWaitTarget(JSON.parse('{"kind": "MOON", "name": "x"}'))).message, /wait target kind/);
     assert.deepEqual(serializeWaitTarget({ kind: "GRAPH", name: "x" }), { kind: "WORKFLOW", name: "x" });
   });
 

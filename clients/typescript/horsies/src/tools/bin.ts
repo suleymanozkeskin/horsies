@@ -5,6 +5,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
+import { HorsiesDefect } from "../defect.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
 import type { NativeCheckProblem } from "../engine/bridge.ts";
@@ -14,6 +15,7 @@ import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
 import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
 import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
+import { WORKER_CONFIG_MISSING_EXIT_STATUS, workerExitStatusOf } from "./worker-exit.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault } from "./check-exit.ts";
 import type { DefinitionDefaults } from "../api/types.ts";
@@ -85,9 +87,6 @@ async function importUserModule(specifier: string): Promise<Record<string, unkno
   return (await import(url)) as Record<string, unknown>;
 }
 
-/** The exit status of a `horsies worker` refused for its configuration (`CONFIG_INVALID`). */
-const CONFIG_INVALID_EXIT_STATUS = 1;
-
 /** The exit status of a command line called wrong (`EX_USAGE` of sysexits.h), used before loading the addon. */
 const USAGE_INVALID_EXIT_STATUS = 64;
 
@@ -111,10 +110,15 @@ function writeReport(report: RenderedCheckReport): number {
   for (const line of report.lines) {
     const text = `${line.text}\n`;
 
-    if (line.stream === "STDOUT") {
-      process.stdout.write(text);
-    } else {
-      process.stderr.write(text);
+    switch (line.stream) {
+      case "STDOUT":
+        process.stdout.write(text);
+        break;
+      case "STDERR":
+        process.stderr.write(text);
+        break;
+      default:
+        throw new HorsiesDefect("horsies check", `the core gave a line of the report the stream ${JSON.stringify(line.stream)}`);
     }
   }
 
@@ -126,11 +130,6 @@ const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
 
 /** The exit status of a child that cannot serve, when its failure was reported before. */
 const CHILD_NOT_SERVED_EXIT_STATUS = 1;
-
-/** The exit statuses of `WorkerExitCode`, by its names. */
-const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
-const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
-const DATABASE_UNREACHABLE_EXIT_STATUS = 4;
 
 type CommandArguments =
   | { readonly kind: "PARSED"; readonly modulePath: string | undefined; readonly flags: readonly string[] }
@@ -162,20 +161,6 @@ function parseCommandArguments(rest: readonly string[], knownFlags: readonly str
   }
 
   return { kind: "PARSED", modulePath, flags };
-}
-
-/** The exit status of `horsies worker` for the refusal of `serve`, by `WorkerExitCode`. Pure. */
-function workerExitStatusOf(refusal: { readonly kind: string; readonly code: string }): number {
-  switch (refusal.kind) {
-    case "TRANSIENT_ERROR":
-      return DATABASE_UNREACHABLE_EXIT_STATUS;
-    case "DEPLOY_ERROR":
-      return DEPLOYMENT_PROBLEM_EXIT_STATUS;
-    case "INVALID_CALL":
-      return refusal.code === "WORKER_CONFIG_MISSING" ? WORKER_CONFIG_MISSING_EXIT_STATUS : CONFIG_INVALID_EXIT_STATUS;
-    default:
-      return CONFIG_INVALID_EXIT_STATUS;
-  }
 }
 
 /** Runs `ops.checkLive` on the app of the module and writes its core-rendered answer (carrying static findings). */

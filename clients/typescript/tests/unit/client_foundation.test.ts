@@ -15,20 +15,7 @@ import { lostCallOf, makeLostReply, parseLostCallTextForm, refusalFromRecord } f
 import type { SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { completed, reviveCancelledStep, reviveDeclaredOrSystemError, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
-
-function record(overrides: Partial<RefusalRecord> & { readonly code: string }): RefusalRecord {
-  return {
-    refusalClass: "Refusal",
-    retry: "NEVER",
-    call: "SEND",
-    target: null,
-    detail: "detail text",
-    field: null,
-    payload: {},
-    ...overrides,
-  };
-}
+import { refusalRecordOf as record } from "../support/refusal_records.ts";
 
 const RUN_TEXT_PATTERN = /^tr_/;
 
