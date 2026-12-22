@@ -93,6 +93,7 @@ class SelectionTests(unittest.TestCase):
             "clients/rust/examples/showcase/src/app.rs": "rust-showcase-check",
             "clients/rust/tests/docs-check/tests/app_state.rs": "docs-rust",
             "clients/rust/horsies/.agents/skills/horsies/tasks.md": "docs-rust",
+            "clients/rust/horsies/README.md": "docs-rust",
             "tools/end-path-bench/rust/src/main.rs": "rust-end-path-bench-check",
             "website/src/content/docs/rust/index.mdx": "docs-rust",
         }
