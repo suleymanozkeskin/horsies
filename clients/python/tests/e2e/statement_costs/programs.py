@@ -129,10 +129,31 @@ async def signals(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wo
     return horsies.Ok(value.count)
 
 
+@horsies.graph(
+    'cost_chain', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE, check_inputs=(Units(count=2),)
+)
+def chain(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
+    """`count` task nodes, each waiting for the one before."""
+    last = g.task('n0', echo, 0)
+    for number in range(1, value.count):
+        last = g.task(f'n{number}', echo, number, waits_for=horsies.AllOf(last))
+    return g.end(output=last, completes_when=horsies.AllOf(last))
+
+
+@horsies.graph(
+    'cost_wide', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE, check_inputs=(Units(count=2),)
+)
+def wide(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
+    """`count` task nodes at once, and the end that waits for all of them."""
+    nodes = [g.task(f'n{number}', echo, number) for number in range(value.count)]
+    return g.end(output=nodes[0], completes_when=horsies.AllOf(*nodes))
+
+
 DEFINITIONS: Final = horsies.Definitions(
     tasks=(echo, one_statement),
     workflows=(
         nothing, queued_steps, inline_steps, database_steps, records, sends, fan_out, children, sleeps, signals,
+        chain, wide,
     ),
 )
 

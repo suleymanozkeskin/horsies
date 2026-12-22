@@ -3,7 +3,7 @@
 
 Run from `clients/python`, with the variables of the test database set:
 
-    .venv/bin/python -m tests.e2e.statement_costs.measure <output folder> [operation ...]
+    .venv/bin/python -m tests.e2e.statement_costs.measure <output folder> <workers beside the first> [operation ...]
 
 Each window has one operation with one number of units. The worker is idle at both edges. The idle window at the start
 gives the transactions that a worker makes with no work, per second.
@@ -37,7 +37,9 @@ QUIET_SECONDS: Final = 1.5
 IDLE_SECONDS: Final = 20.0
 END_BOUND: Final = timedelta(minutes=10)
 UNITS: Final = (1, 11, 101)
-LONG_UNITS: Final = (1, 11, 101, 1_001)
+LONG_UNITS: Final = (1, 11, 101, 401)
+READS: Final = 10
+BATCH_BOUND_SECONDS: Final = 60.0
 
 ROWS_SQL: Final = """
     SELECT regexp_replace(relname::text, '_c[0-9]+_[0-9]+', ''), sum(n_tup_ins), sum(n_tup_upd), sum(n_tup_hot_upd),
@@ -168,6 +170,89 @@ class Measure:
             ended = await self.app.wait(sent.run, max_wait=END_BOUND)
             assert isinstance(ended, horsies.Completed), ended
 
+    def ended_task_runs(self) -> int:
+        """The task runs that ended, read beside the proxies, so that no wait of a caller is in the counts."""
+        row = self.counters.connection.execute('SELECT count(*) FROM horsies.horsies_task_run_ends').fetchone()
+        assert row is not None
+        return int(row[0])
+
+    async def task_batch(self, units: int) -> None:
+        """One batch of `units` tasks: the seats are full while it runs."""
+        before = self.ended_task_runs()
+        sent = await self.app.send_batch(programs.echo, [horsies.SendItem(number) for number in range(units)])
+        assert not isinstance(sent, horsies.NotSent), sent
+        async with asyncio.timeout(BATCH_BOUND_SECONDS):
+            while self.ended_task_runs() < before + units:
+                await asyncio.sleep(0.05)
+
+    async def keyed_tasks(self, units: int) -> None:
+        before = self.ended_task_runs()
+        for number in range(units):
+            key = horsies.Once.forever(f'{units}-{number}-{time.monotonic_ns()}')
+            sent = await self.app.send_keyed(programs.echo, number, key=key)
+            assert not isinstance(sent, horsies.NotSent), sent
+        async with asyncio.timeout(BATCH_BOUND_SECONDS):
+            while self.ended_task_runs() < before + units:
+                await asyncio.sleep(0.05)
+
+    async def commands(self, units: int) -> None:
+        """Start `units` runs that wait for a signal, then pause, resume and cancel them: one window for each."""
+        runs: list[Any] = []  # SAFETY: the typed refs of one program
+
+        async def start() -> None:
+            for _ in range(units):
+                started = await self.app.start(programs.signals, programs.Units(count=1))
+                assert isinstance(started, horsies.Started), started
+                runs.append(started.run)
+            await asyncio.sleep(QUIET_SECONDS)
+
+        async def each(command: Callable[[Any], Awaitable[object]]) -> None:
+            for run in runs:
+                answer = await command(run)
+                assert not isinstance(answer, (horsies.Err, horsies.TransientError)), answer
+            await asyncio.sleep(QUIET_SECONDS)
+
+        await self.window('start_waiting', units, start)
+        await self.window('pause', units, lambda: each(lambda run: self.app.pause(run, reason='measure')))
+        await self.window('resume', units, lambda: each(lambda run: self.app.resume(run, reason='measure')))
+        stop = horsies.RunningSteps.STOP_RUNNING_STEPS
+        await self.window(
+            'cancel', units, lambda: each(lambda run: self.app.cancel(run, running_steps=stop, reason='measure'))
+        )
+
+    async def reads(self, steps: int) -> None:
+        """Ten calls of each read of a run with `steps` recorded values; the units of a window are the steps."""
+        started = await self.app.start(programs.records, programs.Units(count=steps))
+        assert isinstance(started, horsies.Started), started
+        await self.app.wait(started.run, max_wait=END_BOUND)
+        run = started.run
+        calls: dict[str, Callable[[], Awaitable[object]]] = {
+            'read_state': lambda: self.app.state(run),
+            'read_steps': lambda: self.app.steps(run, page_size=10),
+            'read_history': lambda: self.app.history(run, page_size=10),
+        }
+        for name, call in calls.items():
+            async def ten(call: Callable[[], Awaitable[object]] = call) -> None:
+                for _ in range(READS):
+                    await call()
+
+            await self.window(name, steps, ten)
+
+    async def list_runs(self, more: int) -> None:
+        """Ten first pages of the active workflow runs, after `more` workflow runs more that ended; none is active, so
+        the units are the ended runs that the read must not look at."""
+        for _ in range(more):
+            await self.app.start(programs.nothing, programs.Units(count=0))
+        await asyncio.sleep(QUIET_SECONDS)
+        active = horsies.RunFilter.workflow_runs(state=horsies.WorkflowRunStateCode.ACTIVE)
+        every = horsies.RunFilter.workflow_runs()
+        for name, wanted in {'list_active_runs': active, 'list_runs': every}.items():
+            async def ten(wanted: horsies.RunFilter = wanted) -> None:
+                for _ in range(READS):
+                    await self.app.ops.list_runs(wanted, page_size=10)
+
+            await self.window(name, more, ten)
+
     async def signals(self, units: int) -> None:
         started = await self.app.start(programs.signals, programs.Units(count=units))
         assert isinstance(started, horsies.Started), started
@@ -195,7 +280,9 @@ async def measure(measured: Measure, wanted: set[str]) -> None:
         'sends': (programs.sends, UNITS),
         'fan_out': (programs.fan_out, UNITS),
         'children': (programs.children, UNITS),
-        'sleeps': (programs.sleeps, (1, 11)),
+        'sleeps': (programs.sleeps, (1, 4)),
+        'chain': (programs.chain, UNITS),
+        'wide': (programs.wide, UNITS),
     }
     # Each program runs once before its windows, so that every connection has prepared its statements.
     if not wanted or 'idle' in wanted:
@@ -210,26 +297,50 @@ async def measure(measured: Measure, wanted: set[str]) -> None:
         await measured.run(workflow, 5)
         for units in sizes:
             await measured.window(name, units, lambda workflow=workflow, units=units: measured.run(workflow, units))
+    if not wanted or 'task_batch' in wanted:
+        await measured.task_batch(20)
+        for units in (1, 101, 1_000):
+            await measured.window('task_batch', units, lambda units=units: measured.task_batch(units))
+    if not wanted or 'keyed_tasks' in wanted:
+        await measured.keyed_tasks(5)
+        for units in UNITS:
+            await measured.window('keyed_tasks', units, lambda units=units: measured.keyed_tasks(units))
+    if not wanted or 'commands' in wanted:
+        for units in (1, 11):
+            await measured.commands(units)
+    if not wanted or 'reads' in wanted:
+        for steps in (10, 100, 1_000):
+            await measured.reads(steps)
+    if not wanted or 'list_runs' in wanted:
+        for more in (10, 400):
+            await measured.list_runs(more)
     if not wanted or 'signals' in wanted:
         await measured.signals(5)
         for units in UNITS:
             await measured.window('signals', units, lambda units=units: measured.signals(units))
 
 
-async def main(out: pathlib.Path, wanted: set[str]) -> None:
+async def main(out: pathlib.Path, others: int, wanted: set[str]) -> None:
     out.mkdir(parents=True)
     admin_url, name, url = create_temp_database()
     print(f'database {name}, output {out}', flush=True)
     server = urlsplit(url)
-    proxies = {group: CountingProxy(server.hostname or '127.0.0.1', server.port or 5432) for group in ('worker', 'caller')}
+    proxies = {group: CountingProxy(server.hostname or '127.0.0.1', server.port or 5432) for group in ('worker', 'caller', 'beside')}
     for proxy in proxies.values():
         await proxy.open()
     workers = Workers(through(url, proxies['worker'].port), out, extra_env={})
     try:
         worker = workers.start('tests.e2e.statement_costs.programs:app', name='worker')
         proxies['worker'].main_pid = worker.pid
+        # The other workers have a proxy of their own: their transactions are the price of each worker more.
+        beside = [
+            workers.start('tests.e2e.statement_costs.programs:app', name=f'beside{number}',
+                          env={'DATABASE_URL': through(url, proxies['beside'].port)})
+            for number in range(others)
+        ]
         async with open_app(programs.DEFINITIONS, through(url, proxies['caller'].port)) as app:
-            await serving_worker_id(app, worker.pid)
+            for one in (worker, *beside):
+                await serving_worker_id(app, one.pid)
             await measure(Measure(app, Counters(url), proxies, out), wanted)
     except BaseException:
         print(workers.tails(), flush=True)
@@ -243,4 +354,4 @@ async def main(out: pathlib.Path, wanted: set[str]) -> None:
 
 
 if __name__ == '__main__':
-    asyncio.run(main(pathlib.Path(sys.argv[1]), set(sys.argv[2:])))
+    asyncio.run(main(pathlib.Path(sys.argv[1]), int(sys.argv[2]), set(sys.argv[3:])))
