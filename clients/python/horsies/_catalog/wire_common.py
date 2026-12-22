@@ -23,6 +23,9 @@ __all__ = [
 ]
 
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_WIRE_MICROS_MINIMUM: Final = -(2**63)
+_WIRE_MICROS_MAXIMUM: Final = 2**63 - 1
+"""A length of time is a signed 64-bit count of microseconds on the wire."""
 
 
 class WireDecodeError(HorsiesDefect):
@@ -68,7 +71,10 @@ class WireEncoder:
         return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
 
     def micros(self, value: timedelta) -> int:
-        return (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+        """The whole microseconds of `value`. A length outside a signed 64-bit count goes as the bound that is nearest:
+        the core refuses that bound as `DURATION_OUT_OF_RANGE` and names the argument of the call."""
+        micros = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+        return max(_WIRE_MICROS_MINIMUM, min(micros, _WIRE_MICROS_MAXIMUM))
 
     def finish(self, meta_obj: object) -> tuple[bytes, bytes]:
         meta = json.dumps(meta_obj, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf-8')

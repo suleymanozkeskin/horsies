@@ -12,7 +12,7 @@ import functools
 import inspect
 import signal as _signal_mod
 from types import FrameType
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, final, overload
@@ -42,8 +42,10 @@ from horsies._outcomes import (
     NotSignaledOrStarted,
     NotStarted,
     Ok,
+    OutboxNotInstalled,
 )
 from horsies._reasons import (
+    BatchItemRefused,
     CallName,
     HorsiesDefect,
     InvalidCall,
@@ -72,7 +74,6 @@ from horsies._runs import (
     WorkerId,
     WorkflowRunId,
     CreatedByNoRun,
-    RunForm,
 )
 from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open
 from horsies.core.outcome_map import WriteVerb
@@ -129,6 +130,7 @@ from horsies.core.wire_reads import (
     decode_wait_signal_reply,
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
+    form_of_ref,
 )
 from horsies.core.held_calls import (
     decode_call_answer_reply,
@@ -143,6 +145,7 @@ from horsies.core.held_calls import (
 from horsies.core.telemetry import get_producer_metrics
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
+    build_refused_in_caller_call,
     build_rerun_call,
     build_rerun_in_caller_call,
     build_run_for_key_call,
@@ -261,7 +264,9 @@ class _ClientWire:
 
 
 type _Decode = Callable[[bool, bytes, bytes], Any]
-type _Invalid = Callable[[InvalidCall[Any]], Any]
+type _RefusedHere = InvalidCall[Any] | BatchItemRefused
+type _Built = tuple[bytes, bytes] | _RefusedHere
+type _Invalid = Callable[[_RefusedHere], Any]
 
 
 def _decoder(function: Callable[..., Any], *args: Any, **kwargs: Any) -> _Decode:
@@ -269,9 +274,9 @@ def _decoder(function: Callable[..., Any], *args: Any, **kwargs: Any) -> _Decode
     return lambda answered, meta, values: function(answered, meta, values, *args, **kwargs)
 
 
-def _run_sync(core: _BlockingWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+def _run_sync(core: _BlockingWire, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
     """Runs a built call: a call that failed its check at the boundary never reaches the core."""
-    if isinstance(built, InvalidCall):
+    if not isinstance(built, tuple):
         return invalid(built)
     answered, meta, values = core.run_wire_blocking(built[0], built[1])
     return decode(answered, meta, values)
@@ -303,7 +308,7 @@ def _run_send_sync(
     core: _BlockingWire,
     task: Task[Any, Any, Any],
     queue_name: str,
-    built: tuple[bytes, bytes] | InvalidCall[Any],
+    built: _Built,
     invalid: _Invalid,
     decode: _Decode,
 ) -> Any:
@@ -317,7 +322,7 @@ def _run_send_sync(
 def _run_start_sync(
     core: _BlockingWire,
     workflow: WorkflowDefinition,
-    built: tuple[bytes, bytes] | InvalidCall[Any],
+    built: _Built,
     invalid: _Invalid,
     decode: _Decode,
 ) -> Any:
@@ -326,16 +331,6 @@ def _run_start_sync(
     outcome = _run_sync(core, built, invalid, decode)
     metrics.record_workflow_start(workflow.name, outcome, started_at)
     return outcome
-
-
-def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
-    """The form of each workflow that the app defines, by name (a run list names no form)."""
-    from horsies._definitions import Graph as _Graph
-
-    return {
-        w.name: (RunForm.GRAPH if isinstance(w, _Graph) else RunForm.DURABLE_FUNCTION)
-        for w in definitions._workflows
-    }
 
 
 def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
@@ -627,7 +622,12 @@ class NoWaitApp:
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
+        refused_reason = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         if isinstance(run, TaskRunRef):
+            if scope is None:
+                raise HorsiesDefect('cancel', 'the cancel of a task run must name its `scope`')
             task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
@@ -636,6 +636,8 @@ class NoWaitApp:
             )
             answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
+        if running_steps is None:
+            raise HorsiesDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH'
             if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
@@ -648,6 +650,9 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_workflow_run_answer)
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
+        refused_reason = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
@@ -655,6 +660,9 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> NoWaitWorkflowCommandOutcome:
+        refused_reason = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
@@ -662,6 +670,9 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_resume_workflow_run_answer)
 
     def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> NoWaitUnblockOutcome:
+        refused_reason = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
                 run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
@@ -671,6 +682,9 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_unblock_workflow_run_answer)
 
     def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> NoWaitWorkflowCommandOutcome:
+        refused_reason = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
@@ -681,6 +695,9 @@ class NoWaitApp:
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_fail_workflow_run_answer)
 
     def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> NoWaitRequestEndOutcome:
+        refused_reason = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
         )
@@ -688,6 +705,9 @@ class NoWaitApp:
         return decode_request_end_reply(answered, ans_meta, ans_values)
 
     def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> NoWaitMoveToVersionOutcome:
+        refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
                 run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
@@ -724,11 +744,10 @@ class Horsies(NoWaitApp):
         self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
         self._schedules = Schedules(wire)
         self._queues = Queues(wire)
-        forms = _workflow_forms(definitions)
         segment_limits = _workflow_segment_limits(definitions)
-        self._limits = Limits(wire, forms)
+        self._limits = Limits(wire)
         self._feed = Feed(wire)
-        self._ops = Ops(wire, worker, self._notice_handlers, forms, segment_limits)
+        self._ops = Ops(wire, worker, self._notice_handlers, segment_limits)
 
     @staticmethod
     def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
@@ -1056,6 +1075,7 @@ class Horsies(NoWaitApp):
             wo.ReadStepsReq(
                 run=run.id._uuid,
                 expected=run._workflow_name or None,
+                form=form_of_ref(run),
                 page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
             )
         )
@@ -1105,6 +1125,7 @@ class Horsies(NoWaitApp):
             wo.ReadHistoryReq(
                 run=run.id._uuid,
                 expected=run._workflow_name or None,
+                form=form_of_ref(run),
                 page=wo.ReadHistoryReqPage(size=page_size, after=None if after is None else after.to_text()),
             )
         )
@@ -1125,7 +1146,12 @@ class Horsies(NoWaitApp):
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
+        refused_reason = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         if isinstance(run, TaskRunRef):
+            if scope is None:
+                raise HorsiesDefect('cancel', 'the cancel of a task run must name its `scope`')
             task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
             )
@@ -1134,6 +1160,8 @@ class Horsies(NoWaitApp):
             )
             answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
             return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
+        if running_steps is None:
+            raise HorsiesDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH'
             if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
@@ -1147,6 +1175,9 @@ class Horsies(NoWaitApp):
 
     def pause(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
         """Nothing new starts; running work finishes."""
+        refused_reason = text_refusal(CallName.PAUSE_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_pause_workflow_run(
             wo.PauseWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
@@ -1154,6 +1185,9 @@ class Horsies(NoWaitApp):
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_pause_workflow_run_answer)
 
     def resume(self, run: AnyWorkflowRunRef, *, reason: str) -> WorkflowCommandOutcome:
+        refused_reason = text_refusal(CallName.RESUME_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_resume_workflow_run(
             wo.ResumeWorkflowRunReq(run=run.id._uuid, expected=run._workflow_name or None, reason=reason)
         )
@@ -1162,6 +1196,9 @@ class Horsies(NoWaitApp):
 
     def unblock(self, run: AnyWorkflowRunRef, *, quarantine: QuarantineId, reason: str) -> UnblockOutcome:
         """Unblocks a quarantined run after its cause is fixed; `quarantine` must be its current id."""
+        refused_reason = text_refusal(CallName.UNBLOCK_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_unblock_workflow_run(
             wo.UnblockWorkflowRunReq(
                 run=run.id._uuid, expected=run._workflow_name or None, quarantine=quarantine._event_seq, reason=reason
@@ -1172,6 +1209,9 @@ class Horsies(NoWaitApp):
 
     def fail(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome:
         """Ends the run as failed (`FAILED_BY_OPERATOR`) and cancels its open steps."""
+        refused_reason = text_refusal(CallName.FAIL_WORKFLOW_RUN, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
             'LET_RUNNING_STEPS_FINISH' if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH else 'STOP_RUNNING_STEPS'
         )
@@ -1184,6 +1224,9 @@ class Horsies(NoWaitApp):
     def request_end(self, run: AnyDurableRunRef, *, window: timedelta, reason: str) -> RequestEndOutcome:
         """Delivers the end request once to a durable-function run (`window` > 0, no maximum). A graph run is a type
                 error: a graceful stop of a graph is `cancel(..., running_steps=LET_RUNNING_STEPS_FINISH)` with an end hook."""
+        refused_reason = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_request_workflow_end(
             wo.RequestWorkflowEndReq(run=run.id._uuid, expected=run._workflow_name or None, window=window, reason=reason)
         )
@@ -1192,6 +1235,9 @@ class Horsies(NoWaitApp):
 
     def move_to_version(self, run: AnyDurableRunRef, *, version: int, reason: str) -> MoveToVersionOutcome:
         """The next wake-up of the run replays on `version`. A graph run is a type error."""
+        refused_reason = text_refusal(CallName.MOVE_WORKFLOW_TO_VERSION, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_move_workflow_to_version(
             wo.MoveWorkflowToVersionReq(
                 run=run.id._uuid, expected=run._workflow_name or None, version=version, reason=reason
@@ -1280,15 +1326,18 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         return self._core.run_caller_wire_blocking(meta, values, self._runner)
 
     def _tx_run_sync(
-        self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+        self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode
     ) -> Any:
-        """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
-        would commit at once, and a rollback of the caller could not take it back."""
-        if isinstance(built, InvalidCall):
+        """Runs a built call on the caller connection. A refused call leaves the transaction able only to roll back, also
+        when the client refuses it itself. A connection with no open transaction is refused: the call would commit at once,
+        and a rollback of the caller could not take it back."""
+        not_open = self._transaction_not_open(call)
+        if not isinstance(built, tuple):
+            if not_open is None:
+                _ = self._run_caller_wire(*build_refused_in_caller_call(call))
             return invalid(built)
-        refused = self._transaction_not_open(call)
-        if refused is not None:
-            return invalid(refused)
+        if not_open is not None:
+            return invalid(not_open)
         answered, meta, values = self._run_caller_wire(built[0], built[1])
         return decode(answered, meta, values)
 
@@ -1873,11 +1922,10 @@ class Queues:
 @final
 class Limits:
 
-    __slots__ = ('_core', '_forms')
+    __slots__ = ('_core',)
 
-    def __init__(self, core_client: _ClientWire, forms: Mapping[str, RunForm]) -> None:
+    def __init__(self, core_client: _ClientWire) -> None:
         self._core = core_client
-        self._forms = forms
 
     def set_max_open(self, name: str, *, max_open: int, reason: str) -> SetMaxOpenOutcome:
         """Sets the live bound of a run limit (1 to 10,000; `initial_max_open` only seeds it)."""
@@ -1910,7 +1958,7 @@ class Limits:
             return NotRead(cast('Any', refused_key))
         meta, values = build_list_limit_runs_call(name, role=role, key=key, page_size=page_size, after=after)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_list_limit_runs_reply(answered, ans_meta, ans_values, self._forms)
+        return decode_list_limit_runs_reply(answered, ans_meta, ans_values)
 
 
 @final
@@ -1963,27 +2011,25 @@ class Ops:
     """Operator, deployment and monitoring calls."""
 
 
-    __slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
+    __slots__ = ('_core', '_worker', '_notice_handlers', '_segment_limits')
 
     def __init__(
         self,
         core_client: _ClientWire,
         worker: Worker | None,
         notice_handlers: list[tuple[str, Callable[[object], None]]],
-        forms: Mapping[str, RunForm],
         segment_limits: list[tuple[str, int, int]],
     ) -> None:
         self._core = core_client
         self._worker = worker
         self._notice_handlers = notice_handlers
-        self._forms = forms
         self._segment_limits = segment_limits
 
     def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
         meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_list_runs_reply(answered, ans_meta, ans_values, self._forms)
+        return decode_list_runs_reply(answered, ans_meta, ans_values)
 
     def health(self) -> HealthOutcome:
         meta, values = wo.encode_read_health(wo.ReadHealthReq())
@@ -1992,6 +2038,9 @@ class Ops:
 
     def drain_worker(self, worker: WorkerId, *, reason: str) -> DrainWorkerOutcome:
         """Asks `worker` to drain: no new claims, running work finishes."""
+        refused_reason = text_refusal(CallName.DRAIN_WORKER, 'reason', reason)
+        if refused_reason is not None:
+            return NotApplied(cast('Any', refused_reason))
         meta, values = wo.encode_drain_worker(wo.DrainWorkerReq(worker=worker.to_text(), reason=reason))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_drain_worker_answer)
@@ -2019,6 +2068,9 @@ class Ops:
                 transaction). The schema must exist. `OutboxInstalled` means this call created the table; `OutboxAlreadyCurrent`
                 means the table and index were already those of this build; `OutboxNotInstalled(reason)` means the database is
                 unchanged."""
+        refused_database = text_refusal(CallName.INSTALL_OUTBOX, 'database', database)
+        if refused_database is not None:
+            return OutboxNotInstalled(cast('Any', refused_database))
         meta, values = wo.encode_install_outbox(wo.InstallOutboxReq(database=database))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_install_outbox_reply(answered, ans_meta, ans_values)
@@ -2033,10 +2085,11 @@ class Ops:
         """A best-effort local callback for the events of this worker process (use `feed` for durable delivery). At
                 most 32 handlers; a call with no `Worker`, after `serve()`, or past the 32nd handler is a `HorsiesDefect`."""
         from horsies._app import _MAX_NOTICE_HANDLERS
-        from horsies.core.events_conv import decode_feed_event_raw
+        from horsies.core.events_conv import decode_feed_event_raw, notice_handler_refusal
 
-        if not callable(handler):
-            raise HorsiesDefect('ops.on_notice', f'the handler is {handler!r}; it is a function that takes one FeedEvent')
+        refused = notice_handler_refusal(handler)
+        if refused is not None:
+            raise HorsiesDefect('ops.on_notice', refused)
         if self._worker is None:
             raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
         if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:
