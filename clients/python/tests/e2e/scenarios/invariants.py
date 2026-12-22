@@ -11,7 +11,7 @@ import asyncio
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Final, cast, overload
@@ -723,32 +723,36 @@ WAKE_UP_LOSS_CODES: Final = frozenset(
 """The wake-up end codes that are loss or fault codes; a kill may end a wake-up only with the expected code."""
 
 
-async def check_lost_wake_ups(
-    app: horsies.AsyncHorsies,
-    run: horsies.AnyWorkflowRunRef,
-    worker: horsies.WorkerId,
+def _format_killed_workers(workers: AbstractSet[horsies.WorkerId]) -> str:
+    names = sorted(str(w) for w in workers)
+    if len(names) == 1:
+        return f'the killed worker is {names[0]}'
+    return f'the killed workers are {names}'
+
+
+def check_lost_wake_ups_in_records(
+    run_id: horsies.WorkflowRunId,
+    events: HistoryEvents,
+    workers: AbstractSet[horsies.WorkerId],
     *,
     expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
     attempts: Iterable[AttemptTuple] = (),
     require_loss: bool = True,
 ) -> int:
-    """crash_traceable, for wake-ups: every wake-up end that is a loss code equals `expected_code`, names the killed
-    worker, and has valid begin/end times; no other loss code is accepted. Gives the number of lost wake-ups.
-
-    `attempts`: optional attempt fact tuples of `app.attempts`; a loss attempt with `expected_code`'s matching
-    built-in code on `worker` counts as a lost attempt (for child-kill expectations pass the code as
-    `expected_code`). By default the call requires at least one lost attempt or wake-up with that code: a kill that
-    lost nothing must say so with `require_loss=False` (for example SIG-01, killed while every run was suspended)."""
+    """crash_traceable, for wake-ups against already-read history events and attempt tuples: every wake-up end that is
+    a loss code equals `expected_code`, names one of `workers`, and has valid begin/end times; no other loss code is
+    accepted. Gives the number of lost wake-ups."""
     expected_attempt_code = _attempt_code_for_wake_up(expected_code)
+    killed_desc = _format_killed_workers(workers)
     lost_wake_ups = 0
-    for event in events_of(await history(app, run), horsies.WakeUpEndedEvent):
+    for event in events_of(events, horsies.WakeUpEndedEvent):
         if event.ended_how in WAKE_UP_LOSS_CODES:
             assert event.ended_how is expected_code, (
-                f'{run.id}: wake-up ended {event.ended_how.value}, expected {expected_code.value}: {event}'
+                f'{run_id}: wake-up ended {event.ended_how.value}, expected {expected_code.value}: {event}'
             )
-            assert event.worker == worker, f'{run.id}: wake-up lost on {event.worker}, the killed worker is {worker}'
+            assert event.worker in workers, f'{run_id}: wake-up lost on {event.worker}, {killed_desc}'
             assert isinstance(event.began_at, datetime) and isinstance(event.ended_at, datetime), event
-            assert event.began_at <= event.ended_at, f'{run.id}: wake-up ended before it began: {event}'
+            assert event.began_at <= event.ended_at, f'{run_id}: wake-up ended before it began: {event}'
             lost_wake_ups += 1
     lost_attempts = 0
     for facts in attempts:
@@ -758,15 +762,60 @@ async def check_lost_wake_ups(
                 and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
                 and attempt.end.code is expected_attempt_code
             ):
-                assert attempt.worker == worker, (
-                    f'{run.id}: attempt loss on {attempt.worker}, the killed worker is {worker}'
-                )
+                assert attempt.worker in workers, f'{run_id}: attempt loss on {attempt.worker}, {killed_desc}'
                 lost_attempts += 1
     if require_loss:
         assert lost_wake_ups + lost_attempts >= 1, (
-            f'{run.id}: no lost attempt or wake-up with {expected_code.value} on worker {worker}'
+            f'{run_id}: no lost attempt or wake-up with {expected_code.value} on killed workers {sorted(str(w) for w in workers)}'
         )
     return lost_wake_ups
+
+
+async def check_lost_wake_ups_on(
+    app: horsies.AsyncHorsies,
+    run: horsies.AnyWorkflowRunRef,
+    workers: AbstractSet[horsies.WorkerId],
+    *,
+    expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
+    attempts: Iterable[AttemptTuple] = (),
+    require_loss: bool = True,
+) -> int:
+    """crash_traceable, for wake-ups across a set of killed workers: every wake-up end that is a loss code equals
+    `expected_code`, names one of `workers`, and has valid begin/end times; no other loss code is accepted. Gives the
+    number of lost wake-ups.
+
+    `attempts`: optional attempt fact tuples of `app.attempts`; a loss attempt with `expected_code`'s matching
+    built-in code on one of `workers` counts as a lost attempt (for child-kill expectations pass the code as
+    `expected_code`). By default the call requires at least one lost attempt or wake-up with that code: a kill that
+    lost nothing must say so with `require_loss=False` (for example SIG-01, killed while every run was suspended)."""
+    return check_lost_wake_ups_in_records(
+        run.id,
+        await history(app, run),
+        workers,
+        expected_code=expected_code,
+        attempts=attempts,
+        require_loss=require_loss,
+    )
+
+
+async def check_lost_wake_ups(
+    app: horsies.AsyncHorsies,
+    run: horsies.AnyWorkflowRunRef,
+    worker: horsies.WorkerId,
+    *,
+    expected_code: horsies.WakeUpEndCode = horsies.WakeUpEndCode.WORKER_LOST,
+    attempts: Iterable[AttemptTuple] = (),
+    require_loss: bool = True,
+) -> int:
+    """crash_traceable, for wake-ups on one killed worker: delegates to `check_lost_wake_ups_on` with `{worker}`."""
+    return await check_lost_wake_ups_on(
+        app,
+        run,
+        frozenset((worker,)),
+        expected_code=expected_code,
+        attempts=attempts,
+        require_loss=require_loss,
+    )
 
 
 def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCode | None:

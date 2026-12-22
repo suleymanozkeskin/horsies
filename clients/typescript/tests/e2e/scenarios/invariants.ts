@@ -1246,35 +1246,51 @@ export function attemptCodeForWakeUp(code: H.WakeUpEndCode): H.BuiltInCode | und
   }
 }
 
-export async function checkLostWakeUps(
-  app: H.Horsies,
-  run: AnyWorkflowRunRef,
-  worker: H.WorkerId,
+function workerKey(worker: { toText(): string }): string {
+  return `${idRuntimeKind(worker)}:${idText(worker)}`;
+}
+
+function formatKilledWorkers(workers: ReadonlySet<H.WorkerId>): string {
+  const names = [...workers].map((worker) => idText(worker)).sort();
+
+  if (names.length === 1) {
+    return `the killed worker is ${names[0]}`;
+  }
+
+  return `the killed workers are [${names.join(", ")}]`;
+}
+
+export function checkLostWakeUpsInRecords(
+  runId: string,
+  entries: readonly HistoryEntry[],
+  workers: ReadonlySet<H.WorkerId>,
   options: {
     readonly expectedCode?: H.WakeUpEndCode;
     readonly attempts?: readonly (readonly H.AttemptFacts[])[];
     readonly requireLoss?: boolean;
   } = {},
-): Promise<number> {
+): number {
   const expectedCode = options.expectedCode ?? "WORKER_LOST";
   const expectedAttemptCode = attemptCodeForWakeUp(expectedCode);
+  const workerKeys = new Set([...workers].map((worker) => workerKey(worker)));
+  const killedDesc = formatKilledWorkers(workers);
   let lostWakeUps = 0;
 
-  for (const event of eventsOf(await history(app, run), "WAKE_UP_ENDED_EVENT")) {
+  for (const event of eventsOf(entries, "WAKE_UP_ENDED_EVENT")) {
     if (WAKE_UP_LOSS_CODES.has(event.endedHow)) {
       assert.equal(
         event.endedHow,
         expectedCode,
-        `${idText(run.id)}: wake-up ended ${event.endedHow}, expected ${expectedCode}: ${JSON.stringify(event)}`,
+        `${runId}: wake-up ended ${event.endedHow}, expected ${expectedCode}: ${JSON.stringify(event)}`,
       );
       assert.ok(
-        isSameId(event.worker, worker),
-        `${idText(run.id)}: wake-up lost on ${idText(event.worker)}, the killed worker is ${idText(worker)}`,
+        workerKeys.has(workerKey(event.worker)),
+        `${runId}: wake-up lost on ${idText(event.worker)}, ${killedDesc}`,
       );
-      const began = microsOfValue(timeOf(event.beganAt, `${idText(run.id)} wake-up beganAt`));
-      const ended = microsOfValue(timeOf(event.endedAt, `${idText(run.id)} wake-up endedAt`));
+      const began = microsOfValue(timeOf(event.beganAt, `${runId} wake-up beganAt`));
+      const ended = microsOfValue(timeOf(event.endedAt, `${runId} wake-up endedAt`));
 
-      assert.ok(began <= ended, `${idText(run.id)}: wake-up ended before it began: ${JSON.stringify(event)}`);
+      assert.ok(began <= ended, `${runId}: wake-up ended before it began: ${JSON.stringify(event)}`);
       lostWakeUps += 1;
     }
   }
@@ -1289,8 +1305,8 @@ export async function checkLostWakeUps(
         && attempt.end.code === expectedAttemptCode
       ) {
         assert.ok(
-          isSameId(attempt.worker, worker),
-          `${idText(run.id)}: attempt loss on ${idText(attempt.worker)}, the killed worker is ${idText(worker)}`,
+          workerKeys.has(workerKey(attempt.worker)),
+          `${runId}: attempt loss on ${idText(attempt.worker)}, ${killedDesc}`,
         );
         lostAttempts += 1;
       }
@@ -1300,11 +1316,37 @@ export async function checkLostWakeUps(
   if (options.requireLoss !== false) {
     assert.ok(
       lostWakeUps + lostAttempts >= 1,
-      `${idText(run.id)}: no lost attempt or wake-up with ${expectedCode} on worker ${idText(worker)}`,
+      `${runId}: no lost attempt or wake-up with ${expectedCode} on killed workers [${[...workers].map((worker) => idText(worker)).sort().join(", ")}]`,
     );
   }
 
   return lostWakeUps;
+}
+
+export async function checkLostWakeUpsOn(
+  app: H.Horsies,
+  run: AnyWorkflowRunRef,
+  workers: ReadonlySet<H.WorkerId>,
+  options: {
+    readonly expectedCode?: H.WakeUpEndCode;
+    readonly attempts?: readonly (readonly H.AttemptFacts[])[];
+    readonly requireLoss?: boolean;
+  } = {},
+): Promise<number> {
+  return checkLostWakeUpsInRecords(idText(run.id), await history(app, run), workers, options);
+}
+
+export async function checkLostWakeUps(
+  app: H.Horsies,
+  run: AnyWorkflowRunRef,
+  worker: H.WorkerId,
+  options: {
+    readonly expectedCode?: H.WakeUpEndCode;
+    readonly attempts?: readonly (readonly H.AttemptFacts[])[];
+    readonly requireLoss?: boolean;
+  } = {},
+): Promise<number> {
+  return checkLostWakeUpsOn(app, run, new Set([worker]), options);
 }
 
 function typedValueEqual(left: unknown, right: unknown): boolean {
