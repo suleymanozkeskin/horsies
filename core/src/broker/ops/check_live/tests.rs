@@ -1642,8 +1642,7 @@ async fn a_stored_outcome_that_the_type_rejects_is_stored_outcome_type_changed()
     );
 }
 
-#[tokio::test]
-async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outcome_type_changed() {
+async fn run_completed_durable_step_harness() -> GraphTestHarness {
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.step")
@@ -1702,7 +1701,10 @@ async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outc
         second.outcome,
         crate::workflow_engine::durable::DurableTurnOutcome::Completed { .. }
     ));
-    let config = config_of(h.db.url());
+    h
+}
+
+fn durable_step_registration_request() -> RegistrationRequest {
     let mut request = declared(&["t.a"], &[("dur.step", &[])]);
     request.workflows[0].form = WorkflowForm::DurableFunction;
     request.workflow_versions[0].body = WorkflowVersionBody::DurableFunction {
@@ -1711,6 +1713,47 @@ async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outc
         sent_definitions: Vec::new(),
     };
     request.workflow_versions[0].step_definitions = vec![WaitTarget::Task("t.a".to_owned())];
+    request
+}
+
+async fn assert_durable_step_outcome_type_finding(
+    h: &GraphTestHarness,
+    request: &RegistrationRequest,
+    config: &AppConfig,
+    host: &AppCode,
+    wanted: bool,
+) {
+    let inputs = inputs_with(request, config, host);
+    let findings = match check_live(&h.pool, StatementLog::Off, &inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings,
+    };
+    let changed: Vec<_> = findings
+        .iter()
+        .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
+        .collect();
+    assert_eq!(!changed.is_empty(), wanted, "{findings:?}");
+    if let Some(finding) = changed.first() {
+        let problem = super::live_problems_of(finding, &super::LiveSites::empty());
+        assert_eq!(
+            problem.subject.as_str(),
+            "workflow dur.step version 1 step t.a"
+        );
+        assert_eq!(
+            problem.code,
+            crate::check::CheckProblemCode::StoredOutcomeTypeChanged
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outcome_type_changed() {
+    let h = run_completed_durable_step_harness().await;
+    let config = config_of(h.db.url());
+    let request = durable_step_registration_request();
     let owner = StoredValueOwner::DurableStepOutcome {
         function: name("dur.step"),
         version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
@@ -1718,32 +1761,8 @@ async fn a_stored_durable_step_outcome_that_the_step_type_rejects_is_stored_outc
     };
     let accepting = empty_host();
     let rejecting = host_with(owner, vec![]);
-    for (host, wanted) in [(&accepting, false), (&rejecting, true)] {
-        let inputs = inputs_with(&request, &config, host);
-        let findings = match check_live(&h.pool, StatementLog::Off, &inputs)
-            .await
-            .expect("the live check runs")
-        {
-            LiveCheckAnswer::Passed { .. } => Vec::new(),
-            LiveCheckAnswer::Problems { findings, .. } => findings,
-        };
-        let changed: Vec<_> = findings
-            .iter()
-            .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
-            .collect();
-        assert_eq!(!changed.is_empty(), wanted, "{findings:?}");
-        if let Some(finding) = changed.first() {
-            let problem = super::live_problems_of(finding, &super::LiveSites::empty());
-            assert_eq!(
-                problem.subject.as_str(),
-                "workflow dur.step version 1 step t.a"
-            );
-            assert_eq!(
-                problem.code,
-                crate::check::CheckProblemCode::StoredOutcomeTypeChanged
-            );
-        }
-    }
+    assert_durable_step_outcome_type_finding(&h, &request, &config, &accepting, false).await;
+    assert_durable_step_outcome_type_finding(&h, &request, &config, &rejecting, true).await;
     h.teardown().await;
 }
 

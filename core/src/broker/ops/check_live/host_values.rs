@@ -165,6 +165,19 @@ async fn outcome_findings(
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
     let sample = bound(inputs.sample.values());
+    let mut findings = task_outcome_findings(conn, log, inputs, sample, deadline).await?;
+    findings.extend(workflow_outcome_findings(conn, log, inputs, sample, deadline).await?);
+    findings.extend(durable_step_outcome_findings(conn, log, inputs, sample, deadline).await?);
+    Ok(findings)
+}
+
+async fn task_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
     let mut findings = Vec::new();
     for task in &inputs.declared.tasks {
         let owner = StoredValueOwner::TaskOutcome(registered(&task.name)?);
@@ -195,6 +208,17 @@ async fn outcome_findings(
             ));
         }
     }
+    Ok(findings)
+}
+
+async fn workflow_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let mut findings = Vec::new();
     for version in &inputs.declared.workflow_versions {
         let Ok(number) = WorkflowVersionNumber::new(version.version) else {
             continue;
@@ -227,6 +251,17 @@ async fn outcome_findings(
             ));
         }
     }
+    Ok(findings)
+}
+
+async fn durable_step_outcome_findings(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    sample: i64,
+    deadline: WorkDeadline,
+) -> Result<Vec<LiveFinding>, BrokerError> {
+    let mut findings = Vec::new();
     for version in &inputs.declared.workflow_versions {
         if !matches!(version.body, WorkflowVersionBody::DurableFunction { .. }) {
             continue;
