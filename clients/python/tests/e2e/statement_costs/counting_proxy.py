@@ -153,13 +153,21 @@ async def _typed_messages(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
 
 def _process_of(port: int, main_pid: int | None) -> str:
-    """`parent` for the main process of the group, `child` for another one, `unknown` when no process has the port."""
+    """`parent` for the main process of the group, `child` for another one, `unknown` when no process has the port.
+
+    A process that the main process starts holds a copy of each open socket until its program begins, so a port can have
+    two owners for a moment: the connection is then the one of the main process.
+    """
     if main_pid is None:
         return 'caller'
-    for connection in psutil.net_connections(kind='tcp'):
-        if connection.laddr and connection.laddr[1] == port and connection.pid is not None:
-            return 'parent' if connection.pid == main_pid else 'child'
-    return 'unknown'
+    owners = {
+        connection.pid
+        for connection in psutil.net_connections(kind='tcp')
+        if connection.laddr and connection.laddr[1] == port and connection.pid is not None
+    }
+    if main_pid in owners:
+        return 'parent'
+    return 'child' if owners else 'unknown'
 
 
 class CountingProxy:
