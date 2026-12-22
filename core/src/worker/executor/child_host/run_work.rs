@@ -758,6 +758,27 @@ fn signal_state_of(word: u64) -> SignalState {
     }
 }
 
+/// The stop request that a stored signal value stands for. A cancel can
+/// replace the notice of a worker drain, and the return of the body can clear
+/// it, while another thread of the body reads: the cause and its time come
+/// from the one word, so they belong together.
+fn stop_request_of(word: u64) -> RunStopRequest {
+    match signal_state_of(word) {
+        SignalState::NotFired | SignalState::EndPath => RunStopRequest::NotRequested,
+        SignalState::Fired { cause } => {
+            let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
+                unreachable!("the stop time of a fired signal fits an i64: {outside}")
+            });
+            RunStopRequest::Requested {
+                cause,
+                requested_at: DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
+                    unreachable!("the stop time {micros} of a fired signal is a time")
+                }),
+            }
+        }
+    }
+}
+
 impl RunCancelSignal {
     /// A signal that has not fired, for one run.
     pub(crate) fn new() -> Self {
@@ -814,34 +835,19 @@ impl RunCancelSignal {
     /// The time at which the stop that fired the signal reached the run, or
     /// none while the signal has not fired. Pure read.
     pub fn requested_at(&self) -> Option<DateTime<Utc>> {
-        let word = self.shared.state.load(Ordering::Acquire);
-        match signal_state_of(word) {
-            SignalState::NotFired | SignalState::EndPath => None,
-            SignalState::Fired { cause: _ } => {
-                let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
-                    unreachable!("the stop time of a fired signal fits an i64: {outside}")
-                });
-                Some(
-                    DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
-                        unreachable!("the stop time {micros} of a fired signal is a time")
-                    }),
-                )
-            }
+        match self.stop_request() {
+            RunStopRequest::Requested {
+                cause: _,
+                requested_at,
+            } => Some(requested_at),
+            RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
         }
     }
 
-    /// The stop request that fired this signal: its first cause and the time it reached the run. Pure read.
+    /// The stop request that fired this signal: its cause and the time at
+    /// which it reached the run, from one read of the state word. Pure read.
     pub fn stop_request(&self) -> RunStopRequest {
-        match (self.state(), self.requested_at()) {
-            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
-                cause,
-                requested_at,
-            },
-            (SignalState::Fired { cause: _ }, None) => {
-                unreachable!("a signal that fired holds the time of its stop")
-            }
-            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
-        }
+        stop_request_of(self.shared.state.load(Ordering::Acquire))
     }
 
     /// The first cause of the signal, once it fires; at once when it fired
@@ -3063,6 +3069,34 @@ mod stop_request_tests {
                 }
             );
             assert_eq!(signal.requested_at(), Some(at()));
+        })
+        .await;
+    }
+
+    /// A reader takes the state word one time, so no reader gets the cause of
+    /// the drain with the time of the cancel that replaced it.
+    #[tokio::test]
+    async fn a_cancel_that_replaces_the_notice_of_a_drain_gives_its_own_cause_and_time() {
+        with_test_run_scope(test_facts(), async {
+            let signal = run_cancel_signal().expect("a run");
+            let word = || signal.shared.state.load(Ordering::Acquire);
+            let request = |cause, requested_at| RunStopRequest::Requested {
+                cause,
+                requested_at,
+            };
+            assert_eq!(signal.fire_at(CancelCause::WorkerDraining, at()), Fire::Won);
+            let of_the_drain = word();
+            let later = at() + TimeSpan::hours(1);
+            assert_eq!(signal.fire_at(CancelCause::Operator, later), Fire::Won);
+            let of_the_cancel = word();
+            assert_eq!(
+                [of_the_drain, of_the_cancel].map(stop_request_of),
+                [
+                    request(CancelCause::WorkerDraining, at()),
+                    request(CancelCause::Operator, later),
+                ]
+            );
+            assert_eq!(signal.stop_request(), stop_request_of(of_the_cancel));
         })
         .await;
     }
