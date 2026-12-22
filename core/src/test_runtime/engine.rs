@@ -420,7 +420,8 @@ fn coordinator_of(
 }
 
 /// The passes of one recovery turn of a test runtime: every pass but the
-/// partition maintenance, which the runtime runs on a clock move.
+/// partition maintenance. A clock move brings the id ranges to its time
+/// ([`super::day_ranges`]).
 ///
 /// The purge runs at every turn (`purge_every` is zero): a test moves the
 /// clock and expects the purge of the ranges that the move made due. Its

@@ -77,7 +77,8 @@ static OPEN_CLOSED_RANGES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array],
 );
 
-/// One run that a caller command makes.
+/// One run that a caller command makes. A clock move of a test runtime names
+/// the runs of the fire times that it passed in this form too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RunOfCall {
     pub(crate) retention_class_id: i16,
@@ -185,7 +186,7 @@ pub(crate) async fn make_ranges_of_runs(
         let made = report.ranges_recorded;
         tracing::info!(
             ranges = made,
-            "made {made} id ranges of the past for the runs of a committed caller command"
+            "made {made} id ranges of the past for runs that are written late"
         );
     }
     match report.failures.into_iter().next() {

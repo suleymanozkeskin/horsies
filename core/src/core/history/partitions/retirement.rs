@@ -41,6 +41,7 @@ use crate::core::history::outcomes::{
     contain_unit, ClosePassReport, DropPassReport, FeedLeafDropOutcome, FeedLeavesDropped,
     PartitionUnit, RangeCloseOutcome, RangeDropOutcome,
 };
+use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::partitions::catalog::{
     checkout_maintenance, decode_family, feed_counter_exists, inspect_leaf_attachment_on,
     pending_detach_leaves_of_parent_on, relation_exists_in, unnamed_column, LeafAttachState,
@@ -246,6 +247,34 @@ struct CloseCandidate {
     family: RetentionFamily,
 }
 
+/// Which of the eligible ranges a close pass closes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RangesToClose<'a> {
+    Each,
+    /// The ranges that hold one of `runs` and none of `runs_to_come`.
+    WithOneOf {
+        runs: &'a [RunOfCall],
+        runs_to_come: &'a [RunOfCall],
+    },
+}
+
+impl RangesToClose<'_> {
+    /// Whether `range` is one of these ranges. Pure.
+    fn has(self, range: &CloseCandidate) -> bool {
+        let is_in_range = |run: &RunOfCall| {
+            run.retention_class_id == range.retention_class_id
+                && range.lower_id <= run.run_id
+                && run.run_id < range.upper_id
+        };
+        match self {
+            Self::Each => true,
+            Self::WithOneOf { runs, runs_to_come } => {
+                runs.iter().any(is_in_range) && !runs_to_come.iter().any(is_in_range)
+            }
+        }
+    }
+}
+
 struct DropCandidate {
     range_id: i32,
     retention_class_id: i16,
@@ -268,6 +297,16 @@ pub async fn close_eligible_ranges(
     pool: &CorePool,
     log: StatementLog,
     options: &CloseOptions,
+) -> Result<ClosePassReport, HistoryError> {
+    close_ranges(pool, log, options, RangesToClose::Each).await
+}
+
+/// [`close_eligible_ranges`] over the ranges `which` alone.
+pub(crate) async fn close_ranges(
+    pool: &CorePool,
+    log: StatementLog,
+    options: &CloseOptions,
+    which: RangesToClose<'_>,
 ) -> Result<ClosePassReport, HistoryError> {
     let deadline = pool.worker_parent_work_deadline();
     let skew_secs = options.max_id_skew.as_secs_f64();
@@ -292,6 +331,7 @@ pub async fn close_eligible_ranges(
             family,
         });
     }
+    candidates.retain(|range| which.has(range));
     if let Some(limit) = options.max_ranges_per_pass {
         candidates.truncate(limit);
     }
