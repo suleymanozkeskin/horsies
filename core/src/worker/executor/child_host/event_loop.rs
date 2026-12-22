@@ -17,11 +17,14 @@
 //! for [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
 //! Samples that saw two holders, or none, give an unknown culprit.
 //!
-//! Time that the host spends on the end path of a returned result is not
-//! charged to the block: the encode, the read-back and the copy of the
-//! result text are work of the library, not of the task. The host brackets
-//! that work with [`HostLoop::enter_end_path`] and
-//! [`HostLoop::leave_end_path`]. A user callback inside the end path (a
+//! The encode of a returned value counts toward the block: it runs code of
+//! the program (a getter, the serializer of a model), and it holds the loop
+//! as the body does. The Python and the TypeScript clients encode on the loop
+//! and open no span, so an encode above the limit is a blocked loop.
+//!
+//! A host whose end path runs work of the library only can leave that time
+//! out of the block: it brackets the work with [`HostLoop::enter_end_path`]
+//! and [`HostLoop::leave_end_path`]. A user callback inside the end path (a
 //! conversion, a check, a default function) is task code: the host brackets
 //! it with [`HostLoop::enter_user_code`] and [`HostLoop::leave_user_code`],
 //! and its time stays charged. The brackets nest as a stack of modes. A
