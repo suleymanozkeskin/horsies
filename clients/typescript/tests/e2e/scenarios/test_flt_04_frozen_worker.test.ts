@@ -234,6 +234,7 @@ async function runFrozenWorker(scenario: harness.Scenario, mode: Mode): Promise<
     }
 
     const root = started.run;
+
     const startsW1 = await waitStarts(scenario.url, {
       prior: 0,
       worker: w1,
@@ -838,7 +839,7 @@ describe("FLT-04 frozen inline and database steps", () => {
 
         const startsW1 = await waitStarts(scenario.url, {
           prior: 0,
-          pids: workerTreePids(w1),
+          worker: w1,
           what: "six import bodies of W1 at the gate",
         });
 
@@ -856,7 +857,7 @@ describe("FLT-04 frozen inline and database steps", () => {
           process.kill(w1.pid, "SIGSTOP");
           starts = await waitStarts(scenario.url, {
             prior: KEYS.length,
-            pids: workerTreePids(w2),
+            worker: w2,
             what: "six retried import bodies of W2 at the gate",
           });
           running = children.stillRunning();
