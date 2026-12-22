@@ -293,7 +293,9 @@ def program() -> Program:
         _ = attempt
         return horsies.Ok(Done(label=value.label))
 
-    @horsies.durable_function('sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @horsies.durable_function(
+        'sr_send_missing', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+    )
     async def sr_send_missing(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
         outcome = await _send_through_alias(
@@ -343,7 +345,9 @@ def program() -> Program:
         _ = ctx
         return horsies.Ok(Done(label=value.label))
 
-    @horsies.durable_function('sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    @horsies.durable_function(
+        'sr_segmenter', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(sr_echo,)
+    )
     async def sr_segmenter_1(ctx: horsies.AsyncWorkflowContext, value: Label) -> horsies.WorkflowResult[Done]:
         ctx_alias = ctx
         decided = _new_segment_through_alias(ctx_alias, sr_segmenter_2, Label(label=f'{value.label}:seg'))

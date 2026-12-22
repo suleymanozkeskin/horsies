@@ -17,7 +17,7 @@ import {
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
-import type { ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
+import type { CallTarget, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import {
@@ -38,8 +38,12 @@ const CANDIDATES: TargetCandidates = {
 
 const SELF = "order_flow";
 
-function call(method: string, target: string | undefined): ContextTargetCall {
+function callOf(method: string, target: CallTarget): ContextTargetCall {
   return { method, target, position: { kind: "NOT_KNOWN" } };
+}
+
+function call(method: string, path: string): ContextTargetCall {
+  return callOf(method, { kind: "PATH", path });
 }
 
 function scanned(calls: readonly ContextTargetCall[], contextUse: "METHOD_CALLS_ONLY" | "PASSED_ON" = "METHOD_CALLS_ONLY"): SeenCallSites {
@@ -71,6 +75,23 @@ describe("the step targets of a durable function", () => {
     const childSites = scanned([call("runChild", "child")]);
     assert.deepEqual(targetsOf(childSites), []);
     assert.notEqual(unresolvedTargetReason(childSites, CANDIDATES), undefined);
+  });
+
+  it("a name that the body sets lists nothing, also when it is the name of a definition", () => {
+    const sites = scanned([callOf("runStep", { kind: "SET_IN_BODY", path: "sendEmail" })]);
+    assert.deepEqual(targetsOf(sites), []);
+    assert.match(unresolvedTargetReason(sites, CANDIDATES) ?? "", /`sendEmail`, a name that the body sets itself/u);
+  });
+
+  it("the reason of an unnamed target says what the call gives: an unlisted name or an expression", () => {
+    assert.match(
+      unresolvedTargetReason(scanned([call("runStep", "mailer")]), CANDIDATES) ?? "",
+      /^the body calls runStep with `mailer`, and no listed task has that name;/u,
+    );
+    assert.match(
+      unresolvedTargetReason(scanned([callOf("runChild", { kind: "EXPRESSION" })]), CANDIDATES) ?? "",
+      /^the body calls runChild with an expression that names no workflow;/u,
+    );
   });
 
   it("a child call site that names the function itself lists it", () => {
@@ -154,6 +175,27 @@ describe("WAIT_TARGETS_NOT_DECLARED in check", () => {
         implement(undeclaredFlow, async (ctx, x) => {
           const picked = pickTask();
           const res = await ctx.runStep(picked, x);
+
+          return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
+        }),
+      ],
+    });
+
+    const checked = check(defs);
+    assert.equal(checked.kind, "ERR");
+    assert.ok(checked.error.problems.some((p) => p.code === "WAIT_TARGETS_NOT_DECLARED"));
+  });
+
+  it("refuses a call with a variable that the body sets, also when the variable has the name of a listed task", () => {
+    const defs = Definitions({
+      tasks: [
+        implement(targetTask, async (_attempt, x) => ok(x)),
+        implement(unrelatedTask, async (_attempt, x) => ok(x)),
+      ],
+      workflows: [
+        implement(undeclaredFlow, async (ctx, x) => {
+          const wtUnrelatedTask = x > 1 ? targetTask : unrelatedTask;
+          const res = await ctx.runStep(wtUnrelatedTask, x);
 
           return res.kind === "COMPLETED" ? ok(res.value) : ok(-1);
         }),

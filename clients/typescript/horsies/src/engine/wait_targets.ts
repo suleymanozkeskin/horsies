@@ -46,13 +46,22 @@ function targetsOf(kind: WaitTargetDto["kind"], candidates: readonly TargetCandi
   return candidates.map((candidate) => ({ kind, name: candidate.name }));
 }
 
-function matchCall(
+/** The definitions that the call names: the last name of its path is the name of the definition in its comparison form.
+ * A name that the body sets names none, whatever its text is. Pure. */
+export function matchCall(
   candidates: readonly TargetCandidate[],
   call: ContextTargetCall,
 ): readonly TargetCandidate[] {
-  const named = call.target === undefined ? undefined : identifierForm(call.target.slice(call.target.lastIndexOf(".") + 1));
+  switch (call.target.kind) {
+    case "EXPRESSION":
+    case "SET_IN_BODY":
+      return [];
+    case "PATH": {
+      const named = identifierForm(call.target.path.slice(call.target.path.lastIndexOf(".") + 1));
 
-  return named === undefined ? [] : candidates.filter((candidate) => candidate.identifierForm === named);
+      return candidates.filter((candidate) => candidate.identifierForm === named);
+    }
+  }
 }
 
 function dedupe(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
@@ -115,6 +124,20 @@ export function inlineStepTasks(sites: SeenCallSites, candidates: TargetCandidat
   }
 }
 
+/** Why the scan cannot tell which definition of `kind` the call names, and what the author can do. Pure. */
+function unnamedTargetReason(call: ContextTargetCall, kind: "task" | "workflow"): string {
+  const { target } = call;
+
+  switch (target.kind) {
+    case "EXPRESSION":
+      return `the body calls ${call.method} with an expression that names no ${kind}; name the ${kind} at the call or declare the possible targets in waitsOn`;
+    case "SET_IN_BODY":
+      return `the body calls ${call.method} with \`${target.path}\`, a name that the body sets itself, so the scan cannot tell which ${kind} it holds; name the ${kind} at the call or declare the possible targets in waitsOn`;
+    case "PATH":
+      return `the body calls ${call.method} with \`${target.path}\`, and no listed ${kind} has that name; list the ${kind} in the definitions and give its variable the name of the ${kind}, or declare the possible targets in waitsOn`;
+  }
+}
+
 /**
  * Explains why a body has wait targets that the scan cannot name from call sites, or `undefined` when every call site
  * was named. Pure.
@@ -130,11 +153,11 @@ export function unresolvedTargetReason(sites: SeenCallSites, candidates: TargetC
 
       for (const call of sites.calls) {
         if (TASK_METHODS.has(call.method) && matchCall(candidates.tasks, call).length === 0) {
-          return `the body calls ${call.method} with an unnameable task target (${call.target ?? "expression"}); name the task directly or declare the possible targets in waitsOn`;
+          return unnamedTargetReason(call, "task");
         }
 
         if (CHILD_METHODS.has(call.method) && matchCall(candidates.workflows, call).length === 0) {
-          return `the body calls ${call.method} with an unnameable workflow target (${call.target ?? "expression"}); name the workflow directly or declare the possible targets in waitsOn`;
+          return unnamedTargetReason(call, "workflow");
         }
       }
 
