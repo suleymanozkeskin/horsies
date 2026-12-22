@@ -194,26 +194,25 @@ export function runningOf(pids: Iterable<number>): number[] {
 function processesStartedWith(variable: string, value: string): number[] {
   const entry = `${variable}=${value}`;
 
-  switch (process.platform) {
-    case "linux":
-      return readdirSync("/proc")
-        .filter((name) => /^\d+$/u.test(name))
-        .map((name) => Number.parseInt(name, 10))
-        .filter((pid) => linuxEnvironment(pid).includes(entry));
-    case "darwin": {
-      const listing = spawnSync("ps", ["-axEww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: PS_OUTPUT_BYTES });
-
-      assert.equal(listing.status, 0, `ps failed: ${listing.stderr}`);
-
-      return listing.stdout
-        .split("\n")
-        .filter((line) => line.includes(entry))
-        .map((line) => Number.parseInt(line.trim(), 10));
-    }
-
-    default:
-      throw new Error(`the harness cannot read the environment of a process on ${process.platform}`);
+  if (process.platform === "linux") {
+    return readdirSync("/proc")
+      .filter((name) => /^\d+$/u.test(name))
+      .map((name) => Number.parseInt(name, 10))
+      .filter((pid) => linuxEnvironment(pid).includes(entry));
   }
+
+  if (process.platform === "darwin") {
+    const listing = spawnSync("ps", ["-axEww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: PS_OUTPUT_BYTES });
+
+    assert.equal(listing.status, 0, `ps failed: ${listing.stderr}`);
+
+    return listing.stdout
+      .split("\n")
+      .filter((line) => line.includes(entry))
+      .map((line) => Number.parseInt(line.trim(), 10));
+  }
+
+  throw new Error(`the harness cannot read the environment of a process on ${process.platform}`);
 }
 
 function linuxEnvironment(pid: number): readonly string[] {
