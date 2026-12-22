@@ -33,7 +33,7 @@ from horsies.core.check_problem_codes import check_problem_code_of
 from horsies.core.client_checks import HOST_FINDING_CODES, HostProblem, HostSubject, run_client_checks
 from horsies.core.client_checks.bounds import config_bound_problems, definition_bounds
 from horsies.core.client_checks.durable_scan import DurableBodyScan
-from horsies.core.client_checks.graph_check import GraphBlueprint
+from horsies.core.client_checks.graph_check import GraphBlueprint, first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_end_text
@@ -743,7 +743,8 @@ def _encode_task_result(res: object, ok_tp: object) -> BridgeDict:
 def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, BridgeDict, BridgeDict], BridgeDict]:
     """The runner of a graph builder for `bridge/src/app_code.rs`: it takes the stored input and the two origins of the
     run. It answers the blueprint text (`BLUEPRINT`), or `INPUT_UNREADABLE` for a stored input that does not decode into
-    the input type; then no builder code runs. An exception of the builder code goes through."""
+    the input type; then no builder code runs. An exception of the builder code goes through. A node input that does not
+    fit the declared input type is a defect of the builder, and nothing of the graph is stored."""
     from horsies._context import GraphBuilder
 
     def _run_builder(
@@ -758,6 +759,9 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
             }
         state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
         end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        misfit = first_misfit_of_a_node_input(state.node_targets)
+        if misfit is not None:
+            raise HorsiesDefect('GraphBuilder', misfit)
         return {'kind': 'BLUEPRINT', 'text': state.to_blueprint_json(end_obj)}
 
     return _run_builder

@@ -181,6 +181,16 @@ def _node_static_input_problems(subject: HostSubject, node_targets: Sequence[Nod
     return found
 
 
+def first_misfit_of_a_node_input(node_targets: Sequence[NodeTarget]) -> str | None:
+    """The first static node input that does not decode as the input type of its task or workflow, as a text that names the
+    node and the target. `None`: each input fits."""
+    for target in node_targets:
+        mismatch = _static_input_mismatch(target)
+        if mismatch is not None:
+            return f'the input of the node {target.node_id!r} does not fit the {target.kind.lower()} {target.target_name!r}: {mismatch}'
+    return None
+
+
 # SAFETY: `target.static_json` is the JSON text that the builder encoded for the node; `decode_bytes` and `decode_parsed` check the value against the target's declared input type.
 def _static_input_mismatch(target: NodeTarget) -> str | None:
     if target.static_json is None:
