@@ -283,6 +283,9 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 `GraphSpec::new(execution, deadline, check_input)` takes one check input, and `.check_input(input)` adds more (1 to
 100 in all). `horsies::check(&definitions)` runs the builder on each check input and validates the nodes, joins and
 end with no database. A builder that fails on a check input gives the check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
+A node of another builder gives `NODE_OF_ANOTHER_BUILDER`, and a stand-in that the builder reads gives
+`NODE_VALUE_USED_OUTSIDE_INPUT`. Child graphs that start each other with no end give `CHILD_NESTING_CANNOT_END`. A problem
+of a node names the line of the builder call that made the node.
 A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. For a durable function with an unnameable call and no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
 
 The nodes, field tokens and data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).

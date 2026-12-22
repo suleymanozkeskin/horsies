@@ -879,8 +879,8 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	47	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
-clients/rust/horsies/src/compile.rs	52	DAY_FRACTION_DIGITS	u32	14	no
+clients/rust/horsies/src/compile.rs	48	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
+clients/rust/horsies/src/compile.rs	53	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	1161	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1163	SITE_COLUMN	u32	0	no
 clients/rust/horsies/src/definitions.rs	1207	SITE_LINE	u32	0	no
@@ -899,7 +899,7 @@ clients/rust/horsies/src/definitions.rs	2376	DEFAULT_CANCEL_GRACE	Duration	Durat
 clients/rust/horsies/src/definitions.rs	2379	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
-clients/rust/horsies/src/graph_build.rs	41	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
+clients/rust/horsies/src/graph_build.rs	44	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	13	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/step_connection.rs	26	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	30	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no

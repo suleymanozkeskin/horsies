@@ -115,8 +115,13 @@ fn child_runs_of(run: &NestedRun, registry: &Registry, specs: &Arc<CallSpecs>) -
     };
     let ctx = check_input_context(&run.workflow_name, run.version, &run.input_json);
     match build_check(specs, &ctx) {
-        Ok(blueprint) => blueprint.nodes.iter().filter_map(child_run_of).collect(),
-        Err(_failure) => Vec::new(),
+        Ok(built) => built
+            .blueprint
+            .nodes
+            .iter()
+            .filter_map(child_run_of)
+            .collect(),
+        Err(_stopped) => Vec::new(),
     }
 }
 

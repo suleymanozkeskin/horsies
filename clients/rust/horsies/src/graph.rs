@@ -14,6 +14,16 @@ use crate::outcomes::{NodeNotEnded, NodeOutcome, StepError};
 use crate::runs::{Origin, RunRef};
 use crate::sealed::Sealed;
 
+/// The subject of the defect of [`NodeValue::into_inner`] on a stand-in.
+const NODE_VALUE_READ: &str = "NodeValue::into_inner";
+
+/// The subject of the defect of [`NodeOutcomeValue::into_inner`] on a stand-in.
+const NODE_OUTCOME_READ: &str = "NodeOutcomeValue::into_inner";
+
+/// The subjects of the defects of a read of a stand-in. `check` gives such a builder the code
+/// `NODE_VALUE_USED_OUTSIDE_INPUT`.
+pub(crate) const STAND_IN_READS: [&str; 2] = [NODE_VALUE_READ, NODE_OUTCOME_READ];
+
 /// A value of an earlier node in the input of a later node. The builder puts a stand-in here, and horsies puts the
 /// real value here before the later node runs. A stand-in is only for a field of a node input; any other use is a
 /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
@@ -59,7 +69,7 @@ impl<T> NodeValue<T> {
         match self.form {
             NodeValueForm::Real(value) => value,
             NodeValueForm::StandIn { .. } => crate::link::defect(
-                "NodeValue::into_inner".to_owned(),
+                NODE_VALUE_READ.to_owned(),
                 "NODE_VALUE_USED_OUTSIDE_INPUT: a stand-in of a node value has no value; it is only for a field of a node input"
                     .to_owned(),
             ),
@@ -138,7 +148,7 @@ impl<T, E, N> NodeOutcomeValue<T, E, N> {
         match self.form {
             NodeOutcomeValueForm::Real(outcome) => outcome,
             NodeOutcomeValueForm::StandIn { .. } => crate::link::defect(
-                "NodeOutcomeValue::into_inner".to_owned(),
+                NODE_OUTCOME_READ.to_owned(),
                 "NODE_VALUE_USED_OUTSIDE_INPUT: a stand-in of a node outcome has no outcome; it is only for a field of a node input"
                     .to_owned(),
             ),
@@ -608,16 +618,17 @@ impl GraphBuilder {
         }
     }
 
-    /// The blueprint of the nodes and the end rule that the build made, or why the build is refused.
+    /// The graph of the nodes and the end rule that the build made, or why the build is refused.
     pub(crate) fn finish<T>(
         &mut self,
         end: &GraphEnd<T>,
-    ) -> Result<horsies_core::host::GraphBlueprint, horsies_core::host::GraphBuildUserError> {
+    ) -> Result<crate::graph_build::BuiltGraph, crate::graph_build::BuildStopped> {
         self.inner.finish(end)
     }
 }
 
 impl GraphBuilder {
+    #[track_caller]
     pub fn task<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
@@ -627,6 +638,7 @@ impl GraphBuilder {
             .add_task(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
     }
     /// As `task`, with 1 to 8 end hooks that start when the node ends.
+    #[track_caller]
     pub fn task_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
@@ -636,6 +648,7 @@ impl GraphBuilder {
         self.inner.add_task(node_id.into(), &call, None, hooks)
     }
     /// A node that runs when `waits_for` holds; a node whose join can no longer hold ends `NodeSkipped`.
+    #[track_caller]
     pub fn task_after<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
@@ -650,6 +663,7 @@ impl GraphBuilder {
         )
     }
     /// As `task_after`, with 1 to 8 end hooks.
+    #[track_caller]
     pub fn task_after_with_end_hooks<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         node_id: impl Into<String>,
@@ -661,11 +675,13 @@ impl GraphBuilder {
             .add_task(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     /// A node that runs a child workflow (a durable function or a graph).
+    #[track_caller]
     pub fn child<S: StartCall>(&mut self, node_id: impl Into<String>, call: S) -> ChildNode<S> {
         self.inner
             .add_child(node_id.into(), &call, None, Vec::<EndHook<()>>::new())
     }
     /// As `child`, with 1 to 8 end hooks.
+    #[track_caller]
     pub fn child_with_end_hooks<S: StartCall>(
         &mut self,
         node_id: impl Into<String>,
@@ -674,6 +690,7 @@ impl GraphBuilder {
     ) -> ChildNode<S> {
         self.inner.add_child(node_id.into(), &call, None, hooks)
     }
+    #[track_caller]
     pub fn child_after<S: StartCall>(
         &mut self,
         node_id: impl Into<String>,
@@ -688,6 +705,7 @@ impl GraphBuilder {
         )
     }
     /// As `child_after`, with 1 to 8 end hooks.
+    #[track_caller]
     pub fn child_after_with_end_hooks<S: StartCall>(
         &mut self,
         node_id: impl Into<String>,
@@ -699,6 +717,7 @@ impl GraphBuilder {
             .add_child(node_id.into(), &call, Some(waits_for.into()), hooks)
     }
     /// Waits for a signal with no reply (`Signal<P, Infallible>`), or fails `SignalWaitTimedOut` when `until` passes.
+    #[track_caller]
     pub fn signal_wait<P>(
         &mut self,
         node_id: impl Into<String>,
@@ -708,6 +727,7 @@ impl GraphBuilder {
         self.inner
             .add_signal_wait(node_id.into(), arrival, &until, None)
     }
+    #[track_caller]
     pub fn signal_wait_after<P>(
         &mut self,
         node_id: impl Into<String>,
@@ -719,10 +739,12 @@ impl GraphBuilder {
             .add_signal_wait(node_id.into(), arrival, &until, Some(waits_for.into()))
     }
     /// Waits until `until` (a `Duration` counts from when this node becomes ready; an instant is absolute).
+    #[track_caller]
     pub fn sleep(&mut self, node_id: impl Into<String>, until: impl TimeBound) -> SleepNode {
         self.inner.add_sleep(node_id.into(), &until, None)
     }
     /// As `sleep`, from when `waits_for` holds.
+    #[track_caller]
     pub fn sleep_after(
         &mut self,
         node_id: impl Into<String>,
@@ -733,10 +755,12 @@ impl GraphBuilder {
             .add_sleep(node_id.into(), &until, Some(waits_for.into()))
     }
     /// Names a reusable join as a node (it runs no work; it completes when `join` holds).
+    #[track_caller]
     pub fn join(&mut self, node_id: impl Into<String>, join: impl Into<Join>) -> JoinNode {
         self.inner.add_join(node_id.into(), join.into())
     }
     /// The node's value is published under `value` when the node completes.
+    #[track_caller]
     pub fn publish_as<T, E, N>(&mut self, node: &WorkNode<T, E, N>, value: PublishedValue<T>) {
         self.inner.set_publish_as(
             node.builder_id,
@@ -748,6 +772,7 @@ impl GraphBuilder {
     /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`. `output`
     /// may be any node: a work node or signal wait gives its value (`GraphEnd<T>`), and a sleep or join node, which
     /// has no value, gives `GraphEnd<()>` (the core refuses such an end rule).
+    #[track_caller]
     pub fn end<N: Node>(
         &mut self,
         output: &N,

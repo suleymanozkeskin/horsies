@@ -873,7 +873,9 @@ struct GraphBuilderOf<D> {
 
 impl<D: Graph> GraphBuilder for GraphBuilderOf<D> {
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
-        let result = crate::graph_build::run_graph_build::<D>(&self.specs, ctx);
+        let result = crate::graph_build::run_graph_build::<D>(&self.specs, ctx)
+            .map(|built| built.blueprint)
+            .map_err(|stopped| stopped.failure);
         Box::pin(std::future::ready(result))
     }
 }

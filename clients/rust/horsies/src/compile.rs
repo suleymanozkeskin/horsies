@@ -36,6 +36,7 @@ use horsies_core::refusal::RegisteredName;
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
@@ -55,10 +56,7 @@ const DAY_FRACTION_DIGITS: u32 = 14;
 type ValueTypes = BTreeMap<StoredValueOwner, Arc<dyn StoredValueTypeCheck>>;
 
 /// The builder of a graph version as the check runs it on a check input.
-type GraphBuildCheck = dyn Fn(
-        &Arc<CallSpecs>,
-        &horsies_core::host::GraphBuildContext,
-    ) -> Result<horsies_core::host::GraphBlueprint, horsies_core::host::GraphBuildFailure>
+type GraphBuildCheck = dyn Fn(&Arc<CallSpecs>, &horsies_core::host::GraphBuildContext) -> Result<BuiltGraph, BuildStopped>
     + Send
     + Sync;
 
@@ -860,6 +858,21 @@ pub(crate) fn check_input_context(
     }
 }
 
+/// The problem of a builder that stopped on the check input at the position `index` of the graph version `entry`: at the
+/// builder call with the mistake, or at the definition when the stop has no such call. Pure.
+fn build_stopped_problem(
+    entry: &WorkflowEntry,
+    index: u16,
+    stopped: &BuildStopped,
+) -> ClientCheckProblem {
+    let detail = format!("failed to build: {}", stopped.failure);
+    let found = check_input_problem(entry, index, stopped.code, &detail);
+    match &stopped.site {
+        DefinitionSite::Captured(_) => found.with_location(stopped.site.location()),
+        DefinitionSite::NotCaptured => found,
+    }
+}
+
 /// A problem of this client about the check input at the position `index` of the graph version `entry`. Pure.
 fn check_input_problem(
     entry: &WorkflowEntry,
@@ -951,7 +964,9 @@ fn build_check_inputs(
         };
         let ctx = check_input_context(entry.name, version, plain);
         match build_check(out.specs, &ctx) {
-            Ok(blueprint) => {
+            Ok(built) => {
+                let node_sites = built.node_sites();
+                let blueprint = built.blueprint;
                 push_node_targets(&mut step_targets, &blueprint);
                 let nesting = nesting_problem(entry, position, version, plain, &blueprint, out);
                 out.client_problems.extend(nesting);
@@ -960,15 +975,12 @@ fn build_check_inputs(
                     version: declared_version(entry.version),
                     check_input: ctx.stored_input,
                     blueprint,
-                    node_sites: BTreeMap::new(),
+                    node_sites,
                 });
             }
-            Err(failure) => out.client_problems.push(check_input_problem(
-                entry,
-                position,
-                ClientCheckCode::GraphBuilderRaisedOnCheckInput,
-                &format!("failed to build: {failure}"),
-            )),
+            Err(stopped) => out
+                .client_problems
+                .push(build_stopped_problem(entry, position, &stopped)),
         }
     }
     step_targets

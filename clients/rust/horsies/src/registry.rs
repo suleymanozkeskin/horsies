@@ -14,6 +14,7 @@ use horsies_core::host::{
 
 use crate::definitions::BuiltInCode;
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
@@ -290,10 +291,8 @@ pub(crate) enum WorkflowKindEntry {
             dyn Fn(
                     &Arc<CallSpecs>,
                     &horsies_core::host::GraphBuildContext,
-                ) -> Result<
-                    horsies_core::host::GraphBlueprint,
-                    horsies_core::host::GraphBuildFailure,
-                > + Send
+                ) -> Result<BuiltGraph, BuildStopped>
+                + Send
                 + Sync,
         >,
     },

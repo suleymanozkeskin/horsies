@@ -44,7 +44,7 @@ pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
 
 impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
 
-fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
+pub(crate) fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
     if file.is_empty() || line == 0 || column == 0 {
         return DefinitionSite::NotCaptured;
     }

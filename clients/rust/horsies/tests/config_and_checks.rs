@@ -2,7 +2,7 @@
 //! run limits, schedules, and graph shape validation.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono_tz::Tz;
@@ -686,6 +686,49 @@ bad_graph!(BadGraphEndMemberTwice, "bad_graph_end_member_twice", |g| {
     g.end(&a, AllOf::new().completed(&a).completed(&a))
 });
 
+bad_graph!(BadGraphReadsStandIn, "bad_graph_reads_stand_in", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    a.value().into_inner();
+    g.end(&a, AllOf::new().completed(&a))
+});
+
+bad_graph!(BadGraphHugeQuorum, "bad_graph_huge_quorum", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let j = g.join("j", QuorumOf::new(70_000).completed(&a));
+    g.end(&a, AllOf::new().completed(&a).completed(&j))
+});
+
+bad_graph!(BadGraphDeepJoin, "bad_graph_deep_join", |g| {
+    let a = g.task("a", HighQueueTask::call(()));
+    let deep = (0..20).fold(Join::from(AllOf::new().completed(&a)), |inner, _| {
+        AllOf::new().join(inner).into()
+    });
+    let j = g.join("j", deep);
+    g.end(&a, AllOf::new().completed(&a).completed(&j))
+});
+
+/// The line of the sleep of `SleepsPastItsDeadline`, written by its builder.
+static SLEEP_LINE: AtomicU32 = AtomicU32::new(0);
+
+struct SleepsPastItsDeadline;
+impl Graph for SleepsPastItsDeadline {
+    const NAME: &'static str = "sleeps_past_its_deadline";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        let deadline = RunDeadline::After(Duration::from_secs(60));
+        GraphSpec::new(Execution::Shared, deadline, ()).queue(Q_DEFAULT)
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        SLEEP_LINE.store(line!() + 1, Ordering::SeqCst);
+        let nap = g.sleep("nap", Duration::from_secs(7_200));
+        g.end(&work, AllOf::new().completed(&work).completed(&nap))
+    }
+}
+
 struct OneAttemptRetryTask;
 #[horsies::task]
 impl Task for OneAttemptRetryTask {
@@ -734,7 +777,7 @@ fn codes_and_subjects(err: &horsies::InvalidConfig) -> Vec<(CheckProblemCode, St
 
 #[test]
 fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
-    let cases: [(Definitions, CheckProblemCode); 4] = [
+    let cases: [(Definitions, CheckProblemCode); 7] = [
         (
             Definitions::new()
                 .task::<HighQueueTask>()
@@ -759,6 +802,24 @@ fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
                 .graph::<BadGraphEndMemberTwice>(),
             CheckProblemCode::GraphJoinMemberRepeated,
         ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphReadsStandIn>(),
+            CheckProblemCode::NodeValueUsedOutsideInput,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphHugeQuorum>(),
+            CheckProblemCode::QuorumAboveDependencyCount,
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<BadGraphDeepJoin>(),
+            CheckProblemCode::GraphJoinTreeTooDeep,
+        ),
     ];
     for (definitions, code) in cases {
         let err = horsies::check(&definitions).expect_err("the mistake is refused");
@@ -766,6 +827,28 @@ fn each_blueprint_mistake_of_the_builder_has_its_own_code() {
             err.problems.iter().map(|problem| problem.code).collect();
         assert_eq!(codes, vec![code], "{err:?}");
     }
+}
+
+#[test]
+fn a_problem_of_a_graph_node_names_the_line_of_the_builder_call_that_made_the_node() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<SleepsPastItsDeadline>(),
+    )
+    .expect_err("a sleep longer than the deadline is refused");
+    assert_eq!(
+        codes_and_subjects(&err),
+        [(
+            CheckProblemCode::SleepLongerThanDeadline,
+            "workflow sleeps_past_its_deadline version 1 node nap".to_owned()
+        )]
+    );
+    let ProblemLocation::AtSource(source) = &err.problems[0].location else {
+        panic!("a place in the source was expected: {err:?}");
+    };
+    assert!(source.file.ends_with("config_and_checks.rs"), "{source:?}");
+    assert_eq!(source.line, SLEEP_LINE.load(Ordering::SeqCst));
 }
 
 #[test]
