@@ -658,6 +658,8 @@ def test_caller_tx_normalize_rows_converts_aware_datetimes_to_utc() -> None:
         pytest.param(lambda: type('PgConnErr', (Exception,), {'pgcode': '08006'})(), '08006', True, id='pgcode_connection_failure'),
         pytest.param(lambda: type('Wrapper', (Exception,), {'orig': type('Inner', (Exception,), {'sqlstate': '40001'})()})(), '40001', False, id='wrapped_orig_serialization'),
         pytest.param(lambda: type('OperationalError', (Exception,), {})(), None, True, id='operational_error_name_hint'),
+        pytest.param(lambda: TimeoutError(), None, True, id='statement_past_the_command_timeout_of_asyncpg'),
+        pytest.param(lambda: ConnectionAbortedError(), None, True, id='error_of_the_socket'),
         pytest.param(lambda: ValueError('plain'), None, False, id='plain_value_error'),
     ],
 )

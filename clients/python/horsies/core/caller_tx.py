@@ -42,7 +42,10 @@ def _normalize_rows(rows: Sequence[Sequence[object]]) -> list[list[object]]:
 
 
 def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
-    """Extract PostgreSQL SQLSTATE and connection-loss hint from a driver exception."""
+    """Extract PostgreSQL SQLSTATE and connection-loss hint from a driver exception.
+
+    An `OSError` is an error of the socket, or the `TimeoutError` that asyncpg raises for a statement that passed its
+    `command_timeout`. In both cases the answer of the server did not come."""
     for val in (getattr(exc, 'sqlstate', None), getattr(exc, 'pgcode', None)):
         if isinstance(val, str) and len(val) == 5:
             return val, val.startswith('08')
@@ -50,7 +53,7 @@ def _extract_sqlstate(exc: BaseException) -> tuple[str | None, bool]:
     if isinstance(orig, BaseException):
         return _extract_sqlstate(orig)
     cls_name = type(exc).__name__.lower()
-    lost = any(tok in cls_name for tok in ('connectiondoesnotexist', 'operationalerror', 'interfaceerror', 'brokenpipe', 'connectionreset'))
+    lost = isinstance(exc, OSError) or any(tok in cls_name for tok in ('connectiondoesnotexist', 'operationalerror', 'interfaceerror'))
     return None, lost
 
 
