@@ -32,7 +32,7 @@ use crate::core::lifecycle::AttemptFence;
 #[cfg(test)]
 use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::ValueCodec;
-use crate::db::CorePool;
+use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
@@ -751,6 +751,15 @@ impl WorkerCoordinator {
     /// turn. Never waits.
     pub fn claim_gate(&self) -> ClaimGate {
         self.held_ends.claim_gate()
+    }
+
+    /// The longest that one database step of a claim turn takes: the deadline
+    /// of a unit of the worker parent, then the end of its statement after it.
+    pub fn longest_claim_statement(&self) -> Duration {
+        self.main_pool
+            .worker_parent_work_deadline()
+            .bound()
+            .saturating_add(WORST_END_AFTER_DEADLINE)
     }
 
     /// [`Self::run_claim_turn_of`] over the routes of every execution mode

@@ -12,10 +12,12 @@
     clippy::unused_result_ok
 )]
 
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::net::TcpStream;
 
 use super::metrics_scrape::{free_port, get};
 use super::serve_tests::{send_owed_notices, RunningWorker, ANSWER};
@@ -31,6 +33,9 @@ use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDi
 use crate::worker::worker_state::{
     read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
 };
+
+/// The longest that the probes may take to show the stop of a worker.
+const ANSWER_BOUND: Duration = Duration::from_secs(5);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_attempt() {
@@ -160,6 +165,48 @@ async fn a_worker_with_seats_to_spare_claims_once_for_one_send() {
         "{more_empty} empty claim passes for one send"
     );
     pool.close();
+    let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// A stopping worker whose last snapshot waits for a lock: it is live and not
+/// ready from its stop signal on, not only once every loop ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopping_worker_is_not_ready_while_one_of_its_loops_still_runs() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let _class = registered_class(&database).await;
+    until("the worker is ready", BOOT_WAIT, || async {
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_ok()
+            && get(port, "/readyz").await.1 == "ready\n"
+    })
+    .await;
+    let holder = database.connect().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_worker_states IN EXCLUSIVE MODE")
+        .await
+        .expect("lock the snapshots");
+
+    worker.request_stop();
+
+    until("the stopping worker is not ready", ANSWER_BOUND, || async {
+        get(port, "/readyz").await.1 == "not ready: the worker stops\n"
+    })
+    .await;
+    assert_eq!(get(port, "/livez").await.1, "live: the worker stops\n");
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the snapshots");
     let _stopped = worker.stop().await;
     database.drop().await;
 }

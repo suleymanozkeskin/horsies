@@ -79,7 +79,7 @@ live: the claim loop turns
 | The claim loop, past the deadline of its next turn | 503 | `not live: the claim loop is ... past the deadline of its next turn` |
 | The stop | 200 | `live: the worker stops` |
 
-Before each pass, before each database step of a pass, and before each wait, the claim loop sets the deadline of its next turn. The deadline is the bound of what runs next plus 30 seconds. A database step is bound by the longest statement of a claim pass. A wait is bound by the poll interval, or by the backoff delay after a claim error.
+Before each pass, before each database step of a pass, and before each wait, the claim loop sets the deadline of its next turn. The deadline is the bound of what runs next plus 30 seconds. A database step is bound by the deadline of one statement of the worker: the beat interval, plus the time to cancel the statement. A wait is bound by the poll interval of 5 seconds. From the stop signal on, the answer is the line of the stop.
 
 ### Readiness: `/readyz`
 
