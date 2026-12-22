@@ -316,6 +316,10 @@ before you upgrade a 0.8 deployment.
   workflow run is one trace with spans for its wake-ups, steps and waits. A
   span that a task body starts is not a child of the attempt span.
   Migration: set the endpoint, and change the queries that read span names.
+  The id attributes of a span (`horsies.workflow.id`,
+  `horsies.workflow.root_id`, `horsies.task.id`, `horsies.worker.id`) hold the
+  text form of the id (`wr_...`, `tr_...`, `wk_...`). `horsies.step.seq`
+  replaces `horsies.workflow.node` and counts from 1.
 - **Metric names and labels.** `horsies.finalize.retries` is
   `horsies.end_path.retries`, `horsies.recovery.tasks` is
   `horsies.recovery.rows`, `horsies.queue.pending.more_than` is
@@ -429,6 +433,24 @@ before you upgrade a 0.8 deployment.
 - **Producer metrics of workflow starts.** `horsies.workflow.started` and
   `horsies.workflow.start.duration` count the starts, as
   `horsies.task.sent` and `horsies.task.send.duration` count the sends.
+- **Web UI: the detail of a workflow run.** The page shows the steps or the
+  graph, what the run waits for, its signals, its published values, its end
+  hooks and its wake-ups. `GET /api/workflows/{id}` has them in `open_waits`,
+  `signals`, `published_values`, `end_hooks` and `wake_ups`.
+- **Web UI: a published value as its text.** The page shows the JSON text of
+  a published value, up to 64 KiB, read with the value codec of the app.
+  Every other value shows as a size.
+- **Web UI: an address for each run.** `<mount>/runs/<run id>` opens a run.
+  The run id is the text that a client gives, for example
+  `run.id.to_text()` in Python.
+- **Metrics of open waits, signals and end hooks.** The web route has
+  `horsies.workflow.open_waits` by `kind`. A worker has
+  `horsies.workflow.signals` by `outcome` and
+  `horsies.workflow.hooks.started` by `family`.
+- **Log fields of steps and wake-ups.** Each record about an attempt has
+  `workflow_run_id` and `step_seq`; both are empty for a task run that is no
+  step. Each record about a wake-up has `workflow_run_id` and
+  `wake_up_generation`.
 - **Metrics of the engine.** New metrics for wake-ups, recorded steps,
   quarantines, ended runs, refused schedule fires, the event feed, the outbox
   relay, retention and the end path. A counter whose labels are closed lists
