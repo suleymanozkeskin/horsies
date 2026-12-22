@@ -27,6 +27,7 @@ mod change_waits;
 mod commands;
 mod end_request;
 mod end_window;
+mod error_codes;
 mod explore;
 mod graph_start;
 mod harness;

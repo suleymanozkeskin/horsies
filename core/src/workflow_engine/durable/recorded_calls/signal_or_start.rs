@@ -4,9 +4,14 @@
 //! The key's run is a lock target that the frontier knows only from the key
 //! row. So each try reads the key row with no lock, takes the run row lock and
 //! lock X of this run with lock X of the key's run in ascending key, then the
-//! signal-or-start path locks the key row. A key that moved since the read
-//! rolls the whole try back; after `SIGNAL_OR_START_TRIES` tries the call is
-//! deferred unrecorded to the next wake-up.
+//! signal-or-start path takes the locks of a start and locks the key row. A
+//! key that moved since the read rolls the whole try back; after
+//! `SIGNAL_OR_START_TRIES` tries the call is deferred unrecorded to the next
+//! wake-up.
+//!
+//! The call applies under a savepoint after the run locks: a refusal can come
+//! after the start wrote its key row or its run, so a refused call rolls back
+//! to the savepoint, and only the step with its refusal commits.
 
 #![deny(
     clippy::too_many_lines,
@@ -22,8 +27,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::send_start::{
-    deployment_quarantine, recorded_call_refusal_of, start_digest, start_refusal, NewRecordedStep,
-    RecordedCallRefusal, RecordedLimit, RecordedRunRefusal,
+    deployment_quarantine, open_call_savepoint, recorded_call_refusal_of, release_call,
+    roll_back_call, start_digest, start_refusal, NewRecordedStep, RecordedCallRefusal,
+    RecordedLimit, RecordedRunRefusal,
 };
 use super::{
     decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
@@ -44,7 +50,7 @@ use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, Durab
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{SentCall, StepCallKind};
 use crate::workflow_engine::signals::{
-    key_run_unlocked_in, prepare_signal_or_start, signal_or_start_in_tx, RunLockMode,
+    prepare_signal_or_start, read_key_unlocked_in, signal_or_start_by_read_in_tx, RunLockMode,
     SentSignalRef, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
     SignalOrStartError, SignalOrStartRefusal, SignalOrStartRequest, SignalOrStartTry,
     SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalSender,
@@ -274,7 +280,8 @@ impl DurableContext {
         })
     }
 
-    /// One try under the locks: the recorded answer, or `None` when the key moved.
+    /// One try under the locks: the recorded answer, or `None` when the key
+    /// moved. A refused call leaves no row of its apply.
     async fn signal_or_start_try(
         &self,
         tx: &mut Transaction<'_>,
@@ -282,27 +289,36 @@ impl DurableContext {
         prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
         deadline: WorkDeadline,
     ) -> Result<Option<RecordedSignalOrStart>, DurableBodyError> {
-        let key_run = key_run_unlocked_in(tx, self.log, prepared.key_digest, deadline)
+        let read = read_key_unlocked_in(tx, self.log, prepared.key_digest, deadline)
             .await
             .map_err(|error| signal_or_start_failure(step.step_seq, error))?;
-        let others: Vec<(Uuid, RunLockMode)> = key_run
+        let others: Vec<(Uuid, RunLockMode)> = read
+            .run()
             .into_iter()
             .map(|run| (run, RunLockMode::Exclusive))
             .collect();
         let _run = self.fence_with_run_locks(tx, &others, deadline).await?;
+        open_call_savepoint(tx, self, deadline).await?;
         let codec: &dyn ValueCodec = self.codec.as_ref();
-        let outcome = signal_or_start_in_tx(tx, self.log, Some(codec), prepared, deadline).await;
-        let dedup_digest = prepared.signal.dedup_digest();
-        match outcome {
-            Ok(SignalOrStartTry::KeyMoved) => Ok(None),
+        let tried =
+            signal_or_start_by_read_in_tx(tx, self.log, Some(codec), prepared, read, deadline)
+                .await;
+        let refused = match tried {
+            Ok(SignalOrStartTry::KeyMoved) => return Ok(None),
             Ok(
                 SignalOrStartTry::Written(answer) | SignalOrStartTry::NothingWritten(Ok(answer)),
-            ) => Ok(Some(recorded_answer(answer, &prepared.start, dedup_digest))),
-            Ok(SignalOrStartTry::NothingWritten(Err(refusal))) => Ok(Some(
-                RecordedSignalOrStart::Refused(recorded_refusal(refusal)),
-            )),
-            Err(error) => signal_or_start_failure_recorded(step.step_seq, error).map(Some),
-        }
+            ) => {
+                release_call(tx, self, deadline).await?;
+                let dedup_digest = prepared.signal.dedup_digest();
+                return Ok(Some(recorded_answer(answer, &prepared.start, dedup_digest)));
+            }
+            Ok(SignalOrStartTry::NothingWritten(Err(refusal))) => {
+                RecordedSignalOrStart::Refused(recorded_refusal(refusal))
+            }
+            Err(error) => signal_or_start_failure_recorded(step.step_seq, error)?,
+        };
+        roll_back_call(tx, self, deadline).await?;
+        Ok(Some(refused))
     }
 }
 
@@ -399,7 +415,9 @@ fn signal_or_start_failure_recorded(
 fn signal_or_start_failure(step_seq: i32, error: SignalOrStartError) -> DurableBodyError {
     match error {
         SignalOrStartError::Broker(broker) => DurableBodyError::Broker(broker),
-        SignalOrStartError::Signal(signal) => signal_send_failure(signal),
+        SignalOrStartError::Signal(signal) => {
+            signal_send_failure(step_seq, StepCallKind::SignalOrStart, signal)
+        }
         SignalOrStartError::KeyMovedDuringCall { tries } => DurableBodyError::CallDeferred {
             step_seq,
             cause: DeferredCallCause::KeyMovedDuringCall { tries },

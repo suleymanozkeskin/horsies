@@ -32,6 +32,8 @@ mod end_request;
 #[cfg(test)]
 mod held_calls_tests;
 pub(crate) mod matching;
+#[cfg(test)]
+mod refused_recorded_calls_tests;
 mod replies;
 mod signal_or_start;
 pub(crate) mod target_run;
@@ -76,7 +78,8 @@ pub use replies::{
     SentSignalRef,
 };
 pub(crate) use signal_or_start::{
-    key_run_unlocked_in, prepare_held_signal_or_start, signal_or_start_in_tx, SignalOrStartTry,
+    prepare_held_signal_or_start, read_key_unlocked_in, signal_or_start_again,
+    signal_or_start_by_read_in_tx, signal_or_start_in_tx, SignalOrStartTry,
 };
 pub use signal_or_start::{
     prepare_signal_or_start, signal_or_start, PreparedSignalOrStart, SignalOrStartAnswer,

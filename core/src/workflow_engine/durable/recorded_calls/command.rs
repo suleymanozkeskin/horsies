@@ -4,12 +4,12 @@
 //!
 //! One frontier transaction applies the command and records its answer:
 //! - the run rows of this run and of the target, in ascending id order, as
-//!   the first rows (this run's row with its fence and lock X), then the
-//!   command's body (the target's lock X, the command id probe, the decision
-//!   and the writes; `workflow_engine::lifecycle`); a task run cancel takes
-//!   this run's row and fence, then the cancel's body
-//!   (`broker::task_run_cancel`: the limit key lock, the entry lock, the
-//!   command id probe and the writes);
+//!   the first rows, then lock X of both in ascending key with this run's
+//!   fence, then the command's body (the command id probe, the decision and
+//!   the writes; `workflow_engine::lifecycle`); a task run cancel takes this
+//!   run's row and fence, then the cancel's body (`broker::task_run_cancel`:
+//!   the limit key lock, the entry lock, the command id probe and the
+//!   writes);
 //! - the step, written ended: completed with the answer, or failed with the
 //!   recorded refusal (`RECORDED_COMMAND_REFUSED`) or the target's absence
 //!   (`RECORDED_COMMAND_TARGET_ABSENT`).
@@ -246,10 +246,11 @@ impl DurableContext {
 impl DurableContext {
     /// The locks of a recorded command or a recorded end request on a
     /// located target: the run rows of this run and of the target in id
-    /// order, then this run's fence. The row of the target is locked before
-    /// lock X, as an operator command does; a row lock after lock X would
-    /// deadlock with an operator command that holds the row and waits for
-    /// lock X. A target found nowhere locks this run's row and fence only.
+    /// order, then lock X of both in key order with this run's fence. No row
+    /// is locked after a lock X: an operator command on the target, and a
+    /// frontier of the target that waits for a lock of this run, hold the
+    /// target's row then. A target found nowhere locks this run's row and
+    /// fence only.
     pub(super) async fn lock_for_recorded_command(
         &self,
         tx: &mut Transaction<'_>,
@@ -258,7 +259,7 @@ impl DurableContext {
     ) -> Result<(), DurableBodyError> {
         match located {
             LocatedWorkflowTarget::Located(loc) => {
-                self.lock_run_rows_in_id_order(tx, loc, deadline).await
+                self.lock_runs_of_command(tx, loc, deadline).await
             }
             LocatedWorkflowTarget::NotFoundAnywhere(_) => self
                 .fence_resolving_with_run_locks(tx, &[], deadline)

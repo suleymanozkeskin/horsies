@@ -861,12 +861,15 @@ static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// Registers a code with the id after the highest one. It writes nothing, and
+/// gives no row, when another writer holds the code or that id: the statement
+/// waits for the end of that writer first.
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_ensure_error_code_id",
     "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
      SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
      FROM horsies.horsies_error_codes \
-     ON CONFLICT (code) DO NOTHING \
+     ON CONFLICT DO NOTHING \
      RETURNING error_code_id",
     &[ParameterType::Text],
 );
@@ -924,7 +927,14 @@ pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerEr
     })
 }
 
-/// Resolves or registers an error code name in `horsies_error_codes`.
+/// Resolves or registers an error code name in `horsies_error_codes`, in a
+/// READ COMMITTED transaction.
+///
+/// Two writers that register two new codes at once compute the same id. The
+/// later one waits for the earlier one, writes nothing, and computes its id
+/// again in a new snapshot. So each pass after the first one follows a commit
+/// of another writer, and the deadline of the unit bounds the passes: a
+/// statement after it fails.
 pub(crate) async fn lookup_error_code_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -932,39 +942,15 @@ pub(crate) async fn lookup_error_code_id_in(
     deadline: WorkDeadline,
 ) -> Result<i32, BrokerError> {
     let code = code.as_str();
-    let rows = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = rows.first() {
-        return Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?);
+    loop {
+        for statement in [&LOOKUP_ERROR_CODE_ID, &ENSURE_ERROR_CODE_ID] {
+            let bound = statement.bind().value(&code).finish();
+            let rows = query_in(tx, log, &bound, deadline).await?;
+            if let Some(row) = rows.first() {
+                return Ok(column(row, statement, "error_code_id")?);
+            }
+        }
     }
-    let ins_rows = query_in(
-        tx,
-        log,
-        &ENSURE_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = ins_rows.first() {
-        return Ok(column(row, &ENSURE_ERROR_CODE_ID, "error_code_id")?);
-    }
-    let rows2 = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows2.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "error code {code:?} could not be resolved in horsies_error_codes"
-        )));
-    };
-    Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?)
 }
 
 /// Parameters for persisting a durable `publish` step (`kind = 8`).

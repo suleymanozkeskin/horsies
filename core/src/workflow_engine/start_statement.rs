@@ -860,6 +860,7 @@ pub(crate) mod inline;
 mod insert;
 mod resolve;
 
+pub(crate) use engine::{apply_locked_start_items_on_tx, lock_start_items_on_tx, LockedStarts};
 #[cfg(test)]
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
 pub(crate) use resolve::check_start_items;

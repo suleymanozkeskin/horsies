@@ -5,6 +5,11 @@
 //! Each stage is one function. The rules that need no statement are in
 //! [`resolve`](super::resolve); the statements that write the runs are built
 //! in [`insert`](super::insert) and run here on the engine's own transaction.
+//!
+//! A start has two parts: [`lock_start_items_on_tx`] takes every lock that
+//! comes before the key rows, and [`apply_locked_start_items_on_tx`] claims
+//! the keys and writes the runs. A caller that locks a key row of its own
+//! does it between the two.
 
 #![deny(
     clippy::too_many_lines,
@@ -75,6 +80,31 @@ pub(super) async fn apply_in_engine_transaction(
     mode: StartMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedStartBatch, StartWorkflowError> {
+    let locked = lock_start_items_on_tx(tx, log, items, mode, deadline).await?;
+    apply_locked_start_items_on_tx(tx, log, locked, lineage, deadline).await
+}
+
+/// Root starts whose locks the transaction holds, with what their lock part
+/// read: the database clock, and each item resolved against its version.
+pub(crate) struct LockedStarts<'items> {
+    items: &'items [PreparedWorkflowStart],
+    db_now: DateTime<Utc>,
+    resolved: Vec<ResolvedWorkflowItem>,
+}
+
+/// The lock part of root starts: reads their registered facts, then takes the
+/// root start id locks, the id range locks and the limit key locks, and
+/// writes the route priority rows. It locks no key row and writes no run.
+///
+/// Errors: the refusal that the clock, the sizes, the id ranges or the
+/// registered versions give, or a failed statement. The caller rolls back.
+pub(crate) async fn lock_start_items_on_tx<'items>(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &'items [PreparedWorkflowStart],
+    mode: StartMode,
+    deadline: WorkDeadline,
+) -> Result<LockedStarts<'items>, StartWorkflowError> {
     let run = EngineRun { log, deadline };
     check_keys_not_repeated(items)?;
     let (db_now, registered_limit) = run.read_clock(tx).await?;
@@ -87,6 +117,32 @@ pub(super) async fn apply_in_engine_transaction(
     run.admit_ranges(tx, items, &ranges).await?;
     run.lock_limit_keys(tx, &resolved).await?;
     run.upsert_route_priorities(tx, &resolved).await?;
+    Ok(LockedStarts {
+        items,
+        db_now,
+        resolved,
+    })
+}
+
+/// The write part of root starts whose locks are held: claims their key rows
+/// and writes the runs with their wake-up entries; `lineage` names who
+/// started them. The caller owns the commit.
+///
+/// Errors: the refusal of a key or of a full run limit, or a failed
+/// statement. Rows of the starts can be written then: the caller rolls back.
+pub(crate) async fn apply_locked_start_items_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    locked: LockedStarts<'_>,
+    lineage: StartLineage,
+    deadline: WorkDeadline,
+) -> Result<AppliedStartBatch, StartWorkflowError> {
+    let run = EngineRun { log, deadline };
+    let LockedStarts {
+        items,
+        db_now,
+        resolved,
+    } = locked;
     let mut replayed = run.claim_keys(tx, items).await?;
     if replayed.len() == items.len() {
         return run.replay_only(tx, items.len(), replayed).await;

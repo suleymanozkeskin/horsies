@@ -307,7 +307,10 @@ async fn lookup_signal_name(
     }))
 }
 
-async fn probe_dedup_row(
+/// The stored signal with the dedup digest of `prepared` in its target run,
+/// whose leaves are `leaves`. `None`: the run holds no such signal. Reads
+/// only, in every state of the run.
+pub(super) async fn probe_dedup_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,

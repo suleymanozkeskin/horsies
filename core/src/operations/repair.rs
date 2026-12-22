@@ -8,7 +8,8 @@
 //! - retries a transient fault (it took no effect), as the same copy;
 //! - repeats a write whose reply was lost, as the repeat copy of the same
 //!   operation (same run id): the repeat finds the first call, or applies the
-//!   same request now;
+//!   same request now; a call whose key repairs it runs the copy that its
+//!   operation names ([`CoreOperation::SAME_CALL_AGAIN_RUNS`]);
 //! - makes the call again, as the first copy with the same run id, when a
 //!   repeat proves that the first call did not commit.
 //!
@@ -130,8 +131,15 @@ pub(crate) enum Judged<A> {
     Again(Again),
 }
 
-/// The judgement of a try that ran as `ran` with `reach` before it. Pure.
-pub(crate) fn judge<A>(applied: Applied<A>, ran: CallCopy, reach: WriteReach) -> Judged<A> {
+/// The judgement of a try that ran as `ran` with `reach` before it;
+/// `called_again` is the copy of the operation that runs after a lost reply
+/// that the same call repairs. Pure.
+pub(crate) fn judge<A>(
+    applied: Applied<A>,
+    ran: CallCopy,
+    reach: WriteReach,
+    called_again: CallCopy,
+) -> Judged<A> {
     let failure = match applied {
         Applied::Failed(failure) => failure,
         Applied::Answered(_) | Applied::Crashed(_) => return Judged::Finished(applied),
@@ -153,7 +161,7 @@ pub(crate) fn judge<A>(applied: Applied<A>, ran: CallCopy, reach: WriteReach) ->
             failure,
         ),
         (FailureClass::LostReplyCallAgain, _) => again(
-            CallCopy::First,
+            called_again,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyCalledAgain,
             failure,
@@ -288,7 +296,7 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             &op.lost_reply(),
         );
         tries = tries.saturating_add(1);
-        let again = match judge(applied, copy, reach) {
+        let again = match judge(applied, copy, reach, O::SAME_CALL_AGAIN_RUNS) {
             Judged::Finished(applied) => return applied,
             Judged::Again(again) => again,
         };
