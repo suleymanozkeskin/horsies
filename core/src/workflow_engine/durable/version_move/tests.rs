@@ -497,7 +497,9 @@ async fn a_move_refuses_a_graph_run_an_unregistered_version_other_limit_facts_an
     let graph = h.start_graph("wf.main", 1, b"{}").await;
     assert_eq!(
         refused(move_to(&h, graph, 2).await),
-        CommandRefusal::VersionMoveOfGraphRun
+        CommandRefusal::RunOfAnotherDefinition {
+            found: crate::refusal::RegisteredName::new("wf.main".to_owned()).expect("a name"),
+        }
     );
     h.teardown().await;
 }

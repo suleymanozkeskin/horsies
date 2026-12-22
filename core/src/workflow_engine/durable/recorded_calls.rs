@@ -243,7 +243,7 @@ pub enum RecordedReply {
 }
 
 /// The recorded answer of an end request command from this run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedEndRequest {
     Answered(EndRequestAnswer),
     Refused(EndRequestRefusal),

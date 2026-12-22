@@ -544,10 +544,6 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(stepOfWf.workflowRun.toText(), wfIdText);
     }
 
-    const graphEndReq = refusalFromRecord(makeRecord("Domain", "GRAPH_RUN_REFUSES_END_REQUEST"));
-    assert.equal(graphEndReq.kind, "DEFECT");
-    assert.equal(graphEndReq.kind === "DEFECT" ? graphEndReq.wireCode : "", "GRAPH_RUN_REFUSES_END_REQUEST");
-
     const sigDedup = refusalFromRecord(
       makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at: tsUs }),
     );
@@ -873,7 +869,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(reason.retry, expectedRetry);
     }
 
-    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT", "VERSION_MOVE_OF_GRAPH_RUN"]) {
+    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]) {
       const defect = refusalFromRecord(makeRecord("Domain", wireCode));
 
       assert.equal(defect.kind, "DEFECT");

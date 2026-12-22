@@ -442,8 +442,22 @@ async fn a_command_on_a_run_that_does_not_exist_is_refused_by_the_state_of_its_i
     );
 }
 
+/// The refusal of a command for durable functions on a run of the graph `name`.
+fn run_of_graph(name: &str) -> RefusalKind {
+    RefusalKind::RunOfAnotherDefinition {
+        found: crate::refusal::NamedTarget {
+            kind: crate::refusal::NameKind::Workflow,
+            name: registered_name(name),
+        },
+    }
+}
+
+fn registered_name(name: &str) -> crate::refusal::RegisteredName {
+    crate::refusal::RegisteredName::new(name.to_owned()).expect("a name")
+}
+
 #[tokio::test]
-async fn a_graph_run_refuses_an_end_request_and_a_version_move() {
+async fn an_end_request_and_a_version_move_of_a_graph_run_answer_the_graph_that_the_run_is_of() {
     let h = workflow_harness().await;
     let on = app_on(h.db.url()).await;
     let run = h.start_graph("wf.main", 1, b"{}").await;
@@ -451,18 +465,16 @@ async fn a_graph_run_refuses_an_end_request_and_a_version_move() {
         facts: facts(run),
         window: EndWindow::new(Duration::from_secs(60)).expect("a window"),
     };
-    assert_eq!(
-        refusal_of(run_first(&on, end).await).kind,
-        RefusalKind::GraphRunRefusesEndRequest
-    );
+    let end = refusal_of(run_first(&on, end).await);
+    assert_eq!(end.kind, run_of_graph("wf.main"));
+    assert!(end.detail.as_str().contains("graph wf.main"), "{end:?}");
     let moved = MoveWorkflowToVersion {
         facts: facts(run),
         version: VersionNumber::new(1).expect("a version"),
     };
-    assert_eq!(
-        refusal_of(run_first(&on, moved).await).kind,
-        RefusalKind::VersionMoveOfGraphRun
-    );
+    let moved = refusal_of(run_first(&on, moved).await);
+    assert_eq!(moved.kind, run_of_graph("wf.main"));
+    assert!(moved.detail.as_str().contains("graph wf.main"), "{moved:?}");
 }
 
 #[tokio::test]
@@ -559,8 +571,10 @@ fn every_refusal_of_the_state_of_a_workflow_run_has_its_class() {
             RefusalKind::CommandOnOwnRun,
         ),
         (
-            CommandRefusal::VersionMoveOfGraphRun,
-            RefusalKind::VersionMoveOfGraphRun,
+            CommandRefusal::RunOfAnotherDefinition {
+                found: registered_name("wf.main"),
+            },
+            run_of_graph("wf.main"),
         ),
         (
             CommandRefusal::VersionNotRegistered { version: 3 },
@@ -648,8 +662,10 @@ fn every_refusal_of_an_end_request_has_its_class() {
     let ended_at = DateTime::<Utc>::UNIX_EPOCH;
     let cases = vec![
         (
-            EndRequestRefusal::GraphRunRefusesEndRequest,
-            RefusalKind::GraphRunRefusesEndRequest,
+            EndRequestRefusal::RunOfAnotherDefinition {
+                found: registered_name("wf.main"),
+            },
+            run_of_graph("wf.main"),
         ),
         (
             EndRequestRefusal::NotAllowedInState {

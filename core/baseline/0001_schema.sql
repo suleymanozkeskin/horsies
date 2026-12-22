@@ -533,7 +533,7 @@ CREATE TABLE horsies_error_codes (
 -- refuses a declared signal of that name (SIGNAL_NAME_RESERVED) before any registration write. a graph workflow has
 -- no row of the reserved name, so no graph signal wait can name END_REQUEST (the build refuses a shape that names it,
 -- and horsies check refuses the definition), and request_end on a graph run is refused
--- (GRAPH_RUN_REFUSES_END_REQUEST) with nothing written.
+-- (RUN_OF_ANOTHER_DEFINITION) with nothing written.
 CREATE TABLE horsies_signal_names (
     signal_name_id integer NOT NULL,
     workflow_id integer NOT NULL,

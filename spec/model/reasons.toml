@@ -77,7 +77,7 @@ meaning = "No run has this id yet, and its id window is still open."
 code = "RUN_OF_ANOTHER_DEFINITION"
 retry = "AFTER_CALL_CHANGE"
 fields = { found = "NamedTarget" }
-meaning = "The typed ref names a run of another definition."
+meaning = "The ref names a run of another definition, or of the other workflow form."
 
 [reason.RunAlreadyEnded]
 code = "RUN_ALREADY_ENDED"
@@ -348,8 +348,8 @@ OutcomeUnknownCallAgain = "replaced by LostReply with retry SAME_CALL_AGAIN; for
 KeyConflict = "an outcome (the other fact of a keyed call), not a reason"
 ScheduleNameTaken = "an outcome (the other fact of schedules.create; the name acts as its key)"
 SignalRefusedWorkflowRunEnded = "RunAlreadyEnded is the one name for an ended run"
-GraphRunRefusesEndRequest = "request_end takes a DurableRunRef; a graph run there is a type error"
-VersionMoveOfGraphRun = "move_to_version takes a DurableRunRef; a graph run there is a type error, the same rule as GraphRunRefusesEndRequest"
+GraphRunRefusesEndRequest = "request_end takes a DurableRunRef: a GraphRunRef there is a type error, and a DurableRunRef made from the id of a graph run answers RunOfAnotherDefinition"
+VersionMoveOfGraphRun = "move_to_version takes a DurableRunRef: the same rule as GraphRunRefusesEndRequest"
 AttemptLostClaim = "publish and output.write give no outcome; horsies records the failure and the worker stops a lost attempt"
 OutputAfterLimit = "output.write gives no outcome; horsies records the failure"
 InlineStepHasNoOutput = "output.write gives no outcome; horsies records the failure"

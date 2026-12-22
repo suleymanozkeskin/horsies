@@ -208,8 +208,9 @@ pub enum SignalTargetKnowledge {
     Located,
     /// The call found no run of that id. The run may start in the caller's
     /// own transaction, so the call is held and the relay finds the run when
-    /// it applies the signal. The class of the target is then the class that
-    /// holds the call (the signal command row), never the class of the run.
+    /// it applies the signal, or answers why it is absent. The class of the
+    /// target is then the class that holds the call (the signal command row),
+    /// never the class of the run.
     NotYetLocated,
 }
 

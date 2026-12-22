@@ -24,6 +24,7 @@ use std::any::Any;
 use axum::http::StatusCode;
 
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
+use crate::operations::CallName;
 use crate::refusal::{ContractDefect, DefectCause, HorsiesDefect, Refusal, RefusalKind};
 
 use super::common::{ApiCode, ApiError};
@@ -42,8 +43,18 @@ const OWN_INVALID_CALL_CODES: [(InvalidCallCode, ApiCode); 2] = [
 ];
 
 /// The answer for the refusal `refusal` of a call. Pure.
+///
+/// The web names no definition with a run, so a version move refuses a run as
+/// a run of another definition for one cause: the run is a graph run. That
+/// cause has a web code of its own.
 pub(crate) fn api_error_of_refusal(refusal: &Refusal) -> ApiError {
-    api_error_of_kind(&refusal.kind, refusal.detail.as_str())
+    let detail = refusal.detail.as_str();
+    match (&refusal.kind, refusal.subject.call) {
+        (RefusalKind::RunOfAnotherDefinition { .. }, CallName::MoveWorkflowToVersion) => {
+            ApiError::new(CONFLICT, ApiCode::VersionMoveOfGraphRun, detail)
+        }
+        (kind, _) => api_error_of_kind(kind, detail),
+    }
 }
 
 /// The answer for a refusal of class `kind` with the text `detail`. Pure.
@@ -84,7 +95,6 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         RefusalKind::CommandIdReused => (CONFLICT, ApiCode::CommandIdReused),
         RefusalKind::NotQuarantined => (CONFLICT, ApiCode::NotQuarantined),
         RefusalKind::QuarantineNotCurrent { .. } => (CONFLICT, ApiCode::QuarantineNotCurrent),
-        RefusalKind::VersionMoveOfGraphRun => (CONFLICT, ApiCode::VersionMoveOfGraphRun),
         RefusalKind::VersionMoveChangesRunLimit => (CONFLICT, ApiCode::VersionMoveChangesRunLimit),
         RefusalKind::VersionMoveDropsBufferedSignal { .. } => {
             (CONFLICT, ApiCode::VersionMoveDropsBufferedSignal)
@@ -99,7 +109,6 @@ fn status_and_code(kind: &RefusalKind) -> (StatusCode, ApiCode) {
         RefusalKind::FeedGap { .. } => (CONFLICT, ApiCode::FeedGap),
         RefusalKind::KeyConflict { .. }
         | RefusalKind::RunOfAnotherDefinition { .. }
-        | RefusalKind::GraphRunRefusesEndRequest
         | RefusalKind::SignalDedupKeyConflict { .. }
         | RefusalKind::ScheduleNameTaken
         | RefusalKind::SignalRefusedWorkflowRunEnding

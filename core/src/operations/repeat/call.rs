@@ -549,8 +549,6 @@ pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
         RefusalCode::CommandNotAllowedInState,
         RefusalCode::NotQuarantined,
         RefusalCode::QuarantineNotCurrent,
-        RefusalCode::GraphRunRefusesEndRequest,
-        RefusalCode::VersionMoveOfGraphRun,
         RefusalCode::VersionMoveChangesRunLimit,
         RefusalCode::VersionMoveDropsBufferedSignal,
         RefusalCode::ScheduleNameTaken,

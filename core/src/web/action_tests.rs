@@ -781,6 +781,27 @@ async fn workflow_commands_answer_applied_already_applied_already_in_target_stat
     h.teardown().await;
 }
 
+#[tokio::test]
+async fn a_version_move_of_a_graph_run_answers_its_own_conflict_code() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+    let h = GraphTestHarness::default_harness().await;
+    let handler = handler_on(h.db.url());
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let (status, answer) = post(
+        &handler,
+        &format!("/api/workflows/{run}/commands/move_to_version"),
+        r#"{"reason":"the next version","version":2}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["code"], "VERSION_MOVE_OF_GRAPH_RUN", "{answer}");
+    h.teardown().await;
+}
+
 #[test]
 fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
     use super::refusal_answer::api_error_of_kind;
@@ -863,11 +884,6 @@ fn every_refusal_of_every_web_command_maps_to_its_own_status_and_code() {
             },
             StatusCode::CONFLICT,
             ApiCode::QuarantineNotCurrent,
-        ),
-        (
-            RefusalKind::VersionMoveOfGraphRun,
-            StatusCode::CONFLICT,
-            ApiCode::VersionMoveOfGraphRun,
         ),
         (
             RefusalKind::VersionMoveChangesRunLimit,

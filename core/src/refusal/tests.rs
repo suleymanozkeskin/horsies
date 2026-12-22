@@ -99,10 +99,6 @@ fn domain_classes_1() -> Vec<ClassSample> {
             },
         ),
         (
-            "GRAPH_RUN_REFUSES_END_REQUEST",
-            RefusalKind::GraphRunRefusesEndRequest,
-        ),
-        (
             "SIGNAL_DEDUP_KEY_CONFLICT",
             RefusalKind::SignalDedupKeyConflict {
                 first_sent_at: at(),
@@ -196,10 +192,6 @@ fn domain_classes_2() -> Vec<ClassSample> {
 /// Domain and recovery classes 29 to 42 of v9, with their codes.
 fn domain_classes_3() -> Vec<ClassSample> {
     vec![
-        (
-            "VERSION_MOVE_OF_GRAPH_RUN",
-            RefusalKind::VersionMoveOfGraphRun,
-        ),
         (
             "VERSION_MOVE_CHANGES_RUN_LIMIT",
             RefusalKind::VersionMoveChangesRunLimit,
@@ -451,7 +443,7 @@ fn every_domain_class_has_the_code_and_the_retry_condition_of_its_expected_row()
 }
 
 #[test]
-fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
+fn the_classes_are_the_three_groups_and_the_domain_classes() {
     let domain_codes: Vec<&str> = one_of_each_domain_class()
         .iter()
         .map(|(_, kind)| kind.code().wire_value())
@@ -482,7 +474,7 @@ fn the_classes_are_the_three_groups_and_the_55_domain_classes() {
     every_code.sort_unstable();
     expected.sort_unstable();
     assert_eq!(every_code, expected);
-    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 62);
+    assert_eq!(EXPECTED_DOMAIN_CLASSES.len() + 3, 60);
 }
 
 #[test]
