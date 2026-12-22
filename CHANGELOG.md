@@ -103,7 +103,7 @@ deployment.
   `#[must_use]`.
 - **One registry and `create`.** The app is built from `Definitions` with
   `AsyncHorsies.create`, `Horsies.create` (Python), `Horsies.create`
-  (TypeScript) or `Client::create` (Rust). `create` does no I/O. It checks
+  (TypeScript) or `Client::create` (Rust). `create` opens no connection. It checks
   the settings and the definitions and gives `Ok(app)` or
   `Err(InvalidConfig)` with every problem at once. A refusal that a 0.8
   deployment met at the first call or at worker start now comes at
