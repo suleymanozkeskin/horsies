@@ -6177,6 +6177,11 @@ async fn settle_durable_terminal_return(
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
     let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
+    if stored_end.is_err() {
+        // The refused value quarantines the run, and a quarantine waits for the rounds.
+        let _user_phase = ctx.phase.enter(WakeUpPhase::ReplayOrUserCode);
+        EndOrder::AfterTheRounds.wait_for(&ctx.body_work()).await;
+    }
     let return_cause = return_end_cause(intended_end).to_db_code();
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
