@@ -467,7 +467,7 @@ impl Config {
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
 // `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
 // Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
-// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (Python and
+// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, `ErrorDataMemberReserved`, nor `BodySourceNotAvailable` (Python and
 // TypeScript only:
 // a Rust body always carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

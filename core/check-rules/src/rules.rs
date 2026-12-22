@@ -283,4 +283,11 @@ pub const RULES: [Rule; 36] = [
         NoFloorList,
         Clients::All,
     ),
+    rule(
+        "ERROR_DATA_MEMBER_RESERVED",
+        "The data of a declared error has a member `kind`. The error is one flat object whose `kind` is its code, so the member would replace the code.",
+        Replace("rename the member: `kind` holds the code of the error"),
+        NoFloorList,
+        Clients::Only(&[Language::TypeScript]),
+    ),
 ];

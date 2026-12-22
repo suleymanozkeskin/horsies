@@ -18,6 +18,7 @@ import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import { durableStepTargets, identifierForm, inlineStepTasks, namedStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
 import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
+import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem, CheckSubject } from "../check/host_problems.ts";
@@ -557,6 +558,8 @@ export function serializeDefinitions(
   const bodyScansDto: unknown[] = [];
   const recordUnionsDto: RecordUnionWire[] = [];
   const hostProblemsDto: unknown[] = [];
+  /** The declared errors whose data schema was looked at. */
+  const errorsWithReadData = new Set<AnyErrorDefinition>();
   const codeSchedulesDto: unknown[] = [];
 
   const registeredTaskNames: string[] = [];
@@ -607,8 +610,9 @@ export function serializeDefinitions(
 
   /** Lists the code of each declared error of a definition, one time for the app. Two different errors of one definition
    * with one code are two entries: a reader cannot tell them apart, so the check refuses the code
-   * (`ERROR_CODE_REPEATED`). */
-  const addErrorCodes = (errors: readonly AnyErrorDefinition[]): void => {
+   * (`ERROR_CODE_REPEATED`). An error whose data has the member that holds its code is a problem of the first definition
+   * that lists it (`ERROR_DATA_MEMBER_RESERVED`). */
+  const addErrorCodes = (subject: CheckSubject, errors: readonly AnyErrorDefinition[]): void => {
     const errorOfCode = new Map<string, AnyErrorDefinition>();
 
     for (const error of errors) {
@@ -622,6 +626,16 @@ export function serializeDefinitions(
 
       if (!errorCodes.has(error.code)) {
         errorCodes.set(error.code, errorSiteOf(error));
+      }
+
+      if (!errorsWithReadData.has(error)) {
+        errorsWithReadData.add(error);
+
+        const data = errorDataSchemaOf(error);
+
+        if (data !== undefined && declaresCodeMember(asSchemaInternal(data))) {
+          hostProblemsDto.push({ code: "ERROR_DATA_MEMBER_RESERVED", subject, detail: codeMemberDetail(error.code), site: errorSiteOf(error) });
+        }
       }
     }
   };
@@ -693,7 +707,7 @@ export function serializeDefinitions(
       const declaredErrors = errorDefs.map((e) => e.code);
       const declaredErrorSites = errorDefs.map(errorSiteOf);
 
-      addErrorCodes(errorDefs);
+      addErrorCodes({ kind: "TASK", name: def.name }, errorDefs);
       checkLimitKey({ kind: "TASK", name: def.name }, def._runLimit, def._signature.input, def._site);
 
       const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
@@ -741,7 +755,7 @@ export function serializeDefinitions(
     const errorDefs = def._signature.errors ?? [];
     const declaredErrors = errorDefs.map((e) => e.code);
 
-    addErrorCodes(errorDefs);
+    addErrorCodes({ kind: "TASK", name: def.name }, errorDefs);
 
     tasksDto.push({
       name: def.name,
@@ -826,7 +840,7 @@ export function serializeDefinitions(
         recordUnionsDto,
       );
 
-      addErrorCodes(durDef._signature.errors ?? []);
+      addErrorCodes({ kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, durDef._signature.errors ?? []);
 
       registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
       durableManifestEntries.push({

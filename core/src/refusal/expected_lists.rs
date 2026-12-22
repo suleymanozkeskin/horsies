@@ -223,7 +223,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 207] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 153] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 154] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -377,6 +377,7 @@ pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 153] = [
     "UNION_MEMBERS_SHARE_JSON_FORM",
     "SCHEDULE_LIMIT_KEY_INVALID",
     "WAIT_TARGETS_NOT_DECLARED",
+    "ERROR_DATA_MEMBER_RESERVED",
 ];
 
 /// The members of the v9 `CallName`, in the order of the stub.

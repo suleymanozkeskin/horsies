@@ -2587,6 +2587,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared => {
             Some(CheckProblemCode::WaitTargetsNotDeclared)
         }
+        horsies_core::check::CheckProblemCode::ErrorDataMemberReserved => None,
     }
 }
 

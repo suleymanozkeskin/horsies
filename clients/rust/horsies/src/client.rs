@@ -701,7 +701,7 @@ impl Config {
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
 // model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
 // `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`,
-// `NodeInputTypeMismatch`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
+// `NodeInputTypeMismatch`, `UnionMembersShareJsonForm`, `ErrorDataMemberReserved`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,

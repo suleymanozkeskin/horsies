@@ -72,6 +72,7 @@ CheckProblemCode = [
   { add = "UNION_MEMBERS_SHARE_JSON_FORM", source = "a union has two members with one JSON form (a timedelta beside an int, bytes beside a text), so a value of one member reads back as another value; the sibling of RECORD_UNION_MEMBERS_OVERLAP for members that are no records; clients = python" },
   { add = "SCHEDULE_LIMIT_KEY_INVALID", source = "a code schedule whose input lacks the target's InputField run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object); the subject names the schedule and the key field" },
   { add = "WAIT_TARGETS_NOT_DECLARED", source = "a durable body with an unnameable step or child call, an unreadable body, or a context passed on must declare its possible targets in waits_on; check refuses it otherwise; the version's wait edges are named sites plus waits_on" },
+  { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member kind; a TypeScript error is one flat object whose kind is its code, so the member replaces the code and the reader sees another error; clients = typescript" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
 ]
 TransientCode = [
@@ -324,7 +325,7 @@ members = [
   "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", "TIME_ZONE_UNKNOWN",
   "CRON_EXPRESSION_MALFORMED", "DURATION_NOT_WHOLE_SECONDS", "GRAPH_JOIN_WITHOUT_MEMBERS",
   "GRAPH_JOIN_MEMBER_REPEATED", "OUTPUT_NODE_HAS_NO_VALUE", "NODE_VALUE_OF_NODE_WITHOUT_VALUE",
-  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED",
+  "RETRY_WAIT_COUNT_MISMATCH", "DURATION_NOT_WHOLE_DAYS", "SCHEDULE_OPTION_NOT_FOR_TARGET", "TEXT_NOT_UTF8", "APP_DATABASE_NAME_REPEATED", "RECORD_UNION_MEMBERS_OVERLAP", "UNION_MEMBERS_SHARE_JSON_FORM", "SCHEDULE_LIMIT_KEY_INVALID", "WAIT_TARGETS_NOT_DECLARED", "ERROR_DATA_MEMBER_RESERVED",
 ]
 
 [catalog.ReasonCode]
@@ -359,6 +360,7 @@ OUTCOME_DISCARDED_WITHOUT_IGNORE = ["python"]
 NODE_INPUT_TYPE_MISMATCH = ["python"]  # a dynamic Python graph builder can write a static node input of the wrong type
 BODY_SOURCE_NOT_AVAILABLE = ["python", "typescript"]  # a Rust body always carries its tokens at compile time (the attribute is required)
 DECLARED_ERROR_IS_FINAL = ["python"]
+ERROR_DATA_MEMBER_RESERVED = ["typescript"]  # a Python error is an object with a code of its own, and a Rust error an enum variant with one
 UNION_MEMBERS_SHARE_JSON_FORM = ["python"]  # a TypeScript schema has no union of value kinds, and the Rust client cannot read the shape of a type
 SCHEDULE_OPTION_NOT_FOR_TARGET = ["rust"]  # a Python and a TypeScript schedule type takes no option that its target refuses
 BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND = ["rust"]
@@ -1452,3 +1454,4 @@ RECORD_UNION_MEMBERS_OVERLAP = "Give the members of the union a required literal
 UNION_MEMBERS_SHARE_JSON_FORM = "Keep one of the two members, or wrap each member in a record of its own with a required literal field."
 SCHEDULE_LIMIT_KEY_INVALID = "Give the schedule input the key field of the target's run limit, with a canonical key text."
 WAIT_TARGETS_NOT_DECLARED = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
+ERROR_DATA_MEMBER_RESERVED = "Rename the member: `kind` holds the code of the error."

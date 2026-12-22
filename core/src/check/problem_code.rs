@@ -680,4 +680,7 @@ pub enum CheckProblemCode {
         remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
     )]
     WaitTargetsNotDeclared,
+    /// The data of a declared error has a member `kind`. A declared error of the TypeScript client is one flat object whose `kind` is the code of the error, so the member would replace the code.
+    #[code_catalog(remedy = "Rename the member: `kind` holds the code of the error.")]
+    ErrorDataMemberReserved,
 }
