@@ -539,12 +539,6 @@ fact = "answer"
 fields = { state = "TaskRunStateCode" }
 meaning = "max_wait passed with no new chunk. One name per wait."
 
-[outcome.RunEndedValueTooLarge]
-verb = "ChangeOf.end"
-fact = "answer"
-fields = { end = "RunEndKind" }
-meaning = "The run ended with a value over the recorded-value limit; read it outside with app.wait."
-
 [outcome.ReplayClean]
 verb = "replay_test"
 fact = "happened"

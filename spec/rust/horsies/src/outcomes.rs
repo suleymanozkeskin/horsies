@@ -1353,7 +1353,6 @@ pub enum OutcomeKind {
     OutputRead,
     OutputDone,
     NoOutputYet,
-    RunEndedValueTooLarge,
     ReplayClean,
     ReplayFoundProblems,
     ReplayIncomplete,

@@ -109,7 +109,6 @@ import type {
   RunDroppedByRetention,
   RunEndHookInput,
   RunEndKind,
-  RunEndedValueTooLarge,
   RunFilter,
   RunLimit,
   RunLimitFull,
@@ -749,13 +748,13 @@ export interface ChangeOfNamespace {
   end<I, O, E>(
     run: TaskRunRef<I, O, E>,
   ): WaitMember<
-    StepOutcome<O, E> | RunEndedValueTooLarge | WaitTargetRunsInsideWakeUp | ValueErased | RecordedRefusal,
+    StepOutcome<O, E> | WaitTargetRunsInsideWakeUp | ValueErased | RecordedRefusal,
     "ChangeOf"
   >;
   /** Waits for a workflow run to end. */
   end<I, O, E>(
     run: WorkflowRunRef<I, O, E>,
-  ): WaitMember<RunEnd<O, E> | RunEndedValueTooLarge | ValueErased | RecordedRefusal, "ChangeOf">;
+  ): WaitMember<RunEnd<O, E> | ValueErased | RecordedRefusal, "ChangeOf">;
   /** Waits for the next state change of a workflow run after `after` (absent: returns the current state immediately). A
    * task run has no state wait: wait for its end (`ChangeOf.end`) or a published value (`ChangeOf.published`). */
   state(

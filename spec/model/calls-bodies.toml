@@ -492,7 +492,7 @@ name = "end"
 family = "member"
 targets = ["task"]
 inputs = [{ name = "run", type = "TaskRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, { name = "NotRead", reasons = ["WaitTargetRunsInsideWakeUp", "ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "task_run_end"]
 
 [[call]]
@@ -503,7 +503,7 @@ name = "end"
 family = "member"
 targets = ["durable"]
 inputs = [{ name = "run", type = "DurableRunRef[In, T, E]" }]
-outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", "@declared", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed"] }, { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]
@@ -514,7 +514,7 @@ name = "end"
 family = "member"
 targets = ["graph"]
 inputs = [{ name = "run", type = "GraphRunRef[In, T]" }]
-outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, "RunEndedValueTooLarge", { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
+outcomes = ["Completed", { name = "NotCompleted", reasons = ["SystemFailure", "FailedOutcomeReturned", "Cancelled", "DeadlinePassed", "EndJoinNotMet"] }, { name = "NotRead", reasons = ["ValueErased", "@READ", "InvalidCall"] }]
 codes = ["recorded_read", "workflow_run_end"]
 
 [[call]]
