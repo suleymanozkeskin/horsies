@@ -91,7 +91,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | Setting | Default | Bound | Meaning |
 |---------|---------|-------|---------|
 | `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
-| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. It also limits the wake-ups in a row of a run whose statement the database refuses. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | The idle wait of a wake-up for quick completions before it releases its seat. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
@@ -107,11 +107,23 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
 
-A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again. When the end of an inline step of that wake-up was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
+A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
+
+The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up ends in the same way, and the run is due again after the same delays. When `wake_up_crash_limit` wake-ups in a row have failed, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. The detail of the quarantine names the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+
+When the end of an inline step of a wake-up with a failed database call was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 
 ## Stop the Worker
 
 `SIGTERM` or `SIGINT` starts a drain: the worker stops claiming, waits for the running work up to `shutdown_wait_limit`, ends the work that is still running as lost at the worker shutdown (`ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, never blamed), and exits with the code 0. `app.ops.drain_worker(worker_id, reason=)` starts the same drain from another process.
+
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+
+| Supervisor | Setting | Its default |
+|---|---|---|
+| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
+| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
+| systemd | `TimeoutStopSec` | 90 s |
 
 ## Read the State of a Worker
 

@@ -32,6 +32,7 @@ use super::services::{
     check_app_database_installations, start_app_outbox_relays, RelayStart, RouterStart,
     SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
+use super::stop_grace::log_stop_grace;
 use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
@@ -769,8 +770,8 @@ pub(super) enum Booted {
     StoppedDuringBoot(Box<StoppedDuringBoot>),
 }
 
-/// Runs the boot steps of `start`: the plan, the memory fit log, the
-/// database start by `schedule`, then [`boot_connected`].
+/// Runs the boot steps of `start`: the plan, the logs of the memory fit and of
+/// the stop grace, the database start by `schedule`, then [`boot_connected`].
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
 /// boot opened is closed.
@@ -787,6 +788,7 @@ pub(super) async fn boot_worker(
     let plan = plan_of(&start.manifest, &start.definitions)?;
     log_boot_step(BootStep::MemoryFit);
     let _memory = log_memory_fit_at_boot(&plan.selected);
+    log_stop_grace(&plan.timing, plan.selected.profile.drain_timeout.get());
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,
