@@ -641,5 +641,19 @@ def unknowable_outcome_has_no_text(maybe: horsies.MaybeSent[TaskRunRef[int, int,
     return maybe.to_text()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P53: only a lost reply has a text
 
 
+async def wait_on_steps_with_no_bound_gives_their_ends(
+    ctx: AsyncWorkflowContext, blocking: horsies.WorkflowContext, first: horsies.Pending[int], second: horsies.Pending[str]
+) -> tuple[tuple[int, str], tuple[int, str]]:
+    return await ctx.wait_all(first, second), blocking.wait_all(first, second)
+
+
+async def wait_on_another_run_needs_a_bound(ctx: AsyncWorkflowContext, run: TaskRunRef[int, int, object]) -> object:
+    return await ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P54: a `ChangeOf` member needs `until`
+
+
+def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
+    return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P55: a `ChangeOf` member needs `until`
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)
