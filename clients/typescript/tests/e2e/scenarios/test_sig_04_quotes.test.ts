@@ -151,13 +151,22 @@ describe("SIG-04 replies across a crash with no reply for a signal nobody takes 
             assert.equal(accepted.kind, "SIGNALED", JSON.stringify(accepted));
           }
 
-          const refused = await app.signal(full, Quote, { item: FULL });
+          const refused = await app.signal(full, Quote, { item: FULL }, { dedupKey: "q3" });
 
           assert.equal(refused.kind, "NOT_SIGNALED", JSON.stringify(refused));
 
           if (refused.kind === "NOT_SIGNALED") {
             assert.equal(refused.reason.kind, "SIGNAL_BUFFER_FULL", JSON.stringify(refused));
           }
+
+          const refusedAgain = await app.signal(full, Quote, { item: FULL }, { dedupKey: "q3" });
+
+          // guarantee: R14p
+          assert.equal(
+            helpers.signalAnswer(refusedAgain),
+            "SIGNAL_BUFFER_FULL",
+            `a refused signal left its dedup key: ${JSON.stringify(refusedAgain)}`,
+          );
 
           const oversized = await app.signal(
             full,

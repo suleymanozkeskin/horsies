@@ -29,7 +29,7 @@ use crate::core::value_codec::{
 };
 use crate::db::{ParameterType, PooledConnection, Transaction, TypedStatement, WorkDeadline};
 use crate::refusal::RegisteredName;
-use crate::workflow_engine::engine_clock::stored_value_limit_bytes;
+use crate::workflow_engine::engine_clock::{read_run_locked_clock_and_limit_in, ClusterValueLimit};
 use crate::workflow_engine::signals::matching::{
     match_signals, read_matching_inputs_in_tx, UnconsumedSignal,
 };
@@ -50,13 +50,6 @@ static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
     "SELECT signal_name_id, buffer_limit FROM horsies.horsies_signal_names \
      WHERE workflow_id = $1 AND name = $2",
     &[ParameterType::Int4, ParameterType::Text],
-);
-
-static READ_CLOCK_AND_STORED_LIMIT: TypedStatement = TypedStatement::new(
-    "signals_read_clock_and_stored_limit",
-    "SELECT horsies.horsies_clock_timestamp() AS arrived_at, \
-            (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
-    &[],
 );
 
 static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
@@ -407,25 +400,13 @@ async fn encode_signal(
     facts: &TargetRunFacts,
     deadline: WorkDeadline,
 ) -> Result<Result<EncodedSignal, SignalRefusal>, SignalSendError> {
-    let rows = query_in(
-        tx,
-        log,
-        &READ_CLOCK_AND_STORED_LIMIT.bind().finish(),
-        deadline,
-    )
-    .await?;
-    let row = first_row(rows)
-        .ok_or(RowDecodeError::NoRow {
-            statement: READ_CLOCK_AND_STORED_LIMIT.name(),
-        })
-        .map_err(BrokerError::from)?;
-    let arrived_at: DateTime<Utc> = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "arrived_at")?;
-    let limit: Option<i64> = column(&row, &READ_CLOCK_AND_STORED_LIMIT, "stored_value_limit")?;
-    let Some(limit) = limit else {
-        return Err(SignalSendError::ClusterSettingsNotRegistered);
+    let (arrived_at, limit) = read_run_locked_clock_and_limit_in(tx, log, deadline).await?;
+    let limit_bytes = match limit {
+        ClusterValueLimit::Registered { bytes } => bytes,
+        ClusterValueLimit::NoSettingsRow => {
+            return Err(SignalSendError::ClusterSettingsNotRegistered)
+        }
     };
-    let limit_bytes = stored_value_limit_bytes(READ_CLOCK_AND_STORED_LIMIT.name(), limit)
-        .map_err(BrokerError::from)?;
     let root = CodecRoot::workflow_run(facts.root_workflow_run_id);
     let payload = match encode_value(
         codec,

@@ -36,6 +36,7 @@ use crate::workflow_engine::durable::version_move::{
     insert_version_move_event_in, MoveDifference, PendingMove, RunVersions, VersionMoveEvent,
     VersionRunLimit,
 };
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::quarantine::QuarantineId;
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, decode_target_run_facts, RunLimitHold, RunWake, TargetRunFacts,
@@ -479,7 +480,8 @@ pub(crate) async fn apply_transition_in(
     deadline: WorkDeadline,
 ) -> Result<DateTime<Utc>, BrokerError> {
     let swapped = compare_and_swap_in(tx, log, command, target, transition, deadline).await?;
-    refuse_pending_move_at_ending_in(tx, log, command, target, transition, deadline).await?;
+    refuse_pending_move_at_ending_in(tx, log, command, target, transition, swapped, deadline)
+        .await?;
     if let QuarantineChange::Lifted(quarantine) = transition.quarantine_change() {
         delete_current_quarantine_in(
             tx,
@@ -550,6 +552,7 @@ async fn refuse_pending_move_at_ending_in(
     command: &WorkflowRunCommand,
     target: &CommandTarget,
     transition: &Transition,
+    swapped: Swapped,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     match (transition, target.versions.pending) {
@@ -570,6 +573,7 @@ async fn refuse_pending_move_at_ending_in(
                 &target.leaves.events,
                 command.target,
                 &event,
+                swapped.applied_at,
                 deadline,
             )
             .await
@@ -612,6 +616,8 @@ pub(crate) struct Swapped {
 enum SetValue {
     /// A smallint code: a state, an intended end, a policy, a pause reason.
     Code(i16),
+    /// The time of the command.
+    CommandTime(DateTime<Utc>),
     /// The stored error of a run that a fail command fails.
     StoredError(Vec<u8>),
 }
@@ -625,7 +631,11 @@ enum SetValue {
 /// the run's code caused never stop the ending. The crash limit still bounds
 /// the wake-ups of the ending itself. A fail stores the run's error: the fail
 /// command's cause and its reason.
-fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, Vec<SetValue>) {
+fn set_list(
+    transition: &Transition,
+    command: &WorkflowRunCommand,
+    applied_at: DateTime<Utc>,
+) -> (String, Vec<SetValue>) {
     let lift_quarantine = "quarantine_reason = NULL, quarantine_detail = NULL, \
                            quarantine_event_seq = NULL, quarantined_at = NULL";
     let to = SetValue::Code(transition.state_after().to_db_code());
@@ -650,7 +660,7 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
         ),
         Transition::EnterEnding { end, policy, .. } => {
             let enter = format!(
-                "state = $4, intended_end = $5, ending_started_at = horsies.horsies_now(), \
+                "state = $4, intended_end = $5, ending_started_at = $8, \
                  ending_task_policy = $6, ending_cause = $7, pause_reason = NULL, \
                  pause_event_seq = NULL, {lift_quarantine}, pending_version_id = NULL, \
                  wake_up_crash_count = 0"
@@ -660,11 +670,12 @@ fn set_list(transition: &Transition, command: &WorkflowRunCommand) -> (String, V
                 SetValue::Code(end.run_state().to_db_code()),
                 SetValue::Code(policy.to_db_code()),
                 SetValue::Code(entering_cause_code(transition, command)),
+                SetValue::CommandTime(applied_at),
             ];
             match end {
                 IntendedEnd::Failed => {
                     values.push(SetValue::StoredError(fail_command_error(command)));
-                    (format!("{enter}, result_or_error = $8"), values)
+                    (format!("{enter}, result_or_error = $9"), values)
                 }
                 IntendedEnd::Cancelled => (enter, values),
             }
@@ -734,7 +745,8 @@ async fn compare_and_swap_in(
     transition: &Transition,
     deadline: WorkDeadline,
 ) -> Result<Swapped, BrokerError> {
-    let swap = swap_statement(transition, command, &target.leaves.run);
+    let applied_at = read_run_locked_clock_in(tx, log, deadline).await?;
+    let swap = swap_statement(transition, command, &target.leaves.run, applied_at);
     let from = transition.state_before().to_db_code();
     let mut types = vec![
         ParameterType::Uuid,
@@ -751,6 +763,10 @@ async fn compare_and_swap_in(
             SetValue::Code(code) => {
                 types.push(ParameterType::Int2);
                 values.push(code);
+            }
+            SetValue::CommandTime(at) => {
+                types.push(ParameterType::Timestamptz);
+                values.push(at);
             }
             SetValue::StoredError(bytes) => {
                 types.push(ParameterType::Bytea);
@@ -782,7 +798,7 @@ async fn compare_and_swap_in(
         )
     });
     Ok(Swapped {
-        applied_at: swap_value(&row, "applied_at")?,
+        applied_at,
         event_seq: swap_value(&row, "event_seq")?,
         state_after: transition.state_after(),
     })
@@ -809,8 +825,9 @@ fn swap_statement(
     transition: &Transition,
     command: &WorkflowRunCommand,
     run_leaf: &str,
+    applied_at: DateTime<Utc>,
 ) -> SwapStatement {
-    let (set, set_values) = set_list(transition, command);
+    let (set, set_values) = set_list(transition, command, applied_at);
     let set = match transition.event(command.issuer) {
         TransitionEvent::StateChange(_) => {
             format!("state_change_seq = state_change_seq + 1, {set}")
@@ -845,7 +862,7 @@ fn swap_statement(
     };
     let sql = format!(
         "UPDATE horsies.{run_leaf} SET {set} WHERE id = $1 AND retention_class_id = $2 AND state = $3\
-         {quarantine_guard} RETURNING horsies.horsies_now() AS applied_at, {event_seq} AS event_seq"
+         {quarantine_guard} RETURNING {event_seq} AS event_seq"
     );
     SwapStatement {
         sql,

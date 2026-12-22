@@ -41,7 +41,7 @@ use crate::worker::claim_pass::{
     DroppedClaim, PreparedBegunAttempt, PreparedBegunWakeUp, RegisteredTaskBodies,
     RegisteredWorkflowVersions,
 };
-use crate::worker::claim_skips::LearnedSkips;
+use crate::worker::claim_skips::{LearnedSkips, MissingBodySnapshot};
 use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
 use crate::worker::executor::slots::outcome::compute_retry_delay;
 use crate::worker::executor::slots::{
@@ -1196,6 +1196,14 @@ impl WorkerCoordinator {
     /// The id of this worker in `horsies_workers`.
     pub fn worker_id(&self) -> i32 {
         self.worker_id
+    }
+
+    /// The task names that this worker released since its start because it holds no body for them.
+    pub(crate) fn tasks_without_body(&self) -> MissingBodySnapshot {
+        self.learned_skips
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tasks_without_body_snapshot()
     }
 
     /// Writes one snapshot of this worker to `horsies_worker_states`.

@@ -41,6 +41,7 @@ mod published_values;
 mod queue_pause;
 mod range_close;
 mod registration_route;
+mod run_locked_times;
 mod schedule_pause;
 mod schedule_rows;
 mod send_order;

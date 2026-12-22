@@ -33,6 +33,8 @@
 
 mod replay;
 
+use chrono::{DateTime, Utc};
+
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -40,6 +42,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::lifecycle::{
     insert_command_event_in, insert_command_row_in, insert_inbox_follow_up_in, CommandAnswer,
     CommandError, CommandOutcome, CommandRefusal, CommandTarget, InboxCommand, NoWriteAnswer,
@@ -368,12 +371,12 @@ async fn swap_pending_version_in(
     next_pending: Option<i32>,
     deadline: WorkDeadline,
 ) -> Result<Swapped, BrokerError> {
+    let applied_at = read_run_locked_clock_in(tx, log, deadline).await?;
     let sql = format!(
         "UPDATE horsies.{} SET pending_version_id = $4 \
          WHERE id = $1 AND retention_class_id = $2 AND state = $3 \
            AND pending_version_id IS NOT DISTINCT FROM $5 \
-         RETURNING horsies.horsies_now() AS applied_at, \
-                   nextval('horsies.horsies_workflow_run_event_seq') AS event_seq",
+         RETURNING nextval('horsies.horsies_workflow_run_event_seq') AS event_seq",
         target.leaves.run
     );
     let state = target.standing.state().to_db_code();
@@ -412,7 +415,7 @@ async fn swap_pending_version_in(
         )
     });
     Ok(Swapped {
-        applied_at: swap_value(&row, "applied_at")?,
+        applied_at,
         event_seq: swap_value(&row, "event_seq")?,
         state_after: target.standing.state(),
     })
@@ -554,21 +557,22 @@ pub(crate) fn encode_version_move_event_data(event: &VersionMoveEvent) -> Vec<u8
     bytes
 }
 
-/// Inserts the event of a version move's end and its feed row, at the
-/// transaction's time.
+/// Inserts the event of a version move's end and its feed row, at the time
+/// `at` that the caller read under the run lock.
 pub(crate) async fn insert_version_move_event_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     events_leaf: &str,
     run: WorkflowRunLocation,
     event: &VersionMoveEvent,
+    at: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let sql = format!(
         "WITH ev AS ( \
              INSERT INTO horsies.{events_leaf} ( \
                  workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
-             ) VALUES ($1, nextval('horsies.horsies_workflow_run_event_seq'), horsies.horsies_now(), NULL, \
+             ) VALUES ($1, nextval('horsies.horsies_workflow_run_event_seq'), $6, NULL, \
                        $2, $3, $4, $5) \
              RETURNING workflow_run_id, seq, at, step_seq, kind, code, data \
          ) \
@@ -595,6 +599,7 @@ pub(crate) async fn insert_version_move_event_in(
             ParameterType::Int2,
             ParameterType::Int2,
             ParameterType::Bytea,
+            ParameterType::Timestamptz,
         ],
         &[
             &run.workflow_run_id,
@@ -602,6 +607,7 @@ pub(crate) async fn insert_version_move_event_in(
             &code,
             &run.retention_class_id,
             &data,
+            &at,
         ],
         deadline,
     )

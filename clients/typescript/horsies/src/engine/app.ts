@@ -220,6 +220,7 @@ import {
   endReason,
   notCompleted,
   reviveDeclaredOrSystemError,
+  schemaTypeText,
 } from "./schema.ts";
 import { parseJsonText } from "./json_text.ts";
 import { schemaFailed, schemaOk } from "./schema.ts";
@@ -1223,7 +1224,7 @@ export function createHostCallbacks(
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
 
             if (!decodedInput.ok) {
-              throw new HorsiesDefect(`workflow ${inv.workflowName}`, `the stored input does not decode: ${decodedInput.error.message}`);
+              throw new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message);
             }
 
             const result = await impl._durableBody(ctx, decodedInput.value);
@@ -1264,11 +1265,7 @@ export function createHostCallbacks(
           const impl = graphMap.get(key);
 
           if (impl === undefined || impl._graphBody === undefined) {
-            return {
-              ok: false,
-              errorType: "Error",
-              message: `graph workflow ${key} is not registered`,
-            };
+            return { kind: "RAISED", message: `graph workflow ${key} is not registered` };
           }
 
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
@@ -1278,7 +1275,11 @@ export function createHostCallbacks(
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
 
             if (!decodedInput.ok) {
-              throw new HorsiesDefect(`graph ${inv.workflowName}`, `the stored input does not decode: ${decodedInput.error.message}`);
+              return {
+                kind: "INPUT_UNREADABLE",
+                declaredType: schemaTypeText(def._signature.input),
+                cause: decodedInput.error.message,
+              };
             }
 
             const origin = parseOriginJson(inv.originJson);
@@ -1291,13 +1292,9 @@ export function createHostCallbacks(
               rootOrigin,
             );
 
-            return { ok: true, blueprintJson };
+            return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {
-            return {
-              ok: false,
-              errorType: err instanceof Error ? err.name : "Error",
-              message: err instanceof Error ? err.message : String(err),
-            };
+            return { kind: "RAISED", message: err instanceof Error ? err.message : String(err) };
           }
         })
       : null;

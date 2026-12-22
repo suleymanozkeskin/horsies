@@ -203,6 +203,32 @@ fn a_record_unreadable_end_quarantines_with_the_run_step_type_and_cause() {
     }
 }
 
+/// The stored input of the run is no step's record: the detail names the run
+/// and the input, and no step.
+#[test]
+fn an_unreadable_run_input_names_the_run_and_no_step() {
+    let end = HostBodyEnd::RecordUnreadable {
+        record: UnreadableRecord::RunInput,
+        declared_type: BoundedText::new("OrderInput"),
+        cause: BoundedText::new("expected int, got str"),
+    };
+    match settle_by_seal(end, BodySeal::Open, place()) {
+        Err(DurableBodyError::Quarantine(detail)) => {
+            assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
+            let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+            assert!(
+                text.contains(
+                    "the stored input does not decode into its declared type OrderInput: \
+                     expected int, got str"
+                ),
+                "{text}"
+            );
+            assert!(!text.contains("step"), "{text}");
+        }
+        other => panic!("an unreadable run input quarantines: {other:?}"),
+    }
+}
+
 fn every_end() -> Vec<HostBodyEnd> {
     vec![
         HostBodyEnd::Returned(completed()),

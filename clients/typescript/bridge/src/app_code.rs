@@ -18,12 +18,12 @@ use horsies_core::host::{
     ChildStartFuture, ChildStartHook, CodeRegistrationRefused, CustomCode, DatabaseStepBody,
     DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
     DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphTextBuilder, GraphTextFuture, HandlerError,
-    HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
-    TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
-    WorkflowCode, WorkflowCodeKey,
+    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
+    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
+    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
+    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
+    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
+    UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -179,10 +179,6 @@ pub struct NativeTaskAnswer {
     /// The reason code of the returned outcome of a kind `FAILED_OUTCOME_RETURNED`. Absent for every
     /// other kind.
     pub reason_code: Option<String>,
-    /// The record of a kind `RECORD_UNREADABLE`, the declared type and the decode cause.
-    pub record: Option<String>,
-    pub declared_type: Option<String>,
-    pub cause: Option<String>,
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
@@ -242,13 +238,15 @@ pub struct NativeGraphInvocation {
     pub root_origin_json: String,
 }
 
-/// Answer settled by JS for a graph builder invocation.
+/// Answer settled by JS for a graph builder invocation: a kind `BLUEPRINT` with the blueprint text, a kind `RAISED`
+/// with the message of the error, or a kind `INPUT_UNREADABLE` with the declared type and the decode cause.
 #[napi(object)]
 pub struct NativeGraphAnswer {
-    pub ok: bool,
+    pub kind: String,
     pub blueprint_json: Option<String>,
-    pub error_type: Option<String>,
     pub message: Option<String>,
+    pub declared_type: Option<String>,
+    pub cause: Option<String>,
 }
 
 /// Argument passed to JS for a child start hook invocation.
@@ -972,19 +970,41 @@ impl GraphTextBuilder for JsGraphTextBuilder {
                 root_origin_json,
             };
             match dispatcher.call(inv, CallbackWait::NoBound).await {
-                Ok(ans) if ans.ok => ans.blueprint_json.ok_or_else(|| {
-                    GraphBuildUserError::new("graph builder returned ok without blueprintJson")
-                }),
-                Ok(ans) => {
-                    Err(GraphBuildUserError::new(ans.message.unwrap_or_else(|| {
-                        "graph builder threw an error".to_owned()
-                    })))
-                }
+                Ok(answer) => decode_graph_answer(answer),
                 Err(failure) => Err(GraphBuildUserError::new(format!(
                     "graph builder callback failed: {failure:?}"
-                ))),
+                ))
+                .into()),
             }
         })
+    }
+}
+
+/// The blueprint text of a graph answer, or why the builder gave none. A missing member is a client defect.
+fn decode_graph_answer(answer: NativeGraphAnswer) -> Result<String, GraphTextFailure> {
+    match answer.kind.as_str() {
+        "BLUEPRINT" => Ok(answer_text(
+            answer.blueprint_json,
+            "graph answer BLUEPRINT",
+            "blueprintJson",
+        )),
+        "RAISED" => Err(GraphBuildUserError::new(answer_text(
+            answer.message,
+            "graph answer RAISED",
+            "message",
+        ))
+        .into()),
+        "INPUT_UNREADABLE" => Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
+            declared_type: answer_text(
+                answer.declared_type,
+                "graph answer INPUT_UNREADABLE",
+                "declaredType",
+            ),
+            cause: answer_text(answer.cause, "graph answer INPUT_UNREADABLE", "cause"),
+        })),
+        other => {
+            Err(GraphBuildUserError::new(format!("graph answer of unknown kind {other:?}")).into())
+        }
     }
 }
 
@@ -1397,9 +1417,6 @@ mod tests {
             call: None,
             outcome: None,
             reason_code: None,
-            record: None,
-            declared_type: None,
-            cause: None,
         }
     }
 
@@ -1431,6 +1448,34 @@ mod tests {
         assert_eq!(
             graph_plain_input(Some(b"{}".to_vec())).expect("plain bytes stay"),
             b"{}".to_vec()
+        );
+    }
+
+    #[test]
+    fn a_graph_answer_gives_its_text_its_error_or_the_unreadable_input() {
+        let answer = |kind: &str| NativeGraphAnswer {
+            kind: kind.to_owned(),
+            blueprint_json: Some("{}".to_owned()),
+            message: Some("no graph".to_owned()),
+            declared_type: Some("Month".to_owned()),
+            cause: Some("expected number".to_owned()),
+        };
+        assert_eq!(
+            decode_graph_answer(answer("BLUEPRINT")),
+            Ok("{}".to_owned())
+        );
+        assert_eq!(
+            decode_graph_answer(answer("RAISED")),
+            Err(GraphTextFailure::Raised(GraphBuildUserError::new(
+                "no graph"
+            )))
+        );
+        assert_eq!(
+            decode_graph_answer(answer("INPUT_UNREADABLE")),
+            Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
+                declared_type: "Month".to_owned(),
+                cause: "expected number".to_owned(),
+            }))
         );
     }
 
