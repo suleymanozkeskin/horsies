@@ -337,12 +337,12 @@ pub(super) async fn serve_isolated(
 
 /// The cancel cause that task code reads for the cause of a `cancel_run`
 /// frame. Pure.
-fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
+pub(super) fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
     match cause {
-        CancelRunCause::Operator
-        | CancelRunCause::WorkflowEnding
-        | CancelRunCause::WorkflowStopSteps
-        | CancelRunCause::RunCancel => CancelCause::Operator,
+        CancelRunCause::Operator => CancelCause::Operator,
+        CancelRunCause::WorkflowEnding => CancelCause::WorkflowEnding,
+        CancelRunCause::WorkflowStopSteps => CancelCause::WorkflowStopSteps,
+        CancelRunCause::RunCancel => CancelCause::RunCancel,
         CancelRunCause::ClaimLost => CancelCause::ClaimLost,
         CancelRunCause::WakeUpTimeLimit => CancelCause::WakeUpTimeLimit,
         CancelRunCause::WorkerDraining => CancelCause::WorkerDraining,
@@ -522,7 +522,13 @@ pub(super) async fn run_isolated(
             cause: CancelCause::WorkerDraining,
         } => {}
         SignalState::Fired {
-            cause: CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
+            cause:
+                CancelCause::Operator
+                | CancelCause::WorkflowEnding
+                | CancelCause::WorkflowStopSteps
+                | CancelCause::RunCancel
+                | CancelCause::ClaimLost
+                | CancelCause::WakeUpTimeLimit,
         } => {
             scope.close();
             let task_loop = CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop);
@@ -574,6 +580,9 @@ pub(super) async fn run_isolated(
                         SignalState::Fired {
                             cause:
                                 CancelCause::Operator
+                                | CancelCause::WorkflowEnding
+                                | CancelCause::WorkflowStopSteps
+                                | CancelCause::RunCancel
                                 | CancelCause::ClaimLost
                                 | CancelCause::WakeUpTimeLimit,
                         } => {
@@ -669,7 +678,12 @@ pub(super) async fn isolated_body(
             body.close(&BodyOutcome::of_result(&result));
         }
         SignalState::Fired {
-            cause: CancelCause::Operator | CancelCause::WakeUpTimeLimit,
+            cause:
+                CancelCause::Operator
+                | CancelCause::WorkflowEnding
+                | CancelCause::WorkflowStopSteps
+                | CancelCause::RunCancel
+                | CancelCause::WakeUpTimeLimit,
         } => body.close(&BodyOutcome::Cancelled),
         SignalState::Fired {
             cause: CancelCause::ClaimLost,
@@ -1238,7 +1252,13 @@ pub(super) async fn async_seat_run(
     let (end, post) = match (signal.state(), work) {
         (
             SignalState::Fired {
-                cause: CancelCause::Operator | CancelCause::ClaimLost | CancelCause::WakeUpTimeLimit,
+                cause:
+                    CancelCause::Operator
+                    | CancelCause::WorkflowEnding
+                    | CancelCause::WorkflowStopSteps
+                    | CancelCause::RunCancel
+                    | CancelCause::ClaimLost
+                    | CancelCause::WakeUpTimeLimit,
             },
             _,
         ) => cancelled_before_body(context, run_ref).await,
@@ -1407,7 +1427,12 @@ async fn async_body(
                         after_return(context, run_ref, &scope, end, grace, started_at).await
                     }
                     SignalState::Fired {
-                        cause: CancelCause::Operator | CancelCause::WakeUpTimeLimit,
+                        cause:
+                            CancelCause::Operator
+                            | CancelCause::WorkflowEnding
+                            | CancelCause::WorkflowStopSteps
+                            | CancelCause::RunCancel
+                            | CancelCause::WakeUpTimeLimit,
                     } => {
                         // The body returned after the operator/wake-up cancel: what it
                         // returned is dropped.
@@ -2096,6 +2121,18 @@ const GATE_END_PATH_CLAIM_LOST_STOPPED: u8 = 9;
 const GATE_WAKE_UP_TIME_LIMIT_FIRED: u8 = 10;
 /// A wake-up time limit stop stopped the end path.
 const GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED: u8 = 11;
+/// A workflow-ending stop came first while the body ran.
+const GATE_WORKFLOW_ENDING_FIRED: u8 = 12;
+/// A workflow-ending stop stopped the end path.
+const GATE_END_PATH_WORKFLOW_ENDING_STOPPED: u8 = 13;
+/// A workflow-stop-steps stop came first while the body ran.
+const GATE_WORKFLOW_STOP_STEPS_FIRED: u8 = 14;
+/// A workflow-stop-steps stop stopped the end path.
+const GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED: u8 = 15;
+/// A run-cancel stop came first while the body ran.
+const GATE_RUN_CANCEL_FIRED: u8 = 16;
+/// A run-cancel stop stopped the end path.
+const GATE_END_PATH_RUN_CANCEL_STOPPED: u8 = 17;
 
 /// Which came first for a thread run whose body ran: its return, its
 /// deadline, or a stop of the parent (an operator cancel, or a lost claim).
@@ -2204,10 +2241,16 @@ impl RunGate {
     /// claim.
     pub(super) fn cancel(&self, cause: CancelRunCause) -> GateCancel {
         let (fired, end_path_stopped) = match cause {
-            CancelRunCause::Operator
-            | CancelRunCause::WorkflowEnding
-            | CancelRunCause::WorkflowStopSteps
-            | CancelRunCause::RunCancel => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
+            CancelRunCause::Operator => (GATE_CANCEL_FIRED, GATE_END_PATH_CANCEL_STOPPED),
+            CancelRunCause::WorkflowEnding => (
+                GATE_WORKFLOW_ENDING_FIRED,
+                GATE_END_PATH_WORKFLOW_ENDING_STOPPED,
+            ),
+            CancelRunCause::WorkflowStopSteps => (
+                GATE_WORKFLOW_STOP_STEPS_FIRED,
+                GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED,
+            ),
+            CancelRunCause::RunCancel => (GATE_RUN_CANCEL_FIRED, GATE_END_PATH_RUN_CANCEL_STOPPED),
             CancelRunCause::ClaimLost => (GATE_CLAIM_LOST_FIRED, GATE_END_PATH_CLAIM_LOST_STOPPED),
             CancelRunCause::WakeUpTimeLimit => (
                 GATE_WAKE_UP_TIME_LIMIT_FIRED,
@@ -2254,6 +2297,21 @@ impl RunGate {
             Err(GATE_CANCEL_FIRED | GATE_END_PATH_CANCEL_STOPPED) => EndPathEntry::AlreadyStopped {
                 cause: CancelCause::Operator,
             },
+            Err(GATE_WORKFLOW_ENDING_FIRED | GATE_END_PATH_WORKFLOW_ENDING_STOPPED) => {
+                EndPathEntry::AlreadyStopped {
+                    cause: CancelCause::WorkflowEnding,
+                }
+            }
+            Err(GATE_WORKFLOW_STOP_STEPS_FIRED | GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED) => {
+                EndPathEntry::AlreadyStopped {
+                    cause: CancelCause::WorkflowStopSteps,
+                }
+            }
+            Err(GATE_RUN_CANCEL_FIRED | GATE_END_PATH_RUN_CANCEL_STOPPED) => {
+                EndPathEntry::AlreadyStopped {
+                    cause: CancelCause::RunCancel,
+                }
+            }
             Err(GATE_CLAIM_LOST_FIRED | GATE_END_PATH_CLAIM_LOST_STOPPED) => {
                 EndPathEntry::AlreadyStopped {
                     cause: CancelCause::ClaimLost,
@@ -2282,11 +2340,29 @@ impl RunGate {
             Err(GATE_CANCEL_FIRED) => GateEnd::CancelFired {
                 cause: CancelRunCause::Operator,
             },
+            Err(GATE_WORKFLOW_ENDING_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::WorkflowEnding,
+            },
+            Err(GATE_WORKFLOW_STOP_STEPS_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::WorkflowStopSteps,
+            },
+            Err(GATE_RUN_CANCEL_FIRED) => GateEnd::CancelFired {
+                cause: CancelRunCause::RunCancel,
+            },
             Err(GATE_CLAIM_LOST_FIRED) => GateEnd::CancelFired {
                 cause: CancelRunCause::ClaimLost,
             },
             Err(GATE_END_PATH_CANCEL_STOPPED) => GateEnd::EndPathStopped {
                 cause: CancelRunCause::Operator,
+            },
+            Err(GATE_END_PATH_WORKFLOW_ENDING_STOPPED) => GateEnd::EndPathStopped {
+                cause: CancelRunCause::WorkflowEnding,
+            },
+            Err(GATE_END_PATH_WORKFLOW_STOP_STEPS_STOPPED) => GateEnd::EndPathStopped {
+                cause: CancelRunCause::WorkflowStopSteps,
+            },
+            Err(GATE_END_PATH_RUN_CANCEL_STOPPED) => GateEnd::EndPathStopped {
+                cause: CancelRunCause::RunCancel,
             },
             Err(GATE_END_PATH_CLAIM_LOST_STOPPED) => GateEnd::EndPathStopped {
                 cause: CancelRunCause::ClaimLost,

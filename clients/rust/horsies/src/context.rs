@@ -368,6 +368,9 @@ fn stop_cause_of_cancel(cause: horsies_core::host::CancelCause) -> StopCause {
     match cause {
         Core::Deadline => StopCause::TimeoutPassed,
         Core::Operator => StopCause::TaskRunCancel,
+        Core::WorkflowEnding => StopCause::WorkflowRunEnding,
+        Core::WorkflowStopSteps => StopCause::StoppedByWorkflowCode,
+        Core::RunCancel => StopCause::TaskRunCancelByRun,
         Core::ClaimLost => StopCause::ClaimLost,
         Core::WakeUpTimeLimit => StopCause::WakeUpTimeLimit,
         Core::WorkerDraining => StopCause::WorkerDraining,
