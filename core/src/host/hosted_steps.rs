@@ -4,8 +4,11 @@
 //!
 //! The core finds the body in the [`AppCode`] of the wake-up. An inline step
 //! body runs with the attempt of its step in scope
-//! ([`current_attempt`](crate::host::current_attempt)): the calls of its
-//! `attempt.app` are fenced by the workflow run fence of the wake-up.
+//! ([`current_attempt`](crate::host::current_attempt)). The calls of its
+//! `attempt.app` run in this process, on the pool of the wake-up, which holds
+//! no connection while the body runs. They build from the facts of the client
+//! that serves the worker ([`HostedCode::app_facts`]), and the origin of each
+//! is the step, with the fence of the wake-up.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,11 +28,11 @@ use tokio::sync::{mpsc, oneshot};
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::HookTargetSpec;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptHandle, Connected, FaultSeam, IdClock};
+use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::task::{RawTaskResult, RegisteredTask, TaskErrorCode};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
-use crate::host::code::AppCode;
+use crate::host::code::{AppCode, DatabaseStepBody};
 use crate::host::step_statements::{
     run_step_statement, StepStatement, StepStatementOutcome, StepStatementRefusal,
 };
@@ -41,26 +44,47 @@ use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
+use crate::workflow_engine::durable::step_without_body::{InProcessStep, StepWithoutBody};
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableContext, DurableStepOutcome, InlineAttemptFacts, InlineStepBodyError,
     InlineStepConfig,
 };
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, WakeUpFence};
 
-/// The code that the wire calls of a wake-up run, and the app database entry
-/// that its database steps send on.
+/// The code that the wire calls of a wake-up run, the app database entry that
+/// its database steps send on, and what the calls of its inline steps run with.
 pub struct HostedCode {
     pub code: Arc<AppCode>,
     pub database_app: AppDatabaseName,
-    /// Where the run ids of the calls that its database steps make come from.
-    pub ids: IdClock,
+    /// The facts of the client that serves the worker: the `attempt.app` calls
+    /// of its inline steps build from them. The run ids of the calls that its
+    /// database steps make come from the same clock.
+    pub app_facts: AttemptAppFacts,
+    /// The fault seam of the calls of its inline steps.
+    pub faults: FaultSeam,
+}
+
+#[cfg(test)]
+impl HostedCode {
+    /// The code `code` of a wake-up in a child of a test worker.
+    pub(crate) fn of_test(code: Arc<AppCode>) -> HostedCode {
+        use crate::operations::wire::operation::BuildFacts;
+        use crate::workflow_engine::durable::database_step_app_database;
+
+        HostedCode {
+            code,
+            database_app: database_step_app_database(),
+            app_facts: AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+            faults: FaultSeam::Production,
+        }
+    }
 }
 
 /// Whether a wake-up has registered code to run steps with.
 #[derive(Clone)]
 pub(crate) enum CodeAccess {
-    /// The wake-up runs a borrowed body (an engine test): no step body is
-    /// registered.
+    /// The replay test of a run, or a borrowed body (an engine test): no step
+    /// body is registered.
     NoCode,
     /// The wake-up runs the code of an app.
     Hosted(Arc<HostedCode>),
@@ -82,11 +106,10 @@ impl HostServices {
         }
     }
 
-    /// The hosted code of a step call of the task `task_name`.
+    /// The hosted code that has the body of the step task `task_name`.
     ///
-    /// Errors: a quarantine `WORKFLOW_CODE_RAISED` when the wake-up has no
-    /// registered code.
-    fn hosted(&self, task_name: &str) -> Result<&Arc<HostedCode>, DurableBodyError> {
+    /// Errors: the detail of a missing body when there is no registered code.
+    fn hosted(&self, task_name: &str) -> Result<&Arc<HostedCode>, QuarantineDetail> {
         match &self.code {
             CodeAccess::Hosted(hosted) => Ok(hosted),
             CodeAccess::NoCode => Err(missing_body(
@@ -95,33 +118,75 @@ impl HostServices {
             )),
         }
     }
+
+    /// The hosted code and the registered task of an inline step.
+    ///
+    /// Errors: the detail of a missing body.
+    fn inline_step_task(
+        &self,
+        task_name: &str,
+    ) -> Result<(&Arc<HostedCode>, RegisteredTask), QuarantineDetail> {
+        let hosted = self.hosted(task_name)?;
+        match hosted.code.tasks().get(task_name) {
+            Some(task) => Ok((hosted, task.clone())),
+            None => Err(missing_body(
+                task_name,
+                "no body is registered under the task name",
+            )),
+        }
+    }
+
+    /// The hosted code and the registered body of a database step.
+    ///
+    /// Errors: the detail of a missing body.
+    fn database_step_body(
+        &self,
+        task_name: &str,
+    ) -> Result<(&Arc<HostedCode>, Arc<dyn DatabaseStepBody>), QuarantineDetail> {
+        let hosted = self.hosted(task_name)?;
+        let name = RegisteredName::new(task_name.to_owned())
+            .map_err(|refused| missing_body(task_name, &refused.to_string()))?;
+        match hosted.code.database_step(&name) {
+            Some(body) => Ok((hosted, body)),
+            None => Err(missing_body(
+                task_name,
+                "the app registers no database step body",
+            )),
+        }
+    }
 }
 
-/// The quarantine of a step whose body the app does not register.
-fn missing_body(task_name: &str, why: &str) -> DurableBodyError {
-    DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+/// The quarantine detail of a listed step whose body this process does not
+/// register.
+fn missing_body(task_name: &str, why: &str) -> QuarantineDetail {
+    QuarantineDetail::code_raised(
         CodePlace::DurableFunctionBody,
         &format!("no registered body for the step task {task_name}: {why}"),
-    ))
+    )
 }
 
-/// Runs the inline step `task_name` with the registered task body.
+/// Runs the inline step `task_name` with the registered task body. The attempt
+/// of the body serves `attempt.app` from the facts of the hosted code. A step
+/// with a recorded outcome gives it again and needs no body.
 ///
-/// Errors: as the engine's inline step, and a quarantine
-/// `WORKFLOW_CODE_RAISED` when the app registers no body for the task.
+/// Errors: as the engine's inline step. A task with no body in this process
+/// quarantines the run: with `STEP_NOT_IN_DEFINITIONS` when the definitions do
+/// not list it, and with `WORKFLOW_CODE_RAISED` when they do.
 pub(crate) async fn run_hosted_inline_step(
     context: &mut DurableContext,
     services: &HostServices,
     step: InlineStepCall,
 ) -> Result<DurableStepOutcome, DurableBodyError> {
-    let hosted = services.hosted(&step.task_name)?;
-    let task = match hosted.code.tasks().get(&step.task_name) {
-        Some(task) => task.clone(),
-        None => {
-            return Err(missing_body(
-                &step.task_name,
-                "no body is registered under the task name",
-            ))
+    let (hosted, task) = match services.inline_step_task(&step.task_name) {
+        Ok(registered) => registered,
+        Err(missing) => {
+            let call = StepWithoutBody {
+                form: InProcessStep::Inline,
+                task_name: &step.task_name,
+                plain_input: &step.plain_input,
+                missing,
+            };
+            return context.step_without_body(call).await;
         }
     };
     let connected = Arc::new(Connected::new(
@@ -143,8 +208,9 @@ pub(crate) async fn run_hosted_inline_step(
                 step_task_run: TaskRunId::new(facts.step_task_run_id),
             }),
             Arc::clone(&connected),
-            FaultSeam::Production,
-        );
+            hosted.faults.clone(),
+        )
+        .serving_app(AttemptApp::OfClient(hosted.app_facts.clone()));
         run_task_body(task.clone(), attempt, input)
     };
     context
@@ -226,8 +292,9 @@ fn unhandled(message: String) -> InlineStepBodyError {
 
 /// The end of an inline step from the result of its task body. Pure.
 ///
-/// A custom code is a declared failure; the retry policy of the step decides
-/// from the code. A built-in code is an unhandled failure.
+/// A custom code is a declared failure. A built-in code (a returned failed
+/// outcome, an output that does not encode) stays the code of the step. The
+/// retry policy of the step decides from the code.
 fn inline_end_of(raw: RawTaskResult) -> Result<Vec<u8>, InlineStepBodyError> {
     match raw {
         RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
@@ -241,50 +308,56 @@ fn inline_end_of(raw: RawTaskResult) -> Result<Vec<u8>, InlineStepBodyError> {
                 .to_owned(),
             retryable: false,
         }),
-        RawTaskResult::Err(error) => match &error.error_code {
-            TaskErrorCode::Custom(code) => Err(InlineStepBodyError::Declared {
-                error_code: code.as_str().to_owned(),
-                error_message: error.message.clone(),
-                error_data: error
-                    .data
-                    .as_ref()
-                    .map(|data| data.get().as_bytes().to_vec()),
-                retryable: true,
-            }),
-            TaskErrorCode::BuiltIn(_) => Err(InlineStepBodyError::Unhandled {
-                message: format!(
-                    "{}: {}",
-                    error.error_code,
-                    error.message.clone().unwrap_or_default()
-                ),
-                retryable: true,
-            }),
-        },
+        RawTaskResult::Err(error) => {
+            let error_data = error
+                .data
+                .as_ref()
+                .map(|data| data.get().as_bytes().to_vec());
+            match error.error_code {
+                TaskErrorCode::Custom(code) => Err(InlineStepBodyError::Declared {
+                    error_code: code.as_str().to_owned(),
+                    error_message: error.message,
+                    error_data,
+                    retryable: true,
+                }),
+                TaskErrorCode::BuiltIn(error_code) => Err(InlineStepBodyError::BuiltIn {
+                    error_code,
+                    error_message: error.message,
+                    error_data,
+                    retryable: true,
+                }),
+            }
+        }
     }
 }
 
-/// Runs the database step `task_name` with the registered database step body.
+/// Runs the database step `task_name` with the registered database step body. A
+/// step with a recorded outcome gives it again and needs no body.
 ///
-/// Errors: as the engine's database step, and a quarantine
-/// `WORKFLOW_CODE_RAISED` when the app registers no body for the task.
+/// Errors: as the engine's database step. A task with no body in this process
+/// quarantines the run: with `STEP_NOT_IN_DEFINITIONS` when the definitions do
+/// not list it, and with `WORKFLOW_CODE_RAISED` when they do.
 pub(crate) async fn run_hosted_database_step(
     context: &mut DurableContext,
     services: &HostServices,
     step: DatabaseStepCall,
 ) -> Result<DurableStepOutcome, DurableBodyError> {
-    let hosted = services.hosted(&step.task_name)?;
-    let name = RegisteredName::new(step.task_name.clone())
-        .map_err(|refused| missing_body(&step.task_name, &refused.to_string()))?;
-    let Some(body) = hosted.code.database_step(&name) else {
-        return Err(missing_body(
-            &step.task_name,
-            "the app registers no database step body",
-        ));
+    let (hosted, body) = match services.database_step_body(&step.task_name) {
+        Ok(registered) => registered,
+        Err(missing) => {
+            let call = StepWithoutBody {
+                form: InProcessStep::Database,
+                task_name: &step.task_name,
+                plain_input: &step.plain_input,
+                missing,
+            };
+            return context.step_without_body(call).await;
+        }
     };
     let target = DatabaseStepTarget {
         pool: context.pool(),
         app_database: hosted.database_app.clone(),
-        ids: hosted.ids,
+        ids: hosted.app_facts.build_facts().ids,
     };
     let slot = Arc::clone(&services.open_step);
     let input = step.plain_input.clone();

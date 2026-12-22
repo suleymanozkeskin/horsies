@@ -21,7 +21,7 @@
 //!   verbatim without re-running the closure.
 
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
+use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
+    checkout_batch, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -46,8 +46,8 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::task::{
-    AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, RerunEpoch, RootOrigin, TaskAttempt,
-    TaskRunOrigin,
+    AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
+    RootOrigin, TaskAttempt, TaskRunOrigin,
 };
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -72,9 +72,7 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{
-    DetailTarget, QuarantineDetail, StepDefinitionMiss, UnreadableRecord,
-};
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
@@ -99,14 +97,6 @@ pub(crate) fn step_attempt_claimed_at(
         _ => began_at,
     }
 }
-
-static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
-    "durable_inline_lookup_task_name",
-    "SELECT task_name_id, options_id \
-     FROM horsies.horsies_task_names \
-     WHERE name = $1",
-    &[ParameterType::Text],
-);
 
 static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_inline_insert_task_run_with_feed",
@@ -234,6 +224,15 @@ pub enum InlineStepBodyError {
     /// Declared business failure with a registered error code.
     Declared {
         error_code: String,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retryable: bool,
+    },
+    /// The body ended with a built-in code (a returned failed outcome, an
+    /// output that does not encode): the step ends with that code, as the
+    /// attempt of a queued task run does.
+    BuiltIn {
+        error_code: BuiltInTaskCode,
         error_message: Option<String>,
         error_data: Option<Vec<u8>>,
         retryable: bool,
@@ -408,34 +407,15 @@ where
         meta,
     )?;
 
-    // Resolve registered task name (quarantine if undeclared).
-    let tn_rows = crate::broker::core_rows::query_on(
-        &mut conn,
-        log,
-        &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(tn_row) = tn_rows.first() else {
-        return Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepNotInDefinitions {
-                step_seq: req.step_seq,
-                target: DetailTarget::task(&req.task_name),
-                miss: StepDefinitionMiss::NotRegistered,
-            },
-        ));
-    };
-    let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
-    let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
-    require_step_listed_on(
+    let ListedTask {
+        task_name_id,
+        options_id,
+    } = listed_task_on(
         &mut conn,
         log,
         req.workflow_version_id,
         req.step_seq,
-        StepDefinition::Task {
-            task_name_id,
-            name: &req.task_name,
-        },
+        &req.task_name,
         deadline,
     )
     .await?;
@@ -685,6 +665,40 @@ where
                     error_message.as_deref(),
                     error_data.as_deref(),
                     after_declared_failure(&req.config.retry, attempt, &error_code, retryable),
+                    false,
+                    deadline,
+                )
+                .await?;
+                Ok(res)
+            }
+            BodyRunOutcome::Err(InlineStepBodyError::BuiltIn {
+                error_code,
+                error_message,
+                error_data,
+                retryable,
+            }) => {
+                let res = finish_inline_failure_tx(
+                    pool,
+                    log,
+                    codec,
+                    &run_leaf,
+                    &steps_leaf,
+                    &outcomes_leaf,
+                    req,
+                    task_run_id,
+                    task_name_id,
+                    attempt,
+                    began_at,
+                    SeatEndCode::BodyEnded,
+                    &ErrorCodeText::engine_written(error_code.as_str()),
+                    error_message.as_deref(),
+                    error_data.as_deref(),
+                    after_declared_failure(
+                        &req.config.retry,
+                        attempt,
+                        error_code.as_str(),
+                        retryable,
+                    ),
                     false,
                     deadline,
                 )
