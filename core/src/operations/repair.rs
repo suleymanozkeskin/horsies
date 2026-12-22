@@ -39,6 +39,7 @@
     clippy::unused_result_ok
 )]
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -331,6 +332,25 @@ fn end_call<A>(
     Applied::Failed(failure)
 }
 
+/// The refusals of a call that its caller asked for as `copy`. The caller of a
+/// repeat learns also that the record of the first call is gone
+/// (`OutcomeUnknowable`); no first copy gives that answer. Pure.
+fn refusals_of_copy(
+    copy: CallCopy,
+    refusals: &'static [RefusalCode],
+) -> Cow<'static, [RefusalCode]> {
+    match copy {
+        CallCopy::First => Cow::Borrowed(refusals),
+        CallCopy::Repeat => Cow::Owned(
+            refusals
+                .iter()
+                .copied()
+                .chain([RefusalCode::OutcomeUnknowable])
+                .collect(),
+        ),
+    }
+}
+
 /// The final try as the answer of a call that refuses with `allowed`: a repeat
 /// that found that the outcome of the lost try cannot be known answers
 /// `lost_kind`, the lost reply of that try, when the call has no
@@ -373,17 +393,18 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
         target: op.target(),
     };
     let lost_kind = crate::operations::dispatch::lost_reply_kind(&op.lost_reply());
+    let refusals = refusals_of_copy(mode.copy, O::REFUSALS);
     let applied = as_answer_of_the_call(
         apply_within_bound(on, op, mode, faults, within).await,
         &lost_kind,
-        O::REFUSALS,
+        &refusals,
     );
     settle(
         applied,
         O::CALL,
         subject,
         lost_kind,
-        O::REFUSALS,
+        &refusals,
         faults,
         O::PROGRESS_WRITE_ANSWER,
     )

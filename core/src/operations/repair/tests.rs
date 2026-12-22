@@ -45,6 +45,20 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 /// connection.
 const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_v10r_unused";
 
+/// The record of a call is gone for a repeat only: the caller of a repeat gets
+/// that answer, also from a call that does not list it; a first copy keeps its
+/// own list.
+#[test]
+fn only_a_repeat_adds_the_answer_that_its_record_is_gone() {
+    let listed: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
+
+    assert_eq!(*refusals_of_copy(CallCopy::First, listed), *listed);
+    assert_eq!(
+        *refusals_of_copy(CallCopy::Repeat, listed),
+        [RefusalCode::OutcomeUnknown, RefusalCode::OutcomeUnknowable]
+    );
+}
+
 fn scripted_connection() -> Connected {
     Connected::new(
         ConnectedScope::WakeUpChild {
