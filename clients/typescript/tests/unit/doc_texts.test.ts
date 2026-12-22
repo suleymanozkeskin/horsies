@@ -19,6 +19,10 @@ const VALUES = path.join(TS_ROOT, "horsies/src/api/values.ts");
 // without a change here; a check that compares nothing, or only a part of the client, fails.
 const MINIMUM_COMPARED_TEXTS = 1_220;
 
+// Each test builds a type checker of both sides: measured 6 to 7 s at a load average of 32, over the default limit of
+// 5 s of `bun test`. Engine tuning: a higher limit only waits longer for a hung run; it changes no result.
+const TEST_LIMIT_MS = 120_000;
+
 const OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
   module: ts.ModuleKind.ESNext,
@@ -43,14 +47,14 @@ function planted(file: string, find: string, replace: string): readonly Differen
 }
 
 describe("doc texts of the client", () => {
-  it("every public name carries the text of the spec", () => {
+  it("every public name carries the text of the spec", { timeout: TEST_LIMIT_MS }, () => {
     const { compared, differences } = compareDocTexts(spec, docTexts(ts, CLIENT_ENTRY, OPTIONS));
     const lines = differences.map((item) => `${item.name}: ${item.what} (${item.client?.place ?? item.spec?.place})`);
     assert.deepEqual(lines, []);
     assert.ok(compared >= MINIMUM_COMPARED_TEXTS, `only ${compared} texts were compared`);
   });
 
-  it("names a text that was removed", () => {
+  it("names a text that was removed", { timeout: TEST_LIMIT_MS }, () => {
     const found = planted(VALUES, "/** Holds when at least `minCompleted` members hold. */\n", "");
     assert.deepEqual(
       found.map((item) => [item.name, item.what]),
@@ -58,7 +62,7 @@ describe("doc texts of the client", () => {
     );
   });
 
-  it("names a text with another word", () => {
+  it("names a text with another word", { timeout: TEST_LIMIT_MS }, () => {
     const found = planted(VALUES, "Holds when at least `minCompleted`", "Holds when at most `minCompleted`");
     assert.deepEqual(
       found.map((item) => [item.name, item.what]),
