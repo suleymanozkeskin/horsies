@@ -66,10 +66,12 @@ macro_rules! blocking_effect_task {
     };
 }
 
+pub mod app_database_identity;
 pub mod approvals;
 pub mod audit;
 pub mod back_office;
 pub mod batch_import;
+pub mod body_guards;
 pub mod books;
 pub mod boot_faults;
 pub mod campaign;
@@ -83,9 +85,11 @@ pub mod command_line;
 pub mod common;
 pub mod console;
 pub mod deploy_check;
+pub mod deploy_refusals;
 pub mod digest;
 pub mod dock;
 pub mod draining_nodes;
+pub mod ending_poison;
 pub mod failures;
 pub mod fleet;
 pub mod fulfilment;
@@ -104,6 +108,8 @@ pub mod monthly_report;
 pub mod noisy;
 pub mod notifications;
 pub mod observed_fulfilment;
+pub mod observed_logs;
+pub mod observed_metrics;
 pub mod onboarding;
 pub mod one_key;
 pub mod one_seat;
@@ -114,6 +120,7 @@ pub mod pipeline;
 pub mod poison_wake_up;
 pub mod price_watch;
 pub mod pricing;
+pub mod queue_wakes;
 pub mod queues;
 pub mod quotes;
 pub mod records;
@@ -125,6 +132,7 @@ pub mod release_train;
 pub mod render_jobs;
 pub mod repricing;
 pub mod rerun_desk;
+pub mod retention;
 pub mod reviews;
 pub mod rolling_restart;
 pub mod sched_ops;
@@ -134,6 +142,7 @@ pub mod storefront;
 pub mod sweep;
 pub mod tickets;
 pub mod topologies;
+pub mod web_ui;
 pub mod whole_key;
 pub mod worker_batch;
 pub mod worker_lifecycle;
@@ -163,6 +172,26 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
     }
     if matches!(selection.program, Program::SchedOps) {
         return sched_ops::create_worker_client(selection, database_url);
+    }
+    if matches!(selection.program, Program::AppDatabaseIdentity) {
+        let app_url = std::env::var(app_database_identity::APP_DATABASE_URL_VARIABLE)
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{} is not set in this process",
+                    app_database_identity::APP_DATABASE_URL_VARIABLE
+                )
+            });
+        return app_database_identity::client(
+            app_database_identity::definitions(),
+            database_url,
+            &app_url,
+        );
+    }
+    if matches!(selection.program, Program::ObservedLogs) {
+        return observed_logs::client(database_url);
+    }
+    if matches!(selection.program, Program::ObservedMetrics) {
+        return observed_metrics::client(database_url, observed_metrics::port_from_environment());
     }
     if matches!(selection.program, Program::ObservedFulfilment) {
         let config = observed_fulfilment::configure(
@@ -242,6 +271,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         ),
         Program::Meter => (
             meter::definitions(selection.mode),
+            meter::worker(selection.mode),
+        ),
+        Program::MeterLarge => (
+            meter::definitions_large(selection.mode),
             meter::worker(selection.mode),
         ),
         Program::LedgerPosting => (
@@ -402,6 +435,27 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             claim_flow::definitions(selection.mode, selection.build),
             claim_flow::worker(selection.mode),
         ),
+        Program::BodyGuards => (
+            body_guards::definitions(selection.mode),
+            body_guards::worker(selection.mode),
+        ),
+        Program::EndingPoison => (
+            ending_poison::definitions(selection.mode),
+            ending_poison::worker(selection.mode),
+        ),
+        Program::DeployRefusalsSubset => (
+            deploy_refusals::subset_definitions(),
+            deploy_refusals::worker(),
+        ),
+        Program::DeployRefusalsConflict => (
+            deploy_refusals::conflict_definitions(),
+            deploy_refusals::worker(),
+        ),
+        Program::AppDatabaseIdentity | Program::ObservedLogs | Program::ObservedMetrics => {
+            panic!("this program is handled before the standard worker config")
+        }
+        Program::WebUi => (web_ui::definitions(), web_ui::worker()),
+        Program::Retention => (retention::definitions(), retention::worker()),
         Program::Pricing => (
             pricing::definitions(selection.mode, selection.build),
             pricing::worker(selection.mode),
@@ -438,6 +492,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             queues::definitions(selection.mode),
             queues::worker(selection.mode, selection.build),
         ),
+        Program::QueueWakes => (queue_wakes::definitions(), queue_wakes::worker()),
         Program::BackOffice => (
             back_office::definitions(selection.mode),
             back_office::worker(selection.mode),

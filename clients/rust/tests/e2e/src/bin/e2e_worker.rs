@@ -11,7 +11,7 @@
 
 use std::process::ExitCode;
 
-use horsies::WorkerExitCode;
+use horsies::{Reason, ServeReason, WorkerExitCode};
 use horsies_e2e::ledger::DATABASE_URL_VARIABLE;
 use horsies_e2e::programs;
 use horsies_e2e::selection::Selection;
@@ -52,7 +52,16 @@ async fn main() -> ExitCode {
             ExitCode::from(EXIT_STOPPED)
         }
         Err(reason) => {
-            eprintln!("worker not served: {reason:?}");
+            let code = reason.code();
+            let detail = reason.detail().unwrap_or("");
+            match &reason {
+                ServeReason::DeployError(_) | ServeReason::InvalidCall(_) => {
+                    eprintln!("worker refused ({code}): {detail}");
+                }
+                ServeReason::TransientError(_) => {
+                    eprintln!("worker transient error ({code}): {detail}");
+                }
+            }
             ExitCode::from(WorkerExitCode::of_serve_reason(&reason).number())
         }
     }
