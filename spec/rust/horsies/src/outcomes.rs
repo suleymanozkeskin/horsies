@@ -1389,6 +1389,7 @@ pub enum OutcomeKind {
 }
 
 impl OutcomeKind {
+    /// The stable text of the outcome (`NotSent` gives `"NOT_SENT"`).
     pub fn text(self) -> &'static str {
         unimplemented!("API design crate")
     }

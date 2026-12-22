@@ -79,7 +79,7 @@ pub struct OutputWriter {
 
 impl OutputWriter {
     /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
-    /// another cause gives no outcome and the attempt goes on: the core records the failure and answers success.
+    /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
         use horsies_core::operations::attempts::{OutputChunk, OutputSeq, WriteOutput};
         use std::sync::atomic::Ordering;

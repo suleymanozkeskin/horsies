@@ -40,6 +40,8 @@ pub struct OutputWriter {
 }
 
 impl OutputWriter {
+    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
+    /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
         unimplemented!("API design crate")
     }
@@ -1298,18 +1300,21 @@ pub struct StepEndHookInput<In, T, E, N = StepEndReason> {
 }
 
 impl<In, T, E> RunEndHookInput<In, T, E> {
+    /// How the run ended: a declared error and a system failure are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
     }
 }
 
 impl<In, T> GraphRunEndHookInput<In, T> {
+    /// How the graph run ended: a system failure and an end join that was not met are `Failed`.
     pub fn end_kind(&self) -> RunEndKind {
         unimplemented!("API design crate")
     }
 }
 
 impl<In, T, E, N> StepEndHookInput<In, T, E, N> {
+    /// How the step ended. A step end hook starts after the step ended or was released, so a skipped node is a defect.
     pub fn end_kind(&self) -> StepEndKind {
         unimplemented!("API design crate")
     }

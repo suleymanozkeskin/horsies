@@ -57,6 +57,9 @@ impl TestSettings {
     pub fn wake_up_crash_limit(self, limit: u32) -> TestSettings {
         unimplemented!("API design crate")
     }
+    /// The bound that a call of the test runtime's client repairs a lost reply within. A bound of 0 is one try, as in
+    /// every client. A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic
+    /// with `HorsiesDefect`).
     pub fn give_up_after(self, bound: Duration) -> TestSettings {
         unimplemented!("API design crate")
     }

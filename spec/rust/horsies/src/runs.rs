@@ -190,6 +190,7 @@ pub enum RefFact<T> {
 }
 
 impl<T> RefFact<T> {
+    /// The known value, or `None` when the ref does not carry it.
     pub fn known(self) -> Option<T> {
         unimplemented!("API design crate")
     }

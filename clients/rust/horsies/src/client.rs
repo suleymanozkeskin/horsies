@@ -662,7 +662,7 @@ impl Config {
 // Checks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
+/// The closed list of configuration, static-check and live-check problem codes.
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`

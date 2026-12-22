@@ -623,6 +623,7 @@ pub struct BodyFacts {
 }
 
 impl BodyFacts {
+    /// The facts of a body that names no patch and no step target.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute() -> BodyFacts {
         BodyFacts {

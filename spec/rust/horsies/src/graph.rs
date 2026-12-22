@@ -33,9 +33,10 @@ impl<T> NodeValue<T> {
 impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {}
 impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for NodeValue<T> {}
 
-/// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). A type of its
-/// own, not `NodeValue<NodeOutcome<..>>`: the form that it reads (the core's outcome JSON, `kind` is `ok`, `err`,
-/// `cancelled`, `skipped` or `released`) comes from the type, and no decoder guesses it.
+/// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). The builder puts a
+/// stand-in here, and horsies puts the core's outcome JSON here before the later node runs
+/// (`{"kind": "ok" | "err" | "not_ended" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own,
+/// not `NodeValue<NodeOutcome<..>>`: a decoder that tries one form and then the other guesses.
 // `WorkNode::outcome` and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of
 // `NodeValue<NodeOutcome<T, E, N>>`.
 #[derive(Debug, Clone)]

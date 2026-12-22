@@ -803,6 +803,8 @@ impl Client {
 }
 
 impl OutputWriter {
+    /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
+    /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub fn write(&self, chunk: &[u8]) {
         unimplemented!("API design crate")
     }
