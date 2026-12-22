@@ -1179,7 +1179,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+        connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...
@@ -1426,4 +1427,5 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
         `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
         interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
+        call is a stop request: the worker drains, and the cancel goes on after it."""

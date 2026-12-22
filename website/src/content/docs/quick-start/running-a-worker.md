@@ -180,6 +180,8 @@ See [CLI Reference](/horsies/cli/) for the output of each exit code.
 
 `app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path.
 
+A cancel of `await app.serve()` is a stop request: the worker drains, and the cancel goes on after the worker stopped. When the program closes the app while the worker drains, the calls of the running attempts go on, because the worker has connections of its own.
+
 The worker child processes import the same locator. Keep the import of `app.py` free of work that must not run in each child.
 
 ## Stop the Worker

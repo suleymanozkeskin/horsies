@@ -1438,7 +1438,8 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
+    /// attempts go on.
     pub async fn close(self) {
         unimplemented!("API design crate")
     }
@@ -1772,7 +1773,8 @@ impl Client {
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
-    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`. Keep the future until it ends: a drop of it
+    /// gives the worker no drain. To stop the worker, send the process a stop signal or drain the worker.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         unimplemented!("API design crate")
     }

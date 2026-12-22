@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -1076,6 +1077,26 @@ class WorkerStopCause(Enum):
 class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
+
+
+async def end_of_serve(ended: asyncio.Future[dict[str, object]], stop_signal: _core.CoreStopSignal) -> dict[str, object]:
+    """The answer of the running worker `ended`. A cancel of this wait is a stop request: the worker drains first, in the
+    bounds of its stop, and the cancel goes on after it.
+
+    Raises:
+        asyncio.CancelledError: the caller was cancelled, and the worker ended.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not ended.done():
+        try:
+            await asyncio.wait({ended})
+        except asyncio.CancelledError as error:
+            stop_signal.trigger()
+            cancelled = error
+    answer = ended.result()
+    if cancelled is not None:
+        raise cancelled
+    return answer
 
 
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.

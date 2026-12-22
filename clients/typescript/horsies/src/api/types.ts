@@ -5591,8 +5591,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** Closes the connections of the app. A call of the app after it is a defect. `await using app = ...` closes it at
-   * the end of the block. */
+  /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
+   * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
+   * the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
