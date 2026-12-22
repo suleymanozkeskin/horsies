@@ -1216,8 +1216,11 @@ pub struct ReplayReport {
 pub enum ReplayAnswer {
     /// Every open run replays on this build with no problem.
     ReplayClean { report: ReplayReport },
-    /// This build would quarantine open runs (`groups` is not empty).
-    ReplayFoundProblems { groups: Vec<ReplayQuarantineGroup> },
+    /// This build would quarantine open runs (`groups` is not empty). `report` holds the counts of the test.
+    ReplayFoundProblems {
+        groups: Vec<ReplayQuarantineGroup>,
+        report: ReplayReport,
+    },
     /// No problem found, but some runs were not tested (`report.could_not_test` or `report.not_tested`).
     ReplayIncomplete { report: ReplayReport },
 }

@@ -752,7 +752,7 @@ pub struct ReasonFacts {
     pub code: ReasonCode,
     pub retry: RetryCondition,
     pub subject: ReasonSubject,
-    pub detail: String,
+    pub detail: Option<String>,
 }
 
 impl<E: HorsiesError> From<E> for AttemptStop<E> {

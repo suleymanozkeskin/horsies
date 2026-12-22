@@ -786,6 +786,27 @@ pub enum EndedBy {
     Recovery,
 }
 
+/// What horsies wrote as the end of an attempt: a built-in code, or the deadline cause of a task run whose deadline
+/// passed. A passed deadline is no failure code, so it has its own variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptEndCode {
+    BuiltIn(BuiltInCode),
+    DeadlinePassed(DeadlineCause),
+}
+
+impl AttemptEndCode {
+    /// The stable code text (`"TASK_STUCK"`, `"DEADLINE_PASSED_BEFORE_ATTEMPT"`).
+    pub fn text(self) -> &'static str {
+        unimplemented!("API design crate")
+    }
+}
+
+impl fmt::Display for AttemptEndCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
 /// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
@@ -797,7 +818,7 @@ pub enum AttemptEnd {
         ended_at: Timestamp,
     },
     EndedByHorsies {
-        code: BuiltInCode,
+        code: AttemptEndCode,
         ended_by: EndedBy,
         ended_at: Timestamp,
     },
