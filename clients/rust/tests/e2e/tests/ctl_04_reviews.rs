@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use horsies::{
     AttemptEnd, AttemptFacts, CancelCause, CancelScope, Client, CommandOutcome, EndHooksAnswer,
-    NoError, Origin, RunEndKind, RunId, StartOutcome, TaskCancelReason, TaskRunEndCancel,
-    TaskRunEndReason, TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
+    NoError, Origin, RunEndKind, RunId, SendOutcome, StartOutcome, TaskCancelReason,
+    TaskRunEndCancel, TaskRunEndReason, TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError,
 };
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -158,7 +158,6 @@ async fn wait_task_completed_done(app: &Client, run: &TaskRef) -> Done {
 fn check_task_state_cancelled(state: &horsies::TaskRunStatus, subject: &str) {
     match state {
         TaskRunStatus::Ended(ended) => {
-            // guarantee: X12
             assert_eq!(ended.end, RunEndKind::Cancelled, "{subject}: state {state}")
         }
         other => panic!("{subject}: state {other}"),
@@ -280,6 +279,7 @@ async fn scenario(mode: Mode) {
             requested_at.elapsed() >= program::KILL_GRACE,
             "killed before its grace"
         );
+        // guarantee: X12
         assert!(
             !process_alive(killed_pid),
             "the child process {killed_pid} of hold_killed still runs"
@@ -504,6 +504,109 @@ async fn ctl_04_leave_to_body_task_is_not_killed_after_its_grace() {
             .await
             .unwrap_or_else(|error| panic!("open gate {gate}: {error}"));
     }
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no_attempt() {
+    use horsies_e2e::programs::parked_step as ps;
+
+    let mut scenario = Scenario::start(WORKER, "ctl04_claimed_cancel")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ParkedPrefetch, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(ps::definitions(), &url).expect("the app");
+    wait_for_workers(&app, 1).await;
+    let blocker = match when_range_open(async || {
+        app.send(ps::blocker_call(ps::ClaimIn {
+            key: "b".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("send blocker: {other:?}"),
+    };
+    wait_body_started(
+        &url,
+        "blocker",
+        "b",
+        "blocker holding the only isolated seat",
+    )
+    .await;
+    let victim = match when_range_open(async || {
+        app.send(ps::step_call(ps::ClaimIn {
+            key: "victim".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        SendOutcome::Sent(sent) => sent.run,
+        other => panic!("send victim: {other:?}"),
+    };
+    wait_until(
+        async || match app.state(&victim).await {
+            Ok(state) => matches!(
+                state.state,
+                TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Claimed
+            )
+            .then_some(()),
+            Err(reason) => panic!("state of victim: {reason}"),
+        },
+        STEP_BOUND,
+        "victim claimed ahead behind blocker",
+    )
+    .await;
+    let claimed = invariants::attempts(&app, &victim).await;
+    assert!(
+        matches!(claimed.as_slice(), [AttemptFacts::Open(open)] if open.began_at.is_none()),
+        "{claimed:?}"
+    );
+    let cancelled = app
+        .cancel(&victim, CancelScope::OnlyIfNotRunning, "cancel claimed")
+        .await;
+    // guarantee: C15
+    assert!(
+        matches!(cancelled, CommandOutcome::Applied { .. }),
+        "cancel claimed victim: {cancelled:?}"
+    );
+    wait_cancelled(&app, &victim, "victim").await;
+    let attempts = invariants::attempts(&app, &victim).await;
+    // guarantee: C15
+    assert!(attempts.is_empty(), "{attempts:?}");
+    ledger::open_gate(&url, ps::BLOCKER_GATE)
+        .await
+        .expect("open blocker gate");
+    match app.wait(&blocker, STEP_BOUND).await {
+        Ok(WaitAnswer::Completed(done)) => assert_eq!(
+            done,
+            ps::StepDone {
+                key: "b".to_owned()
+            }
+        ),
+        other => panic!("blocker end: {other:?}"),
+    }
+    let starts = invariants::ledger_starts(&url, Some("step")).await;
+    assert!(
+        !starts.iter().any(|start| start.key == "victim"),
+        "victim started after cancel: {starts:?}"
+    );
+    let _exit = scenario
+        .workers
+        .get(worker)
+        .terminate()
+        .expect("worker stops");
     app.close().await;
     scenario.finish().expect("no child process leaked");
 }

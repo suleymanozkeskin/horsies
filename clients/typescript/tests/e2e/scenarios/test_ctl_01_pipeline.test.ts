@@ -277,8 +277,89 @@ async function letFinishRun(app: H.Horsies, prog: Program, url: string, tree: Tr
     );
   }
 
+  const pausedEnding = await app.pause(tree.root, { reason: "pause of an ending run" });
+
+  // guarantee: G7
+  assert.ok(
+    pausedEnding.kind === "NOT_APPLIED" && pausedEnding.reason.kind === "COMMAND_NOT_ALLOWED_IN_STATE",
+    `${tree.label}: pause ending ${JSON.stringify(pausedEnding)}`,
+  );
+  const resumedEnding = await app.resume(tree.root, { reason: "resume of an ending run" });
+
+  // guarantee: G7
+  assert.ok(
+    resumedEnding.kind === "NOT_APPLIED" && resumedEnding.reason.kind === "COMMAND_NOT_ALLOWED_IN_STATE",
+    `${tree.label}: resume ending ${JSON.stringify(resumedEnding)}`,
+  );
+
+  const failedEnding = await app.fail(tree.root, {
+    runningSteps: "STOP_RUNNING_STEPS",
+    reason: "fail of an ending run",
+  });
+
+  // guarantee: R42p
+  assert.ok(
+    failedEnding.kind === "NOT_APPLIED" && failedEnding.reason.kind === "COMMAND_NOT_ALLOWED_IN_STATE",
+    `${tree.label}: fail ending ${JSON.stringify(failedEnding)}`,
+  );
+
   await openStageGates(url, tree.label);
   await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
+
+  return tree;
+}
+
+async function letFinishFailRun(app: H.Horsies, prog: Program, url: string, label: string): Promise<Tree> {
+  const tree = await startPipeline(app, prog, url, label);
+
+  const applied = await app.fail(tree.root, {
+    runningSteps: "LET_RUNNING_STEPS_FINISH",
+    reason: "let finish fail",
+  });
+
+  // guarantee: R42p
+  assert.equal(applied.kind, "APPLIED", `${label}: fail ${JSON.stringify(applied)}`);
+  const seen = await app.state(tree.root);
+
+  // guarantee: R42p
+  assert.ok(
+    seen.kind === "FOUND" && seen.value.state.kind === "OPEN" && seen.value.state.code === "ENDING",
+    `${label}: not ENDING while steps run: ${JSON.stringify(seen)}`,
+  );
+  const causesWhileEnding = await invariants.stateCauses(app, tree.root);
+
+  // guarantee: R42p
+  assert.ok(
+    causesWhileEnding.includes("ENDING_BY_OPERATOR_FAIL"),
+    `${label}: ${JSON.stringify(causesWhileEnding)}`,
+  );
+  await openStageGates(url, label);
+  await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
+
+  return tree;
+}
+
+async function failPausedRun(app: H.Horsies, prog: Program, url: string, label: string): Promise<Tree> {
+  const tree = await startPipeline(app, prog, url, label);
+  const paused = await app.pause(tree.root, { reason: "pause before fail" });
+
+  assert.equal(paused.kind, "APPLIED", `${label}: pause ${JSON.stringify(paused)}`);
+  await waitState(
+    app,
+    tree.root,
+    (state) => state.kind === "PAUSED" && state.pauseReason === "OPERATOR",
+    `${label}: paused`,
+  );
+
+  const failed = await app.fail(tree.root, {
+    runningSteps: "STOP_RUNNING_STEPS",
+    reason: "fail paused run",
+  });
+
+  // guarantee: R42p
+  assert.equal(failed.kind, "APPLIED", `${label}: fail ${JSON.stringify(failed)}`);
+  await helpers.waitForEnd(app, tree.root, { bound: harness.STEP_BOUND });
+  await openStageGates(url, label);
 
   return tree;
 }
@@ -361,6 +442,8 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
           const p3 = await letFinishRun(app, prog, url, await startPipeline(app, prog, url, "P3"));
           const p4 = await stoppedRun(app, prog, url, "P4", "fail");
           const p5 = await stoppedRun(app, prog, url, "P5", "deadline", P5_DEADLINE);
+          const p6 = await letFinishFailRun(app, prog, url, "P6");
+          const p7 = await failPausedRun(app, prog, url, "P7");
           const p1 = await pausedRun(app, prog, url, "P1");
           const end = await helpers.waitForEnd(app, p1.root, { bound: harness.STEP_BOUND });
 
@@ -383,14 +466,16 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
           }
 
           await invariants.checkWorkflowNotCompleted(app, p4.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+          await invariants.checkWorkflowNotCompleted(app, p6.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+          await invariants.checkWorkflowNotCompleted(app, p7.root, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
           await invariants.checkWorkflowNotCompleted(app, p5.root, "DEADLINE_PASSED", "DEADLINE_PASSED", "WORKFLOW_RUN_DEADLINE_PASSED");
 
-          for (const tree of [p2, p3, p4, p5]) {
+          for (const tree of [p2, p3, p4, p5, p6, p7]) {
             await checkChildrenCancelled(app, tree);
             await checkPublishNeverRan(app, prog, tree);
           }
 
-          for (const tree of [p2, p4, p5]) {
+          for (const tree of [p2, p4, p5, p7]) {
             for (const [run, step, definition] of [
               [tree.root, "extract", prog.extract],
               [tree.transform, "clean", prog.clean],
@@ -405,17 +490,18 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
             }
           }
 
-          for (const [run, step, definition] of [
-            [p3.root, "extract", prog.extract],
-            [p3.transform, "clean", prog.clean],
-            [p3.normalize, "normalize_task", prog.normalizeTask],
-            [p3.load, 1, prog.loadStep],
-          ] as const) {
+          for (const [run, step, definition] of [p3, p6].flatMap((tree) => [
+            [tree.root, "extract", prog.extract],
+            [tree.transform, "clean", prog.clean],
+            [tree.normalize, "normalize_task", prog.normalizeTask],
+            [tree.load, 1, prog.loadStep],
+          ] as const)) {
             const found = await (app.step as any).call(app, run, step, definition);
 
             assert.equal(found.kind, "FOUND", JSON.stringify(found));
             assert.equal(found.value.facts.state, "ENDED", JSON.stringify(found.value.facts));
-            assert.equal(found.value.facts.end, "COMPLETED", `${String(step)}: ${JSON.stringify(found.value.facts)}`);
+            // guarantee: R42p
+            assert.equal(found.value.facts.end, "COMPLETED", `${JSON.stringify(run)} ${String(step)}: ${JSON.stringify(found.value.facts)}`);
           }
 
           const pauseCycle = ["PAUSED_BY_OPERATOR", "RESUMED_BY_OPERATOR"];
@@ -480,6 +566,11 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
             });
           }
 
+          const p1History = await invariants.history(app, p1.root);
+          const p1EndedEntry = p1History.find((entry) => entry.event.kind === "WORKFLOW_RUN_ENDED_EVENT");
+
+          assert.ok(p1EndedEntry !== undefined, "no WorkflowRunEndedEvent in P1 history");
+
           const late = await (app.cancel as any).call(app, p1.root, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "after the end",
@@ -487,19 +578,82 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
 
           assert.equal(late.kind, "NOT_APPLIED", JSON.stringify(late));
           assert.equal(late.reason?.kind, "RUN_ALREADY_ENDED", JSON.stringify(late));
+          // guarantee: W3
+          assert.equal(late.reason?.end, "COMPLETED", JSON.stringify(late));
+          // guarantee: R31p
+          // guarantee: W3
+          assert.equal(late.reason?.endedAt?.getTime(), p1EndedEntry.at.getTime(), JSON.stringify(late));
+
+          const latePause = await app.pause(p1.root, { reason: "pause after end" });
+
+          // guarantee: G7
+          assert.ok(
+            latePause.kind === "NOT_APPLIED"
+              && latePause.reason.kind === "RUN_ALREADY_ENDED"
+              && latePause.reason.end === "COMPLETED",
+            JSON.stringify(latePause),
+          );
+          const lateResume = await app.resume(p1.root, { reason: "resume after end" });
+
+          // guarantee: G7
+          assert.ok(
+            lateResume.kind === "NOT_APPLIED"
+              && lateResume.reason.kind === "RUN_ALREADY_ENDED"
+              && lateResume.reason.end === "COMPLETED",
+            JSON.stringify(lateResume),
+          );
+
+          const lateCancelFailed = await app.cancel(p4.root, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "cancel failed run",
+          });
+
+          // guarantee: W3
+          assert.ok(
+            lateCancelFailed.kind === "NOT_APPLIED"
+              && lateCancelFailed.reason.kind === "RUN_ALREADY_ENDED"
+              && lateCancelFailed.reason.end === "FAILED",
+            JSON.stringify(lateCancelFailed),
+          );
+
+          const lateCancelDeadline = await app.cancel(p5.root, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "cancel deadline run",
+          });
+
+          // guarantee: W3
+          assert.ok(
+            lateCancelDeadline.kind === "NOT_APPLIED"
+              && lateCancelDeadline.reason.kind === "RUN_ALREADY_ENDED"
+              && lateCancelDeadline.reason.end === "DEADLINE_PASSED",
+            JSON.stringify(lateCancelDeadline),
+          );
+
+          const lateCancelCancelled = await app.cancel(p2.root, {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "cancel cancelled run",
+          });
+
+          // guarantee: W3
+          assert.ok(
+            lateCancelCancelled.kind === "NOT_APPLIED"
+              && lateCancelCancelled.reason.kind === "RUN_ALREADY_ENDED"
+              && lateCancelCancelled.reason.end === "CANCELLED",
+            JSON.stringify(lateCancelCancelled),
+          );
 
           await invariants.checkEffectsOnce(url, {
-            extract: new Set(["P1", "P3"]),
-            clean: new Set(["P1", "P3"]),
-            normalize: new Set(["P1", "P3"]),
-            load: new Set(["P1", "P3"]),
+            extract: new Set(["P1", "P3", "P6"]),
+            clean: new Set(["P1", "P3", "P6"]),
+            normalize: new Set(["P1", "P3", "P6"]),
+            load: new Set(["P1", "P3", "P6"]),
             publish: new Set(["P1"]),
           });
 
           const expectedStarts: Record<string, number> = {};
 
           for (const stage of STAGES) {
-            for (const label of ["P1", "P2", "P3", "P4", "P5"]) {
+            for (const label of ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]) {
               expectedStarts[invariants.pairKey(stage, label)] = 1;
             }
           }
@@ -507,7 +661,7 @@ describe("CTL-01 pipeline graphs with child graphs and a child durable function 
           expectedStarts[invariants.pairKey("publish", "P1")] = 1;
           await invariants.checkBodyStarts(url, expectedStarts);
 
-          for (const tree of [p1, p2, p3, p4, p5]) {
+          for (const tree of [p1, p2, p3, p4, p5, p6, p7]) {
             await checkStepsMatchEffects(app, prog, url, tree);
             await checkLineage(app, url, prog, tree);
           }

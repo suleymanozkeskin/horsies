@@ -30,7 +30,9 @@ const P2: &str = "P2";
 const P3: &str = "P3";
 const P4: &str = "P4";
 const P5: &str = "P5";
-const LABELS: [&str; 5] = [P1, P2, P3, P4, P5];
+const P6: &str = "P6";
+const P7: &str = "P7";
+const LABELS: [&str; 7] = [P1, P2, P3, P4, P5, P6, P7];
 
 struct Tree {
     label: &'static str,
@@ -352,8 +354,118 @@ async fn let_finish_run(app: &Client, mode: Mode, url: &str, label: &'static str
         &format!("{label}: ENDING while steps run"),
     )
     .await;
+    match app.pause(&tree.root, "pause of an ending run").await {
+        CommandOutcome::NotApplied(reason) => {
+            // guarantee: G7
+            assert!(
+                matches!(reason, WorkflowCommandReason::CommandNotAllowedInState(_)),
+                "{label}: pause ending {reason:?}"
+            );
+        }
+        other => panic!("{label}: pause ending {other:?}"),
+    }
+    match app.resume(&tree.root, "resume of an ending run").await {
+        CommandOutcome::NotApplied(reason) => {
+            // guarantee: G7
+            assert!(
+                matches!(reason, WorkflowCommandReason::CommandNotAllowedInState(_)),
+                "{label}: resume ending {reason:?}"
+            );
+        }
+        other => panic!("{label}: resume ending {other:?}"),
+    }
+    match app
+        .fail(
+            &tree.root,
+            RunningSteps::StopRunningSteps,
+            "fail of an ending run",
+        )
+        .await
+    {
+        CommandOutcome::NotApplied(reason) => {
+            // guarantee: R42p
+            assert!(
+                matches!(reason, WorkflowCommandReason::CommandNotAllowedInState(_)),
+                "{label}: fail ending {reason:?}"
+            );
+        }
+        other => panic!("{label}: fail ending {other:?}"),
+    }
     open_stage_gates(url, label).await;
     let _ = wait_for_end(app, &tree.root, STEP_BOUND).await;
+    tree
+}
+
+async fn let_finish_fail_run(app: &Client, mode: Mode, url: &str, label: &'static str) -> Tree {
+    let tree = start_pipeline(app, mode, url, label, None).await;
+    let failed = app
+        .fail(
+            &tree.root,
+            RunningSteps::LetRunningStepsFinish,
+            "let finish fail",
+        )
+        .await;
+    // guarantee: R42p
+    assert!(
+        matches!(failed, CommandOutcome::Applied { .. }),
+        "{label}: fail {failed:?}"
+    );
+    let seen = app
+        .state(&tree.root)
+        .await
+        .unwrap_or_else(|reason| panic!("{label}: state: {reason}"));
+    // guarantee: R42p
+    assert!(
+        matches!(
+            &seen.state,
+            WorkflowRunStatus::Open(open) if open.code == WorkflowRunOpenCode::Ending
+        ),
+        "{label}: not ENDING while steps run: {}",
+        seen.state
+    );
+    let causes = invariants::state_causes(app, &tree.root).await;
+    // guarantee: R42p
+    assert!(
+        causes.contains(&StateChangeCause::EndingByOperatorFail),
+        "{label}: {causes:?}"
+    );
+    open_stage_gates(url, label).await;
+    let _ = wait_for_end(app, &tree.root, STEP_BOUND).await;
+    tree
+}
+
+async fn fail_paused_run(app: &Client, mode: Mode, url: &str, label: &'static str) -> Tree {
+    let tree = start_pipeline(app, mode, url, label, None).await;
+    match app.pause(&tree.root, "pause before fail").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("{label}: pause {other:?}"),
+    }
+    wait_state(
+        app,
+        &tree.root,
+        |state| {
+            matches!(
+                state,
+                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            )
+        },
+        &format!("{label}: paused"),
+    )
+    .await;
+    let failed = app
+        .fail(
+            &tree.root,
+            RunningSteps::StopRunningSteps,
+            "fail paused run",
+        )
+        .await;
+    // guarantee: R42p
+    assert!(
+        matches!(failed, CommandOutcome::Applied { .. }),
+        "{label}: fail {failed:?}"
+    );
+    let _ = wait_for_end(app, &tree.root, STEP_BOUND).await;
+    open_stage_gates(url, label).await;
     tree
 }
 
@@ -486,6 +598,8 @@ async fn scenario(mode: Mode) {
     let p3 = let_finish_run(&app, mode, &url, P3).await;
     let p4 = stopped_run(&app, mode, &url, P4, StopCommand::Fail).await;
     let p5 = stopped_run(&app, mode, &url, P5, StopCommand::Deadline).await;
+    let p6 = let_finish_fail_run(&app, mode, &url, P6).await;
+    let p7 = fail_paused_run(&app, mode, &url, P7).await;
     let p1 = paused_run(&app, mode, &url, P1).await;
     let end = wait_for_end(&app, &p1.root, STEP_BOUND).await;
     let expected_end = Published {
@@ -559,6 +673,24 @@ async fn scenario(mode: Mode) {
         "P4 root",
     )
     .await;
+    for tree in [&p6, &p7] {
+        let _ = invariants::check_end_reads(
+            &app,
+            &tree.root,
+            RunEndKind::Failed,
+            |waited| {
+                matches!(
+                    waited,
+                    Err(WaitError::NotCompleted(not_completed))
+                        if matches!(&not_completed.reason,
+                            GraphRunEndReason::SystemFailure(failure)
+                                if failure.code == WorkflowRunEndFailure::FailedByOperator)
+                )
+            },
+            &format!("{} root", tree.label),
+        )
+        .await;
+    }
     let _ = invariants::check_end_reads(
         &app,
         &p5.root,
@@ -575,7 +707,7 @@ async fn scenario(mode: Mode) {
         "P5 root",
     )
     .await;
-    for tree in [&p2, &p3, &p4, &p5] {
+    for tree in [&p2, &p3, &p4, &p5, &p6, &p7] {
         check_children_cancelled(&app, tree).await;
         check_publish_never_ran(&app, tree).await;
     }
@@ -664,20 +796,129 @@ async fn scenario(mode: Mode) {
         }
     }
 
-    // cancel_after_end: a cancel of the ended P1.
+    // cancel_after_end and pause/resume after end.
+    let p1_ended_at = events
+        .iter()
+        .find_map(|row| match &row.event {
+            WorkflowRunEvent::Ended { .. } => Some(row.at),
+            _ => None,
+        })
+        .expect("a WorkflowRunEndedEvent in P1 history");
     match app
         .cancel(&p1.root, RunningSteps::StopRunningSteps, "after the end")
         .await
     {
-        CommandOutcome::NotApplied(reason) => assert!(
-            matches!(reason, WorkflowCommandReason::RunAlreadyEnded(_)),
-            "cancel after end: {reason:?}"
-        ),
+        CommandOutcome::NotApplied(reason) => match reason {
+            WorkflowCommandReason::RunAlreadyEnded(ended) => {
+                // guarantee: W3
+                assert_eq!(ended.end, RunEndKind::Completed, "{ended:?}");
+                // guarantee: R31p
+                // guarantee: W3
+                assert_eq!(ended.ended_at, p1_ended_at, "{ended:?}");
+            }
+            other => panic!("cancel after end: {other:?}"),
+        },
         other => panic!("cancel after end: {other:?}"),
     }
+    match app.pause(&p1.root, "pause after end").await {
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(ended)) => {
+            // guarantee: G7
+            assert_eq!(ended.end, RunEndKind::Completed, "{ended:?}");
+        }
+        other => panic!("pause after end: {other:?}"),
+    }
+    match app.resume(&p1.root, "resume after end").await {
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(ended)) => {
+            // guarantee: G7
+            assert_eq!(ended.end, RunEndKind::Completed, "{ended:?}");
+        }
+        other => panic!("resume after end: {other:?}"),
+    }
+    match app
+        .cancel(
+            &p4.root,
+            RunningSteps::StopRunningSteps,
+            "cancel failed run",
+        )
+        .await
+    {
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(ended)) => {
+            // guarantee: W3
+            assert_eq!(ended.end, RunEndKind::Failed, "{ended:?}");
+        }
+        other => panic!("cancel failed run: {other:?}"),
+    }
+    match app
+        .cancel(
+            &p5.root,
+            RunningSteps::StopRunningSteps,
+            "cancel deadline run",
+        )
+        .await
+    {
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(ended)) => {
+            // guarantee: W3
+            assert_eq!(ended.end, RunEndKind::DeadlinePassed, "{ended:?}");
+        }
+        other => panic!("cancel deadline run: {other:?}"),
+    }
+    match app
+        .cancel(
+            &p2.root,
+            RunningSteps::StopRunningSteps,
+            "cancel cancelled run",
+        )
+        .await
+    {
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(ended)) => {
+            // guarantee: W3
+            assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}");
+        }
+        other => panic!("cancel cancelled run: {other:?}"),
+    }
+
+    // The fail that lets running steps finish: each step of P6 ran to its end.
+    let p6_steps = [
+        app.step(
+            &p6.root,
+            "extract".to_owned(),
+            program::extract_definition(),
+        )
+        .await
+        .expect("the extract step of P6")
+        .facts,
+        app.step(
+            &p6.transform,
+            "clean".to_owned(),
+            program::clean_definition(),
+        )
+        .await
+        .expect("the clean step of P6")
+        .facts,
+        app.step(
+            &p6.normalize,
+            "normalize_task".to_owned(),
+            program::normalize_task_definition(),
+        )
+        .await
+        .expect("the normalize step of P6")
+        .facts,
+        app.step(&p6.load, 1u32, program::load_step_definition())
+            .await
+            .expect("the load step of P6")
+            .facts,
+    ];
+    // guarantee: R42p
+    assert!(
+        p6_steps.iter().all(|facts| matches!(
+            facts,
+            StepFacts::Ended(ended) if ended.end == RunEndKind::Completed
+        )),
+        "P6 steps: {p6_steps:?}"
+    );
 
     // effects_once, bodies_bounded, history_matches_effects.
-    let done: [&str; 2] = [P1, P3];
+    let done: [&str; 3] = [P1, P3, P6];
     let published: [&str; 1] = [P1];
     invariants::check_effects_once(
         &url,
@@ -698,7 +939,7 @@ async fn scenario(mode: Mode) {
     }
     let _previous = starts.insert(body_key("publish", P1), 1);
     invariants::check_body_starts(&url, &starts).await;
-    for tree in [&p1, &p2, &p3, &p4, &p5] {
+    for tree in [&p1, &p2, &p3, &p4, &p5, &p6, &p7] {
         check_steps_match_effects(&app, &url, tree).await;
         check_lineage(&app, tree).await;
     }
