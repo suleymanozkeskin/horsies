@@ -1040,6 +1040,8 @@ test("obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one", asyn
       const inside = await (async () => {
         try {
           return await app.inTransaction(connection, async (tx) => {
+            // The scenario database ends a session that idles in a transaction (pg.ts); this one does so on purpose.
+            await connection.query("SET LOCAL idle_in_transaction_session_timeout = '0'");
             // The first send writes its feed row in this transaction, which stays open.
             const first = await tx.send(prog.packItem, { orderId: "f1", item: "a", damaged: false });
 

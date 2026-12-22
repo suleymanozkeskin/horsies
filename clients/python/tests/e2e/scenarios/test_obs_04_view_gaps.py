@@ -121,7 +121,7 @@ async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -
 
         async def wake_up_of(run: horsies.AnyDurableRunRef) -> JsonObject | None:
             detail = await get_json(web, f'/api/workflows/{uuid_of(run)}')
-            raw = detail.get('wake_up')
+            raw = json_object(detail['run']).get('wake_up')
             return json_object(raw) if isinstance(raw, dict) else None
 
         sleeper = await start(prog.sleeper, 'c')

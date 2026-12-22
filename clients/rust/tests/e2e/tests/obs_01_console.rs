@@ -1219,6 +1219,11 @@ async fn obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one() {
         .transaction()
         .await
         .expect("begin the transaction");
+    // The scenario database ends a session that idles in a transaction; this one does so on purpose.
+    pg_tx
+        .batch_execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
+        .await
+        .expect("let the transaction stand idle");
     // The first send writes its feed row in this transaction, which stays open.
     let first = app
         .transaction(&mut pg_tx)

@@ -511,6 +511,8 @@ async def test_obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_o
         start = registered.position
         async with await psycopg.AsyncConnection.connect(url) as connection:
             async with connection.transaction():
+                # The scenario database ends a session that idles in a transaction (harness.py); this one does so on purpose.
+                await connection.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
                 # The first send writes its feed row in this transaction, which stays open.
                 first = await app.transaction(connection).send(
                     prog.pack_item, PackItemIn(order_id='f1', item='a', damaged=False)

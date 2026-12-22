@@ -174,7 +174,7 @@ test("obs_04_durable_view_names_the_wake_up_state", async () => {
 
       const wakeUpOf = async (run: { readonly id: H.WorkflowRunId }): Promise<JsonObject | undefined> => {
         const detail = await getJson(web, `/api/workflows/${workflowRunIdToUuid(run.id)}`);
-        const raw = detail["wake_up"];
+        const raw = jsonObject(detail["run"], "run")["wake_up"];
 
         return raw === null || raw === undefined ? undefined : jsonObject(raw, "wake-up");
       };

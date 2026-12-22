@@ -568,7 +568,8 @@ async fn obs_04_durable_view_names_the_wake_up_state() {
     let _worker_id = live_worker_id(&app, pid).await;
     let web = app.ops().web_ui(false);
     let wake_up_of = async |run: &web_ui::ChildRef| -> serde_json::Value {
-        get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await["wake_up"].clone()
+        get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await["run"]["wake_up"]
+            .clone()
     };
     let start = async |call: fn(WorkIn) -> _, label: &str| -> web_ui::ChildRef {
         started_durable(
