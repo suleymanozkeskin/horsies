@@ -63,6 +63,27 @@ fn a_registration_that_makes_too_many_end_hook_targets_is_a_deploy_error_with_it
     );
 }
 
+/// The stored check of the limit cycle reads the versions of every build that
+/// registered, so a start can meet a cycle that the check of its own definitions
+/// cannot see: a cause of the deployment, and the detail names the cycle.
+#[test]
+fn a_limit_cycle_with_the_versions_of_another_build_is_a_deploy_error_that_names_the_cycle() {
+    const CYCLE: &str = "lim.orders -> lim.mail -> lim.orders";
+    let refused = WorkerStartRefused::Registration(RegistrationRefused::Refused(
+        RegistrationError::RunLimitWaitCycle {
+            cycle: CYCLE.to_owned(),
+        },
+    ));
+    match refused.failure(&serve_site()) {
+        Failure::Refused {
+            kind: RefusalKind::Deploy(_),
+            detail,
+            ..
+        } => assert!(detail.as_str().contains(CYCLE), "{}", detail.as_str()),
+        other => panic!("a deploy error was expected, got {other:?}"),
+    }
+}
+
 #[test]
 fn a_database_start_that_met_an_empty_database_is_a_deploy_error_by_the_cause_of_the_connect() {
     let refused = WorkerStartRefused::DatabaseStart(DatabaseStartFailed::NotRetryable {

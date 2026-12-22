@@ -2209,6 +2209,59 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
     ids.retention_classes[&class]
 }
 
+/// A later build has no `wf.removed`, and its `wf.kept` v2 runs a task with the
+/// run limit that `wf.removed` v1 has. The worker of the first build stopped, so
+/// no run of `wf.removed` takes a wake-up, and none can wait for a place.
+#[tokio::test]
+async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
+    /// The limit of `wf.removed` and of the task.
+    const SHARED_LIMIT: &str = "lim.shared";
+    /// The limit of `wf.kept` v2.
+    const KEPT_LIMIT: &str = "lim.kept";
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut removed = limited_version("wf.removed", 1, SHARED_LIMIT);
+    removed
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.kept".to_owned()));
+    let kept_v1 = simple_version("wf.kept", 1, "default", ExecutionMode::Isolated);
+    let mut first = serving("first-build", vec![removed, kept_v1]);
+    first.queues.push(uncapped_queue("default", 50));
+    for limit in [SHARED_LIMIT, KEPT_LIMIT] {
+        first.run_limits.push(cycle_limit(limit));
+    }
+    for name in ["wf.removed", "wf.kept"] {
+        first
+            .workflows
+            .push(simple_workflow(name, WorkflowForm::DurableFunction));
+    }
+    let mut task = queued_task("task.kept", "default", ExecutionMode::Isolated);
+    task.set_run_limit(Some(RunLimitBinding {
+        limit_name: SHARED_LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    }));
+    first.tasks.push(task);
+    let worker_id = register_worker(&mut client, &first)
+        .await
+        .expect("the first build registers")
+        .worker_id;
+    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = crate::broker::core_rows::StatementLog::Off;
+    let stopped = write_own_stop(&pool, log, worker_id).await;
+    assert!(
+        matches!(stopped, OwnStopWrite::Written { .. }),
+        "{stopped:?}"
+    );
+
+    let mut kept_v2 = limited_version("wf.kept", 2, KEPT_LIMIT);
+    kept_v2
+        .step_definitions
+        .push(WaitTarget::Task("task.kept".to_owned()));
+    let later = register_worker(&mut client, &serving("later-build", vec![kept_v2])).await;
+
+    assert!(later.is_ok(), "{later:?}");
+}
+
 /// A start of a run of `wf.cyc_b` v1 by its explicit version.
 fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
     use crate::core::history::enqueue::DeclaredRunLimitBinding;

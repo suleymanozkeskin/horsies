@@ -2372,8 +2372,9 @@ SELECT ddl_case('J', 'wait edge: the same edge twice', 'REFUSE horsies_workflow_
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 801, 1, 1, NULL)$q$);
 SELECT ddl_case('J', 'wait edge: no edge kind', 'REFUSE not_null:edge_kind',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 803, NULL, 1, NULL)$q$);
-SELECT ddl_case('J', 'the cycle function finds the cycle of the limit ddl.seed.limit.creating_run: version 901 (limit 9302) waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
+SELECT ddl_case('J', 'the cycle function finds the cycle of the limit ddl.seed.limit.creating_run: version 901 (limit 9302), which worker 7 serves, waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (901, 7);
         IF horsies_limit_wait_cycle() IS DISTINCT FROM 'ddl.seed.limit.creating_run -> ddl.seed.limit.creating_run' THEN
             RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = 'z1_cycle_not_found';
         END IF;
@@ -3582,8 +3583,8 @@ SELECT ddl_case('L', 'L18 wait edge: kind 1 to a task name with a lowest target 
 SELECT ddl_case('L', 'L18 wait edge: kind 1 to a workflow, lowest target version 0', 'REFUSE horsies_workflow_version_waits_lowest_version_shape',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9001, 1, 1, 2, 0)$q$);
 
--- L19: horsies_limit_wait_cycle follows the edges of the source versions only (the newest version of each
--- workflow and the versions that a worker serves); an edge of kind 1 to a workflow reaches the versions at or above its
+-- L19: horsies_limit_wait_cycle follows the edges of the source versions only (the versions that a worker
+-- serves); an edge of kind 1 to a workflow reaches the versions at or above its
 -- lowest target version. Each check looks for one named pair in the result (other rows of this check can add pairs).
 SELECT ddl_case('L', 'L19 run limit 9201 (l.cycle.own)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9201, 5, NULL, 1, 'l.cycle.own', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L19 run limit 9202 (l.cycle.lowest)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9202, 5, NULL, 1, 'l.cycle.lowest', NULL, 1, 1)$q$);
@@ -3594,10 +3595,10 @@ SELECT ddl_case('L', 'L19 version 9201: version 1 of workflow 9201, limit 9201, 
     $q$INSERT INTO horsies_workflow_versions VALUES (9201, 9201, NULL, 9201, 9001, 50, 1, 2, 1, 2, NULL, NULL, horsies_now(), 3)$q$);
 SELECT ddl_case('L', 'L19 wait edge: version 9201 waits for the end of a run of its own workflow (kind 2)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9201, 9201, 2, 2, NULL)$q$);
-SELECT ddl_case('L', 'L19 the newest version 9201 is a source: the cycle l.cycle.own -> l.cycle.own', 'ACCEPT',
+SELECT ddl_case('L', 'L19 the newest version 9201 that no worker serves: not a source, no cycle', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF position('l.cycle.own -> l.cycle.own' IN coalesce(horsies_limit_wait_cycle(), '')) = 0 THEN
-            RAISE check_violation USING CONSTRAINT = 'l19_newest_source_cycle_not_found';
+        IF position('l.cycle.own -> l.cycle.own' IN coalesce(horsies_limit_wait_cycle(), '')) > 0 THEN
+            RAISE check_violation USING CONSTRAINT = 'l19_unserved_newest_version_followed';
         END IF;
     END $d$$q$);
 SELECT ddl_case('L', 'L19 version 9202: version 2 of workflow 9201, no limit, no edges', 'ACCEPT',
@@ -3633,6 +3634,7 @@ SELECT ddl_case('L', 'L19 wait edge: version 9205 creates child runs of workflow
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9205, 9203, 1, 2, 2)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 2 does not reach version 1 of the target: no cycle', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (9205, 9001);
         IF position('l.cycle.lowest -> l.cycle.lowest' IN coalesce(horsies_limit_wait_cycle(), '')) > 0 THEN
             RAISE check_violation USING CONSTRAINT = 'l19_version_below_lowest_reached';
         END IF;
@@ -3643,6 +3645,7 @@ SELECT ddl_case('L', 'L19 wait edge: version 9206 creates child runs of workflow
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9206, 9203, 1, 2, 1)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 1 reaches version 1 of the target (scope 1, not tree-safe): the cycle l.cycle.lowest -> l.cycle.lowest', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (9206, 9001);
         IF position('l.cycle.lowest -> l.cycle.lowest' IN coalesce(horsies_limit_wait_cycle(), '')) = 0 THEN
             RAISE check_violation USING CONSTRAINT = 'l19_version_at_lowest_not_reached';
         END IF;

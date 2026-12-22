@@ -3051,11 +3051,10 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- step_definitions and kind 2 for observed_definitions. A registration reads it under the registry order lock, after
 -- it wrote its rows, and refuses a result that is not NULL (RUN_LIMIT_WAIT_CYCLE). The recursion is finite: reach is
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
--- it follows the edges of the source versions only, the versions whose runs can make a wait now
---   - the newest registered version of each workflow (a new version's default start edge and run-limit check cover it)
---   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's stop or reap): a
---     worker takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its
---     wake-ups.
+-- it follows the edges of the source versions only, the versions whose runs can make a wait now: the versions that a
+-- worker serves (a row of horsies_worker_workflow_versions, kept to the worker's stop or reap). A worker takes only the
+-- wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups. The newest version of
+-- a workflow that no worker serves is no source: a removed workflow refuses no later build.
 -- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that
 -- registration runs this check with the version as a source) or until its deadline or a cancel ends it. An edge
 -- reaches target definitions, whose limits count; the edges of a target count only when it is a source too. An edge
@@ -3063,15 +3062,11 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- runs of those only); an edge of kind 2 reaches every version (an observed run can be of any version). The sources
 -- change only at a registration (under this lock), at a reap (a reaped worker's claims are released, so its versions
 -- make no new wait) and at the own stop of a worker (it holds no claim then), and the reach of an edge only grows, so a
--- start in flight across a registration cannot bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
--- refuse a registration that no run could ever deadlock.
+-- start in flight across a registration cannot bring back a cycle.
 CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE SET search_path = horsies, pg_temp AS $$
 WITH RECURSIVE
 sources AS (
-    (SELECT DISTINCT ON (workflow_id) workflow_version_id
-     FROM horsies_workflow_versions ORDER BY workflow_id, version DESC)
-    UNION
-    SELECT workflow_version_id FROM horsies_worker_workflow_versions),
+    SELECT DISTINCT workflow_version_id FROM horsies_worker_workflow_versions),
 defs AS (
     SELECT 1 AS dk, task_name_id AS did, run_limit_id, run_limit_scope FROM horsies_task_names
     UNION ALL
