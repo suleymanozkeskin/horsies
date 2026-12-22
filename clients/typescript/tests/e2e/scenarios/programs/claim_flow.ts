@@ -33,7 +33,8 @@ export const REORDERED_BUILD = 2;
 export const FIXED_BUILD = 3;
 export const CHANGED_INPUT_BUILD = 4;
 export const EARLY_RETURN_BUILD = 5;
-export const BUILDS = [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD] as const;
+export const OUTPUT_CHANGED_BUILD = 6;
+export const BUILDS = [FIRST_BUILD, REORDERED_BUILD, FIXED_BUILD, CHANGED_INPUT_BUILD, EARLY_RETURN_BUILD, OUTPUT_CHANGED_BUILD] as const;
 export const WORKFLOW_DEADLINE = Duration.minutes(15);
 export const DECISION_WINDOW = Duration.minutes(10);
 
@@ -64,6 +65,11 @@ export interface Done {
   readonly claimId: string;
 }
 
+export interface ChangedDone {
+  readonly claimId: string;
+  readonly extra: number;
+}
+
 export interface Paid {
   readonly claimId: string;
   readonly adjuster: string;
@@ -80,7 +86,7 @@ export interface Program {
   readonly definitions: DefinitionsType;
   readonly claimFlow: DurableFunctionDefinition<Claim, Paid, never>;
   readonly intake: TaskDefinition<Claim, Done, never>;
-  readonly assess: TaskDefinition<Assessment, Done, never>;
+  readonly assess: TaskDefinition<Assessment, Done | ChangedDone, never>;
   readonly review: TaskDefinition<Claim, Done, never>;
   readonly pay: TaskDefinition<PayIn, Paid, never>;
 }
@@ -112,10 +118,13 @@ export function program(mode: Mode, build: number): Program {
     queue: INTAKE_QUEUE,
   });
 
+  const assessChanged = build === OUTPUT_CHANGED_BUILD;
   const assess = defineTask({
     name: "ver02_assess",
     input: h.object({ claimId: h.string(), rules: h.string() }),
-    output: h.object({ claimId: h.string() }),
+    output: assessChanged
+      ? h.object({ claimId: h.string(), extra: h.int() })
+      : h.object({ claimId: h.string() }),
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
@@ -157,7 +166,7 @@ export function program(mode: Mode, build: number): Program {
     await ledger.recordStart("assess", value.claimId, facts);
     await ledger.applyEffect("assess", value.claimId, facts);
 
-    return ok({ claimId: value.claimId });
+    return ok(assessChanged ? { claimId: value.claimId, extra: 1 } : { claimId: value.claimId });
   });
 
   const reviewBody = implement(review, async (attempt: Attempt, value) => {
