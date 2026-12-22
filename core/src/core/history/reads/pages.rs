@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::detail::RunQueue;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode};
 use crate::core::defaults::PAGE_MAXIMUM;
@@ -165,6 +166,16 @@ pub struct TaskListEntry {
     pub retention_class_id: i16,
     pub task_name_id: i32,
     pub task_name: String,
+    pub queue: RunQueue,
+    /// The current attempt, or the attempt that ended the run. `None`: the run
+    /// ended on a path that is no attempt, such as its cancel or its deadline.
+    pub attempt: Option<i16>,
+    /// The worker, the claim and the begin of that attempt, once it has them.
+    pub worker_id: Option<i32>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub began_at: Option<DateTime<Utc>>,
+    /// The error code of a run that ended and did not complete.
+    pub error_code: Option<String>,
     pub origin: TaskRunOrigin,
     pub priority: i16,
     pub max_attempts: i16,

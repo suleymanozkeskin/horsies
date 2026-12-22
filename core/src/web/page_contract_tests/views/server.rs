@@ -9,6 +9,7 @@ use crate::web::app::{ActionsDisabledReason, MetaResponse};
 use crate::web::commands::CommandView;
 use crate::web::common::{ApiCode, ErrorBody};
 use crate::web::feed_stream::{kind_text, EventView, GroupView};
+use crate::web::name_list::NameListView;
 use crate::web::ops_routes::{CheckView, HealthView};
 use crate::web::routes::PausedQueueView;
 use crate::web::schema::{SchemaState, SchemaStatus};
@@ -245,6 +246,14 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("actingMeta", "Meta", &acting_meta()),
         Example::of("metaWithoutSchema", "Meta", &meta_without_schema()),
         Example::of("health", "Health", &health()),
+        Example::of(
+            "names",
+            "NameList",
+            &NameListView {
+                names: vec!["send_invoice".to_owned()],
+                truncated: false,
+            },
+        ),
         Example::of("workerFacts", "WorkerFactsRead", &workers()),
         Example::of("workerLoad", "WorkerLoad", &worker_load()),
         Example::of(

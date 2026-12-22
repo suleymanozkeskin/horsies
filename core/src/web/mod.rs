@@ -11,6 +11,7 @@ mod common;
 mod feed_stream;
 mod fleet_route;
 mod handler;
+mod name_list;
 mod ops_routes;
 mod refusal_answer;
 mod routes;

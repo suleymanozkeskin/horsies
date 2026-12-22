@@ -64,10 +64,25 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** The registered names of one kind, in name order. */
+export interface NameList {
+  names: string[];
+  /** Whether more names are registered than the list holds. */
+  truncated: boolean;
+}
+
 export interface TaskEntry {
   task_run_id: string;
   retention_class_id: number;
   task_name: string;
+  /** `null`: the run of a step inside a wake-up, which has no queue. */
+  queue_name: string | null;
+  /** The current attempt, or the one that ended the run. */
+  attempt: number | null;
+  worker_id: number | null;
+  claimed_at: Instant | null;
+  began_at: Instant | null;
+  error_code: string | null;
   origin: TaskRunOrigin;
   priority: number;
   max_attempts: number;

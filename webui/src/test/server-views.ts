@@ -12,6 +12,7 @@ import type {
   Health,
   LimitRunsPage,
   Meta,
+  NameList,
   Page,
   PausedQueue,
   Quarantine,
@@ -31,6 +32,12 @@ export const taskPage = {
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "retention_class_id": 1,
       "task_name": "send_invoice",
+      "queue_name": "default",
+      "attempt": 1,
+      "worker_id": null,
+      "claimed_at": null,
+      "began_at": null,
+      "error_code": null,
       "origin": "SEND",
       "priority": 50,
       "max_attempts": 3,
@@ -46,6 +53,12 @@ export const taskPage = {
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "retention_class_id": 1,
       "task_name": "send_invoice",
+      "queue_name": "default",
+      "attempt": 3,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:28:00Z",
+      "began_at": "2026-12-23T04:28:01Z",
+      "error_code": "CARD_DECLINED",
       "origin": "RERUN",
       "priority": 50,
       "max_attempts": 3,
@@ -1223,6 +1236,13 @@ export const health = {
     }
   ]
 } satisfies Health;
+
+export const names = {
+  "names": [
+    "send_invoice"
+  ],
+  "truncated": false
+} satisfies NameList;
 
 export const workerFacts = {
   "workers": [

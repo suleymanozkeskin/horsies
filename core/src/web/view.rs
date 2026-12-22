@@ -127,6 +127,16 @@ pub(crate) struct TaskEntryView {
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
+    /// `None`: the run of a step inside a wake-up, which has no queue.
+    pub queue_name: Option<String>,
+    /// The current attempt, or the one that ended the run.
+    pub attempt: Option<i16>,
+    pub worker_id: Option<i32>,
+    #[serde(serialize_with = "optional_utc")]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_utc")]
+    pub began_at: Option<DateTime<Utc>>,
+    pub error_code: Option<String>,
     pub origin: TaskRunOrigin,
     pub priority: i16,
     pub max_attempts: i16,
@@ -150,6 +160,12 @@ impl From<&TaskListEntry> for TaskEntryView {
             task_run_id: entry.task_run_id,
             retention_class_id: entry.retention_class_id,
             task_name: entry.task_name.clone(),
+            queue_name: entry.queue.name().map(str::to_owned),
+            attempt: entry.attempt,
+            worker_id: entry.worker_id,
+            claimed_at: entry.claimed_at,
+            began_at: entry.began_at,
+            error_code: entry.error_code.clone(),
             origin: entry.origin,
             priority: entry.priority,
             max_attempts: entry.max_attempts,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::db_tests::get;
+use super::db_tests::{get, send_plain_task};
 use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
 use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait};
@@ -122,4 +122,40 @@ async fn a_page_of_the_runs_of_a_limit_sends_one_statement() {
     let (statements, _) = web.count("/api/run-limits/wait_whole/runs").await;
 
     assert_eq!(statements, 1);
+}
+
+/// The list of task runs: one statement, with the attempt facts of each run.
+#[tokio::test]
+async fn a_page_of_task_runs_sends_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let id = send_plain_task(&fx).await;
+    fx.end_task_run_completed(id, fx.period_14d_class).await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (every, body) = web.count("/api/tasks").await;
+    let (live, _) = web.count("/api/tasks?live_only=true").await;
+
+    assert_eq!((every, live), (1, 1));
+    assert_eq!(body["entries"][0]["queue_name"], "default", "{body}");
+}
+
+/// The names of the filters: one statement, and a kind that is required.
+#[tokio::test]
+async fn the_registered_names_of_a_kind_are_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (tasks, names) = web.count("/api/names?kind=TASK").await;
+    let (workflows, _) = web.count("/api/names?kind=WORKFLOW").await;
+    let (no_kind, _) = get(&web.handler, "/api/names").await;
+    let (unknown, _) = get(&web.handler, "/api/names?kind=QUEUE").await;
+
+    assert_eq!((tasks, workflows), (1, 1));
+    let listed = names["names"].as_array().expect("the names");
+    assert!(listed.contains(&json!("plain_task")), "{names}");
+    assert_eq!(names["truncated"], false);
+    assert_eq!(
+        (no_kind, unknown),
+        (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)
+    );
 }
