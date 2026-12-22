@@ -99,8 +99,8 @@ before you upgrade a 0.8 deployment.
 - **One registry and `create`.** `Definitions` and `create` replace
   `AppConfig` and the decorated app: `AsyncHorsies.create` and
   `Horsies.create` (Python), `Horsies.create` (TypeScript), `Client::create`
-  (Rust). `create` does no I/O. It gives `Ok(app)`, or `Err(InvalidConfig)`
-  with every problem at once. A problem has a code name in place of an
+  (Rust). `create` opens no connection. It gives `Ok(app)`, or
+  `Err(InvalidConfig)` with every problem at once. A problem has a code name in place of an
   `HRS-nnn` number. Migration: list every task, workflow and schedule in
   `Definitions`, a definition that another one uses too, build the app with
   `create`, and handle `InvalidConfig`.
@@ -162,8 +162,11 @@ before you upgrade a 0.8 deployment.
   `max_retries=3` becomes `max_attempts=4`.
 - **A stop comes as a request first.** At a cancel, at a drain, and at the
   timeout of a shared task, a body gets a stop request and runs on. When
-  `cancel_grace` (5 s by default) has passed after a cancel, horsies ends a
-  shared async attempt, and kills the child process of an `ISOLATED` task.
+  `cancel_grace` (5 s by default) has passed after a cancel, horsies cancels
+  a shared async body, and kills the child process of an `ISOLATED` task.
+  JavaScript cannot stop a running function: a shared async body in
+  TypeScript that goes on keeps its seat until it settles, or until the
+  worker replaces its child process.
   The timeout of a shared async task has the same grace. 0.8.2 cancelled a
   shared async body at once, and killed an `ISOLATED` task after a cancel only
   when the task declared `cancel_grace_ms`. The timeout of an `ISOLATED` task
@@ -171,6 +174,13 @@ before you upgrade a 0.8 deployment.
   0.8.2 took 100 to 10,000 ms.
   Migration: to keep the cooperative cancel of an `ISOLATED` task, set
   `on_stop_request` to `LEAVE_TO_BODY` and read the stop request in the body.
+- **Python: an `ISOLATED` `async def` task waits for its calls in a thread.**
+  An attempt ends when its body, its asyncio tasks and its calls in the
+  default executor (`asyncio.to_thread`) have ended. They have `cancel_grace`
+  (5 s by default) after the body returned. Then the worker replaces the
+  child process. In 0.8.2 such an attempt did not wait for a call in a
+  thread, and it waited 1 s for its asyncio tasks. Migration: await each call
+  that the body starts.
 - **Default retention is 7 days.** 0.8.2 kept records 30 days
   (`standard_30d`). A run takes the retention of its call, else of its
   definition, else `default_retention` of `Definitions`. The runs of a
