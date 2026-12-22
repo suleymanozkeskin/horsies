@@ -121,7 +121,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const assemble = defineTask({
@@ -134,7 +133,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const ping = defineTask({
@@ -144,7 +142,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const sectionBody = implement(section, async (attempt: Attempt, value) => {
@@ -201,7 +198,6 @@ export function program(mode: Mode, build: number): Program {
       output: h.object({ month: h.string(), sections: h.int() }),
       execution,
       deadline: WORKFLOW_DEADLINE,
-      retention: RETENTION,
       signals: [Approve],
     });
 
@@ -245,7 +241,6 @@ export function program(mode: Mode, build: number): Program {
     output: h.object({ month: h.string(), sections: h.int() }),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    retention: RETENTION,
     signals: [Approve],
   });
 

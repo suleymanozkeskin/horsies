@@ -33,10 +33,11 @@ describe("ADP-01 task timeout", () => {
           await child.stop();
         }
 
-        assert.ok(
-          end.kind === "NOT_COMPLETED" && end.reason.kind === "SYSTEM_FAILURE" && end.reason.code === "TASK_TIMEOUT",
-          JSON.stringify(end),
-        );
+        assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+        // SAFETY: a `NOT_COMPLETED` answer holds the reason of the run, and every reason has a kind and a code.
+        const reason = end.reason as { readonly kind: string; readonly code: string };
+
+        assert.equal(`${reason.kind} ${reason.code}`, "SYSTEM_FAILURE TASK_TIMEOUT", JSON.stringify(end));
         // guarantee: R15
         assert.deepEqual(running, [], "the timed-out child ran when the caller read the timeout");
         const attempts = await invariants.attempts(app, run);
