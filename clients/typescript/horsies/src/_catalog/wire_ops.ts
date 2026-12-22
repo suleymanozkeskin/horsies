@@ -8318,7 +8318,7 @@ export type ReadStepReqStep =
   | ReadStepReqStepNumber;
 
 export interface ReadStepReqDefinition {
-  readonly kind: "task" | "workflow";
+  readonly kind: "task" | "workflow" | "signal";
   readonly name: string;
 }
 

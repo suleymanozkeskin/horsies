@@ -796,9 +796,10 @@ async def test_durable_refused_new_segment_gives_the_same_refusal_on_replay(db_u
         refusal_steps = [s for s in page.value.items if s.kind is horsies.StepKind.RECORDED_VALUE]
         assert len(refusal_steps) >= 1, page.value.items
         for step in refusal_steps:
+            # A recorded value is a step of no definition: only the list of the steps gives its facts.
             one = await rt.app.step(started.run, step.number, _int_segment_refusal_flow)
-            assert isinstance(one, horsies.Found), one
-            assert one.value.facts == step, (one.value, step)
+            assert isinstance(one, horsies.NotRead) and isinstance(one.reason, horsies.InvalidCall), one
+            assert one.reason.code is horsies.InvalidCallCode.STEP_OF_ANOTHER_DEFINITION, one
     assert len(_SEGMENT_REFUSALS_SEEN) >= 2, _SEGMENT_REFUSALS_SEEN
     assert set(_SEGMENT_REFUSALS_SEEN) == {'NEW_SEGMENT_WITH_OPEN_STEPS'}, _SEGMENT_REFUSALS_SEEN
 

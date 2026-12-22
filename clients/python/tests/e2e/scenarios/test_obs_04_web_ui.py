@@ -89,9 +89,7 @@ async def test_obs_04_published_values_read_with_no_worker_through_app_sql_and_t
         steps = await inv.steps(app, run)
         send_steps = [step for step in steps if step.kind is horsies.StepKind.SEND]
         assert len(send_steps) == 1, send_steps
-        send_step = await app.step(run, send_steps[0].number, prog.quote_feed)
-        assert isinstance(send_step, horsies.Found), send_step
-        feed = prog.quote_feed.ref(inv.task_run_id_of_step(send_step.value.facts))
+        feed = prog.quote_feed.ref(inv.task_run_id_of_step(send_steps[0]))
         feed_end = await app.wait(feed, max_wait=timedelta(seconds=10))
         assert feed_end == horsies.Completed(QuotesDone(sku=SKU)), feed_end
 

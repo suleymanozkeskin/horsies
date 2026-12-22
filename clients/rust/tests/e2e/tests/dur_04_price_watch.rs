@@ -337,16 +337,9 @@ async fn scenario(mode: Mode) {
         .map(StepFacts::number)
         .collect();
     assert_eq!(feed_steps.len(), 1, "{feed_steps:?}");
-    let feed_step = match app
-        .step(&run, feed_steps[0], program::quote_feed_definition())
-        .await
-    {
-        Ok(step) => step,
-        Err(reason) => panic!("quote feed send step: {reason}"),
-    };
     let feed_run = invariants::step_run_id(&app, &run, StepAddress::Number(feed_steps[0]))
         .await
-        .unwrap_or_else(|| panic!("the send step made no run: {:?}", feed_step.facts));
+        .expect("the send step made a run");
     let feed = program::quote_feed_ref(task_id(feed_run, "quote feed"));
     match app.published(&feed, QUOTE).await {
         Ok(PublishedAnswer::Published(value)) => assert_eq!(value, QUOTE_COUNT),

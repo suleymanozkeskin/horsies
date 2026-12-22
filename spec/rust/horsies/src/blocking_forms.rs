@@ -701,13 +701,14 @@ impl Client {
     ) -> Result<Page<StepFacts>, W::StepsReadReason> {
         unimplemented!("API design crate")
     }
-    /// One step read with the definition that it ran.
-    pub fn step<W: WorkflowRef, R: RunRef>(
+    /// One step read with the definition that it runs, or one signal wait node of a graph read with the signal that it
+    /// waits for. A step of another definition: `InvalidCall` (`StepOfAnotherDefinition`).
+    pub fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
         &self,
         run: &W,
         step: impl Into<W::Step>,
-        definition: DefinitionRef<R>,
-    ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
+        definition: D,
+    ) -> Result<StepState<D::Outcome>, W::StepReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.

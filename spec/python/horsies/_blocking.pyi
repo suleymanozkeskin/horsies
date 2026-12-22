@@ -65,8 +65,8 @@ from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
     LimitPlace, Origin, OutputPosition, PageCursor, QuarantineId, RanOnTestRuntime, RunningSteps,
-    SignalAwaitingReply, SignalSent, StepState, TaskRunId, TaskRunRef, TaskRunState, TaskRunStateCode, WorkerId,
-    WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId, TaskRunRef, TaskRunState,
+    TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
 )
 
 class DbConnection(Protocol):
@@ -789,6 +789,11 @@ class Horsies(NoWaitApp):
     def step[In, T](
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
     ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+    @overload
+    def step[S: Signal[Never]](
+        self, run: GraphRunRef[object, object], step: str, definition: type[S]
+    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
     @overload
     def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""

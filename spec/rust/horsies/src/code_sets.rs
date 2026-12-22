@@ -6005,6 +6005,26 @@ code_set!(SignalTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
+/// The `Cancelled` codes of the calls of profile `signal_wait_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignalWaitEndCancel {
+    CancelledByWorkflowEnding,
+}
+
+code_set!(SignalWaitEndCancel => CancelCause {
+    CancelledByWorkflowEnding,
+});
+
+/// The `SystemFailure` codes of the calls of profile `signal_wait_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignalWaitEndFailure {
+    SignalWaitTimedOut,
+}
+
+code_set!(SignalWaitEndFailure => FailureCause {
+    SignalWaitTimedOut,
+});
+
 /// The `DeployError` codes of the calls of profile `start_batch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartBatchDeploy {
@@ -11707,4 +11727,18 @@ reason_set!(GraphChildStepEndReason {
     EndJoinNotMet,
     NodeSkipped,
     ChildStepReleased
+});
+
+/// The reasons of `value.step_signal`.
+#[derive(Debug, Clone)]
+pub enum SignalWaitEndReason {
+    SystemFailure(SystemFailure<SignalWaitEndFailure>),
+    Cancelled(Cancelled<SignalWaitEndCancel>),
+    NodeSkipped(NodeSkipped),
+}
+
+reason_set!(SignalWaitEndReason {
+    SystemFailure,
+    Cancelled,
+    NodeSkipped
 });

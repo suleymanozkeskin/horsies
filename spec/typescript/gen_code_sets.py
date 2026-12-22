@@ -73,10 +73,23 @@ def expand(profiles, families, name, seen=()):
     # keep order, drop repeats
     return {k: list(dict.fromkeys(v)) for k, v in sets.items()}
 
+def profiles_with_a_returned_outcome(model: Path) -> set[str]:
+    """The profiles of the calls and the found values that list the reason `FailedOutcomeReturned`. The reason has no
+    code, so a profile does not name it."""
+    names: set[str] = set()
+    for path in sorted(model.glob("calls-*.toml")):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        for entry in [*data.get("call", []), *data.get("found_value", {}).values()]:
+            given = [entry, *(outcome for outcome in entry.get("outcomes", []) if isinstance(outcome, dict))]
+            if any("FailedOutcomeReturned" in part.get("reasons", []) for part in given):
+                names.update(entry["codes"])
+    return names
+
 def generate(path):
     data = tomllib.load(open(path, "rb"))
     families = data["family"]
     profiles = data["profile"]
+    returned = profiles_with_a_returned_outcome(path.parent)
     out = []
     out.append("// =====================================================================================================================")
     out.append("// The exact code sets of each call (`gen_code_sets.py` writes them from the profiles of `model/catalog.toml`).")
@@ -106,7 +119,7 @@ def generate(path):
         ends = [c for c in END_CLASSES if sets.get(c)]
         if ends:
             members = [f"{CLASS_ALIAS[c][1]}<{P}{CLASS_ALIAS[c][0]}>" for c in ends]
-            if sets.get("SystemFailure"):
+            if name in returned:
                 members.insert(1, "FailedOutcomeReturned")
             end_alias = f"{P}Reason" if name.endswith("_end") else f"{P}EndReason"
             out.extend(wrap_union(f"export type {end_alias} =", members))

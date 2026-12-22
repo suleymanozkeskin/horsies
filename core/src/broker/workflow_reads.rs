@@ -60,7 +60,9 @@ use crate::feed::event::DeclaredErrorCode;
 use crate::workflow_engine::args_merge::{
     decode_step_error_envelope, is_step_error_envelope, EndJoinNotMetDetail,
 };
-use crate::workflow_engine::graph_runtime::{load_graph_shape_in, DecodedGraphShape};
+use crate::workflow_engine::graph_runtime::{
+    load_graph_shape_in, DecodedGraphShape, GraphNodeKind, ShapeNodeMeta,
+};
 use crate::workflow_engine::hooks::end_cause::{
     read_run_ending_event_in, run_end_cause, ResolvedEndCause, ResolvedStepEndCause,
 };
@@ -580,6 +582,68 @@ pub enum StepFailureCode {
     Workflow(WorkflowFailureCause),
 }
 
+/// The definition of a step, as the stored facts of its run name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepDefinitionRead {
+    /// A graph node that runs this task.
+    TaskNode { task: String },
+    /// A graph node that runs this workflow as a child.
+    WorkflowNode { workflow: String },
+    /// A graph node that waits for this signal.
+    SignalNode { signal: String },
+    /// A step of a durable function that runs a task: its task run names the
+    /// task.
+    TaskStep,
+    /// A step of a durable function that runs a child workflow: its child run
+    /// names the workflow.
+    WorkflowStep,
+    /// A step that runs no task and no workflow: a sleep, a join, a wait, a
+    /// recorded value, or a recorded call.
+    NoDefinition,
+}
+
+impl StepDefinitionRead {
+    /// The definition of a step of the kind `kind`. `node` is its node in the
+    /// shape of its graph; `None` for a step of a durable function. Pure.
+    fn of(kind: WorkflowStepKind, node: Option<&ShapeNodeMeta>) -> Self {
+        if let Some(node) = node {
+            return match &node.kind {
+                GraphNodeKind::Task(spec) => Self::TaskNode {
+                    task: spec.task_name.clone(),
+                },
+                GraphNodeKind::ChildWorkflow(spec) => Self::WorkflowNode {
+                    workflow: spec.workflow_name.clone(),
+                },
+                GraphNodeKind::SignalWait(spec) => Self::SignalNode {
+                    signal: spec.signal_name.clone(),
+                },
+                GraphNodeKind::Sleep(_) | GraphNodeKind::Join => Self::NoDefinition,
+            };
+        }
+        match kind {
+            WorkflowStepKind::QueuedTask
+            | WorkflowStepKind::InlineTask
+            | WorkflowStepKind::DatabaseTask => Self::TaskStep,
+            WorkflowStepKind::ChildWorkflow => Self::WorkflowStep,
+            WorkflowStepKind::Sleep
+            | WorkflowStepKind::SignalWait
+            | WorkflowStepKind::RecordedCommand
+            | WorkflowStepKind::PublishedValue
+            | WorkflowStepKind::RecordedValue
+            | WorkflowStepKind::SignalReply
+            | WorkflowStepKind::RecordedRead
+            | WorkflowStepKind::SignalOrStart
+            | WorkflowStepKind::WaitForFirst
+            | WorkflowStepKind::WaitForAll
+            | WorkflowStepKind::StopSteps
+            | WorkflowStepKind::Signal
+            | WorkflowStepKind::Join
+            | WorkflowStepKind::Send
+            | WorkflowStepKind::Start => Self::NoDefinition,
+        }
+    }
+}
+
 /// Complete step record read from `horsies_workflow_run_steps_<leaf>` and its
 /// optional outcome row in `horsies_workflow_run_step_outcomes_<leaf>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -588,6 +652,7 @@ pub struct WorkflowStepRecord {
     pub step_seq: i32,
     pub node_id: Option<String>,
     pub kind: WorkflowStepKind,
+    pub definition: StepDefinitionRead,
     pub state: WorkflowStepState,
     pub task_run_id: Option<Uuid>,
     pub child_workflow_run_id: Option<Uuid>,
@@ -1874,7 +1939,7 @@ pub async fn read_workflow_step(
         row_col(&header_row, "workflow_reads_step_header", "build_stage")?;
     let shape_id: Option<i32> = row_col(&header_row, "workflow_reads_step_header", "shape_id")?;
 
-    let (target_seq, resolved_node_id): (i32, Option<String>) = if form_code == 1 {
+    let (target_seq, resolved_node): (i32, Option<ShapeNodeMeta>) = if form_code == 1 {
         if build_stage_raw == Some(2) {
             roll_back(tx, deadline).await?;
             return Ok(WorkflowStepReadOutcome::GraphNotBuiltYet);
@@ -1893,14 +1958,14 @@ pub async fn read_workflow_step(
                     roll_back(tx, deadline).await?;
                     return Ok(WorkflowStepReadOutcome::StepNotInGraph);
                 };
-                (meta_node.step_seq, Some(meta_node.node_id.clone()))
+                (meta_node.step_seq, Some(meta_node.clone()))
             }
             StepSelector::BySeq(seq) => {
                 let Some(meta_node) = shape.node(*seq) else {
                     roll_back(tx, deadline).await?;
                     return Ok(WorkflowStepReadOutcome::StepNotInGraph);
                 };
-                (*seq, Some(meta_node.node_id.clone()))
+                (*seq, Some(meta_node.clone()))
             }
         }
     } else {
@@ -1999,7 +2064,7 @@ pub async fn read_workflow_step(
     let record = decode_workflow_step_row(
         &row,
         "workflow_reads_step_by_seq",
-        resolved_node_id,
+        resolved_node.as_ref(),
         root_workflow_run_id,
         signal_payload_raw.as_deref(),
         work_ends.first().and_then(Option::as_ref),
@@ -2183,14 +2248,10 @@ pub async fn read_workflow_steps(
     let mut out = Vec::with_capacity(step_rows.len());
     for ((row, sig_raw), work_end) in step_rows.iter().zip(signal_payloads.iter()).zip(&work_ends) {
         let seq: i32 = row_col(row, "workflow_reads_steps_by_run", "step_seq")?;
-        let node_id = shape
-            .as_ref()
-            .and_then(|s| s.node(seq))
-            .map(|n| n.node_id.clone());
         out.push(decode_workflow_step_row(
             row,
             "workflow_reads_steps_by_run",
-            node_id,
+            shape.as_ref().and_then(|s| s.node(seq)),
             root_workflow_run_id,
             sig_raw.as_deref(),
             work_end.as_ref(),
@@ -2960,7 +3021,7 @@ async fn resolve_cancelled_steps_in(
 fn decode_workflow_step_row(
     row: &Row,
     stmt: &'static str,
-    node_id: Option<String>,
+    node: Option<&ShapeNodeMeta>,
     root_workflow_run_id: Uuid,
     signal_payload_raw: Option<&[u8]>,
     work_end: Option<&ResolvedStepEndCause>,
@@ -3090,7 +3151,7 @@ fn decode_workflow_step_row(
     let ended = StepEndInputs {
         stmt,
         state,
-        node_id: node_id.as_deref(),
+        node_id: node.map(|node| node.node_id.as_str()),
         child: child_workflow_run_id,
         ended_at,
         work_end,
@@ -3100,8 +3161,9 @@ fn decode_workflow_step_row(
     Ok(WorkflowStepRecord {
         workflow_run_id: row_col(row, stmt, "workflow_run_id")?,
         step_seq: row_col(row, stmt, "step_seq")?,
-        node_id,
+        node_id: node.map(|node| node.node_id.clone()),
         kind,
+        definition: StepDefinitionRead::of(kind, node),
         state,
         task_run_id: row_col(row, stmt, "task_run_id")?,
         child_workflow_run_id,

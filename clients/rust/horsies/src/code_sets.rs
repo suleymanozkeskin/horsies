@@ -7078,6 +7078,26 @@ code_set!(SignalTransient => TransientCode {
     DatabaseObjectNotInPrerequisiteState, DatabaseObjectInUse, DatabaseStorageFailed,
 });
 
+/// The `Cancelled` codes of the calls of profile `signal_wait_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignalWaitEndCancel {
+    CancelledByWorkflowEnding,
+}
+
+code_set!(SignalWaitEndCancel => CancelCause {
+    CancelledByWorkflowEnding,
+});
+
+/// The `SystemFailure` codes of the calls of profile `signal_wait_end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SignalWaitEndFailure {
+    SignalWaitTimedOut,
+}
+
+code_set!(SignalWaitEndFailure => FailureCause {
+    SignalWaitTimedOut,
+});
+
 /// The `DeployError` codes of the calls of profile `start_batch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartBatchDeploy {
@@ -21637,6 +21657,22 @@ reason_set!(GraphChildStepEndReason {
 
 end_reason_wire! { GraphChildStepEndReason { SystemFailure, FailedOutcomeReturned, Cancelled, DeadlinePassed, EndJoinNotMet, NodeSkipped, ChildStepReleased } }
 
+/// The reasons of `value.step_signal`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignalWaitEndReason {
+    SystemFailure(SystemFailure<SignalWaitEndFailure>),
+    Cancelled(Cancelled<SignalWaitEndCancel>),
+    NodeSkipped(NodeSkipped),
+}
+
+reason_set!(SignalWaitEndReason {
+    SystemFailure,
+    Cancelled,
+    NodeSkipped
+});
+
+end_reason_wire! { SignalWaitEndReason { SystemFailure, Cancelled, NodeSkipped } }
+
 /// The reason set of each failure fact of the model, by name, with the keys of the calls that give it.
 pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("SendReason", &["app.send:NotSent"]),
@@ -22043,6 +22079,7 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("HeldKeyedRerunReason", &["held.rerun_keyed:NotRerun"]),
     ("ChildStepEndReason", &["value.step_durable_function"]),
     ("GraphChildStepEndReason", &["value.step_graph"]),
+    ("SignalWaitEndReason", &["value.step_signal"]),
 ];
 
 /// Every exact code set, by name, with its codes as reason codes.
@@ -23242,6 +23279,20 @@ pub(crate) fn exact_code_sets() -> Vec<(&'static str, Vec<ReasonCode>)> {
         (
             "SignalTransient",
             SignalTransient::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalWaitEndCancel",
+            SignalWaitEndCancel::ALL
+                .iter()
+                .map(|code| ReasonCode::from(*code))
+                .collect(),
+        ),
+        (
+            "SignalWaitEndFailure",
+            SignalWaitEndFailure::ALL
                 .iter()
                 .map(|code| ReasonCode::from(*code))
                 .collect(),

@@ -1882,6 +1882,9 @@ class AsyncHorsies(AsyncNoWaitApp):
     @overload
     async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
+    @overload
+    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]: ...
+
     async def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)

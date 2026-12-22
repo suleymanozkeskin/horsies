@@ -214,6 +214,7 @@ FOUND_VALUE_NAMES: dict[str, str] = {
     "step_task": "NodeEndReason",
     "step_durable_function": "ChildStepEndReason",
     "step_graph": "GraphChildStepEndReason",
+    "step_signal": "SignalWaitEndReason",
 }
 
 

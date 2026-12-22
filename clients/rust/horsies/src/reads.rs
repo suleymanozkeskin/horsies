@@ -950,26 +950,29 @@ pub(crate) fn graph_step_outcome<T: DeserializeOwned>(
     )
 }
 
-/// `Client::step`: one step with the definition that it ran.
-pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
+/// The outcome of a signal wait node: the payload of the signal that it took.
+pub(crate) fn signal_wait_outcome<P: DeserializeOwned>(
+    step: &PublicWorkflowStep,
+) -> Result<Option<Result<P, StepError<NoError, SignalWaitEndReason>>>, StepReadFailure> {
+    step_outcome_of(
+        step,
+        value_of_json::<P>,
+        <NoError as StoredError>::read_stored,
+    )
+}
+
+/// `Client::step`: one step with the definition that it runs, or one signal wait node with its signal.
+pub(crate) async fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
     shared: &ClientShared,
     run: &W,
     address: StepAddress,
-    definition: DefinitionRef<R>,
-) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
-    use horsies_core::operations::wire::families::reads::StepDefinition;
+    definition: D,
+) -> Result<StepState<D::Outcome>, W::StepReadReason> {
     let call = CallName::Step;
     let named = run.named_workflow();
     let expected = checked!(expected_for(call, named.name), W::StepReadReason);
     let step_address = checked!(step_address_of(call, address), W::StepReadReason);
-    let definition_name = checked!(
-        wire::registered_name(call, "definition", definition.name()),
-        W::StepReadReason
-    );
-    let step_definition = match definition.version().is_some() {
-        true => StepDefinition::workflow(definition_name),
-        false => StepDefinition::task(definition_name),
-    };
+    let step_definition = checked!(definition.named_definition(), W::StepReadReason);
     let request = ReadStep {
         run: run.id().to_core(),
         expected,
@@ -990,7 +993,7 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
                     detail,
                 }))
             };
-            match R::step_outcome(&public_step) {
+            match D::outcome_of(&public_step) {
                 Ok(outcome) => Ok(StepState { facts, outcome }),
                 Err(StepReadFailure::Erased) => {
                     let erased =

@@ -10,6 +10,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast
 from zoneinfo import ZoneInfo
 
+from horsies._class_markers import signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog import wire_ops as wo
 from horsies._catalog.catalog import (
@@ -247,6 +248,7 @@ from horsies._outcome_support import is_instance_of_class_without_marking
 if TYPE_CHECKING:
     from horsies._app import RunFilter
     from horsies._definitions import (
+        AnySignal,
         DatabaseStepTask,
         PublishedValue,
         Retention,
@@ -856,23 +858,44 @@ def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> StepsReadO
     return Found(Page(items, nxt))
 
 
-def build_step_call(
-    run: AnyWorkflowRunRef,
-    step: str | int,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
-) -> tuple[bytes, bytes]:
+type StepReadDefinition = Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition | type[AnySignal]
+"""What `app.step` names: the definition that the step runs, or the signal that a signal wait node of a graph waits for."""
+
+
+def _named_definition(definition: StepReadDefinition) -> wo.ReadStepReqDefinition:
+    """The definition as the core compares it with the step.
+
+    Raises HorsiesDefect for a class that `@horsies.signal` does not decorate: the read cannot name its signal."""
     from horsies._definitions import AnyWorkflow
 
+    if isinstance(definition, type):
+        signal_name = signal_name_of(definition)
+        if signal_name is None:
+            raise HorsiesDefect('app.step', f'signal class {definition.__name__} is not decorated with @horsies.signal')
+        return wo.ReadStepReqDefinition(kind='signal', name=signal_name)
+    if isinstance(definition, AnyWorkflow):
+        return wo.ReadStepReqDefinition(kind='workflow', name=definition.name)
+    return wo.ReadStepReqDefinition(kind='task', name=definition.name)
+
+
+def _output_and_errors(definition: StepReadDefinition) -> tuple[object, Mapping[str, type]]:
+    """The type of the value and the declared errors of a step of `definition`. The value of a signal wait node is the
+    payload of its signal, and it declares no error."""
+    if isinstance(definition, type):
+        return definition, {}
+    return definition._ok_type, definition._error_map
+
+
+def build_step_call(run: AnyWorkflowRunRef, step: str | int, definition: StepReadDefinition) -> tuple[bytes, bytes]:
     step_arg: wo.ReadStepReqStep = (
         wo.ReadStepReqStepNode(node=step) if isinstance(step, str) else wo.ReadStepReqStepNumber(number=step)
     )
-    kind: Literal['task', 'workflow'] = 'workflow' if isinstance(definition, AnyWorkflow) else 'task'
     req = wo.ReadStepReq(
         run=run.id._uuid,
         expected=_expected_name(run._workflow_name),
         form=form_of_ref(run),
         step=step_arg,
-        definition=wo.ReadStepReqDefinition(kind=kind, name=definition.name),
+        definition=_named_definition(definition),
     )
     return wo.encode_read_step(req)
 
@@ -881,16 +904,15 @@ def decode_step_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
+    definition: StepReadDefinition,
 ) -> StepReadOutcome[StepState[object, object]]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('StepReadOutcome[StepState[object, object]]', not_read(decode_refusal(meta), CallName.STEP, lambda r: r))
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
-    outcome: Any = _decode_step_outcome_wire(
-        ans.outcome, ans.ended_at, ans.step_seq, definition._ok_type, definition._error_map
-    )
+    ok_type, error_map = _output_and_errors(definition)
+    outcome: Any = _decode_step_outcome_wire(ans.outcome, ans.ended_at, ans.step_seq, ok_type, error_map)
     if is_instance_of_class_without_marking(outcome, NotRead):
         return outcome
     return Found(StepState(facts, outcome))

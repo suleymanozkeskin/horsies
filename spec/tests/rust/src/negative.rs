@@ -1150,6 +1150,16 @@ pub mod step_read_of_another_type {
     }
 }
 
+#[cfg(feature = "signal_wait_read_on_a_durable_function_run")]
+pub mod signal_wait_read_on_a_durable_function_run {
+    use crate::fixtures::*;
+    use horsies::{Client, DurableRunRef};
+    /// Only a graph has signal wait nodes: a step read of a durable-function run takes no signal (E0277).
+    pub async fn case(app: &Client, run: DurableRunRef<Order, Receipt, OrderError>) {
+        let _ = app.step(&run, 1_u32, NUDGE).await;
+    }
+}
+
 #[cfg(feature = "caller_state_wait_of_task_run")]
 pub mod caller_state_wait_of_task_run {
     use crate::fixtures::*;

@@ -24,7 +24,7 @@ use crate::core::value_codec::{
 use crate::operations::reads::paging::{cursor_at, history_cursor_at, ListKind};
 use crate::operations::reads::*;
 use crate::operations::wire::families::reads::{PageSize, StepAddress, StepDefinition};
-use crate::refusal::{CallField, NameKind, NamedTarget, RefusalKind};
+use crate::refusal::{CallField, NameKind, RefusalKind};
 
 fn invalid(code: InvalidCallCode, field: CallField) -> RefusalKind {
     RefusalKind::InvalidCall { code, field }
@@ -220,10 +220,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::BySeq(seq)),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     let first = run(&on, by_seq(1)).await.expect("step 1");
     assert_eq!(first.step_seq, 1);
@@ -241,10 +238,7 @@ async fn a_graph_run_counts_steps_from_one_in_reads_and_refuses_step_zero() {
                 expected: ExpectedDefinition::Any,
                 form: ExpectedForm::Any,
                 step: StepAddress(StepSelector::BySeq(0)),
-                definition: StepDefinition(NamedTarget {
-                    kind: NameKind::Task,
-                    name: name_of("t.a"),
-                }),
+                definition: StepDefinition::Task(name_of("t.a")),
             }
         )
         .await,
@@ -287,32 +281,88 @@ async fn a_step_read_answers_a_node_and_refuses_an_unknown_node_and_another_defi
     let (h, on) = world().await;
     let id = h.start_graph("wf.main", 1, b"{}").await;
     h.drive_until_quiescent(None, 20).await;
-    let step = |node: &str, kind: NameKind, definition: &str| ReadStep {
+    let step = |node: &str, definition: StepDefinition| ReadStep {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId(node.to_owned())),
-        definition: StepDefinition(NamedTarget {
-            kind,
-            name: name_of(definition),
-        }),
+        definition,
     };
-    let record = run(&on, step("a", NameKind::Task, "t.a"))
+    let record = run(&on, step("a", StepDefinition::Task(name_of("t.a"))))
         .await
         .expect("the step");
     assert_eq!(record.node_id.as_deref(), Some("a"));
     assert_eq!(
-        refusal_of(&on, step("zzz", NameKind::Task, "t.a")).await,
+        refusal_of(&on, step("zzz", StepDefinition::Task(name_of("t.a")))).await,
         RefusalKind::StepNotInGraph
     );
     assert_eq!(
-        refusal_of(&on, step("a", NameKind::Task, "t.b")).await,
+        refusal_of(&on, step("a", StepDefinition::Task(name_of("t.b")))).await,
         invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
     );
     assert_eq!(
-        refusal_of(&on, step("a", NameKind::Workflow, "wf.main")).await,
+        refusal_of(&on, step("a", StepDefinition::Workflow(name_of("wf.main")))).await,
         invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
     );
+    h.teardown().await;
+}
+
+/// The node of a graph names its definition before it runs, so a read by
+/// another definition is refused then too.
+#[tokio::test]
+async fn a_node_that_did_not_run_yet_is_a_step_of_its_own_definition_only() {
+    let (h, on) = world().await;
+    let id = h.start_graph("wf.main", 1, b"{}").await;
+    let _built = h.pump_one_wake_up(None).await.expect("build wake-up");
+    let last_node = |definition: StepDefinition| ReadStep {
+        run: run_id(id),
+        expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
+        step: StepAddress(StepSelector::ByNodeId("c".to_owned())),
+        definition,
+    };
+    let own = run(&on, last_node(StepDefinition::Task(name_of("t.c"))))
+        .await
+        .expect("the step");
+    assert_eq!((own.node_id.as_deref(), own.task_run_id), (Some("c"), None));
+    for other in [
+        last_node(StepDefinition::Task(name_of("t.a"))),
+        last_node(StepDefinition::Workflow(name_of("wf.main"))),
+    ] {
+        assert_eq!(
+            refusal_of(&on, other).await,
+            invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step)
+        );
+    }
+    h.teardown().await;
+}
+
+/// A step that runs no task and no workflow is a step of no definition. A read
+/// that gave its value would give it as the output of the definition that the
+/// call names.
+#[tokio::test]
+async fn a_step_that_runs_no_definition_is_no_step_of_the_definition_that_the_call_names() {
+    let (h, on) = world().await;
+    let id = h.start_graph("dur.w", 1, b"{}").await;
+    durable_turn(&h, publishes_one).await;
+    for definition in [
+        StepDefinition::Task(name_of("t.a")),
+        StepDefinition::Workflow(name_of("dur.w")),
+        StepDefinition::Signal(name_of("ask")),
+    ] {
+        let published = ReadStep {
+            run: run_id(id),
+            expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
+            step: StepAddress(StepSelector::BySeq(1)),
+            definition: definition.clone(),
+        };
+        assert_eq!(
+            refusal_of(&on, published).await,
+            invalid(InvalidCallCode::StepOfAnotherDefinition, CallField::Step),
+            "{definition:?}"
+        );
+    }
     h.teardown().await;
 }
 
@@ -325,10 +375,7 @@ async fn a_step_read_before_the_graph_is_built_is_graph_not_built_yet() {
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(StepSelector::ByNodeId("a".to_owned())),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     assert_eq!(refusal_of(&on, read).await, RefusalKind::GraphNotBuiltYet);
     h.teardown().await;
@@ -343,10 +390,7 @@ async fn a_step_read_of_a_durable_function_run_takes_a_number_and_refuses_a_node
         expected: ExpectedDefinition::Any,
         form: ExpectedForm::Any,
         step: StepAddress(selector),
-        definition: StepDefinition(NamedTarget {
-            kind: NameKind::Task,
-            name: name_of("t.a"),
-        }),
+        definition: StepDefinition::Task(name_of("t.a")),
     };
     assert_eq!(
         refusal_of(&on, step(StepSelector::ByNodeId("a".to_owned()))).await,

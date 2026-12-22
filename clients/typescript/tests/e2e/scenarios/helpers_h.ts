@@ -15,6 +15,7 @@ export { STEP_BOUND, liveWorkerId, waitUntil, whenRangeOpen } from "./harness.ts
 export {
   checkAttemptsMatchLedger,
   childRun,
+  sentRun,
   waitBodyKeys,
   waitEffectKeys,
   waitForEnd,

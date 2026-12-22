@@ -37,8 +37,9 @@ use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
-    RunningSteps, ScheduleState, StepFacts, StepState, TaskRunId, TaskRunRef, TaskRunStateCode,
-    Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
+    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2455,13 +2456,14 @@ impl Client {
         )
         .await
     }
-    /// One step read with the definition that it ran.
-    pub async fn step<W: WorkflowRef, R: RunRef>(
+    /// One step read with the definition that it runs, or one signal wait node of a graph read with the signal that it
+    /// waits for. A step of another definition: `InvalidCall` (`StepOfAnotherDefinition`).
+    pub async fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
         &self,
         run: &W,
         step: impl Into<W::Step>,
-        definition: DefinitionRef<R>,
-    ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
+        definition: D,
+    ) -> Result<StepState<D::Outcome>, W::StepReadReason> {
         crate::reads::step(&self.shared, run, step.into().into_address(), definition).await
     }
     /// The runs that the run end hooks started.

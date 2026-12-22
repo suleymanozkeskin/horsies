@@ -44,6 +44,18 @@ async def _cancel_quarantined(app: horsies.AsyncHorsies, run: horsies.AnyWorkflo
     assert isinstance(await wait_for_end(app, run, bound=STEP_BOUND), horsies.NotCompleted)
 
 
+def failed_with_no_definition(
+    read: horsies.StepReadOutcome[horsies.StepState[object, object]], code: horsies.BuiltInCode
+) -> bool:
+    """Whether `app.step` refused the step because it runs no task and no workflow, and named `code` as its failure."""
+    return (
+        isinstance(read, horsies.NotRead)
+        and isinstance(read.reason, horsies.InvalidCall)
+        and read.reason.code is horsies.InvalidCallCode.STEP_OF_ANOTHER_DEFINITION
+        and code.value in (read.reason.detail or '')
+    )
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenario) -> None:
@@ -59,10 +71,7 @@ async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenar
         send_steps = [s for s in await inv.steps(app, started.run) if s.kind is horsies.StepKind.SEND]
         assert len(send_steps) == 1, send_steps
         refused = await app.step(started.run, send_steps[0].number, prog.echo)
-        assert isinstance(refused, horsies.Found), refused
-        assert isinstance(refused.value.outcome, horsies.NotCompleted), refused.value.outcome
-        assert isinstance(refused.value.outcome.reason, horsies.SystemFailure), refused.value.outcome
-        assert refused.value.outcome.reason.code is horsies.BuiltInCode.STEP_INPUT_REFUSED, refused.value.outcome
+        assert failed_with_no_definition(refused, horsies.BuiltInCode.STEP_INPUT_REFUSED), refused
 
         started = await when_range_open(lambda: app.start(prog.record_big, sc.Label(label='record')))
         assert isinstance(started, horsies.Started), started
@@ -71,10 +80,7 @@ async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenar
         record_steps = [s for s in await inv.steps(app, started.run) if s.kind is horsies.StepKind.RECORDED_VALUE]
         assert len(record_steps) == 1, record_steps
         big_record = await app.step(started.run, record_steps[0].number, prog.echo)
-        assert isinstance(big_record, horsies.Found), big_record
-        assert isinstance(big_record.value.outcome, horsies.NotCompleted), big_record.value.outcome
-        assert isinstance(big_record.value.outcome.reason, horsies.SystemFailure), big_record.value.outcome
-        assert big_record.value.outcome.reason.code is horsies.BuiltInCode.VALUE_TOO_LARGE_TO_RECORD, f'reason of the oversized record: {big_record}'
+        assert failed_with_no_definition(big_record, horsies.BuiltInCode.VALUE_TOO_LARGE_TO_RECORD), big_record
 
         started = await when_range_open(lambda: app.start(prog.publish_big, sc.Label(label='publish')))
         assert isinstance(started, horsies.Started), started
@@ -85,10 +91,7 @@ async def test_surface_codes_step_refusals_and_oversized_values(scenario: Scenar
         ]
         assert len(published_steps) == 1, published_steps
         big_publish = await app.step(started.run, published_steps[0].number, prog.echo)
-        assert isinstance(big_publish, horsies.Found), big_publish
-        assert isinstance(big_publish.value.outcome, horsies.NotCompleted), big_publish.value.outcome
-        assert isinstance(big_publish.value.outcome.reason, horsies.SystemFailure), big_publish.value.outcome
-        assert big_publish.value.outcome.reason.code is horsies.BuiltInCode.VALUE_TOO_LARGE_TO_PUBLISH, big_publish
+        assert failed_with_no_definition(big_publish, horsies.BuiltInCode.VALUE_TOO_LARGE_TO_PUBLISH), big_publish
         cancelled = await app.cancel(
             started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end'
         )

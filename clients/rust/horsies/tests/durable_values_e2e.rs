@@ -910,7 +910,7 @@ async fn a_client_and_a_node_read_the_payload_that_a_signal_wait_took() {
             idle(runtime).await;
             let of_the_client = runtime
                 .app()
-                .step(&run, "release", Decides::definition())
+                .step(&run, "release", RELEASE)
                 .await
                 .expect("the step of the wait")
                 .outcome;

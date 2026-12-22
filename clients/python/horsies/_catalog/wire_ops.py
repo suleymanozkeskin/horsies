@@ -10828,7 +10828,7 @@ type ReadStepReqStep = ReadStepReqStepNode | ReadStepReqStepNumber
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ReadStepReqDefinition:
-    kind: Literal['task', 'workflow']
+    kind: Literal['task', 'workflow', 'signal']
     name: str
 
 

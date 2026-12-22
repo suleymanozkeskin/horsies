@@ -994,4 +994,5 @@ end_reason_values!(
     GraphNodeEndReason,
     ChildStepEndReason,
     GraphChildStepEndReason,
+    SignalWaitEndReason,
 );

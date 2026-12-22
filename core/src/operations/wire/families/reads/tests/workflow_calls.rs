@@ -300,6 +300,24 @@ async fn a_node_id_above_255_bytes_and_a_step_number_outside_1_to_32_bits_are_in
     }
 }
 
+#[tokio::test]
+async fn a_step_read_with_a_signal_is_refused_for_a_node_that_runs_a_task() {
+    let world = WorkflowWorld::new().await;
+    let id = world.ended_graph_run().await;
+    let read = json!({
+        "run": id_text(id),
+        "expected": "wf.main", "form": "GRAPH",
+        "step": {"kind": "node", "node": "a"},
+        "definition": {"kind": "signal", "name": "t.a"},
+    });
+    let refusal = invalid_call_of(&refused(world.call("read_step", read).await));
+    assert_eq!(
+        refusal,
+        ("STEP_OF_ANOTHER_DEFINITION".to_owned(), "step".to_owned())
+    );
+    world.teardown().await;
+}
+
 /// The arguments of each read and wait of the workflow run `run`, by a ref
 /// that names no workflow and names the form `form`.
 fn each_call_by_form(run: uuid::Uuid, form: &str) -> Vec<(&'static str, Value)> {

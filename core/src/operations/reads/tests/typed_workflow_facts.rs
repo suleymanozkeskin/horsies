@@ -232,7 +232,7 @@ async fn an_erased_end_join_detail_refuses_wait_and_step_with_value_erased_and_r
             expected: ExpectedDefinition::Any,
             form: ExpectedForm::Any,
             step: StepAddress::number(1),
-            definition: StepDefinition::workflow(
+            definition: StepDefinition::Workflow(
                 RegisteredName::new("wf.child".to_owned()).expect("name"),
             ),
         },

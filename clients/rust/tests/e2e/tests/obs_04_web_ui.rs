@@ -174,12 +174,7 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
         .filter(|step| step.kind() == StepKind::Send)
         .collect();
     assert_eq!(send_steps.len(), 1, "{send_steps:?}");
-    let send_step = send_steps[0].number();
-    let read = app
-        .step(&run, send_step, watch::quote_feed_definition())
-        .await
-        .expect("the quote_feed step read");
-    let task_id: TaskRunId = match &read.facts {
+    let task_id: TaskRunId = match send_steps[0] {
         StepFacts::Ended(ended) => match &ended.run {
             StepRun::StepHasRun(made) => match &made.run {
                 RunId::Task(id) => id.clone(),

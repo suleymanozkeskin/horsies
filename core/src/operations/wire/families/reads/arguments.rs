@@ -36,8 +36,8 @@ use crate::operations::wire::shape::{
 };
 use crate::operations::wire::write::{RecordOut, WireOut, WriteWire};
 use crate::refusal::{
-    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, NameKind,
-    NamedTarget, RegisteredName,
+    CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect,
+    RegisteredName,
 };
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::signals::SentSignalRef;
@@ -509,6 +509,8 @@ impl From<StepAddress> for StepSelector {
 const DEFINITION_TASK: &str = "task";
 /// The kind of the definition of a child workflow step.
 const DEFINITION_WORKFLOW: &str = "workflow";
+/// The kind of the definition of a signal wait node.
+const DEFINITION_SIGNAL: &str = "signal";
 
 wire_choice!(ExpectedForm {
     ExpectedForm::Any => "ANY",
@@ -516,41 +518,22 @@ wire_choice!(ExpectedForm {
     ExpectedForm::DurableFunction => "DURABLE_FUNCTION",
 });
 
-/// The definition that a step read expects of its step: a task (or a
-/// database step task) or a workflow, by name. Only
-/// [`StepDefinition::task`], [`StepDefinition::workflow`] and the reader of
-/// the wire make one, so it never names a definition of another kind.
+/// The definition that a step read expects of its step, by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepDefinition(pub(crate) NamedTarget);
-
-impl StepDefinition {
-    /// A step of the task (or database step task) `name`.
-    pub fn task(name: RegisteredName) -> Self {
-        Self(NamedTarget {
-            kind: NameKind::Task,
-            name,
-        })
-    }
-
-    /// A step of the workflow `name`.
-    pub fn workflow(name: RegisteredName) -> Self {
-        Self(NamedTarget {
-            kind: NameKind::Workflow,
-            name,
-        })
-    }
-
-    /// The definition, as a named target.
-    pub fn target(&self) -> &NamedTarget {
-        &self.0
-    }
+pub enum StepDefinition {
+    /// A step that runs this task or this database step task.
+    Task(RegisteredName),
+    /// A step that runs this workflow as a child.
+    Workflow(RegisteredName),
+    /// A graph node that waits for this signal.
+    Signal(RegisteredName),
 }
 
 impl WireShape for StepDefinition {
     const SHAPE: WireType = WireType::Record(&[
         WireField {
             name: "kind",
-            ty: WireType::Choice(&[DEFINITION_TASK, DEFINITION_WORKFLOW]),
+            ty: WireType::Choice(&[DEFINITION_TASK, DEFINITION_WORKFLOW, DEFINITION_SIGNAL]),
             presence: Presence::Required,
         },
         WireField {
@@ -565,33 +548,27 @@ impl ReadWire for StepDefinition {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         from.only_members(&["kind", "name"])?;
         let kind_member = from.member("kind")?;
-        let kind = match kind_member.text()? {
-            DEFINITION_TASK => NameKind::Task,
-            DEFINITION_WORKFLOW => NameKind::Workflow,
+        let of_name: fn(RegisteredName) -> Self = match kind_member.text()? {
+            DEFINITION_TASK => Self::Task,
+            DEFINITION_WORKFLOW => Self::Workflow,
+            DEFINITION_SIGNAL => Self::Signal,
             _ => return Err(kind_member.shape(ShapeCause::VariantUnknown)),
         };
-        let name = read_member::<RegisteredName>(from, "name", CallField::Step)?;
-        Ok(Self(NamedTarget { kind, name }))
+        read_member::<RegisteredName>(from, "name", CallField::Step).map(of_name)
     }
 }
 
 impl WriteWire for StepDefinition {
     fn write(&self, out: &mut WireOut) -> Value {
-        let kind = match self.0.kind {
-            NameKind::Task => DEFINITION_TASK,
-            NameKind::Workflow => DEFINITION_WORKFLOW,
-            NameKind::Schedule | NameKind::Queue | NameKind::RunLimit => raise_unwritable(),
+        let (kind, name) = match self {
+            Self::Task(name) => (DEFINITION_TASK, name),
+            Self::Workflow(name) => (DEFINITION_WORKFLOW, name),
+            Self::Signal(name) => (DEFINITION_SIGNAL, name),
         };
         let mut object = serde_json::Map::new();
         object.insert("kind".to_owned(), Value::String(kind.to_owned()));
-        object.insert("name".to_owned(), self.0.name.write(out));
+        object.insert("name".to_owned(), name.write(out));
         Value::Object(object)
-    }
-}
-
-impl From<StepDefinition> for NamedTarget {
-    fn from(definition: StepDefinition) -> Self {
-        definition.0
     }
 }
 

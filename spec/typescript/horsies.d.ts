@@ -1468,8 +1468,10 @@ type TaskStepReadEnd = NodeEndReason | NodeSkipped;
 type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
 /** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
 type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
+/** The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`). */
+type SignalWaitStepReadEnd = SignalWaitEndReason | NodeSkipped;
 /** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the end reasons of the
- * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`). */
+ * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`, `SignalWaitStepReadEnd`). */
 export interface StepState<O, E, N extends RunEndReason = TaskStepReadEnd> {
   readonly facts: StepFacts;
   readonly outcome?: Completed<O> | E | NotCompleted<N> | undefined;
@@ -5721,6 +5723,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     node: string,
     definition: GraphDefinition<I, O>,
   ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
+  /** One signal wait node of a graph run, by the signal that it waits for: `COMPLETED` holds the payload. */
+  step<N extends string, P>(
+    run: AnyGraphRunRef,
+    node: string,
+    signal: SignalDefinition<N, P, never>,
+  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReason>>;
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The option names the
@@ -8429,5 +8437,10 @@ export type NodeEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type NodeEndReason =
   | SystemFailure<NodeEndFailure> | FailedOutcomeReturned | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;
+
+// profile signal_wait_end
+export type SignalWaitEndFailure = "SIGNAL_WAIT_TIMED_OUT";
+export type SignalWaitEndCancel = "CANCELLED_BY_WORKFLOW_ENDING";
+export type SignalWaitEndReason = SystemFailure<SignalWaitEndFailure> | Cancelled<SignalWaitEndCancel>;
 
 export {};
