@@ -23,13 +23,13 @@ core/src/broker/ops/child_exits.rs	34	INCIDENT_EXIT_KINDS_MAXIMUM	usize	4	no
 core/src/broker/ops/drain.rs	44	OPERATOR_COMMAND_WORKER_DRAIN	i16	13	no
 core/src/broker/ops/drain.rs	47	OPERATOR_COMMAND_ANSWER_APPLIED	i16	1	no
 core/src/broker/ops/drain.rs	50	SWEEP_MARK_OPERATOR_COMMANDS	i16	2	no
-core/src/broker/ops/health.rs	44	FEED_SEQUENCER_STALL_INTERVALS	u32	100	no
-core/src/broker/ops/health.rs	50	FEED_READER_LAG_FAILING_PERCENT	u32	80	no
-core/src/broker/ops/health.rs	57	PINNED_RANGES_FAILING_COUNT	u32	64	no
-core/src/broker/ops/health.rs	63	ENDING_RUN_DRAIN_LIMIT	Duration	Duration::from_secs(600)	no
-core/src/broker/ops/health.rs	68	END_WINDOW_OVERDUE_GRACE	Duration	Duration::from_secs(60)	no
-core/src/broker/ops/health.rs	75	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
-core/src/broker/ops/health.rs	78	DETAIL_NAMES_MAXIMUM	usize	5	no
+core/src/broker/ops/health.rs	45	FEED_SEQUENCER_STALL_INTERVALS	u32	100	no
+core/src/broker/ops/health.rs	51	FEED_READER_LAG_FAILING_PERCENT	u32	80	no
+core/src/broker/ops/health.rs	58	PINNED_RANGES_FAILING_COUNT	u32	64	no
+core/src/broker/ops/health.rs	64	ENDING_RUN_DRAIN_LIMIT	Duration	Duration::from_secs(600)	no
+core/src/broker/ops/health.rs	69	END_WINDOW_OVERDUE_GRACE	Duration	Duration::from_secs(60)	no
+core/src/broker/ops/health.rs	76	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
+core/src/broker/ops/health.rs	79	DETAIL_NAMES_MAXIMUM	usize	5	no
 core/src/broker/ops/limits.rs	34	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/limits.rs	35	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/list_runs/filter.rs	25	RUN_LIST_CURSOR_VERSION	u8	1	no
@@ -775,8 +775,8 @@ core/src/worker/executor/wake_up_host.rs	89	PHASE_FINAL_COMMIT	u8	4	no
 core/src/worker/finalize_batch/statement.rs	28	SQLSTATE_OUT_OF_MEMORY	&str	"53200"	no
 core/src/worker/from_manifest/boot.rs	114	SPAWNER_STOP_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/from_manifest/boot.rs	117	END_BATCH_FLUSHERS	NonZeroUsize	match NonZeroUsize::new(4) {	no
-core/src/worker/from_manifest/feed_sequencer.rs	54	PASSES_PER_TURN	u32	32	no
-core/src/worker/from_manifest/feed_sequencer.rs	58	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/feed_sequencer.rs	63	PASSES_PER_TURN	u32	32	no
+core/src/worker/from_manifest/feed_sequencer.rs	69	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	77	WAKES_BUFFERED	usize	64	no
 core/src/worker/from_manifest/serve.rs	124	CLAIM_STEP_ALLOWANCE	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/snapshots.rs	76	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no

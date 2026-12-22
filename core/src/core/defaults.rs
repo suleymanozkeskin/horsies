@@ -298,7 +298,7 @@ pub const FEED_REASON_MAXIMUM: usize = 1_024;
 /// Maximum pending transactions sequenced per feed sequencer transaction.
 pub const FEED_SEQUENCE_BATCH: usize = 1_000;
 
-/// Polling cadence of the feed sequencer in milliseconds.
+/// Shortest time between two looks of a feed sequencer at the pending groups, in milliseconds.
 pub const FEED_SEQUENCE_INTERVAL_MS: u64 = 100;
 
 /// Number of feed positions covered by each `horsies_feed_events` leaf partition (2^26).
