@@ -1,6 +1,7 @@
 // The blueprint mistakes that the builder can make and that `check` names with their own code: an empty join, a join
 // that names a node twice, an output node or a node value of a node that gives no value (each was a panic of the core,
-// `CORE_PANIC`), and a retry policy outside 2 to 32,767 attempts (the client coerced the count).
+// `CORE_PANIC`), a quorum, a deadline and a child version that the blueprint cannot hold, a graph that starts itself, and
+// a retry policy outside 2 to 32,767 attempts (the client coerced the count).
 // Needs the addon: set HORSIES_NATIVE_ADDON_PATH.
 
 import assert from "node:assert/strict";
@@ -9,14 +10,17 @@ import { describe, it } from "node:test";
 import {
   AllOf,
   check,
+  Deadline,
   defineGraph,
   defineTask,
   Definitions,
   Duration,
+  EndHook,
   h,
   implement,
   ok,
   Queue,
+  QuorumOf,
   Retention,
   Retry,
   valuesOf,
@@ -136,6 +140,137 @@ describe("check names each blueprint mistake with its own code", () => {
     });
 
     assert.deepEqual(codes, ["NODE_VALUE_OF_NODE_WITHOUT_VALUE"]);
+  });
+});
+
+describe("check answers for a number that the blueprint cannot hold", () => {
+  /** The codes for a node that waits for `minCompleted` of two nodes. */
+  const quorumCodes = (minCompleted: number): readonly string[] =>
+    codesOf("ccc_quorum", (g) => {
+      const a = g.task("a", stepTask, { id: "a", upstream: undefined });
+      const b = g.task("b", stepTask, { id: "b", upstream: undefined });
+      const last = g.task("last", stepTask, { id: "last", upstream: undefined }, { waitsFor: QuorumOf(minCompleted, [a, b]) });
+
+      return g.end({ output: last, completesWhen: AllOf([last]) });
+    });
+
+  for (const minCompleted of [0, -1, -70_000]) {
+    it(`a quorum of ${minCompleted} is QUORUM_NOT_ABOVE_ZERO`, () => {
+      assert.deepEqual(quorumCodes(minCompleted), ["QUORUM_NOT_ABOVE_ZERO"]);
+    });
+  }
+
+  for (const minCompleted of [3, 70_000, Number.MAX_SAFE_INTEGER]) {
+    it(`a quorum of ${minCompleted} of two members is QUORUM_ABOVE_DEPENDENCY_COUNT`, () => {
+      assert.deepEqual(quorumCodes(minCompleted), ["QUORUM_ABOVE_DEPENDENCY_COUNT"]);
+    });
+  }
+
+  for (const minCompleted of [1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    it(`a quorum of ${minCompleted} is a mistake of the builder`, () => {
+      assert.deepEqual(quorumCodes(minCompleted), ["GRAPH_BUILDER_RAISED_ON_CHECK_INPUT"]);
+    });
+  }
+
+  /** The codes for one task node that has to start `startBy` after its due time. */
+  const deadlineCodes = (startBy: Duration): readonly string[] =>
+    codesOf("ccc_node_deadline", (g) => {
+      const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { deadline: Deadline.firstAttempt({ startBy }) });
+
+      return g.end({ output: a, completesWhen: AllOf([a]) });
+    });
+
+  it("a node deadline below zero has the code of a node deadline of zero", () => {
+    assert.deepEqual(deadlineCodes(Duration.seconds(0)), ["VALUE_OUT_OF_BOUND"]);
+    assert.deepEqual(deadlineCodes(Duration.seconds(-5)), ["VALUE_OUT_OF_BOUND"]);
+  });
+
+  it("the deadline of a node hook below zero has the code of a deadline of zero", () => {
+    const hookTask = defineTask({
+      name: "ccc_hook",
+      input: h.stepEndHookInput(stepTask),
+      output: h.none(),
+      execution: "SHARED_ASYNC",
+      timeout: second,
+    });
+
+    const hookCodes = (deadline: Duration): readonly string[] =>
+      codesOf("ccc_node_hook", (g) => {
+        const endHooks = [EndHook.task(hookTask, { deadline })];
+        const a = g.task("a", stepTask, { id: "a", upstream: undefined }, { endHooks });
+
+        return g.end({ output: a, completesWhen: AllOf([a]) });
+      });
+
+    assert.ok(hookCodes(Duration.seconds(0)).includes("DURATION_NOT_ABOVE_ZERO"));
+    assert.deepEqual(hookCodes(Duration.seconds(-5)), hookCodes(Duration.seconds(0)));
+  });
+
+  it("a child version that no workflow can have is a problem of its version and of the builder", () => {
+    const child = defineGraph({ name: "ccc_far_version", version: 70_000, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+    const parent = defineGraph({ name: "ccc_far_parent", version: 1, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+    const result = check(
+      Definitions({
+        tasks: [stepImpl],
+        workflows: [
+          implement(child, {
+            checkInputs: [null],
+            build(g) {
+              const a = g.task("a", stepTask, { id: "a", upstream: undefined });
+
+              return g.end({ output: a, completesWhen: AllOf([a]) });
+            },
+          }),
+          implement(parent, {
+            checkInputs: [null],
+            build(g) {
+              const inner = g.child("inner", child, null);
+
+              return g.end({ output: inner, completesWhen: AllOf([inner]) });
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(result.kind, "ERR");
+    const found = result.error.problems.map((problem) => `${problem.code} ${problem.subject.text}`);
+    assert.ok(found.includes("VALUE_OUT_OF_BOUND workflow ccc_far_version version 70000"), found.join(" / "));
+    assert.ok(found.includes("GRAPH_BUILDER_RAISED_ON_CHECK_INPUT workflow ccc_far_parent version 1 check input 0"), found.join(" / "));
+  });
+});
+
+describe("check of a graph that starts itself", () => {
+  const Pair = h.object({ left: h.int(), right: h.string() });
+
+  const loop = defineGraph({ name: "ccc_loop", version: 1, input: Pair, output: h.int(), execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+
+  /** The problems of the graph `loop` whose node `inner` starts `loop` on the input that `next` gives. */
+  function problemsOf(next: (input: h.infer<typeof Pair>) => h.infer<typeof Pair>): readonly string[] {
+    const body = implement(loop, {
+      checkInputs: [{ right: "r", left: 1 }],
+      build(g, input) {
+        const inner = g.child("inner", loop, next(input));
+
+        return g.end({ output: inner, completesWhen: AllOf([inner]) });
+      },
+    });
+
+    const result = check(Definitions({ workflows: [body] }));
+
+    return result.kind === "ERR" ? result.error.problems.map((problem) => `${problem.code} ${problem.subject.text}`) : [];
+  }
+
+  const NESTS = ["GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR workflow ccc_loop version 1 node inner"];
+
+  it("with its own input is GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR", () => {
+    assert.deepEqual(problemsOf((input) => input), NESTS);
+  });
+
+  it("with an equal input is the same problem, in any order of the members", () => {
+    assert.deepEqual(problemsOf((input) => ({ right: input.right, left: input.left })), NESTS);
+    assert.deepEqual(problemsOf((input) => ({ left: input.left, right: input.right })), NESTS);
   });
 });
 

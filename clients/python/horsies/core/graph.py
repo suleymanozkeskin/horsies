@@ -124,6 +124,10 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
     return out
 
 
+_LARGEST_BLUEPRINT_QUORUM: Final[int] = 65_535
+"""The largest quorum that the blueprint holds: `min_met` is an unsigned number of 16 bits."""
+
+
 def _encode_join_rule(join: Join) -> object:
     from horsies._context import AllOf, AnyOf, QuorumOf
 
@@ -132,7 +136,8 @@ def _encode_join_rule(join: Join) -> object:
     if isinstance(join, AnyOf):
         return 'ANY_OF'
     if isinstance(join, QuorumOf):
-        return {'QUORUM_OF': {'min_met': join._min_completed}}
+        # A quorum outside the numbers of the blueprint is the nearest one: the check refuses it with the code of the quorum.
+        return {'QUORUM_OF': {'min_met': min(max(join._min_completed, 0), _LARGEST_BLUEPRINT_QUORUM)}}
     raise HorsiesDefect('GraphBuilder', f'unknown Join subclass {type(join).__name__}')
 
 
@@ -190,6 +195,7 @@ class NodeTarget:
     static_json: str | None
     input_value: object
     input_type: object
+    end_hooks: tuple[EndHook, ...]
 
 
 class GraphBuildState:
@@ -388,6 +394,7 @@ class GraphBuildState:
                 static_json=static_json,
                 input_value=input_val,
                 input_type=task._input_type,
+                end_hooks=tuple(end_hooks),
             )
         )
         return seq
@@ -444,6 +451,7 @@ class GraphBuildState:
                 static_json=static_json,
                 input_value=input_val,
                 input_type=workflow._input_type,
+                end_hooks=tuple(end_hooks),
             )
         )
         return seq

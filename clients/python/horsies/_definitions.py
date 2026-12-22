@@ -112,8 +112,9 @@ def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidC
 
 
 def _format_iso_interval(every: timedelta) -> str:
-    if every <= timedelta(0):
-        return ''
+    """The ISO 8601 text of an interval. A length below zero keeps its sign, so the core refuses it by its name."""
+    if every < timedelta(0):
+        return f'-{_format_iso_interval(-every)}'
     total = every.days * 86_400 + every.seconds
     if every.microseconds != 0:
         # A part below a second is written as a fraction, so the core refuses it as `DURATION_NOT_WHOLE_SECONDS`.

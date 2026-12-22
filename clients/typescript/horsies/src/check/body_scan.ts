@@ -75,10 +75,18 @@ export interface ContextTargetCall {
   readonly position: SourcePosition;
 }
 
+/** The patch that a `ctx.patchApplies(..)` call asks about. */
+export type AskedPatch =
+  /** The call makes the patch in place: `Patch("new_tax")`. */
+  | { readonly kind: "MADE_IN_PLACE"; readonly name: string }
+  /** A variable or another expression; `written` is its text. */
+  | { readonly kind: "HELD_ELSEWHERE"; readonly written: string };
+
 /** The context calls of the body that the core scan facts are made from. */
 export interface BodyCallFacts {
   readonly stepCalls: readonly ContextTargetCall[];
   readonly inlineStepCalls: readonly ContextTargetCall[];
+  readonly askedPatches: readonly AskedPatch[];
   /**
    * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`, `ctx.run`), so the
    * context calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an
@@ -180,6 +188,26 @@ function callTargetOf(argument: AstNode | undefined, namesOfBody: ReadonlySet<st
   }
 
   return { kind: namesOfBody.has(headOf(path)) ? "SET_IN_BODY" : "PATH", path };
+}
+
+/** The patch that the first argument of a `patchApplies` call gives. Pure. */
+function askedPatchOf(argument: AstNode | undefined): AskedPatch {
+  if (argument === undefined) {
+    return { kind: "HELD_ELSEWHERE", written: "no argument" };
+  }
+
+  if (argument.type === "CallExpression") {
+    const callee = field(argument, "callee");
+    const path = isNode(callee) ? pathOf(callee) : undefined;
+    const name = nodesOf(field(argument, "arguments"))[0];
+    const text = name?.type === "Literal" ? field(name, "value") : undefined;
+
+    if (path !== undefined && path.slice(path.lastIndexOf(".") + 1) === "Patch" && typeof text === "string") {
+      return { kind: "MADE_IN_PLACE", name: text };
+    }
+  }
+
+  return { kind: "HELD_ELSEWHERE", written: pathOf(argument) ?? "an expression" };
 }
 
 function ruleMatches(rule: PathRule, path: string): boolean {
@@ -407,6 +435,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
+  const askedPatches: AskedPatch[] = [];
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
   const callees = new WeakSet<AstNode>();
@@ -475,6 +504,8 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
       stepCalls.push(fact);
     } else if (INLINE_STEP_METHODS.has(method)) {
       inlineStepCalls.push(fact);
+    } else if (method === "patchApplies") {
+      askedPatches.push(askedPatchOf(args[0]));
     }
 
     if (method !== "record") {
@@ -548,7 +579,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, contextUse } };
+  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, askedPatches, contextUse } };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {
