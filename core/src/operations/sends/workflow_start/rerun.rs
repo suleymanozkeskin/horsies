@@ -19,7 +19,8 @@ use crate::broker::repeat::TextFormError;
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::rerun::{
-    rerun_workflow_run, validate_rerun, WorkflowRerunAnswer, WorkflowRerunRequest,
+    rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
+    WorkflowRerunRequest,
 };
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
@@ -117,12 +118,11 @@ pub(crate) fn lost_record(
     let new_run = RunId::Workflow(WorkflowRunId::new(request.command_id));
     let ids =
         BoundedRunIds::new(vec![new_run]).map_err(|refused| size_failure(&refused.to_string()))?;
-    Ok(LostCallRecord::new(
-        CallName::Rerun,
-        ids,
-        text,
-        LostCallKeying::Unkeyed,
-    ))
+    let keying = match &request.key {
+        RerunKey::Keyed(_) => LostCallKeying::Keyed,
+        RerunKey::Unkeyed => LostCallKeying::Unkeyed,
+    };
+    Ok(LostCallRecord::new(CallName::Rerun, ids, text, keying))
 }
 
 impl sealed::Sealed for RerunWorkflowRun {}
@@ -147,6 +147,10 @@ impl CoreOperation for RerunWorkflowRun {
         TRANSIENT_CODES,
     ];
     type Answer = Answered<WorkflowRerunAnswer>;
+
+    /// The new run of the lost copy can hold the place of the run limit: its
+    /// recorded command answers before the limit refuses the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(

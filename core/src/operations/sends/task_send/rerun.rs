@@ -74,6 +74,10 @@ impl RerunTaskRun {
         request.command_id = Some(command_id);
         request.new_task_run_id = Some(new_run_id);
         let new_run = TaskRunId::new(new_run_id);
+        let keying = match &request.once {
+            Some(_) => LostCallKeying::Keyed,
+            None => LostCallKeying::Unkeyed,
+        };
         let text = OutcomeUnknownTaskRerun {
             request: request.clone(),
             task_name,
@@ -84,7 +88,7 @@ impl RerunTaskRun {
             vec![RunId::Task(new_run)],
             text,
             CallField::Reason,
-            LostCallKeying::Unkeyed,
+            keying,
         )
         .map_err(refuse)?;
         Ok(Self {
@@ -140,6 +144,10 @@ impl CoreOperation for RerunTaskRun {
     const CALL: CallName = CallName::Rerun;
     const REFUSALS: &'static [RefusalCode] = RERUN_TASK_REFUSALS;
     type Answer = TaskRerunAnswer;
+
+    /// The new run of the lost copy can hold the place of the run limit: its
+    /// recorded command answers before the limit refuses the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Task(TaskRunId::new(self.request.source_task_run_id)))

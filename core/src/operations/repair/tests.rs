@@ -111,7 +111,7 @@ fn bound(milliseconds: u32) -> Bounded {
 // ---- The judgement of one try ----
 
 fn judged(failure: Failure, ran: CallCopy, reach: WriteReach) -> Judged<u32> {
-    judge(Applied::Failed(failure), ran, reach)
+    judge(Applied::Failed(failure), ran, reach, CallCopy::First)
 }
 
 fn again_of(judged: Judged<u32>) -> Again {
@@ -127,7 +127,12 @@ fn an_answer_and_a_crash_finish_the_call() {
         Applied::Answered(1_u32),
         Applied::Crashed(CrashPoint::AfterSendCommit),
     ] {
-        let judged = judge(applied, CallCopy::First, WriteReach::NothingWritten);
+        let judged = judge(
+            applied,
+            CallCopy::First,
+            WriteReach::NothingWritten,
+            CallCopy::First,
+        );
         assert!(matches!(judged, Judged::Finished(_)), "{judged:?}");
     }
 }
@@ -171,6 +176,25 @@ fn a_lost_reply_of_a_call_with_the_same_call_again_runs_the_first_copy() {
         (again.copy, again.reach, again.event),
         (
             CallCopy::First,
+            WriteReach::MayHaveWritten,
+            RepairEvent::LostReplyCalledAgain
+        )
+    );
+}
+
+#[test]
+fn a_lost_reply_of_a_keyed_call_whose_key_can_name_another_run_runs_the_repeat_copy() {
+    let failure = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
+    let again = again_of(judge(
+        Applied::Failed(failure),
+        CallCopy::First,
+        WriteReach::NothingWritten,
+        CallCopy::Repeat,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::Repeat,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyCalledAgain
         )
