@@ -88,7 +88,6 @@ CLAIM_GAP: Final = (
     'one turn of the claim loop sends a claim for each kind and each seat budget, and the loop turns again after each '
     'claim and at each freed seat, also when free seats were left'
 )
-CHECK_GAP: Final = 'the check that the run may start work is a transaction of its own, and the start makes the same check again'
 READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
 
 CASES: Final = (
@@ -105,10 +104,10 @@ CASES: Final = (
     Case('queued_steps', Kind.STOP_CHECK, 0, 'the start of a step checks the run under its lock'),
     Case('queued_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
     Case('inline_steps', Kind.ENGINE_COMMIT, 2, 'the begin commits before the body, the end after it'),
-    Case('inline_steps', Kind.STOP_CHECK, 0, 'the begin of a step checks the run under its lock', CHECK_GAP),
+    Case('inline_steps', Kind.STOP_CHECK, 0, 'the begin of a step checks the run under its lock'),
     Case('inline_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
     Case('database_steps', Kind.ENGINE_COMMIT, 1, 'the work of the body and its record commit together'),
-    Case('database_steps', Kind.STOP_CHECK, 0, 'the transaction of the step checks the run under its lock', CHECK_GAP),
+    Case('database_steps', Kind.STOP_CHECK, 0, 'the transaction of the step checks the run before the body'),
     Case('database_steps', Kind.SINGLE_READ, 0, 'the transaction of the step can read what it needs', READ_GAP),
     Case('records', Kind.ENGINE_COMMIT, 1, 'a value is recorded once'),
     Case('records', Kind.STOP_CHECK, 0, 'the record of the value checks the run under its lock'),

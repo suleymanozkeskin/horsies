@@ -851,8 +851,8 @@ core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	70	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1375	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
-core/src/workflow_engine/durable/database_step.rs	1670	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
+core/src/workflow_engine/durable/database_step.rs	1346	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/database_step.rs	1641	SERVER_TIMEOUT_FIRST	Duration	Duration::from_millis(100)	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	58	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/input_change.rs	39	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
 core/src/workflow_engine/durable/input_change.rs	44	NAMED_PLACES_MAXIMUM	usize	8	no

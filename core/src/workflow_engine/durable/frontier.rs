@@ -106,7 +106,9 @@ use crate::workflow_engine::durable::step_deadline::{
     child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
     NoTimeToBegin,
 };
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
+use crate::workflow_engine::durable::step_definitions::{
+    require_step_listed_in, ListedTask, StepDefinition,
+};
 use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
@@ -1285,6 +1287,10 @@ pub struct DurableContext {
     pub(super) emitted_notices: bool,
     pub(super) hook_targets: Arc<HookTargetCache>,
     pub(super) registry_cache: Arc<DurableRegistryCache>,
+    /// The tasks of the inline and database steps that this wake-up called, by
+    /// name: a task is read once in a wake-up. A registration that commits
+    /// after that read holds for the next wake-up.
+    pub(super) listed_tasks: HashMap<String, ListedTask>,
     /// The version move that this wake-up replays, if any.
     pub(super) version_move: MoveReplay,
     /// The step of a `record_begin` that awaits its `record_finish`.
@@ -3899,7 +3905,10 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(end_hooks).await?;
+        let (task, encoded_input) = self
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
+            .await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunInlineStep, end_hooks)
@@ -3907,7 +3916,6 @@ impl DurableContext {
         let claim = self.wake_up.claimed_facts("run an inline step");
         let req = InlineStepRequest {
             workflow_run_id: self.wake_up.workflow_run_id(),
-            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.wake_up.retention_class_id(),
             worker_id: claim.begun.worker_id,
@@ -3916,7 +3924,9 @@ impl DurableContext {
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
+            task,
             plain_input,
+            encoded_input,
             input_digest,
             config,
             trace_id: self.trace_id,
@@ -4143,7 +4153,10 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_before_hook_targets(end_hooks).await?;
+        let (task, encoded_input) = self
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
+            .await?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunDatabaseStep, end_hooks)
@@ -4151,7 +4164,6 @@ impl DurableContext {
         let claim = self.wake_up.claimed_facts("run a database step");
         let req = DatabaseStepRequest {
             workflow_run_id: self.wake_up.workflow_run_id(),
-            workflow_version_id: self.version_meta.workflow_version_id,
             root_workflow_run_id: self.root_workflow_run_id,
             retention_class_id: self.wake_up.retention_class_id(),
             worker_id: claim.begun.worker_id,
@@ -4160,7 +4172,8 @@ impl DurableContext {
             segment: self.cursor.segment(),
             step_seq,
             task_name: task_name.to_owned(),
-            plain_input,
+            task,
+            encoded_input,
             input_digest,
             config,
             trace_id: self.trace_id,
@@ -4593,6 +4606,43 @@ impl DurableContext {
         match end_hooks {
             [] => Ok(()),
             [_, ..] => self.fence_new_work_before_side_effects().await,
+        }
+    }
+
+    /// What an inline or a database step needs before its transaction: the
+    /// registry facts of its task, and its input in the stored form. It writes
+    /// nothing. A run that is not active gives its own refusal, also when the
+    /// task is not listed or the input is refused.
+    async fn prepared_step_in_wake_up(
+        &mut self,
+        step_seq: i32,
+        task_name: &str,
+        plain_input: &[u8],
+        stored_value_limit: usize,
+    ) -> Result<(ListedTask, Vec<u8>), DurableBodyError> {
+        let encoded = encode_stored_bytes(
+            Some(self.codec.as_ref()),
+            plain_input,
+            &CodecContext {
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
+                role: CodecRole::Input,
+            },
+            Some(stored_value_limit),
+        );
+        let encoded_input = match encoded {
+            Ok(encoded) => encoded,
+            Err(err) => {
+                let refused =
+                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                return Err(self.refusal_on_an_active_run(refused).await);
+            }
+        };
+        match self.listed_task(step_seq, task_name).await {
+            Ok(task) => Ok((task, encoded_input)),
+            Err(refused @ DurableBodyError::Quarantine(_)) => {
+                Err(self.refusal_on_an_active_run(refused).await)
+            }
+            Err(failed) => Err(failed),
         }
     }
 
@@ -5777,6 +5827,7 @@ where
         emitted_notices: false,
         hook_targets: Arc::clone(&options.hook_targets),
         registry_cache: Arc::clone(&options.registry_cache),
+        listed_tasks: HashMap::new(),
         version_move: MoveReplay::of_begun(begun),
         pending_record: None,
         staged_segment_refusals: Vec::new(),
