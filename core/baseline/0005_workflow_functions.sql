@@ -1503,7 +1503,11 @@ BEGIN
         IF p_ended_how IN (1, 2, 3, 6) THEN
             v_new_crash_count := 0;
         ELSIF p_ended_how IN (8, 9, 13, 14) THEN
-            v_new_crash_count := v_run.wake_up_crash_count + 1;
+            -- An ending runs none of the run's code. A wake-up that began before the ending of its run ran that code, so
+            -- its crash does not count against the wake-ups of the ending.
+            IF v_run.ending_started_at IS NULL OR v_began_at >= v_run.ending_started_at THEN
+                v_new_crash_count := v_run.wake_up_crash_count + 1;
+            END IF;
             v_new_placement := 2::smallint;
         ELSIF p_ended_how = 11 THEN
             v_new_suspect_count := least(v_run.wake_up_suspect_count + 1, 2)::smallint;

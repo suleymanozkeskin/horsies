@@ -579,7 +579,9 @@ pub enum FreshConfirmationOutcome {
 pub enum WakeUpFailureKind {
     /// Certain culprit crash (`8`, `9`, `13`, `14`): increments
     /// `wake_up_crash_count`, latches `wake_up_placement = 2`, and quarantines
-    /// once `wake_up_crash_count >= crash_limit`.
+    /// once `wake_up_crash_count >= crash_limit`. A wake-up that began before
+    /// the ending of its run ran the body, which the ending does not run: its
+    /// crash leaves the count.
     BlamedCrash {
         ended_how: SeatEndCode,
         exit: Option<WakeUpExitFacts>,
