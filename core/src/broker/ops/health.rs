@@ -38,12 +38,13 @@ use crate::broker::migrations::{expected_schema_version, shipped_chain, CATALOG_
 use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::db::{CorePool, ParameterType, TypedStatement};
 
-/// The sequencer ticks every `FEED_SEQUENCE_INTERVAL_MS` and moves up to
-/// 1,000 groups per tick. `FeedSequencerLag` fails when groups are pending
-/// and the oldest of them has waited this many ticks: 100 ticks are 10
-/// seconds, 100 times the work of one healthy tick. A shorter limit alarms
-/// on one slow tick under load; a longer one hides a stopped sequencer for
-/// minutes while readers wait.
+/// The sequencer looks at the pending groups at most every
+/// `FEED_SEQUENCE_INTERVAL_MS` and at least once per second, and moves up to
+/// 1,000 groups per transaction. `FeedSequencerLag` fails when groups are
+/// pending and the oldest of them has waited this many of the shortest
+/// intervals: 100 of them are 10 seconds, 10 times the longest wait for a
+/// healthy sequencer. A shorter limit alarms on one slow look under load; a
+/// longer one hides a stopped sequencer for minutes while readers wait.
 pub const FEED_SEQUENCER_STALL_INTERVALS: u32 = 100;
 
 /// `FeedReaderLag` fails for a reader that is behind and whose saved
