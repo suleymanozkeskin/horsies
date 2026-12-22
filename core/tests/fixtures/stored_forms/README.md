@@ -2,9 +2,9 @@
 
 Both clients write and read the same stored JSON forms through the one core.
 Each file of this folder pins one form: a vector is a value and the exact text
-that Python stores for it. The Python client, the core and the Rust client
-each encode every value to the text and decode the text to the value, so a
-client that drifts fails its own test.
+that is stored for it. The core encodes every value to the text and decodes
+the text to the value. Each client decodes the text with its own decoders and
+compares the value, so a client that drifts fails its own test.
 
 The folder is in the core's test fixtures because the core owns the stored
 forms (one schema and one set of SQL functions for both clients), next to the
@@ -13,12 +13,12 @@ path:
 
 | Side | Tests | Path to this folder |
 |---|---|---|
-| Python | `crossclient/test_stored_form_*.py`, helpers in `crossclient/stored_form_vectors.py` | `VECTORS_DIR` |
+| Python client | `clients/python/tests/unit/test_golden_stored_forms.py` | `core/tests/fixtures/` |
+| TypeScript client | `clients/typescript/tests/unit/golden_stored_forms.test.ts` | `core/tests/fixtures/` |
 | Core | `core/src/stored_form_vectors/` | `CARGO_MANIFEST_DIR/tests/fixtures/stored_forms` |
-| Rust client | `clients/rust/horsies/src/stored_form_vectors/` | `CARGO_MANIFEST_DIR/../../../core/tests/fixtures/stored_forms` |
+| Rust client | `clients/rust/horsies/src/golden_vector_tests.rs` | `CARGO_MANIFEST_DIR/../../../core/tests/fixtures/` |
 
-Python's text is the reference: every vector text comes from Python's own
-encoder, and the Python tests check that it still does.
+The core is the reference: its tests check that it writes each vector text.
 
 ## Files
 
@@ -33,20 +33,12 @@ encoder, and the Python tests check that it still does.
 ## Rows
 
 - `vectors`: `name`, the value, `text` (Python's exact text).
-  - `rust_cannot_express`: the Rust client has no type for the value; the text
-    gives the reason. The Rust tests skip the row.
-  - `rust_drift`: `{"text", "finding"}`: the text that the Rust client writes
-    today in place of Python's. The Rust tests assert this text, so a change of
-    either client fails a test; the finding is in [Findings](#findings). The
-    Rust tests still read Python's text back to the value.
-  - `typescript_cannot_express`: the TypeScript client has no type for the
-    value; the text gives the reason. The TypeScript tests skip the row.
+  - `rust_cannot_express`, `typescript_cannot_express`: this client has no type
+    for the value; the text gives the reason.
   - `typescript_drift`: `{"text", "finding"}`: the text that the TypeScript
-    client writes in place of Python's. The TypeScript tests assert this
-    text and read Python's text back to the value.
-  - A row has at most one mark per client. The core, the Python tests and
-    the Rust tests do not read the TypeScript marks; their row readers skip
-    keys that they do not name.
+    client writes for the value, and why it differs.
+  - These marks are notes for a reader; no test reads them. The golden tests of
+    each client list their own exceptions with a reason.
 - `refused_values`: values that every encoder refuses.
 - `refused_texts`: texts that every reader refuses. `core_refusal` names the
   core's `StrictJsonError` variant. `refusal_text`, for a refusal that
