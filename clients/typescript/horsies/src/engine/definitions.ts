@@ -10,7 +10,6 @@ import { getAddon, LARGEST_BRIDGE_COUNT, unwrapSync } from "./bridge.ts";
 import type { NativeFireTimesOutcome } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
-import type { MaybeWrittenKind } from "../api/write_outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
 import type { LostRunsFacts } from "./results.ts";
@@ -55,6 +54,7 @@ import type {
   Err,
   FireTimesInvalid,
   GraphRunRef,
+  LostCall,
   LostReply,
   Ok,
   ParseLostInvalid,
@@ -829,32 +829,30 @@ export const EndHook: EndHookApi = Object.freeze({
   },
 });
 
-/** The operation of a lost call, as the core names it. */
-type LostCallSubtag =
+/** The operation of a lost call that `app.repeat` takes, as the core names it. */
+type RepeatableSubtag =
   | "TASK_SEND"
   | "TASK_SEND_BATCH"
   | "WORKFLOW_START"
   | "WORKFLOW_START_BATCH"
   | "SIGNAL"
-  | "SIGNAL_OR_START"
   | "TASK_RERUN"
   | "WORKFLOW_RERUN";
 
-/** The `MAYBE_...` outcome kind and the run field of each lost-call operation of the core. */
+/** The `LostCall` kind and the run field of each operation that `app.repeat` takes. */
 const LOST_CALL_OUTCOMES: Readonly<
-  Record<LostCallSubtag, { readonly kind: MaybeWrittenKind; readonly runField: "run" | "runs" | "none" }>
+  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly runField: "run" | "runs" | "none" }>
 > = {
   TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
   TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
   WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
   WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", runField: "runs" },
   SIGNAL: { kind: "MAYBE_SIGNALED", runField: "none" },
-  SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", runField: "run" },
   TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
 };
 
-function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
+function isRepeatableSubtag(subtag: string): subtag is RepeatableSubtag {
   return Object.hasOwn(LOST_CALL_OUTCOMES, subtag);
 }
 
@@ -866,13 +864,18 @@ interface LostCallDefinition {
   ref(id: TaskRunId | WorkflowRunId): unknown;
 }
 
+/** The refusal of a lost call text that a typed parse of `definition` reads: its runs are runs of `found`, another task,
+ * workflow, version or form. Pure. */
 function runsOfAnotherDefinition(definition: LostCallDefinition, found: string): Err<InvalidCall<ParseLostInvalid>> {
+  const expected =
+    definition.kind === "TASK" ? `task ${definition.name}` : `workflow ${definition.name} version ${String(definition.version)} (${definition.kind})`;
+
   return err(
-    // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+    // SAFETY: TEXT_OF_ANOTHER_DEFINITION is a code of the parse of a lost call.
     makeInvalidCall(
-      "TEXT_OF_ANOTHER_KIND",
+      "TEXT_OF_ANOTHER_DEFINITION",
       "PARSE",
-      `expected a lost call of ${definition.kind} ${definition.name}, the text is of ${found}`,
+      `expected a lost call of ${expected}, the text is of ${found}`,
       "text",
     ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
   );
@@ -887,11 +890,7 @@ function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undef
         return named.runs.map((id) => makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, named.taskName));
       }
 
-      if (definition.kind !== "TASK") {
-        return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
-      }
-
-      if (definition.name !== named.taskName) {
+      if (definition.kind !== "TASK" || definition.name !== named.taskName) {
         return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
       }
 
@@ -923,12 +922,13 @@ function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undef
  * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expectedSubtag`, when given, is the
  * operation that the caller expects; `definition`, when given, is the task or workflow that the runs must be runs of).
  * The runs are the refs of the runs that the call made, with the definition that the core reads from the text.
+ * A text of an operation that `app.repeat` does not take is refused as a text of another kind.
  */
 export function parseLostWrite(
   text: string,
-  expectedSubtag?: LostCallSubtag,
+  expectedSubtag?: RepeatableSubtag,
   definition?: LostCallDefinition,
-): Ok<{ readonly kind: MaybeWrittenKind; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
+): Ok<{ readonly kind: LostCall["kind"]; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
   const parsed = parseLostCallTextForm(text, expectedSubtag);
 
   if (parsed.kind !== "OK") {
@@ -937,7 +937,20 @@ export function parseLostWrite(
 
   const { subtag, reason, named } = parsed.value;
 
-  if (!isLostCallSubtag(subtag)) {
+  // The core reads this text too. `LostCall` does not hold it, because `app.repeat` does not take it.
+  if (subtag === "SIGNAL_OR_START") {
+    return err(
+      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+      makeInvalidCall(
+        "TEXT_OF_ANOTHER_KIND",
+        "PARSE",
+        "the text is of a lost signal-or-start, which app.repeat does not take",
+        "text",
+      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
+    );
+  }
+
+  if (!isRepeatableSubtag(subtag)) {
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
   }
 

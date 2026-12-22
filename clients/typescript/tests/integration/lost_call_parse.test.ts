@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import {
   Definitions,
   Duration,
+  Once,
   Queue,
   TestRuntime,
   defineDurableFunction,
@@ -64,6 +65,18 @@ const flow = defineDurableFunction({
 });
 
 const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
+
+/** The next version of `flow`, as a program with new code declares it. */
+const newerFlow = defineDurableFunction({
+  name: "lost_parse_flow",
+  version: 4,
+  input: h.object({ id: h.string() }),
+  output: h.object({ id: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: null,
+  queue: QUEUE,
+  signals: [nudge],
+});
 
 const otherFlow = defineDurableFunction({
   name: "lost_parse_other_flow",
@@ -183,7 +196,7 @@ describe("a lost call read back from its text", () => {
       assert.equal(another.kind, "ERR");
 
       if (another.kind === "ERR") {
-        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+        assert.equal(another.error.code, "TEXT_OF_ANOTHER_DEFINITION");
       }
     });
   });
@@ -233,12 +246,12 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(typed.kind, "OK");
 
-      const another = otherFlow.parseLostStart(lost.toText());
+      for (const another of [otherFlow.parseLostStart(lost.toText()), newerFlow.parseLostStart(lost.toText())]) {
+        assert.equal(another.kind, "ERR");
 
-      assert.equal(another.kind, "ERR");
-
-      if (another.kind === "ERR") {
-        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+        if (another.kind === "ERR") {
+          assert.equal(another.error.code, "TEXT_OF_ANOTHER_DEFINITION");
+        }
       }
     });
   });
@@ -267,6 +280,21 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(read.kind, "MAYBE_SIGNALED");
       assert.equal(read.toText(), lost.toText());
+    });
+  });
+
+  test("a lost signal-or-start is no lost call that a repeat takes", async () => {
+    await withApp("signal_or_start", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
+
+      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse") });
+
+      assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
+
+      const read = parseLostCall(lost.toText());
+
+      assert.equal(read.kind, "ERR");
+      assert.equal(read.error.code, "TEXT_OF_ANOTHER_KIND");
     });
   });
 

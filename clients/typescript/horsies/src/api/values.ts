@@ -183,7 +183,7 @@ export const DurableRunRef: T.DurableRunRefApi = engine_DurableRunRef;
 export const GraphRunRef: T.GraphRunRefApi = engine_GraphRunRef;
 export const NOT_KNOWN: T.NotKnown = engine_NOT_KNOWN;
 
-/** Reads a stored lost write of any call; see `parseLostWrite` for the run ids. */
+/** Reads the stored text of a lost write that `app.repeat` takes; see `parseLostWrite` for the run ids. */
 export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
   // SAFETY: the outcome has the kind and fields of the `LostCall` member of its operation.
   return parseLostWrite(text) as unknown as ReturnType<T.parseLostCallApi>;

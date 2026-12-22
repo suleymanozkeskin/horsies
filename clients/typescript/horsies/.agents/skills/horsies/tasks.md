@@ -379,7 +379,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
 }
 ```
 
-- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads any stored lost write, with encoded values.
+- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
