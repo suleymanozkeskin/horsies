@@ -23,7 +23,7 @@ from horsies.core.client_checks.subject import HostProblem, HostSubject, host_pr
 from horsies._outcomes import Err, Ok
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
-from horsies.core.codec_failures import EncodeFailure, MemberNotInType
+from horsies.core.codec_failures import EncodeFailure, MemberNotInType, entry_place
 from horsies.core.exception_text import exception_end_text
 from horsies.core.graph import GraphBuildState, NodeTarget
 from horsies.core.graph_mistake import GraphBuildMistake
@@ -235,9 +235,9 @@ def _partial_static_mismatch(raw: bytes, declared: object) -> str | None:
     member_types = _record_member_types(tp, origin)
     if member_types is None:
         return None
-    for key, value in static.items():
+    for position, (key, value) in enumerate(static.items()):
         if key not in member_types:
-            return MemberNotInType(str(key)).message
+            return MemberNotInType(entry_place(position)).message
         decoded = decode_parsed(value, member_types[key])
         if isinstance(decoded, Err):
             return decoded.error.message

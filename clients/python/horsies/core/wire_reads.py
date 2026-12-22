@@ -365,7 +365,7 @@ def _decode_idempotency_key(raw: object, call: CallName) -> str | ValueErased | 
         case object(erased=object()):
             return ValueErased(subject=ReasonSubject(call=call, target=None), detail='value erased by codec')
         case _:
-            raise HorsiesDefect('wire.idempotency_key', f'core fact broken: the key of the run is none of absent, decoded or erased: {raw!r}')
+            raise HorsiesDefect('wire.idempotency_key', f'core fact broken: the key of the run is none of absent, decoded or erased (found {type(raw).__name__})')
 
 
 # SAFETY: `raw` is the quarantine record of a run in one of several answers, one generated class in each answer (`wire_ops`); the function reads only `id`, `reason`, `detail` and `since`, which all of them declare.

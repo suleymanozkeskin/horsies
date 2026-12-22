@@ -1036,7 +1036,9 @@ async fn a_wake_up_that_waited_past_its_time_slice_does_not_run_its_body_again()
     let policy =
         WakeUpPolicy::new(limit, TIME_SLICE, linger, SHORT_GRACE, 3).expect("a valid policy");
     let the_step_ends = async {
-        until_a_step_waits(url, run).await;
+        tokio::time::timeout(WAKE_UP_ENDS_WITHIN, until_a_step_waits(url, run))
+            .await
+            .expect("the step of the body gets into the queue");
         let _step = fx.complete_one_queued_task(b"\"done\"").await;
         tokio::time::sleep(TIME_SLICE * 2).await;
         for code in kept.lock().expect("the left code").drain(..) {

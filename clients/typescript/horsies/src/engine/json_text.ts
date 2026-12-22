@@ -301,10 +301,11 @@ function readMemberKey(reader: Reader, frame: Extract<ReadFrame, { kind: "OBJECT
     throw new JsonRefused(`expected a member name at character ${reader.position}`);
   }
 
+  const at = reader.position;
   const key = reader.string();
 
   if (Object.hasOwn(frame.members, key)) {
-    throw new JsonRefused(`a repeated member name ${JSON.stringify(key)}`);
+    throw new JsonRefused(`a repeated member name at character ${at}`);
   }
 
   reader.skipSpace();

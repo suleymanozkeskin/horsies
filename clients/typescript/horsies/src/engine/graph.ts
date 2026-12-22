@@ -416,9 +416,9 @@ function splitInputAndBindings(schema: SchemaInternal<unknown>, input: unknown, 
     const staticObj: Record<string, WireValue> = {};
     const bindings: BindingDataJson[] = [];
 
-    for (const key of Object.keys(record)) {
+    for (const [position, key] of Object.keys(record).entries()) {
       if (record[key] !== undefined && !Object.hasOwn(fields, key)) {
-        throw new HorsiesDefect("GraphBuilder", `a node input has the member ${JSON.stringify(key)}, which its schema does not have`);
+        throw new HorsiesDefect("GraphBuilder", `a node input has a member that its schema does not name: [entry ${String(position)}]`);
       }
     }
 

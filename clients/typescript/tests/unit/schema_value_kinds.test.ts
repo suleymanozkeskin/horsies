@@ -284,13 +284,13 @@ describe("h.json()", () => {
   });
 
   it("refuses a value that is no JSON value, with its path", () => {
-    assert.equal(refusedWrite(h.json(), { a: undefined }), "$.a: expected JSON value");
+    assert.equal(refusedWrite(h.json(), { a: undefined }), "$[entry 0]: expected JSON value");
     assert.equal(refusedWrite(h.json(), [1, Number.NaN]), "$[1]: expected finite number");
-    assert.equal(refusedWrite(h.json(), { a: { b: Number.POSITIVE_INFINITY } }), "$.a.b: expected finite number");
-    assert.equal(refusedWrite(h.json(), { d: new Date(0) }), "$.d: expected plain object");
-    assert.equal(refusedWrite(h.json(), { m: new Map() }), "$.m: expected plain object");
-    assert.equal(refusedWrite(h.json(), { f: () => 1 }), "$.f: expected JSON value");
-    assert.equal(refusedWrite(h.json(), { s: Symbol("x") }), "$.s: expected JSON value");
+    assert.equal(refusedWrite(h.json(), { a: { b: Number.POSITIVE_INFINITY } }), "$[entry 0][entry 0]: expected finite number");
+    assert.equal(refusedWrite(h.json(), { d: new Date(0) }), "$[entry 0]: expected plain object");
+    assert.equal(refusedWrite(h.json(), { m: new Map() }), "$[entry 0]: expected plain object");
+    assert.equal(refusedWrite(h.json(), { f: () => 1 }), "$[entry 0]: expected JSON value");
+    assert.equal(refusedWrite(h.json(), { s: Symbol("x") }), "$[entry 0]: expected JSON value");
     assert.equal(refusedWrite(h.json(), undefined), "$: expected JSON value");
     assert.equal(refusedWrite(h.json(), new Uint8Array(2)), "$: expected plain object");
 
@@ -304,7 +304,7 @@ describe("h.json()", () => {
     const cycle: Record<string, unknown> = { a: 1 };
 
     cycle["self"] = cycle;
-    assert.equal(refusedWrite(h.json(), cycle), "$.self: expected JSON value without a cycle");
+    assert.equal(refusedWrite(h.json(), cycle), "$[entry 1]: expected JSON value without a cycle");
 
     const list: unknown[] = [1];
 
@@ -361,10 +361,10 @@ describe("h.map()", () => {
     assert.equal(read(h.map(h.int()), "{}").size, 0);
   });
 
-  it("types the values and names a refused value by its key", () => {
-    assert.equal(refusedWrite(h.map(h.int()), new Map([["a", 1.5]])), '$["a"]: expected safe integer');
-    assert.equal(refusedRead(h.map(h.int()), '{"a":1,"b":"x"}'), '$["b"]: expected safe integer');
-    assert.equal(refusedRead(h.map(h.map(h.bool())), '{"a":{"x":true,"y":1}}'), '$["a"]["y"]: expected boolean');
+  it("types the values and names a refused value by the position of its entry", () => {
+    assert.equal(refusedWrite(h.map(h.int()), new Map([["a", 1.5]])), "$[entry 0]: expected safe integer");
+    assert.equal(refusedRead(h.map(h.int()), '{"a":1,"b":"x"}'), "$[entry 1]: expected safe integer");
+    assert.equal(refusedRead(h.map(h.map(h.bool())), '{"a":{"x":true,"y":1}}'), "$[entry 0][entry 1]: expected boolean");
   });
 
   it("takes a Map only, and reads an object only", () => {
@@ -418,9 +418,9 @@ describe("the reader of stored text", () => {
   };
 
   it("refuses what the strict read rule of the core refuses", () => {
-    assert.equal(refusal('{"a":1,"a":2}'), 'a repeated member name "a"');
-    assert.equal(refusal('{"a":1,"\\u0061":2}'), 'a repeated member name "a"');
-    assert.equal(refusal('{"a":{"b":1,"b":1}}'), 'a repeated member name "b"');
+    assert.equal(refusal('{"a":1,"a":2}'), "a repeated member name at character 7");
+    assert.equal(refusal('{"a":1,"\\u0061":2}'), "a repeated member name at character 7");
+    assert.equal(refusal('{"a":{"b":1,"b":1}}'), "a repeated member name at character 12");
     assert.match(refusal("NaN"), /not a JSON value/u);
     assert.match(refusal("[Infinity]"), /not a JSON value/u);
     assert.match(refusal("[-Infinity]"), /not a JSON value/u);

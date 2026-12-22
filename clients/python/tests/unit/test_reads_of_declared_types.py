@@ -370,7 +370,7 @@ def test_the_refusal_of_an_object_names_the_record_that_it_fits_and_no_other_rec
 
 def test_an_optional_value_gives_the_failure_of_its_type() -> None:
     assert decode_parsed('a', int | None) == horsies.Err(WrongJsonKind('int', 'str'))
-    assert decode_parsed([{'id': 1, 'extra': 2}], list[_Order] | None) == horsies.Err(MemberNotInType('[0].extra'))
+    assert decode_parsed([{'id': 1, 'extra': 2}], list[_Order] | None) == horsies.Err(MemberNotInType('[0][entry 1]'))
 
 
 # --- the place of a failure
@@ -400,9 +400,9 @@ _GOOD: Final[Mapping[str, str]] = {'price': '1.50'}
     [
         pytest.param({'order': {'lines': [_GOOD, _GOOD, {'price': 1.5}]}}, 'order.lines[2].price: expected Decimal str, got float', id='items'),
         pytest.param({'order': {'lines': [dict[str, str]()]}}, "order.lines[0]: _Line missing required member 'price'", id='a missing member'),
-        pytest.param({'order': {'lines': [{**_GOOD, 'x': 1}]}}, 'order.lines[0].x: the member is not named by its type, so it would be dropped', id='an unknown member'),
+        pytest.param({'order': {'lines': [{**_GOOD, 'x': 1}]}}, 'order.lines[0][entry 1]: the member is not named by its type, so it would be dropped', id='an unknown member'),
         pytest.param({'order': {'lines': 5}}, 'order.lines: expected list, got int', id='a container'),
-        pytest.param({'order': {'lines': []}, 'price_by_name': {'tea': {'price': 'x'}}}, "price_by_name.tea.price: invalid Decimal: [<class 'decimal.ConversionSyntax'>]", id='a mapping'),
+        pytest.param({'order': {'lines': []}, 'price_by_name': {'tea': {'price': 'x'}}}, "price_by_name[entry 0].price: invalid Decimal: [<class 'decimal.ConversionSyntax'>]", id='a mapping'),
         pytest.param({'order': {'lines': []}, 'pair': [1, {'price': None}]}, 'pair[1].price: expected Decimal str, got NoneType', id='a place of a tuple'),
         pytest.param({'order': {'lines': []}, 'numbers': [{'first': 'x'}]}, 'numbers[0].first: expected int, got str', id='an alias path of a model'),
     ],
@@ -427,6 +427,11 @@ def test_the_refusal_of_a_model_names_the_place_of_the_model_and_its_own_field()
     assert refused.error.message == '[1]: _WithARule validation failed: count: Input should be less than or equal to 10'
 
 
+@dataclasses.dataclass(frozen=True)
+class _Bag:
+    order: list[_Line | dict[str, object]]  # SAFETY: the test puts values of any type into the mapping
+
+
 @pytest.mark.parametrize(
     ('bad', 'problem'),
     [
@@ -439,8 +444,8 @@ def test_the_refusal_of_a_model_names_the_place_of_the_model_and_its_own_field()
     ],
 )
 def test_a_value_that_cannot_cross_the_wire_names_the_part_that_fails(bad: object, problem: str) -> None:  # SAFETY: each case is a value that has no wire form
-    refused = encode_value({'order': [_Line(Decimal(1)), {'note': bad}]})
-    assert isinstance(refused, horsies.Err) and refused.error.message == f'order[1].note: {problem}', refused
+    refused = encode_value(_Bag(order=[_Line(Decimal(1)), {'note': bad}]))
+    assert isinstance(refused, horsies.Err) and refused.error.message == f'order[1][entry 0]: {problem}', refused
 
 
 # --- sets
