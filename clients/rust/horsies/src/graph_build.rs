@@ -23,7 +23,7 @@ use horsies_core::operations::wire::families::sends::values::{
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
-    encode_stored_bytes,
+    decode_stored_bytes, encode_stored_bytes,
 };
 use serde_json::value::RawValue;
 use uuid::Uuid;
@@ -702,6 +702,20 @@ fn timer_target_of(bound: Bound) -> GraphTimerTarget {
     }
 }
 
+/// The place of a static node input for the codec: the input of a run that does not exist yet. Pure.
+fn static_input_place() -> CoreCodecContext {
+    CoreCodecContext::new(
+        CoreCodecRole::Input,
+        CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
+    )
+}
+
+/// The plain JSON text of a static node input in its stored form (what `plain_stored_json` was given); none when `stored`
+/// is not the stored form of plain JSON. Pure.
+pub(crate) fn plain_json_of_static_input(stored: &[u8]) -> Option<Vec<u8>> {
+    decode_stored_bytes(None, stored, &static_input_place()).ok()
+}
+
 /// The stored form of the plain JSON text `plain` of a static node input.
 ///
 /// Errors: the text of why it is refused: it is over the stored value limit. Pure.
@@ -709,17 +723,13 @@ fn plain_stored_json(
     plain: &[u8],
     limit: crate::registry::StoredValueLimit,
 ) -> Result<Vec<u8>, String> {
-    let ctx = CoreCodecContext::new(
-        CoreCodecRole::Input,
-        CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
-    );
     // A limit above `usize` is above every value of this process: the core's stored value ceiling (`None`) judges the
     // input, and the check refuses the declared limit.
     let max_stored_bytes = match limit {
         crate::registry::StoredValueLimit::Bytes(bytes) => Some(bytes),
         crate::registry::StoredValueLimit::AboveUsize { .. } => None,
     };
-    encode_stored_bytes(None, plain, &ctx, max_stored_bytes)
+    encode_stored_bytes(None, plain, &static_input_place(), max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
 }
 

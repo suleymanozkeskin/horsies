@@ -33,8 +33,10 @@ use horsies_core::host::{
 };
 use horsies_core::refusal::RegisteredName;
 
+use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
 use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::input_shape::InputShape;
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
     ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind,
@@ -447,6 +449,49 @@ fn binding_of(limit: &RunLimitData) -> RunLimitBinding {
     }
 }
 
+/// `RUN_LIMIT_KEY_OF_ANOTHER_INPUT` about `subject`, whose run limit `limit` has a key field that its input does not
+/// have. Pure.
+fn run_limit_key_problem(
+    limit: Option<&RunLimitData>,
+    input: InputShape,
+    subject: CheckSubject,
+    site: &DefinitionSite,
+) -> Option<ClientCheckProblem> {
+    let ScopeData::InputField { field, .. } = &limit?.scope else {
+        return None;
+    };
+    let lacks = input.lacks(field)?;
+    Some(
+        ClientCheckProblem::new(
+            ClientCheckCode::RunLimitKeyOfAnotherInput,
+            subject,
+            &format!(
+                "the key of the run limit is the input field `{field}`, and the input does not have it: {lacks}"
+            ),
+        )
+        .with_location(site.location()),
+    )
+}
+
+/// The `run_limit_key_problem` of each task and workflow version of `registry`. Pure.
+fn run_limit_key_problems(registry: &Registry) -> Vec<ClientCheckProblem> {
+    let of_tasks = registry.tasks.iter().filter_map(|entry| {
+        let subject = CheckSubject::Task {
+            name: entry.name.to_owned(),
+        };
+        let limit = entry.spec.run_limit.as_ref();
+        run_limit_key_problem(limit, entry.input_shape, subject, &entry.site)
+    });
+    let of_workflows = registry.workflows.iter().filter_map(|entry| {
+        let subject = CheckSubject::WorkflowVersion {
+            name: entry.name.to_owned(),
+            version: declared_version(entry.version),
+        };
+        run_limit_key_problem(entry.run_limit(), entry.input_shape, subject, &entry.site)
+    });
+    of_tasks.chain(of_workflows).collect()
+}
+
 /// Adds the declaration of the run limit `limit` to `seen` when `seen` does not hold the same declaration: each distinct
 /// declaration is listed once. Two declarations of one name with different settings are two entries, and the core
 /// reports the repeated name (`RUN_LIMIT_NAME_REPEATED`).
@@ -662,7 +707,7 @@ fn body_scan_of(
 /// and its value types are not registered, because a code key cannot hold the version. The check refuses the
 /// declaration's version (`VALUE_OUT_OF_BOUND`) and does not ask for a body of a version that it refuses, so the
 /// version gives that one problem. Pure.
-fn code_version(version: u16) -> Option<WorkflowVersionNumber> {
+pub(crate) fn code_version(version: u16) -> Option<WorkflowVersionNumber> {
     i16::try_from(version)
         .ok()
         .and_then(|version| WorkflowVersionNumber::new(version).ok())
@@ -701,6 +746,7 @@ fn register_workflow_value_types(
 /// What the workflow definitions add to besides their declarations: the code, the value types, the blueprints of
 /// the check inputs, the error codes, the run limits and the problems.
 struct WorkflowOutputs<'a> {
+    registry: &'a Registry,
     specs: &'a Arc<CallSpecs>,
     core_codec: &'a Arc<dyn horsies_core::values::ValueCodec>,
     run_limits: &'a mut Vec<DeclaredRunLimit>,
@@ -792,7 +838,7 @@ fn push_node_targets(
 
 /// The build context of a check input `plain` of the graph `name` at `version`: a root run that a caller sent, with the
 /// input in its stored form (the plain codec byte, then the JSON).
-fn check_input_context(
+pub(crate) fn check_input_context(
     name: &str,
     version: WorkflowVersionNumber,
     plain: &[u8],
@@ -814,9 +860,53 @@ fn check_input_context(
     }
 }
 
+/// A problem of this client about the check input at the position `index` of the graph version `entry`. Pure.
+fn check_input_problem(
+    entry: &WorkflowEntry,
+    index: u16,
+    code: ClientCheckCode,
+    detail: &str,
+) -> ClientCheckProblem {
+    let subject = CheckSubject::CheckInput {
+        name: entry.name.to_owned(),
+        version: declared_version(entry.version),
+        index,
+    };
+    ClientCheckProblem::new(code, subject, detail).with_location(entry.site.location())
+}
+
+/// `CHILD_NESTING_CANNOT_END` for the check input `plain` at the position `index` of the graph version `entry`, whose
+/// builder made `blueprint`. Effects: runs the builders of the child graphs.
+fn nesting_problem(
+    entry: &WorkflowEntry,
+    index: u16,
+    version: WorkflowVersionNumber,
+    plain: &[u8],
+    blueprint: &horsies_core::host::GraphBlueprint,
+    out: &WorkflowOutputs<'_>,
+) -> Option<ClientCheckProblem> {
+    let checked = NestedRun {
+        workflow_name: entry.name.to_owned(),
+        version,
+        input_json: plain.to_vec(),
+    };
+    let at = match nesting_of_check_input(&checked, blueprint, out.registry, out.specs) {
+        NestingWalk::Ends { .. } => return None,
+        NestingWalk::CannotEnd { at } => at,
+    };
+    let detail = format!(
+        "unbounded child graph nesting at {} version {}",
+        at.workflow_name,
+        at.version.get()
+    );
+    let code = ClientCheckCode::ChildNestingCannotEnd;
+    Some(check_input_problem(entry, index, code, &detail))
+}
+
 /// Runs the builder of a graph version on each of its check inputs: each blueprint goes to the check, and the targets
-/// of its nodes are the step targets of the version. A check input that does not encode, or a builder that fails on
-/// one, is a problem of this client. The builder runs only for a version that the code keys hold (`code_version`).
+/// of its nodes are the step targets of the version. A check input that does not encode, a builder that fails on one,
+/// and child graphs that nest with no end are problems of this client. The builder runs only for a version that the
+/// code keys hold (`code_version`).
 fn build_check_inputs(
     entry: &WorkflowEntry,
     spec: &crate::registry::GraphSpecData,
@@ -847,22 +937,15 @@ fn build_check_inputs(
         let Ok(position) = u16::try_from(index) else {
             break;
         };
-        let check_input_subject = CheckSubject::CheckInput {
-            name: entry.name.to_owned(),
-            version: declared_version(entry.version),
-            index: position,
-        };
         let plain = match input {
             Ok(plain) => plain,
             Err(cause) => {
-                out.client_problems.push(
-                    ClientCheckProblem::new(
-                        ClientCheckCode::GraphCheckInputDoesNotEncode,
-                        check_input_subject,
-                        &format!("does not encode as JSON: {cause}"),
-                    )
-                    .with_location(entry.site.location()),
-                );
+                out.client_problems.push(check_input_problem(
+                    entry,
+                    position,
+                    ClientCheckCode::GraphCheckInputDoesNotEncode,
+                    &format!("does not encode as JSON: {cause}"),
+                ));
                 continue;
             }
         };
@@ -870,6 +953,8 @@ fn build_check_inputs(
         match build_check(out.specs, &ctx) {
             Ok(blueprint) => {
                 push_node_targets(&mut step_targets, &blueprint);
+                let nesting = nesting_problem(entry, position, version, plain, &blueprint, out);
+                out.client_problems.extend(nesting);
                 out.blueprints.push(BuiltBlueprint {
                     workflow_name: entry.name.to_owned(),
                     version: declared_version(entry.version),
@@ -878,16 +963,12 @@ fn build_check_inputs(
                     node_sites: BTreeMap::new(),
                 });
             }
-            Err(failure) => {
-                out.client_problems.push(
-                    ClientCheckProblem::new(
-                        ClientCheckCode::GraphBuilderRaisedOnCheckInput,
-                        check_input_subject,
-                        &format!("failed to build: {failure}"),
-                    )
-                    .with_location(entry.site.location()),
-                );
-            }
+            Err(failure) => out.client_problems.push(check_input_problem(
+                entry,
+                position,
+                ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+                &format!("failed to build: {failure}"),
+            )),
         }
     }
     step_targets
@@ -1555,6 +1636,7 @@ pub(crate) fn compile(
     let mut problems: Vec<CheckProblem> = Vec::new();
     let mut client_problems: Vec<ClientCheckProblem> =
         panic_strategy_problems(registry, panic_strategy);
+    client_problems.extend(run_limit_key_problems(registry));
     let mut run_limits: Vec<DeclaredRunLimit> = Vec::new();
     let mut value_types: ValueTypes = BTreeMap::new();
 
@@ -1564,6 +1646,7 @@ pub(crate) fn compile(
     let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types);
 
     let mut outputs = WorkflowOutputs {
+        registry,
         specs: &specs,
         core_codec: &core_codec,
         run_limits: &mut run_limits,

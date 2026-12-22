@@ -188,8 +188,8 @@ fn the_four_sibling_codes_are_members_with_a_core_origin() {
 #[test]
 fn the_nesting_walk_depth_is_the_depth_that_a_run_can_reach() {
     assert_eq!(
-        i64::from(CHILD_NESTING_WALK_DEPTH_MAXIMUM),
-        i64::from(crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH)
+        CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+        u32::from(crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM)
     );
 }
 

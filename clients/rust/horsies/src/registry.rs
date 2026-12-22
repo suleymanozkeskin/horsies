@@ -14,6 +14,7 @@ use horsies_core::host::{
 
 use crate::definitions::BuiltInCode;
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -250,6 +251,7 @@ pub(crate) struct TaskEntry {
     pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }
@@ -302,6 +304,7 @@ pub(crate) struct WorkflowEntry {
     pub(crate) name: &'static str,
     pub(crate) version: u16,
     pub(crate) kind: WorkflowKindEntry,
+    pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) site: DefinitionSite,

@@ -144,10 +144,11 @@ value = 100
 unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "The aliases, new types and annotations around one declared type that the Python codec reads. A program writes a few. The bound ends the read of an alias that names only itself; a larger value only makes that read longer."
-reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
+reason = "The aliases, new types and annotations around one declared type that the Python codec reads, and the wrappers (`Option`, a struct with one unnamed member) around an input type that the Rust check reads. A program writes a few. The bound ends the read of an alias, or of a struct, that holds only itself; a larger value only makes that read longer."
+reason_source = "clients/python/horsies/core/codec.py and clients/rust/horsies/src/input_shape.rs (the comments of the constants)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/codec.py", name = "_ALIAS_LAYERS_MAXIMUM", expr = "100" },
+  { language = "rust", file = "clients/rust/horsies/src/input_shape.rs", name = "WRAPPER_LAYERS_MAXIMUM", expr = "100" },
 ]
 
 [[bound]]

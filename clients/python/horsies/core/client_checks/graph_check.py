@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING, Any, Final, TypedDict, cast, get_args, get_ori
 
 import horsies._core as _core
 from horsies._catalog.catalog import CheckProblemCode
-from horsies._catalog.defaults import CHILD_NESTING_WALK_DEPTH_MAXIMUM
 from horsies._reasons import HorsiesDefect
 from horsies._sites import SourceSite, raise_site, source_site_of
 from horsies.core.client_checks.body_read import body_place, parse_function_tree
 from horsies.core.client_checks.bounds import is_unencodable_text
+from horsies.core.client_checks.child_nesting import NestedGraphRun, NestingCannotEnd, NestingEnds, walk_child_nesting
 from horsies.core.client_checks.definition_read import end_hook_input_problems
 from horsies.core.client_checks.listed_paths import listed_paths
 from horsies.core.client_checks.names import dotted_name, names_bound_in, names_of_path
@@ -29,8 +29,6 @@ from horsies.core.graph_mistake import GraphBuildMistake
 
 if TYPE_CHECKING:
     from horsies._definitions import Graph
-
-_MAX_NESTING_WALK_DEPTH: Final[int] = CHILD_NESTING_WALK_DEPTH_MAXIMUM
 
 
 class GraphBlueprint(TypedDict):
@@ -146,18 +144,8 @@ def check_graph_workflow(
                 'node_sites': {seq: site_dict(site) for seq, site in state.node_sites.items()},
             }
         )
-        _walk_child_nesting(
-            wf_name=wf.name,
-            version=wf.version,
-            input_bytes=in_bytes,
-            node_targets=state.node_targets,
-            graphs_by_key=graphs_by_key,
-            visited={(wf.name, wf.version, in_bytes)},
-            depth=0,
-            subject=subject,
-            site=site,
-            problems=problems,
-        )
+        checked_run = NestedGraphRun(wf.name, wf.version, in_bytes, check_in)
+        problems.extend(_nesting_problems(checked_run, state.node_targets, graphs_by_key, input_subject, site))
 
     return blueprints, problems
 
@@ -255,61 +243,52 @@ def _record_member_types(tp: object, origin: object) -> Mapping[str, object] | N
     return None
 
 
-def _walk_child_nesting(
-    *,
-    wf_name: str,
-    version: int,
-    input_bytes: bytes,
+def _nesting_problems(
+    checked_run: NestedGraphRun,
     node_targets: Sequence[NodeTarget],
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
-    visited: set[tuple[str, int, bytes]],
-    depth: int,
     subject: HostSubject,
     site: SourceSite | None,
-    problems: list[HostProblem],
-) -> None:
+) -> list[HostProblem]:
+    """`CHILD_NESTING_CANNOT_END` for the run of a check input, whose builder made `node_targets`. Effects: runs the
+    builders of the child graphs."""
+
+    def child_starts_of(run: NestedGraphRun) -> list[NestedGraphRun]:
+        return _child_runs(node_targets) if run is checked_run else _child_runs_of(run, graphs_by_key)
+
+    match walk_child_nesting(checked_run, child_starts_of):
+        case NestingEnds():
+            return []
+        case NestingCannotEnd(at=at):
+            detail = f'unbounded child graph nesting at {at.workflow_name} version {at.version}'
+            return [host_problem(CheckProblemCode.CHILD_NESTING_CANNOT_END, subject, detail, site)]
+
+
+def _child_runs(node_targets: Sequence[NodeTarget]) -> list[NestedGraphRun]:
+    """The child workflows that a builder starts at once: its child nodes with no `waits_for`, no bound input, and an
+    input that has a JSON form."""
+    runs: list[NestedGraphRun] = []
+    for target in node_targets:
+        if target.kind != 'WORKFLOW' or target.has_waits or target.has_bindings or target.target_version is None:
+            continue
+        encoded = encode_value(target.input_value)
+        if isinstance(encoded, Ok):
+            runs.append(NestedGraphRun(target.target_name, target.target_version, encoded.value, target.input_value))
+    return runs
+
+
+def _child_runs_of(run: NestedGraphRun, graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]]) -> list[NestedGraphRun]:
+    """The child workflows that the builder of `run` starts at once. Empty when the run is no graph of the definitions, and
+    when its builder raises on this input. Effects: runs the builder."""
     from horsies._context import GraphBuilder
 
-    for target in node_targets:
-        target_ver = target.target_version
-        if target.kind != 'WORKFLOW' or target.has_waits or target.has_bindings or target_ver is None:
-            continue
-        child_graph = graphs_by_key.get((target.target_name, target_ver))
-        if child_graph is None:
-            continue
-        encoded_child = encode_value(target.input_value)
-        if isinstance(encoded_child, Err):
-            continue
-        child_bytes = encoded_child.value
-        if target.target_name == wf_name and target_ver == version and child_bytes == input_bytes:
-            # The core answers GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR for this node; the walk reports no second code.
-            continue
-        key = (target.target_name, target_ver, child_bytes)
-        if key in visited or depth + 1 > _MAX_NESTING_WALK_DEPTH:
-            problems.append(
-                host_problem(
-                    CheckProblemCode.CHILD_NESTING_CANNOT_END,
-                    subject,
-                    f'unbounded child graph nesting at {target.target_name} v{target_ver}',
-                    site,
-                )
-            )
-            return
-        child_state = GraphBuildState()
-        try:
-            child_graph._builder(GraphBuilder(child_state), target.input_value)
-        # kein-slop: ignore[no-swallowed-failure] -- a child builder that raises on this input yields no node targets to follow; the check of the child graph itself reports that build
-        except Exception:
-            continue
-        _walk_child_nesting(
-            wf_name=target.target_name,
-            version=target_ver,
-            input_bytes=child_bytes,
-            node_targets=child_state.node_targets,
-            graphs_by_key=graphs_by_key,
-            visited=visited | {key},
-            depth=depth + 1,
-            subject=subject,
-            site=site,
-            problems=problems,
-        )
+    graph = graphs_by_key.get((run.workflow_name, run.version))
+    if graph is None:
+        return []
+    state = GraphBuildState()
+    try:
+        graph._builder(GraphBuilder(state), run.input_value)
+    # kein-slop: ignore[no-swallowed-failure] -- a child builder that raises on this input yields no node targets to follow; the check of the child graph itself reports that build
+    except Exception:
+        return []
+    return _child_runs(state.node_targets)

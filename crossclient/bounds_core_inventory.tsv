@@ -871,7 +871,6 @@ core/src/workflow_engine/signals/end_request.rs	60	OPERATOR_COMMAND_SWEEP_MARK	i
 core/src/workflow_engine/signals/replies.rs	40	REPLY_POLL_FIRST_PAUSE	Duration	Duration::from_millis(10)	no
 core/src/workflow_engine/signals/replies.rs	42	REPLY_POLL_LONGEST_PAUSE	Duration	Duration::from_secs(1)	no
 core/src/workflow_engine/signals/replies.rs	46	CHECKOUT_TAG	TypedStatement	TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[])	no
-core/src/workflow_engine/start.rs	39	MAX_SUBWORKFLOW_DEPTH	i32	32	no
 core/src/workflow_engine/start_statement/resolve.rs	349	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/start_statement/resolve.rs	351	PERIOD_KIND	i16	1	no
 core/src/workflow_engine/start_statement/resolve.rs	353	FOREVER_KIND	i16	2	no
@@ -880,8 +879,8 @@ core/src/workflow_engine/stored_input.rs	35	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
-clients/rust/horsies/src/compile.rs	45	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
-clients/rust/horsies/src/compile.rs	50	DAY_FRACTION_DIGITS	u32	14	no
+clients/rust/horsies/src/compile.rs	47	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
+clients/rust/horsies/src/compile.rs	52	DAY_FRACTION_DIGITS	u32	14	no
 clients/rust/horsies/src/definitions.rs	1161	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1163	SITE_COLUMN	u32	0	no
 clients/rust/horsies/src/definitions.rs	1207	SITE_LINE	u32	0	no
@@ -896,11 +895,12 @@ clients/rust/horsies/src/definitions.rs	1590	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1592	SITE_COLUMN	u32	0	no
 clients/rust/horsies/src/definitions.rs	1900	SITE_LINE	u32	0	no
 clients/rust/horsies/src/definitions.rs	1902	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	2371	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2374	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	2376	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2379	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	41	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
+clients/rust/horsies/src/input_shape.rs	13	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/step_connection.rs	26	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	30	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no
 clients/rust/horsies/src/testing.rs	26	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no

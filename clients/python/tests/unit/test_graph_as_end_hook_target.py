@@ -165,5 +165,5 @@ def test_the_check_follows_a_graph_that_an_end_hook_starts_to_its_child_graphs()
     result = horsies.check(Definitions(tasks=(_charge,), workflows=(left, right, after_run)))
     assert isinstance(result, horsies.Err) and isinstance(result.error, InvalidConfig), result
     assert [(problem.code, problem.subject.text) for problem in result.error.problems] == [
-        (CheckProblemCode.CHILD_NESTING_CANNOT_END, 'workflow after_run version 1'),
+        (CheckProblemCode.CHILD_NESTING_CANNOT_END, 'workflow after_run version 1 check input 0'),
     ]

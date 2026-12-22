@@ -1421,6 +1421,147 @@ fn graph_static_checks_catch_duplicate_node_quorum_sink_and_panic() {
     );
 }
 
+/// A graph that starts the graph `$child` with its own input and no wait.
+macro_rules! graph_that_starts {
+    ($name:ident, $text:literal, $child:ident) => {
+        struct $name;
+        impl Graph for $name {
+            const NAME: &'static str = $text;
+            const VERSION: u16 = 1;
+            const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+            type Input = i64;
+            type Output = ();
+            fn spec() -> GraphSpec<Self> {
+                GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 1)
+                    .queue(Q_DEFAULT)
+                    .retention(Retention::days(7))
+            }
+            fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
+                let child = g.child("child", $child::call(input));
+                g.end(&child, AllOf::new().completed(&child))
+            }
+        }
+    };
+}
+
+graph_that_starts!(StartsRight, "starts_right", StartsLeft);
+graph_that_starts!(StartsLeft, "starts_left", StartsRight);
+
+#[test]
+fn two_graphs_that_start_each_other_with_no_wait_cannot_end_from_each_check_input() {
+    let definitions = Definitions::new()
+        .graph::<StartsLeft>()
+        .graph::<StartsRight>();
+    let err = horsies::check(&definitions).expect_err("child graphs with no end must fail check");
+    let mut listed = codes_and_subjects(&err);
+    listed.sort_by(|left, right| left.1.cmp(&right.1));
+    let expected = ["starts_left", "starts_right"].map(|graph| {
+        (
+            CheckProblemCode::ChildNestingCannotEnd,
+            format!("workflow {graph} version 1 check input 0"),
+        )
+    });
+    assert_eq!(listed, expected, "{err:?}");
+}
+
+/// A graph that starts itself with one less, until zero.
+struct CountsDown;
+impl Graph for CountsDown {
+    const NAME: &'static str = "counts_down";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = i64;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+    }
+    fn build(g: &mut GraphBuilder, input: i64) -> GraphEnd<()> {
+        if input == 0 {
+            let work = g.task("work", HighQueueTask::call(()));
+            return g.end(&work, AllOf::new().completed(&work));
+        }
+        let below = g.child("below", CountsDown::call(input - 1));
+        g.end(&below, AllOf::new().completed(&below))
+    }
+}
+
+#[test]
+fn a_graph_that_starts_itself_until_its_input_says_stop_passes() {
+    horsies::check(
+        &Definitions::new()
+            .task::<HighQueueTask>()
+            .graph::<CountsDown>(),
+    )
+    .expect("the input ends the nesting");
+}
+
+struct MisspelledKeyTask;
+#[horsies::task]
+impl Task for MisspelledKeyTask {
+    const NAME: &'static str = "misspelled_key_task";
+    type Input = KeyedIn;
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key("tennant", |input: &KeyedIn| input.tenant.clone()))
+    }
+    async fn run(_attempt: Attempt, _input: KeyedIn) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+struct KeyOfAWholeNumberGraph;
+impl Graph for KeyOfAWholeNumberGraph {
+    const NAME: &'static str = "key_of_a_whole_number_graph";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = i64;
+    type Output = ();
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, 3)
+            .queue(Q_DEFAULT)
+            .run_limit(LIMIT_REFUSE.per_key_int("id", |input: &i64| *input))
+    }
+    fn build(g: &mut GraphBuilder, _input: i64) -> GraphEnd<()> {
+        let work = g.task("work", HighQueueTask::call(()));
+        g.end(&work, AllOf::new().completed(&work))
+    }
+}
+
+#[test]
+fn a_run_limit_whose_key_field_is_no_member_of_the_input_is_refused_with_the_members() {
+    let cases = [
+        (
+            Definitions::new().task::<MisspelledKeyTask>(),
+            "task misspelled_key_task",
+            "it has tenant, id",
+        ),
+        (
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .graph::<KeyOfAWholeNumberGraph>(),
+            "workflow key_of_a_whole_number_graph version 1",
+            "it has no fields",
+        ),
+    ];
+    for (definitions, subject, members) in cases {
+        let err = horsies::check(&definitions).expect_err("the key field is refused");
+        assert_eq!(
+            codes_and_subjects(&err),
+            [(
+                CheckProblemCode::RunLimitKeyOfAnotherInput,
+                subject.to_owned()
+            )],
+            "{err:?}"
+        );
+        assert!(err.problems[0].detail.ends_with(members), "{err:?}");
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Unencodable;
 
