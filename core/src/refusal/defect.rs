@@ -367,6 +367,10 @@ pub enum DefectCause {
     /// the transaction able only to roll back: the commit of the caller could
     /// store a half.
     CallerTransactionNotAborted { cause: AbortNotConfirmed },
+    /// The worker did not start, for a setting that the check of the client
+    /// passed or for a thread that the operating system did not start. The
+    /// text is the refusal of the start: it names the setting or the cause.
+    WorkerStartRefused { refusal: BoundedText },
 }
 
 /// The catalog of the defect causes, as the variant names of [`DefectCause`].
@@ -425,6 +429,8 @@ pub enum DefectCauseCode {
     /// A failed call in the caller's transaction could not be made to leave
     /// the transaction able only to roll back.
     CallerTransactionNotAborted,
+    /// The worker did not start, and no code of serve names the cause.
+    WorkerStartRefused,
 }
 
 impl DefectCause {
@@ -462,6 +468,7 @@ impl DefectCause {
             Self::CallerTransactionNotAborted { .. } => {
                 DefectCauseCode::CallerTransactionNotAborted
             }
+            Self::WorkerStartRefused { .. } => DefectCauseCode::WorkerStartRefused,
         }
     }
 
@@ -493,6 +500,7 @@ impl DefectCause {
             Self::TestRuntimeRecoveryFailed => "the test runtime could not recover after a crash".to_owned(),
             Self::CorePanicked { message } => format!("the core panicked with a payload that is not a horsies defect: {}", message.as_str()),
             Self::CallerTransactionNotAborted { cause } => format!("a failed call in the caller's transaction could not leave the transaction able only to roll back: {}", cause.words()),
+            Self::WorkerStartRefused { refusal } => format!("the worker did not start: {}", refusal.as_str()),
         }
     }
 }

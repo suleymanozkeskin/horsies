@@ -677,6 +677,9 @@ fn one_of_each_cause() -> Vec<DefectCause> {
         DefectCause::CallerTransactionNotAborted {
             cause: AbortNotConfirmed::StatementSucceeded,
         },
+        DefectCause::WorkerStartRefused {
+            refusal: BoundedText::new("the profile is not given"),
+        },
     ]
 }
 

@@ -12,8 +12,9 @@
 //! - a host thread that the operating system does not start, and a refusal
 //!   that only code can make, are defects.
 //!
-//! A defect holds no free text: the text of a refusal that becomes one goes to
-//! the log.
+//! A contract defect holds no free text, so the answer of `serve` for one is
+//! [`DefectCause::WorkerStartRefused`] with the text of the refusal. The log
+//! has the name of the contract with the same text.
 
 #![deny(
     clippy::too_many_lines,
@@ -32,7 +33,9 @@ use crate::operations::CallSite;
 use crate::refusal::convert::database::{database_failure, defect};
 use crate::refusal::convert::worker_boot::{interruption_failure, refused_after_the_check};
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{ContractDefect, CoreComponent, DefectCause, RefusalKind, StoredWhat};
+use crate::refusal::{
+    BoundedText, ContractDefect, CoreComponent, DefectCause, HorsiesDefect, RefusalKind, StoredWhat,
+};
 use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
@@ -335,23 +338,42 @@ impl RefusalOf for WakeUpPolicyRefused {
 impl RefusalOf for WorkerStartRefused {
     /// The answer of `serve` for this refusal. When the answer is a defect, the
     /// text of the refusal is logged: it names the setting, the declaration or
-    /// the cause of the system.
+    /// the cause of the system. A contract defect gives that text to the caller
+    /// too ([`cause_with_text`]).
     fn failure(self, site: &CallSite) -> Failure {
-        let cause = self.to_string();
-        let failure = start_failure(self, site);
-        if let Failure::Defect(defect) = &failure {
-            tracing::error!(
-                defect = ?defect.cause,
-                %cause,
-                "the worker did not start, and no code of serve names the cause"
-            );
+        let refusal = self.to_string();
+        match start_failure(self, site) {
+            Failure::Defect(defect) => {
+                tracing::error!(
+                    defect = ?defect.cause,
+                    cause = %refusal,
+                    "the worker did not start, and no code of serve names the cause"
+                );
+                Failure::Defect(HorsiesDefect {
+                    subject: defect.subject,
+                    cause: cause_with_text(defect.cause, &refusal),
+                })
+            }
+            refused @ Failure::Refused { .. } => refused,
         }
-        failure
+    }
+}
+
+/// The cause of the defect of a refused start. The name of a contract does not
+/// say what refused the start, so the text of the refusal takes its place. A
+/// cause of the database (an unknown SQLSTATE, a corrupt stored value) names
+/// itself and stays. Pure.
+fn cause_with_text(cause: DefectCause, refusal: &str) -> DefectCause {
+    match matches!(cause, DefectCause::ContractBroken { .. }) {
+        true => DefectCause::WorkerStartRefused {
+            refusal: BoundedText::new(refusal),
+        },
+        false => cause,
     }
 }
 
 /// The answer for the step of the start that refused.
-fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Failure {
+pub(super) fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Failure {
     match refusal {
         WorkerStartRefused::Profile(_)
         | WorkerStartRefused::LivenessTiming(_)
