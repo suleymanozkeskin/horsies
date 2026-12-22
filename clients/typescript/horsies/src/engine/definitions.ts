@@ -262,6 +262,8 @@ export interface WorkflowImplementationInternal extends WorkflowImplementation {
     | ((ctx: WorkflowContext, input: unknown) => Promise<WorkflowResult<unknown, unknown>>)
     | undefined;
   readonly _graphBody?: GraphBody<unknown, unknown> | undefined;
+  /** The `implement` call: where the body stands. */
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface SchedulePatternInternal extends SchedulePatternType {
@@ -1146,6 +1148,7 @@ function implementImpl(
         ctx: WorkflowContext,
         input: unknown,
       ) => Promise<WorkflowResult<unknown, unknown>>,
+      _site: callerSite(),
     };
 
     return Object.freeze(impl);
@@ -1158,6 +1161,7 @@ function implementImpl(
     _kind: "GRAPH",
     _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as GraphDefinitionInternal<unknown, unknown>,
     _graphBody: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ body as GraphBody<unknown, unknown>,
+    _site: callerSite(),
   };
 
   return Object.freeze(impl);

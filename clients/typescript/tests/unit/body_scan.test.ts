@@ -241,26 +241,24 @@ describe("body scan: a body that cannot be read is a finding, never a pass", () 
 
 describe("body scan: the host problems", () => {
   const subject = { kind: "WORKFLOW_VERSION", name: "process_order", version: 2 } as const;
+  const site = { file: "orders.ts", line: 12, column: 3 };
 
-  it("one problem per finding, with the subject of the workflow version", () => {
-    const problems = problemsOfScan(durable("async (ctx) => { Date.now(); Math.random(); }"), subject);
+  it("one problem per finding, with the subject of the workflow version, the place of the body and the position in it", () => {
+    const problems = problemsOfScan(durable("async (ctx) => { Date.now(); Math.random(); }"), subject, site);
 
-    assert.deepEqual(
-      toHostProblemDtos(problems).map((dto) => [dto.code, dto.subject]),
-      [
-        ["DURABLE_BODY_READS_CLOCK", subject],
-        ["DURABLE_BODY_READS_RANDOMNESS", subject],
-      ],
-    );
+    assert.deepEqual(toHostProblemDtos(problems), [
+      { code: "DURABLE_BODY_READS_CLOCK", subject, detail: "Date.now at line 1, column 18 of the body", site },
+      { code: "DURABLE_BODY_READS_RANDOMNESS", subject, detail: "Math.random at line 1, column 30 of the body", site },
+    ]);
   });
 
   it("an unreadable body is one problem that names the cause", () => {
-    const problems = problemsOfScan(durable("function () { [native code] }"), subject);
+    const problems = problemsOfScan(durable("function () { [native code] }"), subject, undefined);
 
     assert.deepEqual(problems.map((problem) => problem.code), ["BODY_SOURCE_NOT_AVAILABLE"]);
   });
 
   it("a clean body gives no problem", () => {
-    assert.deepEqual(problemsOfScan(durable("async (ctx) => { await ctx.now(); }"), subject), []);
+    assert.deepEqual(problemsOfScan(durable("async (ctx) => { await ctx.now(); }"), subject, site), []);
   });
 });

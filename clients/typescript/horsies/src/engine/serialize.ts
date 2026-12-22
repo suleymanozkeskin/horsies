@@ -11,7 +11,7 @@
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
+import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
@@ -29,7 +29,7 @@ import { HorsiesDefect } from "../defect.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
-import { siteDto } from "./caller_site.ts";
+import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -621,7 +621,12 @@ export function serializeDefinitions(
     }
   };
 
-  const checkLimitKey = (subject: CheckSubject, limit: RunLimitInternal | undefined, input: Schema<unknown>): void => {
+  const checkLimitKey = (
+    subject: CheckSubject,
+    limit: RunLimitInternal | undefined,
+    input: Schema<unknown>,
+    site: SourceSite | undefined,
+  ): void => {
     if (limit?._keyField === undefined) {
       return;
     }
@@ -629,7 +634,7 @@ export function serializeDefinitions(
     const detail = wrongKeyFieldDetail(asSchemaInternal(input), limit._keyField);
 
     if (detail !== undefined) {
-      hostProblemsDto.push(...toHostProblemDtos([{ code: "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", subject, detail }]));
+      hostProblemsDto.push(...toHostProblemDtos([{ code: "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", subject, detail, site }]));
     }
   };
 
@@ -684,7 +689,7 @@ export function serializeDefinitions(
       const declaredErrorSites = errorDefs.map(errorSiteOf);
 
       addErrorCodes(errorDefs);
-      checkLimitKey({ kind: "TASK", name: def.name }, def._runLimit, def._signature.input);
+      checkLimitKey({ kind: "TASK", name: def.name }, def._runLimit, def._signature.input, def._site);
 
       const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
 
@@ -768,7 +773,7 @@ export function serializeDefinitions(
     addQueue(def._execution._queue);
     addRetention("WORKFLOW", def._retention ?? defs._defaultRetention);
     addRunLimit(def._runLimit);
-    checkLimitKey({ kind: "WORKFLOW_VERSION", name: def.name, version: def.version }, def._runLimit, def._signature.input);
+    checkLimitKey({ kind: "WORKFLOW_VERSION", name: def.name, version: def.version }, def._runLimit, def._signature.input, def._site);
 
     let wfAgg = workflowsMap.get(def.name);
 
@@ -834,7 +839,7 @@ export function serializeDefinitions(
       if (bodyScan !== undefined) {
         hostProblemsDto.push(
           ...toHostProblemDtos(
-            problemsOfScan(bodyScan, { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }),
+            problemsOfScan(bodyScan, { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, impl._site),
           ),
         );
       }
@@ -843,7 +848,7 @@ export function serializeDefinitions(
         const problems = undeclaredPatches(bodyScan.facts.askedPatches, durDef._patches.map((patch) => patch.name));
         const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
-        hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail }))));
+        hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
       }
 
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
@@ -866,6 +871,7 @@ export function serializeDefinitions(
               code: "WAIT_TARGETS_NOT_DECLARED",
               subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
               detail: unresolvedReason,
+              site: impl._site,
             },
           ]),
         );
@@ -899,14 +905,19 @@ export function serializeDefinitions(
         site: siteDto(durDef._site),
       });
 
+      const stepCalls = namedStepTargets(sites, candidates);
+      const inlineTasks = inlineStepTasks(sites, candidates);
+
       bodyScansDto.push({
         workflow_name: durDef.name,
         version: durDef.version,
         body_kind: "ASYNC",
-        step_calls: namedStepTargets(sites, candidates),
+        step_calls: stepCalls,
         observed_calls: [],
         sent_calls: [],
-        inline_step_tasks: inlineStepTasks(sites, candidates),
+        inline_step_tasks: inlineTasks,
+        step_call_sites: stepCalls.map(() => siteDto(impl._site)),
+        inline_step_sites: inlineTasks.map(() => siteDto(impl._site)),
       });
 
       for (const target of stepDefs) {
@@ -945,6 +956,7 @@ export function serializeDefinitions(
             problemsOfScan(
               scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
               { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
+              impl._site,
             ),
           ),
         );
@@ -968,6 +980,7 @@ export function serializeDefinitions(
                   code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
                   subject: checkInputSubject,
                   detail: inputText.error.message,
+                  site: impl._site,
                 },
               ]),
             );
@@ -975,12 +988,7 @@ export function serializeDefinitions(
           }
 
           try {
-            const blueprintJson = buildGraphBlueprintJson(
-              impl._graphBody,
-              checkInput,
-              { kind: "SENT_BY_CALLER" },
-              { kind: "SENT_BY_CALLER" },
-            );
+            const { blueprintJson, nodeSites } = buildGraphForCheck(impl._graphBody, checkInput);
 
             try {
               // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -1011,6 +1019,7 @@ export function serializeDefinitions(
                 code: "TEXT_NOT_UTF8",
                 subject: checkInputSubject,
                 detail: "a blueprint node id holds a lone surrogate that UTF-8 cannot encode",
+                site: siteDto(impl._site),
               });
             } else {
               blueprintsDto.push({
@@ -1018,6 +1027,7 @@ export function serializeDefinitions(
                 version: graphDef.version,
                 check_input_utf8: plainStoredText(inputText.value),
                 blueprint_json: blueprintJson,
+                node_sites: Object.fromEntries([...nodeSites].map(([stepSeq, site]) => [String(stepSeq), siteDto(site)])),
               });
             }
           } catch (err) {
@@ -1027,6 +1037,7 @@ export function serializeDefinitions(
                   code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
                   subject: checkInputSubject,
                   detail: err instanceof Error ? err.message : String(err),
+                  site: raiseSite(err) ?? impl._site,
                 },
               ]),
             );
@@ -1079,6 +1090,7 @@ export function serializeDefinitions(
             code: "SCHEDULE_INPUT_DOES_NOT_FIT",
             subject: { kind: "SCHEDULE", name: sched.name },
             detail: `schedule input does not fit target ${JSON.stringify(target.name)}: ${encodedInput.error.message}`,
+            site: sched._site,
           },
         ]),
       );
@@ -1286,6 +1298,7 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
           code: "CHILD_NESTING_CANNOT_END",
           subject: { kind: "CHECK_INPUT", name: graph.name, version: graph.version, index },
           detail: `unbounded child graph nesting at ${walked.at.workflowName} version ${walked.at.version}`,
+          site: impl._site,
         });
       }
     }

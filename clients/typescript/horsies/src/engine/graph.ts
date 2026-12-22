@@ -7,6 +7,7 @@ import { writeJsonText } from "./json_text.ts";
 import type { WireValue } from "./json_text.ts";
 import { asSchemaInternal, memberOf, toWireJsonValue } from "./schema.ts";
 import type { SchemaInternal } from "./schema.ts";
+import { callerSite, type SourceSite } from "./caller_site.ts";
 import { durationToMicros } from "./units.ts";
 import type { RunLimitInternal } from "./definitions.ts";
 import { limitKeyJsonText } from "./run_limit_key.ts";
@@ -641,6 +642,31 @@ export function buildGraphBlueprintJson<I, O>(
   origin: Origin,
   rootOrigin: Origin,
 ): string {
+  return buildGraph({ body, input, origin, rootOrigin, siteOfNode: () => undefined }).blueprintJson;
+}
+
+/** A built graph, with the place of the builder call that made each node, by the step number of the node. */
+export interface BuiltGraph {
+  readonly blueprintJson: string;
+  readonly nodeSites: ReadonlyMap<number, SourceSite>;
+}
+
+/** Builds a graph for the check: the run of the builder also takes the place of each node. */
+export function buildGraphForCheck<I, O>(body: GraphBody<I, O>, input: I): BuiltGraph {
+  const caller: Origin = { kind: "SENT_BY_CALLER" };
+
+  return buildGraph({ body, input, origin: caller, rootOrigin: caller, siteOfNode: callerSite });
+}
+
+function buildGraph<I, O>({ body, input, origin, rootOrigin, siteOfNode }: {
+  readonly body: GraphBody<I, O>;
+  readonly input: I;
+  readonly origin: Origin;
+  readonly rootOrigin: Origin;
+  /** The place of the builder call that makes a node; a run that needs no places gives none. */
+  readonly siteOfNode: () => SourceSite | undefined;
+}): BuiltGraph {
+  const nodeSites = new Map<number, SourceSite>();
   const nodes: unknown[] = [];
   const builderId: BuilderIdentity = Symbol("horsies.graph.builder");
   let nextStepSeq = 1;
@@ -648,6 +674,12 @@ export function buildGraphBlueprintJson<I, O>(
   function makeNodeBase(id: string, stepSeq: number): NodeInternal {
     if (hasLoneSurrogate(id)) {
       throw new GraphBuildMistake("TEXT_NOT_UTF8", `the node id ${JSON.stringify(id)} has a lone surrogate that UTF-8 cannot encode`);
+    }
+
+    const site = siteOfNode();
+
+    if (site !== undefined) {
+      nodeSites.set(stepSeq, site);
     }
 
     return {
@@ -888,5 +920,5 @@ export function buildGraphBlueprintJson<I, O>(
     },
   };
 
-  return JSON.stringify(blueprint);
+  return { blueprintJson: JSON.stringify(blueprint), nodeSites };
 }
