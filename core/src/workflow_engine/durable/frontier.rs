@@ -491,7 +491,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, fired_by, ending_task_policy, ending_cause, \
              retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
-             state_change_seq \
+             state_change_seq, start_priority \
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
@@ -506,7 +506,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -547,6 +547,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
         ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
+        ParameterType::Int2,        // $19 start_priority
     ],
 );
 
@@ -2422,6 +2423,7 @@ impl DurableContext {
                     .value(&self.wake_up.retention_class_id())
                     .value(&encoded_input)
                     .value(&resolved_deadline)
+                    .value(&req.priority_override)
                     .finish(),
                 deadline,
             )

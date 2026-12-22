@@ -195,8 +195,10 @@ $horsies$;
 --     a wake-up runs alone. 'AS_THE_ENTRY': 'ISOLATED' for an entry that is on the ISOLATED route of a version of
 --     another declared mode, else 'DECLARED'.
 --   p_entry_route_id: the route of the entry now.
---   p_priority: the priority of the entry while it stays on the routes of one version (a start can give its entry a
---     priority of its own). An entry that goes to another version takes the wake-up priority of that version.
+--   p_priority: the priority of the entry while it stays on the routes of one version. An entry that goes to another
+--     version takes the wake-up priority of that version.
+--   p_start_priority: the priority that the start of the run gave (start_priority of its row; NULL: none). It holds for
+--     each wake-up of the run, on each version.
 -- Writes the pair (route, priority) when it does not exist. A claim reads the pairs of horsies_route_priorities, so it
 -- never finds an entry whose pair does not exist.
 -- Raises for an unknown p_seat, and for a version with no such route: a registration writes both routes of a version.
@@ -205,6 +207,7 @@ CREATE FUNCTION horsies_next_wake_up_route(
     p_seat text,
     p_entry_route_id integer,
     p_priority smallint,
+    p_start_priority smallint DEFAULT NULL,
     OUT next_route_id integer,
     OUT next_priority smallint
 )
@@ -232,7 +235,10 @@ BEGIN
     END IF;
 
     SELECT r.route_id,
-           CASE WHEN v.workflow_version_id = v_entry_version_id THEN p_priority ELSE v.wake_up_priority END
+           coalesce(
+               p_start_priority,
+               CASE WHEN v.workflow_version_id = v_entry_version_id THEN p_priority ELSE v.wake_up_priority END
+           )
     INTO next_route_id, next_priority
     FROM horsies_workflow_versions v
     JOIN horsies_claim_routes r
@@ -380,6 +386,7 @@ $horsies$;
 -- Wake-up queue arm helper (caller holds workflow run lock 1213354823 when run is live)
 ------------------------------------------------------------------------------------------------------------------------
 
+-- p_priority: the priority of the run's wake-ups on that version: the one of its start, else the one of the version.
 -- p_route_id: the route of the run's version and placement. A wake-up that runs no code of its run takes the declared
 -- route of that version in its place.
 
@@ -496,6 +503,7 @@ BEGIN
                             ELSE 'AS_THE_ENTRY'
                         END,
                         v_entry.route_id,
+                        p_priority,
                         p_priority
                     ) n
                     WHERE r.route_id = v_own_route_id;
@@ -915,7 +923,8 @@ BEGIN
                 ELSE 'AS_THE_ENTRY'
             END,
             v_entry.route_id,
-            v_entry.priority
+            v_entry.priority,
+            v_run.start_priority
         ) n;
 
         UPDATE horsies_wake_up_queue
@@ -1235,7 +1244,7 @@ BEGIN
             SELECT n.next_route_id, n.next_priority
             INTO v_target_route, v_target_priority
             FROM horsies_next_wake_up_route(
-                v_effective_version, 'DECLARED', v_entry.route_id, v_entry.priority
+                v_effective_version, 'DECLARED', v_entry.route_id, v_entry.priority, v_run.start_priority
             ) n;
 
             UPDATE horsies_wake_up_queue
@@ -1656,7 +1665,7 @@ BEGIN
                 SELECT n.next_route_id, n.next_priority
                 INTO v_next_route, v_next_priority
                 FROM horsies_next_wake_up_route(
-                    v_next_version, 'DECLARED', v_entry.route_id, v_entry.priority
+                    v_next_version, 'DECLARED', v_entry.route_id, v_entry.priority, v_run.start_priority
                 ) n;
 
                 UPDATE horsies_wake_up_queue
@@ -1789,7 +1798,7 @@ BEGIN
     SELECT n.next_route_id, n.next_priority
     INTO v_next_route, v_next_priority
     FROM horsies_next_wake_up_route(
-        v_next_version, v_next_seat, v_entry.route_id, v_entry.priority
+        v_next_version, v_next_seat, v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n;
 
     -- An item that came while the wake-up ran makes the next one due at once, also when a timer waits.
@@ -1997,7 +2006,7 @@ BEGIN
     INTO v_next_route, v_next_priority
     FROM horsies_claim_routes r
     CROSS JOIN LATERAL horsies_next_wake_up_route(
-        r.workflow_version_id, 'ISOLATED', v_entry.route_id, v_entry.priority
+        r.workflow_version_id, 'ISOLATED', v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n
     WHERE r.route_id = v_entry.route_id;
 
@@ -2228,7 +2237,7 @@ BEGIN
             WHEN p_is_confirmation THEN 'ISOLATED'
             ELSE 'AS_THE_ENTRY'
         END,
-        v_entry.route_id, v_entry.priority
+        v_entry.route_id, v_entry.priority, v_run.start_priority
     ) n;
 
     UPDATE horsies_wake_up_queue
@@ -2360,6 +2369,7 @@ DECLARE
     v_parent_version_id integer;
     v_parent_pending_version_id integer;
     v_parent_placement smallint;
+    v_parent_start_priority smallint;
     v_parent_limit_id integer;
     v_parent_limit_key uuid;
     v_parent_route_id integer;
@@ -2798,7 +2808,7 @@ BEGIN
         IF v_parent_leaf IS NOT NULL AND to_regclass(format('%I', v_parent_leaf)) IS NOT NULL THEN
             EXECUTE format(
                 'SELECT state, workflow_version_id, pending_version_id,
-                        wake_up_placement, run_limit_id, limit_key_digest
+                        wake_up_placement, start_priority, run_limit_id, limit_key_digest
                  FROM %I WHERE id = $1 AND retention_class_id = $2',
                 v_parent_leaf
             )
@@ -2807,6 +2817,7 @@ BEGIN
                 v_parent_version_id,
                 v_parent_pending_version_id,
                 v_parent_placement,
+                v_parent_start_priority,
                 v_parent_limit_id,
                 v_parent_limit_key
             USING v_run.parent_workflow_run_id, p_retention_class_id;
@@ -2833,7 +2844,7 @@ BEGIN
                 IF v_parent_state IN (1, 2, 4) THEN
                     v_parent_route_id := NULL;
                     v_parent_priority := NULL;
-                    SELECT r.route_id, v.wake_up_priority
+                    SELECT r.route_id, coalesce(v_parent_start_priority, v.wake_up_priority)
                     INTO v_parent_route_id, v_parent_priority
                     FROM horsies_workflow_versions v
                     JOIN horsies_claim_routes r
@@ -3159,7 +3170,8 @@ BEGIN
                 coalesce(v_run.pending_version_id, v_run.workflow_version_id),
                 'DECLARED',
                 v_entry.route_id,
-                v_entry.priority
+                v_entry.priority,
+                v_run.start_priority
             ) n;
 
             UPDATE horsies_wake_up_queue

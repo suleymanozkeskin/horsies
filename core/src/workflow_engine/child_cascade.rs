@@ -908,7 +908,8 @@ async fn wake_runs_in(
                 horsies.horsies_arm_wake_up(s.id, s.retention_class_id, s.route_id, \
                     s.wake_up_priority, $3, s.run_limit_id, s.limit_key_digest) AS status \
          FROM ( \
-             SELECT w.id, w.retention_class_id, r.route_id, v.wake_up_priority, \
+             SELECT w.id, w.retention_class_id, r.route_id, \
+                    coalesce(w.start_priority, v.wake_up_priority) AS wake_up_priority, \
                     w.run_limit_id, w.limit_key_digest \
              FROM horsies.{run_leaf} w \
              JOIN horsies.horsies_workflow_versions v \

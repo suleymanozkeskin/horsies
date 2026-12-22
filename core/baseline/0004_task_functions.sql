@@ -931,6 +931,7 @@ DECLARE
     v_wf_version_id integer;
     v_wf_pending_version_id integer;
     v_wf_placement smallint;
+    v_wf_start_priority smallint;
     v_wf_limit_id integer;
     v_wf_limit_key uuid;
     v_step_outcome_kind smallint;
@@ -943,6 +944,7 @@ DECLARE
     v_arm_classes smallint[] := '{}';
     v_arm_eff_versions integer[] := '{}';
     v_arm_placements smallint[] := '{}';
+    v_arm_start_priorities smallint[] := '{}';
     v_arm_limit_ids integer[] := '{}';
     v_arm_limit_keys uuid[] := '{}';
     v_arm_rec record;
@@ -1782,7 +1784,7 @@ BEGIN
                 IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
                     EXECUTE format(
                         'SELECT state, workflow_version_id, pending_version_id,
-                                wake_up_placement, run_limit_id, limit_key_digest
+                                wake_up_placement, start_priority, run_limit_id, limit_key_digest
                          FROM %I WHERE id = $1 AND retention_class_id = $2',
                         v_wf_leaf
                     )
@@ -1791,6 +1793,7 @@ BEGIN
                         v_wf_version_id,
                         v_wf_pending_version_id,
                         v_wf_placement,
+                        v_wf_start_priority,
                         v_wf_limit_id,
                         v_wf_limit_key
                     USING v_del_wf_ids[v_i], v_del_classes[v_i];
@@ -1826,6 +1829,7 @@ BEGIN
                                 coalesce(v_wf_pending_version_id, v_wf_version_id)
                             );
                             v_arm_placements := array_append(v_arm_placements, v_wf_placement);
+                            v_arm_start_priorities := array_append(v_arm_start_priorities, v_wf_start_priority);
                             v_arm_limit_ids := array_append(v_arm_limit_ids, v_wf_limit_id);
                             v_arm_limit_keys := array_append(v_arm_limit_keys, v_wf_limit_key);
                         END IF;
@@ -1841,6 +1845,7 @@ BEGIN
                         u.cls,
                         u.eff_ver,
                         u.placement,
+                        u.start_priority,
                         u.lim_id,
                         u.lim_key
                     FROM unnest(
@@ -1848,14 +1853,15 @@ BEGIN
                         v_arm_classes,
                         v_arm_eff_versions,
                         v_arm_placements,
+                        v_arm_start_priorities,
                         v_arm_limit_ids,
                         v_arm_limit_keys
-                    ) AS u(wf_id, cls, eff_ver, placement, lim_id, lim_key)
+                    ) AS u(wf_id, cls, eff_ver, placement, start_priority, lim_id, lim_key)
                     ORDER BY u.wf_id
                 LOOP
                     v_arm_route_id := NULL;
                     v_arm_priority := NULL;
-                    SELECT r.route_id, v.wake_up_priority
+                    SELECT r.route_id, coalesce(v_arm_rec.start_priority, v.wake_up_priority)
                     INTO v_arm_route_id, v_arm_priority
                     FROM horsies_workflow_versions v
                     JOIN horsies_claim_routes r

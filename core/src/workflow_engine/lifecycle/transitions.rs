@@ -301,7 +301,7 @@ async fn read_run_row_for_update(
     let sql = format!(
         "SELECT w.state, w.form, wv.workflow_id, wf.name AS workflow_name, \
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
-                w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
+                w.root_workflow_run_id, w.wake_up_placement, w.start_priority, w.run_limit_id, \
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, w.workflow_version_id, \
                 w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
                 w.ending_task_policy, w.pending_version_id, \

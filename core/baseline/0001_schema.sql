@@ -1785,6 +1785,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- function, 6 an end hook
     hook_index smallint NULL,             -- origin 6: which end hook of its subject (1 to HOOKS_PER_SUBJECT_MAXIMUM)
     fired_by smallint NULL,               -- origin 2: 1 the scheduler, 2 a fire_slot command
+    start_priority smallint NULL,         -- the priority that the start gave, for every wake-up of the run (NULL: the
+                                          -- wake-up priority of the version that the wake-up runs)
     segment_step_limit smallint NULL,     -- durable: the step limit that the code declared when the body of the current
                                           -- segment ran first (NULL: it did not run yet). A deploy with a lower limit
                                           -- does not cut the segment, and the count of the steps left is the same in
@@ -1880,6 +1882,7 @@ CREATE TABLE horsies_workflow_runs (
         AND (wake_up_placement = 2 OR (wake_up_crash_count = 0 AND wake_up_suspect_count < 2
              AND quarantine_reason IS DISTINCT FROM 4))
     ),
+    CONSTRAINT horsies_workflow_runs_start_priority CHECK (start_priority IS NULL OR start_priority BETWEEN 1 AND 100),
     CONSTRAINT horsies_workflow_runs_segment_step_limit CHECK (
         segment_step_limit IS NULL OR (form = 2 AND segment_step_limit BETWEEN 1 AND 10000)
     ),
