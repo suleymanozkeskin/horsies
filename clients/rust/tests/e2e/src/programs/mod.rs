@@ -197,7 +197,11 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
         return observed_logs::client(selection.mode, database_url);
     }
     if matches!(selection.program, Program::ObservedMetrics) {
-        return observed_metrics::client(database_url, observed_metrics::port_from_environment());
+        return observed_metrics::client(
+            selection.mode,
+            database_url,
+            observed_metrics::port_from_environment(),
+        );
     }
     if matches!(selection.program, Program::ObservedFulfilment) {
         let config = observed_fulfilment::configure(

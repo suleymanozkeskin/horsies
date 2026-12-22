@@ -57,10 +57,12 @@ export function enableInfoLogs(): void {
 
 export const STEP_TIMEOUT = Duration.seconds(1);
 export const SLOW_SLEEP = Duration.seconds(5);
+
 /** The wake-up time limit of the worker that serves `e13p_held`. */
 export const HELD_TIME_LIMIT = Duration.seconds(2);
 const HELD_TIME_SLICE = Duration.milliseconds(500);
 const HELD_LINGER = Duration.milliseconds(500);
+
 /** The body of `e13p_held` blocks its child for longer than the limit and the cancel grace: the worker ends it. */
 const HELD_SLEEP_MS = 120_000;
 

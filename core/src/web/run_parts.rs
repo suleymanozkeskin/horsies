@@ -142,7 +142,8 @@ pub(crate) struct SignalView {
     #[serde(serialize_with = "utc")]
     pub arrived_at: DateTime<Utc>,
     pub delivery: &'static str,
-    /// The step whose wait took the signal. `None`: no wait took it.
+    /// The step whose wait took the signal. `None`: no wait took it, or the
+    /// next turn of the run records which one did (`DELIVERED`).
     pub consumed_by_step_seq: Option<i32>,
 }
 
