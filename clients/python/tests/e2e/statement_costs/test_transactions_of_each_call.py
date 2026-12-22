@@ -37,6 +37,7 @@ class Kind(Enum):
     CLAIM_ROUND = 'a claim statement of the worker'
     ATTEMPT_BEGIN = 'the begin of an attempt'
     ATTEMPT_END = 'the end of an attempt'
+    WAKE_UP_BEGIN = 'the begin of a wake-up'
     ENGINE_COMMIT = 'a transaction of the engine that commits'
     STOP_CHECK = 'a transaction of the engine that rolls back'
     SIGNAL_READ = 'a read of one received signal'
@@ -55,6 +56,8 @@ class Kind(Enum):
                 return process == 'parent' and 'UPDATE horsies.horsies_attempt_queue e SET state = 3' in text
             case Kind.ATTEMPT_END:
                 return process == 'parent' and 'FROM horsies.horsies_end_task_run_batch' in text
+            case Kind.WAKE_UP_BEGIN:
+                return process == 'parent' and first.startswith('SELECT begin_status, began_at, run_state')
             case Kind.ENGINE_COMMIT:
                 return engine and last == 'COMMIT'
             case Kind.STOP_CHECK:
@@ -111,6 +114,18 @@ CASES: Final = (
     Case('records', Kind.ENGINE_COMMIT, 1, 'a value is recorded once'),
     Case('records', Kind.STOP_CHECK, 0, 'the record of the value checks the run under its lock'),
     Case('records', Kind.SINGLE_READ, 0, 'the transaction of the value can read what it needs', READ_GAP),
+    Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once', CLAIM_GAP),
+    Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
+    Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
+    Case('children', Kind.CLAIM_ROUND, 2, 'the child becomes due once, and its end makes its parent due once', CLAIM_GAP),
+    Case('children', Kind.WAKE_UP_BEGIN, 2, 'a parent suspends while it waits for its child: one wake-up for each'),
+    Case('children', Kind.STOP_CHECK, 0, 'the start of a child checks the run under its lock', CHECK_GAP),
+    Case('children', Kind.SINGLE_READ, 0, 'the transactions of the two runs can read what they need', READ_GAP),
+    Case('chain', Kind.CLAIM_ROUND, 2, 'the task of a node becomes due once, and its end makes the graph due once', CLAIM_GAP),
+    Case('chain', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
+    Case('chain', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
+    Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
+    Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
     Case(
         'signals', Kind.SIGNAL_READ, 0, 'the load of the record can read every received signal of the segment',
         'a replay reads each received signal of the segment in a transaction of its own, so the count grows',

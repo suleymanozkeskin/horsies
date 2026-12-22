@@ -392,10 +392,10 @@ async def measure(
     if not wanted or 'list_runs' in wanted:
         for more in (10, 3_000):
             await measured.list_runs(more)
-    if not wanted or 'hooks' in wanted:
-        for name, workflow in {'one_run': programs.nothing, 'hooked_run': programs.hooked}.items():
+    for name, workflow in {'one_run': programs.nothing, 'hooked_run': programs.hooked}.items():
+        if not wanted or name in wanted:
             await measured.starts(workflow, 3)
-            for units in (1, 11, 51):
+            for units in sizes.units:
                 await measured.window(
                     name, units, lambda workflow=workflow, units=units: measured.starts(workflow, units)
                 )
