@@ -995,7 +995,8 @@ enum NextWrite {
 impl WakeUpTimeLeft<'_> {
     /// The time up to the time limit; zero when it passed.
     fn left(&self) -> Duration {
-        self.limit.saturating_duration_since(Instant::now())
+        let now = tokio::time::Instant::now().into_std();
+        self.limit.saturating_duration_since(now)
     }
 
     /// Whether the wake-up passed its time limit, or was stopped.

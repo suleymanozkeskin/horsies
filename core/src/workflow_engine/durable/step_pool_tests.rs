@@ -357,7 +357,7 @@ async fn a_hosted_step_runs_on_a_connection_of_the_step_pool_of_its_wake_up() {
         )
         .await
         .expect("read the session");
-    let backend: i32 = rows.first().expect("one row").get(0);
+    let backend: i32 = rows.rows.first().expect("one row").get(0);
     drop(only);
     let _run = fx.start_parent(b"{}").await;
     let options = DurableRunOptions {

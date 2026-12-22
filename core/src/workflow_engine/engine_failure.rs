@@ -29,14 +29,14 @@
 
 use std::sync::Arc;
 
-use tokio_postgres::error::DbError;
+use tokio_postgres::error::{DbError, SqlState};
 
 use crate::broker::core_rows::{checkout_batch, column, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
-use crate::core::history::rerun::SqlStateCode;
+use crate::core::history::rerun::{SqlStateCode, SqlStateOf};
 use crate::db::{
-    sqlstate_transience, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
+    sqlstate_transience, AbortedBy, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     Transaction, Transience, TypedStatement, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
 use crate::worker::executor::child_host::WakeUpBodyScope;
@@ -96,12 +96,9 @@ impl EngineFailure {
                     Some(server) => Self::of_refusal(statement, server),
                     None => Self::DatabaseFailed,
                 },
-                // The engine went on after a failed statement: the server answers 25P02 to it.
-                NotSentCause::TransactionAborted { failed_statement } => Self::refused(
-                    failed_statement,
-                    IN_FAILED_SQL_TRANSACTION,
-                    &failure.to_string(),
-                ),
+                NotSentCause::TransactionAborted { by } => {
+                    Self::of_aborted(statement, *by, &failure.to_string())
+                }
             },
             // The next wake-up reads what the server decided.
             StatementFailure::OutcomeUnknown { .. } => Self::DatabaseFailed,
@@ -116,6 +113,31 @@ impl EngineFailure {
             Transience::Permanent => {
                 Self::refused(statement, server.code().code(), server.message())
             }
+        }
+    }
+
+    /// The meaning of `statement`, which a transaction that `by` aborted did not
+    /// send: the engine went on after a failure. The SQLSTATE of the refused
+    /// statement says whether the cause can clear. With no such code it is 25P02,
+    /// the answer of the server to a statement in an aborted transaction. Pure.
+    fn of_aborted(statement: &str, by: AbortedBy, message: &str) -> Self {
+        match by {
+            AbortedBy::Statement {
+                name,
+                state: SqlStateOf::Database(code),
+            } => match sqlstate_transience(&SqlState::from_code(code.as_str())) {
+                Transience::Transient => Self::DatabaseFailed,
+                Transience::Permanent => Self::refused(name, code.as_str(), message),
+            },
+            AbortedBy::Statement {
+                name,
+                state:
+                    SqlStateOf::DatabaseCodeAbsent
+                    | SqlStateOf::DatabaseCodeMalformed
+                    | SqlStateOf::ConnectionLost
+                    | SqlStateOf::NotADatabaseError,
+            } => Self::refused(name, IN_FAILED_SQL_TRANSACTION, message),
+            AbortedBy::RefusedCall => Self::refused(statement, IN_FAILED_SQL_TRANSACTION, message),
         }
     }
 
@@ -376,19 +398,33 @@ mod tests {
                 EngineFailure::DatabaseFailed
             );
         }
-        let aborted = NotSentCause::TransactionAborted {
-            failed_statement: "read_the_run",
+    }
+
+    /// A statement of an aborted transaction is as final as the refusal that aborted
+    /// the transaction, and the detail names that refusal.
+    #[test]
+    fn an_aborted_transaction_has_the_meaning_of_the_refusal_that_aborted_it() {
+        let of = |by| EngineFailure::of(&not_sent(NotSentCause::TransactionAborted { by }));
+        let refused_with = |code: &str| AbortedBy::Statement {
+            name: "read_the_run",
+            state: SqlStateOf::Database(SqlStateCode::parse(code).expect("a SQLSTATE")),
         };
-        match EngineFailure::of(&not_sent(aborted)) {
-            EngineFailure::RunCannotGoOn(QuarantineDetail::DatabaseStatementRefused {
-                statement,
-                sqlstate,
-                ..
-            }) => {
-                assert_eq!(statement.as_str(), "read_the_run");
-                assert_eq!(sqlstate.as_str(), "25P02");
+        assert_eq!(of(refused_with("40P01")), EngineFailure::DatabaseFailed);
+        for (by, name, code) in [
+            (refused_with("23514"), "read_the_run", "23514"),
+            (AbortedBy::RefusedCall, "write_a_step", "25P02"),
+        ] {
+            match of(by) {
+                EngineFailure::RunCannotGoOn(QuarantineDetail::DatabaseStatementRefused {
+                    statement,
+                    sqlstate,
+                    ..
+                }) => {
+                    assert_eq!(statement.as_str(), name);
+                    assert_eq!(sqlstate.as_str(), code);
+                }
+                other => panic!("the detail names the refusal {code}: {other:?}"),
             }
-            other => panic!("an aborted transaction names its failed statement: {other:?}"),
         }
     }
 

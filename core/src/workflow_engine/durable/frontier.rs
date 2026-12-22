@@ -132,6 +132,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::engine_clock::{
     read_clock_and_stored_value_limit_in, READ_ENGINE_CLOCK,
 };
+use crate::workflow_engine::engine_failure::StoppedEngine;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };

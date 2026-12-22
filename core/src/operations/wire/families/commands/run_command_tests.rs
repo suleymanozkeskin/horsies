@@ -200,7 +200,7 @@ async fn runs_with_an_end_window(harness: &GraphTestHarness) -> i64 {
     sql::query_scalar(
         "SELECT count(*) FROM horsies.horsies_workflow_runs WHERE end_window_ends_at IS NOT NULL",
     )
-    .fetch_one(&harness.pool)
+    .fetch_one(harness.db.client())
     .await
     .expect("count the runs with an end window")
 }
@@ -229,7 +229,7 @@ async fn an_end_request_whose_reason_passes_the_stored_value_limit_is_refused_an
     let client = client_on(harness.db.url(), IdClock::Wall);
     let _changed =
         sql::query("UPDATE horsies.horsies_cluster_settings SET stored_value_limit = 1024")
-            .execute(&harness.pool)
+            .execute(harness.db.client())
             .await
             .expect("register the smallest stored value limit");
     let reason = "x".repeat(OPERATOR_REASON_MAXIMUM);

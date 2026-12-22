@@ -302,11 +302,23 @@ async fn recorded_read_beside_a_purge(
 async fn a_recorded_value_read_whose_task_run_is_purged_between_its_reads_is_refused_as_dropped() {
     let h = signals_fixture().await;
     let run = ended_task(&h, TaskHandlerOutcome::Completed(b"1".to_vec())).await;
+    let _registered = h
+        .db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_value_names (value_name_id, task_name_id, owner_kind, name) \
+             SELECT 1, task_name_id, 1, 'progress' FROM horsies.horsies_task_names",
+            &[],
+        )
+        .await
+        .expect("register the value of the one task");
 
     let read = recorded_read_beside_a_purge(
         &h,
         run,
-        RecordedReadWhat::PublishedValue { value_name_id: 1 },
+        RecordedReadWhat::PublishedValue {
+            value_name: "progress".to_owned(),
+        },
         "horsies_task_run_published_values",
     )
     .await;

@@ -82,7 +82,7 @@ use tokio_util::sync::CancellationToken;
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
-    FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
+    AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 use crate::worker::executor::protocol::{
     BlockedWhere, EndWork, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks, StuckWork,
