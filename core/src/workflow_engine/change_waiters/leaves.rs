@@ -56,16 +56,18 @@ pub(crate) fn groups_by_leaf(
         .collect())
 }
 
-static PRESENT_LEAVES: TypedStatement = TypedStatement::new(
-    "change_waiters_present_leaves",
+static HOLD_LEAVES: TypedStatement = TypedStatement::new(
+    "change_waiters_hold_leaves",
     "SELECT l.leaf FROM unnest($1::text[]) AS l(leaf) \
-     WHERE to_regclass('horsies.' || l.leaf) IS NOT NULL",
+     WHERE horsies.horsies_hold_leaf(l.leaf)",
     &[ParameterType::TextArray],
 );
 
-/// The leaf tables among `leaves` that exist. A statement that names a table
-/// that does not exist aborts its transaction, so a caller asks this first.
-pub(crate) async fn present_leaves_in(
+/// Holds the leaf tables `leaves` to the end of `tx`, and gives those that
+/// exist. A statement that names a table that does not exist aborts its
+/// transaction, and the drop of an id range takes its leaves away between two
+/// statements, so a caller asks this before it reads them.
+pub(crate) async fn hold_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &[String],
@@ -74,11 +76,11 @@ pub(crate) async fn present_leaves_in(
     if leaves.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let statement = PRESENT_LEAVES.bind().value(&leaves).finish();
+    let statement = HOLD_LEAVES.bind().value(&leaves).finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let mut present = BTreeSet::new();
     for row in &rows {
-        present.insert(column::<String>(row, &PRESENT_LEAVES, "leaf")?);
+        present.insert(column::<String>(row, &HOLD_LEAVES, "leaf")?);
     }
     Ok(present)
 }

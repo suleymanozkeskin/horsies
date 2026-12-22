@@ -2336,7 +2336,8 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- worker killed its child process (not blamed), 26 a horsies database call
                                           -- of the wake-up failed for a cause that can clear: a lost connection, a
                                           -- deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is
-                                          -- due again at once). When the worker process is gone, the reaper writes 10
+                                          -- due again at once, and after more such ends in a row 1 s to 30 s later).
+                                          -- When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not

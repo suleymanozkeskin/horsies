@@ -30,9 +30,7 @@ use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::change_waiters::leaves::{
-    groups_by_leaf, present_leaves_in, LeafGroup,
-};
+use crate::workflow_engine::change_waiters::leaves::{groups_by_leaf, hold_leaves_in, LeafGroup};
 use crate::workflow_engine::change_waiters::{TaskRunLocation, WatchedFact};
 use crate::workflow_engine::durable::observed_definitions::{observed_ids_in, ObservedIds};
 use crate::workflow_engine::durable::recorded_calls::{
@@ -286,7 +284,7 @@ async fn read_named_runs_in(
     }
     let groups = groups_by_leaf(table.name(), candidates, &classes)?;
     let leaves: Vec<String> = groups.iter().map(|group| group.leaf.clone()).collect();
-    let present = present_leaves_in(tx, log, &leaves, deadline).await?;
+    let present = hold_leaves_in(tx, log, &leaves, deadline).await?;
     let mut found: HashMap<Uuid, FoundRun> = HashMap::new();
     let mut without_leaf: HashSet<(Uuid, i16)> = HashSet::new();
     for group in &groups {

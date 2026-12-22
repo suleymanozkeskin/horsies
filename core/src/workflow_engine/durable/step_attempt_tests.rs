@@ -665,10 +665,9 @@ async fn engine_stopped_without_a_database(
     })
     .await;
     match report {
-        Err(error) if error.is_retryable() => WakeUpBodyDecision::TransientDbFailure {
-            steps_recorded: 0,
-            retry_due_at: None,
-        },
+        Err(error) if error.is_retryable() => {
+            WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 }
+        }
         other => panic!("the end of the inline attempt cannot be written: {other:?}"),
     }
 }

@@ -598,12 +598,10 @@ pub enum WakeUpFailureKind {
     },
     /// Transient database, connection, lock, or statement-timeout failure:
     /// recorded as unblamed `SeatEndCode::DatabaseCallFailed` (`26`) and
-    /// NEVER increments `wake_up_crash_count`. A time limit that fires inside
-    /// a database call is an unblamed seat end of its own (`18`).
-    TransientDatabaseError {
-        steps_recorded: StepsRecorded,
-        retry_due_at: Option<DateTime<Utc>>,
-    },
+    /// NEVER increments `wake_up_crash_count`. The next wake-up is due after
+    /// the delay of `horsies_database_failure_delay`. A time limit that fires
+    /// inside a database call is an unblamed seat end of its own (`18`).
+    TransientDatabaseError { steps_recorded: StepsRecorded },
 }
 
 /// Parameters for [`record_wake_up_crash_or_quarantine`].
@@ -1325,10 +1323,7 @@ pub async fn record_wake_up_crash_or_quarantine(
             )
             .await
         }
-        WakeUpFailureKind::TransientDatabaseError {
-            steps_recorded,
-            retry_due_at,
-        } => {
+        WakeUpFailureKind::TransientDatabaseError { steps_recorded } => {
             // Transient DB / connection / lock / timeout failures are NEVER
             // blamed and NEVER increment `wake_up_crash_count`.
             invoke_release_wake_up(
@@ -1341,7 +1336,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 SeatEndCode::DatabaseCallFailed,
                 None,
                 *steps_recorded,
-                *retry_due_at,
+                None,
                 None,
                 None,
             )
@@ -2822,7 +2817,6 @@ mod tests {
                     crash_limit: 2,
                     failure: WakeUpFailureKind::TransientDatabaseError {
                         steps_recorded: StepsRecorded::Known(0),
-                        retry_due_at: None,
                     },
                 },
             )

@@ -1475,6 +1475,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_begin_wake_up",
         "horsies_crash_limit_detail",
         "horsies_crash_limit_event_data",
+        "horsies_database_failure_delay",
         "horsies_end_task_run",
         "horsies_end_task_run_batch",
         "horsies_end_workflow_run",

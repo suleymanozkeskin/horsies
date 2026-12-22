@@ -302,6 +302,56 @@ BEGIN
 END;
 $horsies$;
 
+-- The delay before the next wake-up of a run whose wake-up p_claim_generation met a database failure that can clear
+-- (ended_how 26). The first such wake-up in a row gives none, the next one 1 s, and each further one twice as much, up to
+-- 30 s. A wake-up that ended in another way starts the row again. The records of the run hold the row. The run is
+-- retried for as long as the failure lasts and is never quarantined for it: the largest delay only bounds the load on a
+-- database in trouble (engine tuning: a larger one finds the healthy database later, a smaller one asks more often).
+CREATE FUNCTION horsies_database_failure_delay(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_claim_generation bigint
+) RETURNS interval
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_wake_leaf text;
+    v_failures_before integer;
+BEGIN
+    v_wake_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
+    );
+    IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
+        RAISE EXCEPTION 'horsies_database_failure_delay: missing wake-up leaf for class % run %',
+            p_retention_class_id, p_workflow_run_id;
+    END IF;
+
+    -- Six failures before this one give the largest delay already, so no more records are read.
+    EXECUTE format(
+        'SELECT count(*)::integer
+         FROM (
+             SELECT bool_and(r.ended_how = 26) OVER (ORDER BY r.wake_up_generation DESC) AS is_in_the_row
+             FROM (
+                 SELECT wake_up_generation, ended_how
+                 FROM %I
+                 WHERE workflow_run_id = $1 AND retention_class_id = $2 AND wake_up_generation < $3
+                 ORDER BY wake_up_generation DESC
+                 LIMIT 6
+             ) r
+         ) f
+         WHERE f.is_in_the_row',
+        v_wake_leaf
+    )
+    INTO v_failures_before
+    USING p_workflow_run_id, p_retention_class_id, p_claim_generation;
+    RETURN CASE v_failures_before
+        WHEN 0 THEN interval '0'
+        ELSE least(interval '1 second' * power(2, v_failures_before - 1), interval '30 seconds')
+    END;
+END;
+$horsies$;
+
 ------------------------------------------------------------------------------------------------------------------------
 -- Wake-up queue arm helper (caller holds workflow run lock 1213354823 when run is live)
 ------------------------------------------------------------------------------------------------------------------------
@@ -1232,6 +1282,8 @@ $horsies$;
 
 -- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
 -- and the record of a begun wake-up gets the count of horsies_steps_recorded_since.
+-- p_next_due_at: when the next wake-up is due. NULL: now. A wake-up that met a database failure (26) names none: this
+-- function gives its delay, for each writer of such an end.
 CREATE FUNCTION horsies_release_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -1667,8 +1719,15 @@ BEGIN
             THEN least(v_now, coalesce(p_next_due_at, v_now))
         WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
+        WHEN p_ended_how = 26
+            THEN v_now + horsies_database_failure_delay(p_workflow_run_id, p_retention_class_id, p_claim_generation)
         ELSE coalesce(p_next_due_at, v_now)
     END;
+    -- The delay after a database failure never hides the deadline or the end window of the run. One that passed is no
+    -- reason to ask a database in trouble at once: the next wake-up acts on it.
+    IF p_ended_how = 26 AND v_timer > v_now THEN
+        v_next_due := least(v_next_due, v_timer);
+    END IF;
 
     UPDATE horsies_wake_up_queue
     SET state = 1::smallint,

@@ -41,10 +41,9 @@ impl Cause {
     fn of_the_wake_up(self) -> WakeUpFailureKind {
         let steps_recorded = StepsRecorded::CountFromJournal;
         match self {
-            Self::FailedDatabaseCall => WakeUpFailureKind::TransientDatabaseError {
-                steps_recorded,
-                retry_due_at: None,
-            },
+            Self::FailedDatabaseCall => {
+                WakeUpFailureKind::TransientDatabaseError { steps_recorded }
+            }
             Self::TimeLimitInDatabaseCall => WakeUpFailureKind::UnblamedSeatEnd {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall,
                 exit: None,

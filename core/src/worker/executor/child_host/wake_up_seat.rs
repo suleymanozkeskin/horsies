@@ -777,7 +777,6 @@ async fn decision_of(
             true => {
                 return WakeUpBodyDecision::TransientDbFailure {
                     steps_recorded: context.steps_recorded_before,
-                    retry_due_at: None,
                 }
             }
             false => panic!(
@@ -876,7 +875,6 @@ async fn graph_turn(
         Err(error) => match is_transient_wake_up_db_error(&error) {
             true => WakeUpBodyDecision::TransientDbFailure {
                 steps_recorded: context.steps_recorded_before,
-                retry_due_at: None,
             },
             false => panic!(
                 "the graph engine failed the wake-up of workflow run {} generation {}: {error}",

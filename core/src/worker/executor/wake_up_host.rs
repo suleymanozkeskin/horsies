@@ -224,12 +224,9 @@ pub enum WakeUpBodyDecision {
     QuarantinedWorkflowRun { steps_recorded: i32 },
     /// Durable workflow moved to a new segment (`ended_how = 6`).
     NewSegment { steps_recorded: i32 },
-    /// Body encountered a transient database error (`ended_how = 26`; NEVER blamed / NEVER
-    /// increments crash_count).
-    TransientDbFailure {
-        steps_recorded: i32,
-        retry_due_at: Option<DateTime<Utc>>,
-    },
+    /// The body met a database failure that can clear (`ended_how = 26`; never
+    /// blamed). The release of the wake-up gives the delay before the next one.
+    TransientDbFailure { steps_recorded: i32 },
 }
 
 /// Control messages delivered from the worker parent to an active wake-up turn.
@@ -385,7 +382,6 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                                 request.ended_how,
                                 request.steps_recorded,
                             ),
-                            retry_due_at: request.next_due_at,
                         },
                     },
                 )
@@ -1359,10 +1355,7 @@ mod tests {
     #[tokio::test]
     async fn a_stopped_wake_up_ends_by_how_its_body_stopped() {
         let yields = || WakeUpBodyDecision::Yield { steps_recorded: 4 };
-        let fails = || WakeUpBodyDecision::TransientDbFailure {
-            steps_recorded: 4,
-            retry_due_at: None,
-        };
+        let fails = || WakeUpBodyDecision::TransientDbFailure { steps_recorded: 4 };
         let cases = [
             StoppedCase {
                 by: StoppedBy::Worker,
