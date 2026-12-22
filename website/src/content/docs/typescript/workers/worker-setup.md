@@ -249,6 +249,8 @@ horsies worker app.ts
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
 
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
+
 | `horsies check` exit code | Meaning |
 |---------------------------|---------|
 | 0 | The check listed nothing. |
