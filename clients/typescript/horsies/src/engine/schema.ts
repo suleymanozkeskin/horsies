@@ -139,6 +139,10 @@ export function unionSchema<T>(variants: readonly Schema<unknown>[]): Schema<T> 
   return makeSchema<T>({ tag: "union", variants: variants.map((variant) => asSchemaInternal(variant)) });
 }
 
+/** The nesting that a type text shows; a deeper schema shows as `...`. Engine tuning: a change changes only the length of
+ * the text in a message, never which value decodes. It also ends the walk of a schema that holds itself. */
+const SCHEMA_TYPE_TEXT_DEPTH_MAXIMUM = 12;
+
 /** A text of the declared type of `schema` for a subject: the schema kinds and their fields. Pure. */
 export function schemaTypeText(schema: Schema<unknown>): string {
   return schemaKindText(asSchemaInternal(schema)._kind, 0);
@@ -154,7 +158,7 @@ export function replySchemaTypeText(schema: Schema<unknown> | undefined): string
 }
 
 function schemaKindText(kind: SchemaKind, depth: number): string {
-  if (depth >= 12) {
+  if (depth >= SCHEMA_TYPE_TEXT_DEPTH_MAXIMUM) {
     return "...";
   }
 

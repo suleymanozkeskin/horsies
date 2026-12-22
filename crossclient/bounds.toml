@@ -759,6 +759,18 @@ uses = [
 ]
 
 [[bound]]
+name = "SCHEMA_TYPE_TEXT_DEPTH_MAXIMUM"
+value = 12
+unit = "depth"
+kind = "ENGINE_TUNING"
+status = "reasoned"
+reason = "The nesting that the text of a declared type shows in a message. A change changes only the length of that text, never which value decodes."
+reason_source = "the docstring of `SCHEMA_TYPE_TEXT_DEPTH_MAXIMUM` in clients/typescript/horsies/src/engine/schema.ts"
+uses = [
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/schema.ts", name = "SCHEMA_TYPE_TEXT_DEPTH_MAXIMUM", expr = "12" },
+]
+
+[[bound]]
 name = "OUTBOX_SCHEMA_MAXIMUM_BYTES"
 value = 63
 unit = "bytes"
@@ -1194,6 +1206,13 @@ file = "clients/typescript/horsies/src/engine/schema.ts"
 scopes = ["parseDateOpt"]
 values = [1000]
 reason = "Unit factor: microseconds per millisecond."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/engine/app.ts"
+scopes = ["createHostCallbacks"]
+values = [2, 3]
+reason = "The key of a step outcome type is the array `[workflow name, version, task name]`: 3 parts, and the task name at index 2."
 
 [[structural]]
 language = "typescript"
