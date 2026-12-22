@@ -19,5 +19,8 @@ export const TIME_UNIT_SECONDS = 3600;
 export const SETTLE_STEP_SECONDS = 90;
 export const SETTLE_ZONE_SECONDS = 20 * 60;
 export const WINDOW_REAL_SECONDS_MAXIMUM = 5 * 60;
+
+// The outside events of a window are sent this long before its start (the reason is in the Python bounds.py).
+export const EVENT_HEADROOM_SECONDS = WINDOW_REAL_SECONDS_MAXIMUM;
 export const RUN_TO_IDLE_REAL_SECONDS_MAXIMUM = 30;
 export const IDLE_STEPS = 5000;
