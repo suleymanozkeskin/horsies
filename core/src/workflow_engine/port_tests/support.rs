@@ -41,11 +41,11 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, CancelCause, DeadlineCause, Se
 use crate::core::history::commands::CoverageOptions;
 use crate::core::lifecycle::attempt::AttemptFence;
 use crate::core::value_codec::{
-    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_PLAIN,
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
+    CODEC_HEADER_PLAIN,
 };
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
-use crate::workflow_engine::args_merge::{decode_opaque_input_bag, is_opaque_input_bag};
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableWakeUpReport,
@@ -70,26 +70,34 @@ pub(crate) type DurableBodyFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>,
 >;
 
-/// Simple deterministic XOR codec for exercising opaque stored-bytes dataflow
-/// (`0x01` codec framing) without decoding user values in the graph engine.
+/// A codec that seals each value with its role and the root of its tree, as an
+/// authenticated cipher does with its associated data: the stored bytes do not
+/// show the plain text, and a value opens only under the role and the root that
+/// sealed it. It raises for every other value.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct XorCodec {
-    pub(crate) key: u8,
-}
+pub(crate) struct SealingCodec;
 
-impl XorCodec {
-    pub(crate) const fn new(key: u8) -> Self {
-        Self { key }
+impl SealingCodec {
+    const KEY: u8 = 0x5A;
+
+    fn seal_of(context: &CodecContext) -> String {
+        format!("{}/{}:", context.role.as_str(), context.root.to_text())
     }
 }
 
-impl ValueCodec for XorCodec {
-    fn encode(&self, data: &[u8], _ctx: &CodecContext) -> Vec<u8> {
-        data.iter().map(|b| b ^ self.key).collect()
+impl ValueCodec for SealingCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        let mut sealed = Self::seal_of(context).into_bytes();
+        sealed.extend(data.iter().map(|byte| byte ^ Self::KEY));
+        sealed
     }
 
-    fn decode(&self, data: &[u8], _ctx: &CodecContext) -> Option<Vec<u8>> {
-        Some(data.iter().map(|b| b ^ self.key).collect())
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        let seal = Self::seal_of(context);
+        let Some(sealed) = data.strip_prefix(seal.as_bytes()) else {
+            panic!("the value has no seal {seal}");
+        };
+        Some(sealed.iter().map(|byte| byte ^ Self::KEY).collect())
     }
 }
 
@@ -143,13 +151,15 @@ impl TaskExecContext {
         String::from_utf8(self.raw_input[1..].to_vec()).expect("valid UTF-8 input")
     }
 
-    /// Parses a custom-codec opaque input bag (`"HGI1"`).
-    pub(crate) fn opaque_bag(&self) -> crate::workflow_engine::args_merge::GraphOpaqueInputBag {
-        assert!(
-            is_opaque_input_bag(&self.raw_input),
-            "expected opaque input bag HGI1"
-        );
-        decode_opaque_input_bag(&self.raw_input).expect("valid HGI1 bag")
+    /// The input that the claim of the attempt gives to the body: the stored
+    /// input decoded with `codec` for the input role of the tree of the run.
+    ///
+    /// Errors: the refusal of the codec boundary; the claim then gives the
+    /// attempt back and the body never runs.
+    pub(crate) fn claimed_text(&self, codec: &dyn ValueCodec) -> Result<String, ValueCodecError> {
+        let context = CodecContext::new(CodecRole::Input, self.tree_root);
+        decode_stored_bytes(Some(codec), &self.raw_input, &context)
+            .map(|plain| String::from_utf8_lossy(&plain).into_owned())
     }
 }
 

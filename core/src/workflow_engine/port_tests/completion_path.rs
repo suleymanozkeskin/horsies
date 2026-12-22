@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -27,10 +27,47 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
     GraphValidationProblem,
 };
+use crate::workflow_engine::port_tests::run_end_support::step_of;
 use crate::workflow_engine::port_tests::support::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
+
+/// A sleep has no longest length: one whose end is past the last time of the
+/// time type waits until that time. Its wake-up starts it as any other sleep,
+/// and the run stays open.
+#[tokio::test]
+async fn a_sleep_past_the_last_time_keeps_its_run_open() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        // 262,839 years: the length fits in 64 bits of microseconds.
+        let for_ever = Duration::from_secs(96_000_000 * 86_400);
+        let target = GraphTimerTarget::after_duration(for_ever);
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::sleep(1, "for_ever", target, vec![])],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let run_id = h.start_graph("wf.main", 1, br#"{}"#).await;
+
+    let turn = crate::caught_future::caught(h.pump_one_wake_up(None)).await;
+    assert!(
+        turn.is_ok(),
+        "the wake-up that starts the sleep raised: {turn:?}"
+    );
+    let sleep = step_of(&h, run_id, "for_ever").await;
+    assert_eq!(sleep.state, WorkflowStepState::Started);
+    assert_eq!(
+        sleep.due_at.map(|due_at| due_at.timestamp_micros()),
+        Some(DateTime::<Utc>::MAX_UTC.timestamp_micros())
+    );
+    assert!(h.wake_up_waits_for_open_wait(run_id, 1).await);
+    assert_eq!(
+        h.read_run(run_id, None).await.run.state,
+        WorkflowRunState::Active
+    );
+    h.teardown().await;
+}
 
 #[tokio::test]
 async fn durable_sleep_including_over_365_days_and_past_instant_sleep_complete_cleanly() {

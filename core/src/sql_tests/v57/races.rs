@@ -32,6 +32,7 @@ mod explore;
 mod graph_start;
 mod harness;
 mod held_keyed_calls;
+mod keyed_node_start;
 mod limit_places;
 mod limited_runs;
 mod lock_order;
