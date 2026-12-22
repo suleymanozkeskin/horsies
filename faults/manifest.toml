@@ -1124,11 +1124,11 @@ cell = "worker-fails-closed/exit-codes"
 guarantee = "worker-fails-closed"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact worker::liveness::tests::a_schema_stop_has_its_own_self_stopped_by_schema_exit_code"
+id = "horsies-core --exact worker::run_end::tests::worker_exit_codes_match_public_contract"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "Replaces retired release-line exit code 82 test: 0.9.0 uses SCHEMA_STOPPED_EXIT_CODE (7)."
+note = "0.9.0 has no schema-stop exit code: a schema stop answers the schema refusal (DeployError, exit 3). This test pins the closed worker exit-code table with DEPLOYMENT_PROBLEM (3) and no code 7."
 
 [[entry]]
 cell = "worker-fails-closed/exit-codes"
