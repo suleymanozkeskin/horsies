@@ -78,8 +78,7 @@ async fn order_rounds(
         match_key: SignalMatchKey::NoKey,
     });
     for round in 0..rounds {
-        let _published = ctx
-            .publish("stage", format!("\"round {round}\"").as_bytes())
+        ctx.publish("stage", format!("\"round {round}\"").as_bytes())
             .await?;
         let _answer = ctx
             .wait_first(

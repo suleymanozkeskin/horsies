@@ -180,7 +180,7 @@ impl WorkflowWorld {
 /// A body that publishes `"one"` as `status`, then yields.
 pub(super) fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _published = ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
         Ok(DurableBodyResult::Yield)
     })
 }

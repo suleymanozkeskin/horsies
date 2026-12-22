@@ -196,7 +196,7 @@ fn raises(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 /// Publishes `"one"`, then yields.
 fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
         Ok(DurableBodyResult::Yield)
     })
 }
@@ -204,8 +204,8 @@ fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 /// Replays `"one"`, publishes `"two"`, then yields.
 fn publishes_two(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
-        let _ = ctx.publish("status", b"\"two\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"two\"").await?;
         Ok(DurableBodyResult::Yield)
     })
 }
@@ -213,9 +213,9 @@ fn publishes_two(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 /// Replays `"one"` and `"two"`, publishes `"three"` and completes.
 fn publishes_three_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
-        let _ = ctx.publish("status", b"\"two\"").await?;
-        let _ = ctx.publish("status", b"\"three\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"two\"").await?;
+        ctx.publish("status", b"\"three\"").await?;
         Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
     })
 }
@@ -274,7 +274,7 @@ fn value_answer(outcome: &ChangeWaitOutcome) -> (ChangeToken, Vec<u8>, u32) {
 /// Publishes `"one"`, then completes.
 fn publishes_one_and_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
         Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
     })
 }

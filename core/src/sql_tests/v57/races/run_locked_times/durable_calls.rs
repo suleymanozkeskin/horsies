@@ -42,7 +42,7 @@ fn records_values(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
         let _id = ctx.new_id().await?;
         let _value = ctx.record(|| b"1".to_vec()).await?;
         let _patched = ctx.patch("a-change").await?;
-        let _published = ctx.publish(PROGRESS, b"1").await?;
+        ctx.publish(PROGRESS, b"1").await?;
         Ok(DurableBodyResult::Yield)
     })
 }

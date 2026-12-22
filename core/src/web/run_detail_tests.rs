@@ -141,8 +141,7 @@ async fn claim_harness() -> GraphTestHarness {
 }
 
 async fn claim_flow(ctx: &mut DurableContext) -> Result<DurableBodyResult, DurableBodyError> {
-    let _published = ctx
-        .publish("stage", b"{\"claim\":9007199254740993}")
+    ctx.publish("stage", b"{\"claim\":9007199254740993}")
         .await?;
     let approval = WaitMember::Signal(SignalArrival::Declared {
         name: "approval".to_owned(),

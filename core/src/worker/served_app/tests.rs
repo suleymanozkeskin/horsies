@@ -165,7 +165,7 @@ fn a_refusal_names_the_definition_and_the_field_that_differ() {
         (
             |app| {
                 app.workflow_versions[0].run_deadline =
-                    WorkflowRunDeadline::AfterDue(std::time::Duration::from_secs(7))
+                    WorkflowRunDeadline::AfterDue(std::time::Duration::from_secs(7));
             },
             "version 1 of the workflow \"order\" differs in its deadline",
         ),

@@ -254,11 +254,7 @@ fn test_app() -> ChildApp {
     workflows
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
-    loss_bodies::register(&mut registry, &mut workflows);
-    app_relay_bodies::register(&mut registry, &mut workflows);
-    relay_bodies::register(&mut registry);
-    timer_bodies::register(&mut registry, &mut workflows);
-    segment_bodies::register(&mut registry, &mut workflows);
+    register_bodies_of_the_other_tests(&mut registry, &mut workflows);
     let code = AppCode::new(AppCodeParts {
         tasks: registry,
         database_steps: BTreeMap::new(),
@@ -286,6 +282,15 @@ fn test_app() -> ChildApp {
             served_app: crate::worker::served_app::ServedApp::NoClient,
         },
     }
+}
+
+/// Adds the bodies that the tests of the other modules run.
+fn register_bodies_of_the_other_tests(registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
+    loss_bodies::register(registry, workflows);
+    app_relay_bodies::register(registry, workflows);
+    relay_bodies::register(registry);
+    timer_bodies::register(registry, workflows);
+    segment_bodies::register(registry, workflows);
 }
 
 /// The key of version 1 of the workflow `name` in the code registry of the
