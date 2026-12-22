@@ -63,7 +63,7 @@ function buildApp(): Ok<Horsies> | Err<InvalidConfig> {
 }
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `OK` with the app, or `ERR` with `InvalidConfig` and every problem at once (`error.problems`).
   Switch on `kind`: `created.kind === "OK"` gives `created.value`.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
 - `database`: `{ url, poolSize: 15, acquireTimeout: 30 s, recycleAfter: 30 min, tcpUserTimeout: 30 s, poolerSessionUrl, logStatements: false }`. Only `url` is required.

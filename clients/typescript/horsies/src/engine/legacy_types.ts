@@ -841,9 +841,9 @@ export interface RunFilterNamespace {
 }
 
 export interface HorsiesNamespace {
-  /** Checks the configuration and the definitions, with no I/O. `worker` absent: a sender-only process. `scheduler`
+  /** Checks the configuration and the definitions, with no database. `worker` absent: a sender-only process. `scheduler`
    * absent: no scheduler. `valueCodec` absent: values are stored as they are. It parses the database settings and reads
-   * no file (`DATABASE_CONNECTION_SETTINGS_UNREADABLE` shows at the first connect). `refuseSendsAndStarts`: when true, this
+   * no file of them (`DATABASE_CONNECTION_SETTINGS_UNREADABLE` shows at the first connect). `refuseSendsAndStarts`: when true, this
    * process refuses external `send`, `sendBatch`, `start`, `startBatch`, `signalOrStart`, and `rerun` calls
    * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). */
   create(

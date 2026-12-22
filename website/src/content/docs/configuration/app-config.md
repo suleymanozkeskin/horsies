@@ -25,7 +25,7 @@ AsyncHorsies.create(
 )
 ```
 
-`create` returns `Ok(app)` or `Err(InvalidConfig)`. It opens no connection and starts no process. It reads no file but the source of the bodies. `error.problems` lists every problem at once, each with its code, its subject and its detail.
+`create` returns `Ok(app)` or `Err(InvalidConfig)`. It starts no process. It reads the source files that declare the definitions, and no database. `error.problems` lists every problem at once, each with its code, its subject and its detail.
 
 ## Arguments
 

@@ -15,8 +15,9 @@ import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "
 import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { durableStepTargets, identifierForm, inlineStepTasks, namedStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
-import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
+import type { ReadSource } from "../check/declared_names.ts";
+import { durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, unresolvedTargetReason } from "./wait_targets.ts";
+import type { SeenCallSites, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
@@ -523,6 +524,9 @@ export function serializeDefinitions(
     readonly valueCodec?: ValueCodec | undefined;
     /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
+    /** Reads the source files that declare the definitions, for the names that a scanned durable body writes at its step
+     * and child calls; absent: the scan compares the names of the definitions. */
+    readonly readSource?: ReadSource | undefined;
   },
 ): SerializedDefinitions {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -667,10 +671,12 @@ export function serializeDefinitions(
     }
   };
 
-  const candidates: TargetCandidates = {
-    tasks: defs._tasks.map((t) => ({ name: t._definition.name, identifierForm: identifierForm(t._definition.name) })),
-    workflows: defs._workflows.map((w) => ({ name: w._definition.name, identifierForm: identifierForm(w._definition.name) })),
-  };
+  const scansBodies = options?.parseProgram !== undefined && defs._workflows.some((w) => w._kind === "DURABLE_FUNCTION");
+
+  const candidates = targetCandidates(
+    { tasks: defs._tasks.map((t) => t._definition), workflows: defs._workflows.map((w) => w._definition) },
+    scansBodies ? options?.readSource : undefined,
+  );
 
   for (const impl of defs._tasks) {
     processTaskImpl(impl);

@@ -55,7 +55,7 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     )
 ```
 
-- `create` opens no connection. It reads no file but the source of the bodies. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.

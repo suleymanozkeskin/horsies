@@ -240,6 +240,7 @@ import {
 import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
+import { readSourceFile } from "./source_text.ts";
 import {
   createFeed,
   createLimits,
@@ -760,7 +761,7 @@ export function problemsBeforeCore(definitions: Definitions): readonly [ConfigPr
   return first === undefined ? undefined : [first, ...rest];
 }
 
-/** Pure synchronous static check of `Definitions` with no I/O. */
+/** Synchronous static check of `Definitions`. It reads the source files that declare them, and no database. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const refused = problemsBeforeCore(definitions);
 
@@ -768,7 +769,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -5169,6 +5170,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
+      readSource: readSourceFile,
     });
 
     let codeManifestJson = serialized.codeManifestJson;

@@ -147,7 +147,7 @@ if (created.kind === "ERR") {
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check runs with no I/O, and one answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
+The check reads the source files that declare the definitions, and no database. One answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 

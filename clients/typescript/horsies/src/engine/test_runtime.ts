@@ -38,6 +38,7 @@ import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
+import { readSourceFile } from "./source_text.ts";
 import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
@@ -430,7 +431,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
       return makeErr(refusedLimit, undefined, "TestRuntime.create");
     }
 
-    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
 
     // The test runtime serves no child and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(definitions, LOOP_MARKS_OFF);

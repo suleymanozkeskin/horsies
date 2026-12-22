@@ -206,7 +206,7 @@ export type DeployCode =
   | "VALUE_CODEC_REFUSED"
   /** The cluster has the most distinct end hook targets it takes. */
   | "END_HOOK_TARGET_MAXIMUM_REACHED"
-  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads no file, so this shows at
+  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads none of them, so this shows at
    * the first call that needs the database. `detail` names the source. */
   | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
   | "RUN_LIMIT_DEFINITION_CONFLICT"
@@ -5162,7 +5162,8 @@ export interface CheckPassed {
   readonly defaults: readonly DefinitionDefaults[];
 }
 /** The checks of `horsies check`, from code, with no worker and no database: every definition, every graph builder on
- * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. Pure. */
+ * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. It
+ * reads the source files that declare the definitions. */
 export declare function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig>;
 
 // =====================================================================================================================
@@ -5744,11 +5745,12 @@ type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
     : TaskRunStateCode | WorkflowRunStateCode;
 
 export declare const Horsies: {
-  /** Checks the configuration and the definitions, with no I/O. `worker` absent: a process that only sends.
+  /** Checks the configuration and the definitions. It reads the source files that declare the definitions, and no
+   * database. `worker` absent: a process that only sends.
    * `scheduler` absent: no scheduler. `giveUpAfter` (0 or more, default 5 s; zero is one try): how long a call
    * repeats a lost write and retries a passing fault, always with the same run id. `valueCodec` absent: values are stored as they are.
    * `refuseSendsAndStarts`: this process refuses sends, starts, signal-or-starts and reruns
-   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). It reads no file. */
+   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). */
   create(
     definitions: Definitions,
     options: {
