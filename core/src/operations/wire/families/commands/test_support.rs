@@ -206,6 +206,7 @@ pub(crate) async fn quarantine(harness: &GraphTestHarness, run: Uuid) -> Quarant
         QuarantineWrite::Quarantined(current) => current.quarantine,
         other @ (QuarantineWrite::AlreadyQuarantined(_)
         | QuarantineWrite::AlreadyEnded(_)
+        | QuarantineWrite::StateKept(_)
         | QuarantineWrite::LostClaim
         | QuarantineWrite::RunAbsent) => panic!("expected Quarantined, got {other:?}"),
     }

@@ -55,6 +55,7 @@ use crate::workflow_engine::port_tests::run_end_support::{
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
 };
+use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 type Seen<T> = Arc<Mutex<Vec<T>>>;
@@ -1271,4 +1272,48 @@ async fn start_with_limit_and_fail(h: &GraphTestHarness) -> Uuid {
     let report = h.durable_turn_of("dur.rerun", fails).await;
     assert!(matches!(report.outcome, DurableTurnOutcome::Failed { .. }));
     run
+}
+
+#[tokio::test]
+async fn a_raising_wake_up_of_an_ending_run_keeps_the_ending_and_ends_cancelled() {
+    let h = harness().await;
+    let run = h.start_graph(MAIN, 1, b"{}").await;
+    let begun = try_begin_wake_up_of(&h, MAIN)
+        .await
+        .expect("the first wake-up of the run");
+    assert_eq!(begun.workflow_run_id, run);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let report_future = run_begun(&h, &begun, move |_ctx| {
+        Box::pin(async move {
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+                CodePlace::DurableFunctionBody,
+                "the body raised while the run was ending",
+            )))
+        })
+    });
+    let cancel_future = async {
+        started_rx.await.expect("the body started");
+        h.command_applies(
+            run,
+            WorkflowRunCommandAction::Cancel {
+                running_steps: crate::catalog::EndingTaskPolicy::IncludeRunning,
+            },
+        )
+        .await;
+        assert_eq!(state_of(&h, run).await, WorkflowRunState::Ending);
+        release_tx.send(()).expect("release the body");
+    };
+    let (report, ()) = tokio::join!(report_future, cancel_future);
+    assert!(
+        !matches!(report.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "a raise while ending quarantined the run: {:?}",
+        report.outcome
+    );
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Cancelled);
+    let detail = h.read_run(run, None).await.run;
+    assert_eq!(detail.quarantine_reason, None);
+    h.teardown().await;
 }

@@ -351,6 +351,41 @@ async fn a_reason_of_an_active_run_that_meets_a_paused_run_writes_nothing_and_an
         WorkflowRunState::Paused
     );
     assert_eq!(scalar(&h, QUARANTINE_ROW, run).await, 0);
+    assert_eq!(
+        quarantine(
+            &h,
+            run,
+            QuarantineReason::StepInputChanged,
+            fence_of(&begun)
+        )
+        .await,
+        QuarantineWrite::StateKept(WorkflowRunState::Paused)
+    );
+
+    let ending = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(
+        ending,
+        WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        },
+    )
+    .await;
+    let begun = begin_for(&h, ending).await;
+    assert_eq!(
+        quarantine(
+            &h,
+            ending,
+            QuarantineReason::StepInputChanged,
+            fence_of(&begun)
+        )
+        .await,
+        QuarantineWrite::StateKept(WorkflowRunState::Ending)
+    );
+    assert_eq!(
+        h.read_run(ending, None).await.run.state,
+        WorkflowRunState::Ending
+    );
+    assert_eq!(scalar(&h, QUARANTINE_ROW, ending).await, 0);
     h.teardown().await;
 }
 
