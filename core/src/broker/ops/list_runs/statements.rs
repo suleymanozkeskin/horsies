@@ -292,7 +292,9 @@ pub(super) static WORKFLOW_RERUNS: TypedStatement = TypedStatement::new(
 );
 
 /// The workflow run list. `$1` name, `$2` version, `$3` states (stored
-/// codes), `$4` before, `$5` cursor run, `$6` cursor class, `$7` rows.
+/// codes), `$4` before, `$5` cursor run, `$6` cursor class, `$7` rows, `$8`
+/// the lowest id that is not before `$4`: it starts the walk by id at the
+/// bound, so the newer runs are not read.
 pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_workflow_runs",
     concat!(
@@ -307,6 +309,7 @@ pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
                     FROM horsies.horsies_workflow_versions v \
                     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
                     WHERE f.name = $1 AND ($2::smallint IS NULL OR v.version = $2))) \
+             AND w.id < coalesce($8::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff') \
              AND ($4::timestamptz IS NULL OR horsies.horsies_uuid_time(w.id) < $4) \
              AND ($5::uuid IS NULL OR (w.id, w.retention_class_id) < ($5, $6::smallint)) \
            ORDER BY w.id DESC, w.retention_class_id DESC \
@@ -315,15 +318,53 @@ pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
         workflow_tail!(),
         finish!()
     ),
-    &[
-        ParameterType::Text,
-        ParameterType::Int2,
-        ParameterType::Int2Array,
-        ParameterType::Timestamptz,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int8,
-    ],
+    &WORKFLOW_RUNS_PARAMETERS,
+);
+
+/// The parameters of [`WORKFLOW_RUNS`] and [`OPEN_WORKFLOW_RUNS`].
+const WORKFLOW_RUNS_PARAMETERS: [ParameterType; 8] = [
+    ParameterType::Text,
+    ParameterType::Int2,
+    ParameterType::Int2Array,
+    ParameterType::Timestamptz,
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int8,
+    ParameterType::Uuid,
+];
+
+/// The workflow run list of states of a run that did not end, with the
+/// parameters and the order of [`WORKFLOW_RUNS`]. It walks the open runs of
+/// each version (`horsies_workflow_runs_open`), so it reads no ended run.
+pub(super) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_open_workflow_runs",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT NULL::smallint AS phase, opened.id AS run_id, opened.retention_class_id AS class, \
+                  NULL::bigint AS key_xact, NULL::integer AS key_seq \
+           FROM horsies.horsies_workflow_versions v \
+           JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+           CROSS JOIN LATERAL ( \
+             SELECT w.id, w.retention_class_id \
+             FROM horsies.horsies_workflow_runs w \
+             WHERE w.workflow_version_id = v.workflow_version_id AND w.ended_at IS NULL \
+               AND w.state = ANY ($3::smallint[]) \
+               AND w.id < coalesce($8::uuid, 'ffffffff-ffff-ffff-ffff-ffffffffffff') \
+               AND ($4::timestamptz IS NULL OR horsies.horsies_uuid_time(w.id) < $4) \
+               AND ($5::uuid IS NULL OR (w.id, w.retention_class_id) < ($5, $6::smallint)) \
+             ORDER BY w.id DESC, w.retention_class_id DESC \
+             LIMIT $7::bigint \
+           ) AS opened \
+           WHERE ($1::text IS NULL OR f.name = $1) \
+             AND ($2::smallint IS NULL OR v.version = $2) \
+           ORDER BY opened.id DESC, opened.retention_class_id DESC \
+           LIMIT $7::bigint \
+         )",
+        workflow_tail!(),
+        finish!()
+    ),
+    &WORKFLOW_RUNS_PARAMETERS,
 );
 
 /// The ended not-completed workflow run list, by end position. `$1` name,
