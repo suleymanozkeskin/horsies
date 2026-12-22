@@ -785,7 +785,8 @@ class Horsies(NoWaitApp):
         refuse_sends_and_starts: bool = False,
         give_up_after: timedelta | None = None,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
+        the bodies (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.

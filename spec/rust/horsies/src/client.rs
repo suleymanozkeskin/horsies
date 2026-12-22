@@ -860,6 +860,13 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
 /// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
 /// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
+///
+/// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
+/// writes commit with the step. A dropped statement that had not started when the body ends does not run.
+///
+/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
+/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
+/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
 #[derive(Debug)]
 pub struct StepConnection {
     _private: (),
@@ -1427,6 +1434,11 @@ pub struct Client {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }

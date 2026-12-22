@@ -714,11 +714,9 @@ class CheckPassed:
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
     retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). It reads
-    the source of the bodies.
-
-    A passed check carries its findings. `CheckPassed.findings` is the findings of the core, then the host findings
-    that the scan cannot read. A host problem that blocks is in `InvalidConfig`.
-    """
+    the source of the bodies."""
+    # `CheckPassed.findings` is the findings of the core, then the findings of the client that the scan of the core cannot
+    # read. A problem of the client that blocks is in `InvalidConfig`.
     bounds_read = definition_bounds(definitions)
     bounds = bounds_read.problems
     if not bounds_read.core_can_read:

@@ -460,6 +460,11 @@ impl Ops {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
@@ -987,7 +992,8 @@ impl Attempt {
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The stop request that reached the attempt, or none.
+    /// The stop request that reached the attempt, or none. The work that the body starts (a spawned task, a thread)
+    /// reads the same answer as the body.
     pub fn stop_request(&self) -> StopRequestAnswer {
         unimplemented!("API design crate")
     }

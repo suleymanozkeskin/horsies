@@ -34,6 +34,9 @@ use crate::sealed::Sealed;
 /// The live output of one attempt: an ordered history of byte chunks (at most 65,536 bytes per chunk). Chunk
 /// numbers start again at 1 in every attempt. A write gives no outcome: horsies records a failed write (a lost claim,
 /// the output bound, an inline step), and the attempt goes on.
+///
+/// Writes that run at once are stored one after the other, in the order in which they started. A write that the body
+/// drops before it ends may be stored or not; the next write stores it first.
 #[derive(Debug)]
 pub struct OutputWriter {
     attempt: u32,
@@ -239,7 +242,8 @@ impl Attempt {
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The stop request that reached the attempt, or none.
+    /// The stop request that reached the attempt, or none. The work that the body starts (a spawned task, a thread)
+    /// reads the same answer as the body.
     pub fn stop_request(&self) -> StopRequestAnswer {
         unimplemented!("API design crate")
     }
