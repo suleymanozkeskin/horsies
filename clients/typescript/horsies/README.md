@@ -3,7 +3,7 @@
 The TypeScript client of horsies, a task queue and workflow engine on PostgreSQL, for Node and Bun.
 
 The Python client, the Rust client and this package run on one core, written in Rust. This package loads the core as a
-prebuilt native addon. The behaviour and the guarantees of the core are the same in each client, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task seats on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`).
+prebuilt native addon. The behaviour and the guarantees of the core are the same in each client, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task seats on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). On a `SHARED_ASYNC` seat, a body that does not end before `cancelGrace` passes is abandoned rather than cancelled (JavaScript cannot cancel a running promise): its later horsies writes have no effect because the claim fence rejects them, and the child process stops once no other occupant remains.
 
 A database belongs to one client. The core refuses a database that the Python client or the Rust client installed.
 

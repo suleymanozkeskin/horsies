@@ -224,7 +224,7 @@ reason = "StreamPolicy(max_chunks_per_second) was retired. Live output is built-
 id = "C15"
 area = "Claim and run"
 status = "released"
-promise = "A cancel of a waiting or claimed task ends it cancelled with no attempt."
+promise = "A cancel of a waiting or claimed task ends it cancelled with no attempt; a claimed attempt that never began is not recorded as an attempt of the end."
 
 [[promises]]
 id = "C15p"
@@ -467,8 +467,9 @@ promise = "wait_all wakes the run once with the exact count; a descendant's wait
 [[promises]]
 id = "D16p"
 area = "Durable functions"
-status = "planned"
+status = "retired"
 promise = "Open steps at return are stopped, a member that lost wait_first included; sent runs are untouched; LET_FINISH members and KEEP_RUNNING children go on."
+reason = "The LET_FINISH member policy was removed with D14p; every open step at return is stopped (IncludeRunning), while KEEP_RUNNING children are released and sent runs are untouched."
 
 [[promises]]
 id = "D17p"
@@ -595,7 +596,7 @@ promise = "Ok completes, Err fails after stopping open steps, end_run_cancelled 
 id = "D37p"
 area = "Durable functions"
 status = "planned"
-promise = "A function that returns while recorded steps remain blocks the run (`JOURNAL_MISMATCH`, \"returned at position p\")."
+promise = "A function that returns while recorded steps remain quarantines the run (`JOURNAL_MISMATCH`, \"returned at step p\")."
 
 [[promises]]
 id = "D38p"
@@ -607,7 +608,7 @@ promise = "Two journal calls at the same time in one body block the run."
 id = "D39p"
 area = "Durable functions"
 status = "planned"
-promise = "A stored outcome decodes with the current declared type. If it cannot, the run blocks (`RECORD_UNREADABLE`), after a try on a capable worker."
+promise = "A stored outcome decodes with the current declared type. If it cannot, the run quarantines (`RECORD_UNREADABLE`) at the first wake-up on a worker that serves the run's version."
 
 [[promises]]
 id = "D40p"
@@ -625,7 +626,7 @@ promise = "A worker claims wake-ups only of registered versions."
 id = "D42p"
 area = "Durable functions"
 status = "planned"
-promise = "New starts use the newest registered version; older versions stay served."
+promise = "A start runs the version it names, a rerun runs its source's version, and a schedule fire runs its declared version; older versions stay served."
 
 [[promises]]
 id = "D43p"
@@ -764,7 +765,7 @@ promise = "Blocking durable bodies run on thread seats."
 id = "D65p"
 area = "Durable functions"
 status = "planned"
-promise = "`uses=[...]` is mandatory. A call to anything not in `uses` blocks the run (`STEP_NOT_IN_USES`) before any write."
+promise = "A version's step targets are the named call sites plus `waits_on`; a body with an unnameable call site must declare `waits_on` (`WAIT_TARGETS_NOT_DECLARED` at check); a step or child to a target outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`) before any step write."
 
 [[promises]]
 id = "D66p"
@@ -1078,7 +1079,7 @@ promise = "A graph child node runs a child graph; EndJoinNotMet included."
 id = "G7"
 area = "Graph workflows"
 status = "released"
-promise = "pause and resume answer Applied or typed refusals."
+promise = "pause and resume answer Applied, AlreadyInTargetState or NotApplied with a typed reason; resume of an ENDING run answers NotApplied(CommandNotAllowedInState)."
 
 [[promises]]
 id = "G08p"
@@ -1280,7 +1281,7 @@ promise = "A workflow node task row has a fixed id minted by the engine, `retain
 id = "H1"
 area = "History and retention"
 status = "released"
-promise = "A terminal task record lives at least its retention class period (30 days by default), then is dropped with its partition, not by row delete."
+promise = "A terminal task record lives at least its retention class period (7 days by default); once its range closes and the period passes, the range is dropped with its partition, or a leaf pinned by an open run is purged row by row."
 
 [[promises]]
 id = "H2"
@@ -1330,7 +1331,7 @@ promise = "A reservation for a key lasts while the task is live, and the window 
 id = "H9"
 area = "History and retention"
 status = "released"
-promise = "A workflow row stays at least `terminal_record_retention_hours` (720) after its end. A workflow with a live task keeps its row."
+promise = "A workflow run and every run of its tree live at least the period of the root version's workflow retention class after the range closes (`closed_at + period`); a tree with an open member is neither dropped nor purged."
 
 [[promises]]
 id = "H10"
@@ -1361,7 +1362,7 @@ promise = "The monitoring layer never runs DDL."
 id = "H14"
 area = "History and retention"
 status = "released"
-promise = "`retention=None` keeps the terminal record forever. The forever class is never pruned."
+promise = "`Retention.forever()` keeps the terminal record forever (never dropped, never purged). An unset retention uses the default class (in Python, `retention=None` means not set)."
 
 [[promises]]
 id = "K1"
@@ -2025,7 +2026,7 @@ promise = "WAIT and REFUSE limits."
 id = "R8"
 area = "Retry and crash"
 status = "released"
-promise = "A claimed task whose child was killed before it reported goes back to PENDING with no attempt row."
+promise = "A claimed task that no seat began goes back to WAITING when its worker stops, its lease expires or its worker is declared dead: no end row, no retry, no attempt in the read, and its attempt number does not grow. While claimed, `attempts` shows it open with no begin time. A kill of another child of the worker does not touch it."
 
 [[promises]]
 id = "R09p"
@@ -2278,7 +2279,7 @@ promise = "During PAUSED, timers, signals and change waits resolve; a call that 
 id = "R35p"
 area = "The shared run"
 status = "planned"
-promise = "A task that is claimed but not started is released unchanged to its queue during a pause. It starts after resume."
+promise = "A step task run that a worker claimed but did not begin when its run paused is parked as `WAITS_FOR_WORKFLOW_RUN` at its begin, with its claim cleared and its attempt number and claim count unchanged; resume unparks it and it starts after resume."
 
 [[promises]]
 id = "R36p"
@@ -2296,13 +2297,13 @@ promise = "A signal to a paused run is accepted."
 id = "R38p"
 area = "The shared run"
 status = "planned"
-promise = "`handle.pause()` returns `Ok(False)` for a run that is not `ACTIVE`. `handle.resume()` returns `Ok(False)` for a run that is not `PAUSED`."
+promise = "`pause` and `resume` answer `Applied`, `AlreadyInTargetState` or `NotApplied` with a typed reason (`CommandNotAllowedInState` for a run whose state forbids the command, including `ENDING`)."
 
 [[promises]]
 id = "R39p"
 area = "The shared run"
 status = "planned"
-promise = "A `BLOCKED` run carries a closed reason: `UNHANDLED_EXCEPTION`, `JOURNAL_MISMATCH`, `INPUT_CHANGED`, `CONSECUTIVE_TURN_CRASH_LIMIT_REACHED`, `IF_NOT_COMPLETE_ACTION_FAILED`, `STEP_NOT_IN_USES`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILDER_NOT_REGISTERED`."
+promise = "A `QUARANTINED` run carries one closed `QuarantineReason` (see `spec/model/catalog.toml`)."
 
 [[promises]]
 id = "R40p"
@@ -2320,7 +2321,7 @@ promise = "unblock moves the run back to the state it was quarantined from."
 id = "R42p"
 area = "The shared run"
 status = "planned"
-promise = "fail takes a RunningSteps policy; fail is allowed in every state that allows cancel, a paused run included."
+promise = "fail takes a RunningSteps policy; fail is allowed in ACTIVE, PAUSED, QUARANTINED and QUARANTINED_WHILE_PAUSED; an ENDING run answers NotApplied(CommandNotAllowedInState), while a cancel of an ENDING run may widen its running-steps policy."
 
 [[promises]]
 id = "R43p"
@@ -2713,7 +2714,7 @@ promise = "A refused fire at a full REFUSE limit is recorded and never refires."
 id = "T08p"
 area = "Task additions and schedules"
 status = "planned"
-promise = "origin and root_origin name the schedule or the sender."
+promise = "`origin` names what made this run (the caller, a schedule fire, a parent run, an end hook, or a rerun source); `root_origin` is the origin of the root run of the attempt's own run tree. A rerun starts a new tree, so every attempt in it has root origin `RerunOf(direct source)`, for a graph, a durable function and a plain task alike."
 
 [[promises]]
 id = "W1"
@@ -2933,7 +2934,7 @@ reason = "The contradiction about where child graphs, cancel modes and nested ac
 id = "X12"
 area = "Execution modes"
 status = "released"
-promise = "A stop request reaches async bodies at the next await and others through attempt.stop_request()."
+promise = "Every body sees a stop request through `attempt.stop_request()`. A body that has not ended when `cancel_grace` passes is stopped: an isolated child is killed (unless `LEAVE_TO_BODY`); on a shared async seat Python raises `CancelledError` at the current await, Rust drops the future, and TypeScript abandons the body (JavaScript cannot stop a running function); a shared thread runs on."
 
 [[promises]]
 id = "X12p"

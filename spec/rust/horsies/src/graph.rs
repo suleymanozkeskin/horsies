@@ -415,7 +415,7 @@ impl GraphBuilder {
     pub fn origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The top-level origin of this run's lineage.
+    /// The origin of the root run of this run's tree (a rerun starts a new tree).
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }

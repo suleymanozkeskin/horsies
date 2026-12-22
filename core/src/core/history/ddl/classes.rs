@@ -2,12 +2,9 @@
 
 use crate::core::history::errors::HistoryError;
 use crate::core::history::names::FactTableSpec;
-use crate::core::history::periods::RetentionDays;
 use crate::db::{PartitionDdl, SqlIdentifier};
 
 pub const FOREVER_CLASS_KEY: &str = "forever";
-pub const DEFAULT_RETENTION_CLASS_KEY: &str = "standard_30d";
-pub const DEFAULT_RETENTION_DAYS: RetentionDays = RetentionDays::DEFAULT;
 
 /// Resolves an optional caller retention class key, defaulting to `forever`.
 pub fn resolve_retention_class_key(requested: Option<&str>) -> &str {
@@ -89,11 +86,6 @@ mod tests {
 
     #[test]
     fn class_keys_and_resolution_are_pinned() {
-        assert_eq!(DEFAULT_RETENTION_CLASS_KEY, "standard_30d");
-        assert_eq!(
-            DEFAULT_RETENTION_DAYS.class_key(),
-            DEFAULT_RETENTION_CLASS_KEY
-        );
         assert_eq!(resolve_retention_class_key(None), FOREVER_CLASS_KEY);
         assert_eq!(
             resolve_retention_class_key(Some("standard_7d")),

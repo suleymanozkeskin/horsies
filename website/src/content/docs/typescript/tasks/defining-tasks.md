@@ -235,7 +235,7 @@ The attempt gives the facts of this try:
 | `attempt.fencingToken` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
 | `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. |
-| `attempt.origin` | What made this run, as an `Origin` value. `attempt.rootOrigin` traces it back through parent workflows and reruns. |
+| `attempt.origin` | What made this run, as an `Origin` value. `attempt.rootOrigin` is the origin of the root run of the attempt's own run tree; a rerun starts a new tree, so its `rootOrigin` is `RerunOf` of its direct source. |
 | `attempt.output` | The writer of the live output. |
 | `attempt.stopRequest()` | The stop request that reached the attempt, or none. |
 

@@ -4158,7 +4158,7 @@ export interface Attempt {
   readonly worker: WorkerId;
   /** The origin of this task run. */
   readonly origin: Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   readonly rootOrigin: Origin;
   /** The stop request that reached this attempt. A body with `"LEAVE_TO_BODY"` stops when it sees one: it returns the
    * `StopRequested` (see `TaskResult`). */
@@ -4398,7 +4398,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   ): Ok<NewSegment> | Err<NewSegmentWithOpenSteps>;
   /** The origin of this workflow run. */
   origin(): Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   rootOrigin(): Origin;
 }
 
@@ -4529,7 +4529,7 @@ export interface GraphBuilder {
   end<O>(rule: { readonly output: WorkNode<O, unknown, RunEndReason>; readonly completesWhen: Join }): GraphEnd<O>;
   /** The origin of this graph run. */
   origin(): Origin;
-  /** The first origin, traced back through parent workflows, reruns and end hooks. */
+  /** The origin of the root run of this run's tree (a rerun starts a new tree, so its root origin is `RerunOf` of its direct source). */
   rootOrigin(): Origin;
 }
 

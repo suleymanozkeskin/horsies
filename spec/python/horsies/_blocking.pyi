@@ -876,7 +876,7 @@ class Attempt:
         """What made this task run."""
     @property
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
     def stop_request(self) -> StopRequested | NoStopRequest:
         """A stop request that reached this attempt; a `LEAVE_TO_BODY` task checks it."""
     def publish[V](self, published: PublishedValue[V], value: V) -> None:
@@ -1112,7 +1112,7 @@ class WorkflowContext:
     def origin(self) -> Origin:
         """What made this workflow run."""
     def root_origin(self) -> Origin:
-        """What made the top-level run of this lineage."""
+        """The origin of the root run of this run's tree (a rerun starts a new tree)."""
     @overload
     def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> RecordedTaskCancelOutcome: ...
     @overload

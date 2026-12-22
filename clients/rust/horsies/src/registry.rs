@@ -546,7 +546,9 @@ impl Registry {
             database_steps: Vec::new(),
             workflows: Vec::new(),
             schedules: Vec::new(),
-            default_retention: DeclaredRetention::Default(Retention::days(7)),
+            default_retention: DeclaredRetention::Default(Retention::days(
+                crate::generated_defaults::DEFAULT_RETENTION_DAYS,
+            )),
         }
     }
 

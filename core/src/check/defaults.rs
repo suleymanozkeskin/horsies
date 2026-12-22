@@ -39,9 +39,7 @@ use crate::check::declared::{
 use crate::core::config::queue::{DEFAULT_QUEUE_NAME, DEFAULT_QUEUE_PRIORITY};
 use crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
 
-/// The default retention of a definition when neither the definition nor
-/// `Definitions::default_retention` names one (API v10: 7 days).
-pub const DEFAULT_DEFINITION_RETENTION_DAYS: i64 = 7;
+pub use super::generated_defaults::DEFAULT_DEFINITION_RETENTION_DAYS;
 
 /// An option of a definition that has a default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -5,6 +5,7 @@
 // `defineGraph`, `implement`, `SchedulePattern`, `Schedule`, `Definitions`).
 
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
+import { DEFAULT_RETENTION_DAYS } from "./generated_defaults.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
@@ -337,8 +338,8 @@ export const Retention: RetentionApi = Object.freeze({
   },
 });
 
-/** The retention of a definition that names none, when `Definitions` names no default: 7 days. */
-export const DEFAULT_RETENTION_DAYS = 7;
+/** The retention of a definition that names none, when `Definitions` names no default. */
+export { DEFAULT_RETENTION_DAYS };
 
 export const SUPPORTED_EXECUTION_KINDS: readonly ExecutionKind[] = Object.freeze([
   "ISOLATED",

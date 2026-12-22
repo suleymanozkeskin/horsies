@@ -46,7 +46,7 @@ use uuid::Uuid;
 
 use crate::broker::{BrokerCheckCause, BrokerError, BrokerOperationSource, BrokerRefusalCause};
 use crate::catalog::{CodeCatalog, CodeEnum};
-use crate::core::history::ddl::classes::DEFAULT_RETENTION_CLASS_KEY;
+use crate::check::DEFAULT_DEFINITION_RETENTION_DAYS;
 use crate::core::lifecycle::OutcomeDecodeError;
 use crate::core::task::send_types::{TaskSendError, TaskSendPayload};
 use crate::failure_cause::FailureCause;
@@ -447,7 +447,7 @@ pub enum FieldDefault {
     Required,
     /// No value.
     NoneValue,
-    /// [`DEFAULT_RETENTION_CLASS`], a constant of [`RETENTION_CLASS_KEY`].
+    /// The default retention class key derived from `DEFAULT_DEFINITION_RETENTION_DAYS`.
     DefaultRetentionClassKey,
 }
 
@@ -491,7 +491,7 @@ pub struct TextNewType {
     pub constants: &'static [NewTypeConstant],
 }
 
-/// The key of a retention class, and the key of the default class.
+/// The key of a retention class.
 pub const RETENTION_CLASS_KEY: TextNewType = TextNewType {
     module: "retention_class",
     name: "RetentionClassKey",
@@ -500,18 +500,7 @@ pub const RETENTION_CLASS_KEY: TextNewType = TextNewType {
           The enqueue paths take this type, so a raw string key is a type error at\n\
           a typed call site, not a row that has no partition later. Like\n\
           ``RetentionDays``, it is static only: ``RetentionClassKey('x')`` runs.",
-    constants: &[DEFAULT_RETENTION_CLASS],
-};
-
-/// The key of the class that an enqueue stamps when the caller names none.
-pub const DEFAULT_RETENTION_CLASS: NewTypeConstant = NewTypeConstant {
-    name: "DEFAULT_RETENTION_CLASS_KEY",
-    doc: "The class every enqueue stamps unless the caller says otherwise:\n\
-          ``standard_30d``, an immutable 30-day finite class.\n\
-          \n\
-          Forever is chosen only by an explicit ``None``: a forever default would\n\
-          exempt every unconfigured task from retention.",
-    value: DEFAULT_RETENTION_CLASS_KEY,
+    constants: &[],
 };
 
 /// Every text type that the clients get, in render order.
@@ -599,7 +588,7 @@ pub const TASK_SEND_PAYLOAD: RecordClass = RecordClass {
             field_type: RecordFieldType::OptionalRetentionClassKey,
             default: FieldDefault::DefaultRetentionClassKey,
             note: "The retention class snapshotted at enqueue. ``None`` means forever,\n\
-                   so the field defaults to the immutable 30-day class rather than to\n\
+                   so the field defaults to the default finite class rather than to\n\
                    ``None``: a payload that never had the field set must not read as\n\
                    a forever request on replay.",
         },
@@ -993,9 +982,9 @@ mod tests {
         }
         assert_eq!(
             values.last().map(|field| &field.value),
-            Some(&RecordValue::OptionalRetentionClassKey(Some(
-                DEFAULT_RETENTION_CLASS_KEY.to_owned()
-            )))
+            Some(&RecordValue::OptionalRetentionClassKey(Some(format!(
+                "standard_{DEFAULT_DEFINITION_RETENTION_DAYS}d"
+            ))))
         );
         let forever = payload(crate::core::config::EnqueueRetention::Forever);
         assert_eq!(
