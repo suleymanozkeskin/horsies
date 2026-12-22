@@ -3,8 +3,7 @@
 //
 // The failing steps that run today are one run of the durable; the four whose return value fails type or size checks
 // are one run each, in a test beside it. The TypeScript client runs isolated and shared_async; shared_thread is listed,
-// not ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses, so the thread-only
-// TASK_STUCK outcome of times_out is omitted.
+// not ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -15,7 +14,7 @@ import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as mix from "./mix.ts";
-import { MODES } from "./programs/common.ts";
+import { MODES, type Mode } from "./programs/common.ts";
 import {
   EXHAUST_ATTEMPTS,
   describe as describeOutcome,
@@ -67,7 +66,14 @@ const WORKING_STEPS = [
 
 const TYPE_STEPS = ["wrong_type", "unencodable", "returns_none", "too_large"] as const;
 
-function expectedEnd(name: string): string {
+/** The end of a step by the specification. The process of an isolated body is killed at the timeout: TASK_TIMEOUT.
+ * JavaScript cannot stop a running function, so a body on a shared seat that sleeps past its timeout and its grace ends
+ * TASK_STUCK (promise R16). */
+function expectedEnd(name: string, mode: Mode): string {
+  if (name === "times_out" && mode === "shared_async") {
+    return "TASK_STUCK";
+  }
+
   const expected = EXPECTED_ENDS[name];
 
   // guarantee: B07
@@ -103,6 +109,7 @@ async function checkSteps(
   prog: Program,
   run: H.DurableRunRef<CatalogueIn, Catalogue, never>,
   names: readonly string[],
+  mode: Mode,
 ): Promise<Record<string, number>> {
   /** The attempts and the step reads of each step of `run`; gives the body starts that the steps make. */
   const taskNumbers = (await invariants.steps(app, run))
@@ -136,7 +143,7 @@ async function checkSteps(
     assert.equal(attempts.length, expectedAttempts, `${name}: ${JSON.stringify(attempts)}`);
     // guarantee: R1
     assert.ok(attempts.every((attempt) => attempt.kind === "ENDED"), `${name}: ${JSON.stringify(attempts)}`);
-    const endCode = expectedEnd(name);
+    const endCode = expectedEnd(name, mode);
 
     for (const attempt of attempts) {
       assert.equal(attempt.kind, "ENDED", `${name}: ${JSON.stringify(attempt)}`);
@@ -174,7 +181,7 @@ async function checkSteps(
     assert.equal(found.value.facts.state, "ENDED", `${name}: ${JSON.stringify(found.value.facts)}`);
     assert.equal(
       describeOutcome(found.value.outcome as unknown as StepOutcomeSummary),
-      expectedEnd(name),
+      expectedEnd(name, mode),
       `${name}: ${JSON.stringify(found.value.outcome)}`,
     );
   }
@@ -198,7 +205,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
             bound: H.Duration.microseconds(harness.STEP_BOUND.microseconds * 2),
           });
 
-          const expected: Catalogue = { ends: WORKING_STEPS.map(expectedEnd) };
+          const expected: Catalogue = { ends: WORKING_STEPS.map((name) => expectedEnd(name, mode)) };
 
           assert.deepEqual(
             end,
@@ -212,7 +219,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
 
           // bodies_bounded and history_matches_effects: the attempts of each step run and its step read equal the
           // specification, and no body applied an effect.
-          const starts = await checkSteps(app, prog, run, WORKING_STEPS);
+          const starts = await checkSteps(app, prog, run, WORKING_STEPS, mode);
 
           await invariants.checkEffectsOnce(url, {});
           await invariants.checkBodyStarts(url, starts);
@@ -243,7 +250,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
               };
 
               const ends = value.value?.ends ?? [];
-              const expected = expectedEnd(name);
+              const expected = expectedEnd(name, mode);
 
               if (value.kind !== "COMPLETED" || ends.length !== 1 || ends[0] !== expected) {
                 problems.push(`${name}: ${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`);

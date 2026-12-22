@@ -2,13 +2,14 @@
 // worker-thread seats.
 //
 // The main thread sends a run with the task name, the stored input and the metadata envelope of the attempt; the seat
-// answers its result. A core call of the body that needs the attempt's wire (sends, starts and the other app calls of
-// `attempt.app`) goes to the main thread as a request and waits for its reply. The stop request of the attempt is read
-// without a message: the main thread writes each change into the shared stop cell of the worker, and the seat reads
-// that cell synchronously, also while its body blocks its thread.
+// answers its result. When the body returned, the seat says so before it encodes the result, and the main thread answers
+// what the core saw first: the return or a stop. A core call of the body that needs the attempt's wire (sends, starts and
+// the other app calls of `attempt.app`) goes to the main thread as a request and waits for its reply. The stop request of
+// the attempt is read without a message: the main thread writes each change into the shared stop cell of the worker, and
+// the seat reads that cell synchronously, also while its body blocks its thread.
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
-import type { NativeAttemptMeta, NativeTaskAnswer, NativeWireReply } from "./bridge.ts";
+import type { NativeAttemptMeta, NativeEndPathAnswer, NativeTaskAnswer, NativeWireReply } from "./bridge.ts";
 import { HorsiesDefect } from "./results.ts";
 import { SEAT_PROTOCOL_VERSION } from "./seat_marker.ts";
 
@@ -21,6 +22,13 @@ export type MainToSeat =
       readonly taskName: string;
       readonly input: Uint8Array;
       readonly metadata: NativeEnvelope<NativeAttemptMeta>;
+    }
+  | {
+      /** The answer to `bodyReturned`: what the bridge gave, also when its call failed. */
+      readonly kind: "endPath";
+      readonly protocol: typeof SEAT_PROTOCOL_VERSION;
+      readonly jobId: number;
+      readonly envelope: NativeEnvelope<NativeEndPathAnswer>;
     }
   | {
       readonly kind: "wireReply";
@@ -40,6 +48,7 @@ export type MainToSeat =
 /** One message of a seat worker to the main thread of its child. */
 export type SeatToMain =
   | { readonly kind: "ready"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly seatIndex: number }
+  | { readonly kind: "bodyReturned"; readonly protocol: typeof SEAT_PROTOCOL_VERSION; readonly jobId: number }
   | {
       readonly kind: "result";
       readonly protocol: typeof SEAT_PROTOCOL_VERSION;
@@ -55,13 +64,13 @@ export type SeatToMain =
       readonly values: Uint8Array;
     };
 
-/** The text of a thrown value: `Name: message` for an `Error`, else its text. */
 /** The exit code of a seat worker that ends itself after a defect of its own protocol code: a message outside the
  * protocol, a run on a busy seat, a result post that throws. The pool reads any end of a seat worker that holds a run as
  * the loss of the seat, so correctness does not depend on the value; it shows in the cause that the pool gives. Engine
  * tuning: a number apart from `1` (an uncaught error) and from the code that a body picks for itself. */
 export const SEAT_WORKER_DEFECT_EXIT_CODE = 4;
 
+/** The text of a thrown value: `Name: message` for an `Error`, else its text. */
 export function seatFailureText(cause: unknown): string {
   return cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
 }
@@ -127,6 +136,8 @@ export function parseSeatToMain(raw: unknown): SeatToMain {
   switch (kind) {
     case "ready":
       return { kind, protocol: SEAT_PROTOCOL_VERSION, seatIndex: numberField(record, "seatIndex", subject) };
+    case "bodyReturned":
+      return { kind, protocol: SEAT_PROTOCOL_VERSION, jobId: numberField(record, "jobId", subject) };
     case "result": {
       const answer = recordOf(record, "answer", subject);
 
@@ -177,6 +188,18 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
       };
     }
 
+    case "endPath": {
+      const envelope = recordOf(record, "envelope", subject);
+
+      // SAFETY: the envelope is the answer that the native bridge returned to the main thread.
+      return {
+        kind,
+        protocol: SEAT_PROTOCOL_VERSION,
+        jobId: numberField(record, "jobId", subject),
+        envelope: envelope as NativeEnvelope<NativeEndPathAnswer>,
+      };
+    }
+
     case "wireReply": {
       const envelope = recordOf(record, "envelope", subject);
 
@@ -203,17 +226,27 @@ export function parseMainToSeat(raw: unknown): MainToSeat {
   }
 }
 
-/** The bytes of the shared stop cell: state, cause length, requested time and cause text. A text longer than the cell
- * is refused with a defect; it is never cut. */
-export const STOP_CELL_BYTES = 144;
-const STOP_CELL_LENGTH_OFFSET_BYTES = 4;
-const STOP_CELL_TIME_OFFSET_BYTES = 8;
-const STOP_CELL_CAUSE_OFFSET_BYTES = 16;
-const STOP_CELL_CAUSE_MAX_BYTES = STOP_CELL_BYTES - STOP_CELL_CAUSE_OFFSET_BYTES;
+/** The most bytes of the text of a stop. A longer text is refused with a defect; it is never cut. */
+const STOP_TEXT_MAX_BYTES = 128;
+
+/** A stop cell holds two entries (a time and a text each) and one state word that names the entry in force. A stop
+ * request can change while a body reads it: a cancel or a timeout replaces a worker drain. The writer fills the entry
+ * that is not in force and then stores the state word, so a reader gets one of the two stops and never a mix. */
+const STOP_CELL_ENTRIES = 2;
+const STOP_CELL_TIMES_OFFSET_BYTES = 8;
+const STOP_CELL_TEXTS_OFFSET_BYTES = STOP_CELL_TIMES_OFFSET_BYTES + STOP_CELL_ENTRIES * BigInt64Array.BYTES_PER_ELEMENT;
+
+/** The bytes of the shared stop cell: the state word (padded to 8 bytes), the times, and the texts. */
+export const STOP_CELL_BYTES: number = STOP_CELL_TEXTS_OFFSET_BYTES + STOP_CELL_ENTRIES * STOP_TEXT_MAX_BYTES;
 
 const STOP_STATE_NONE = 0;
 const STOP_STATE_REQUESTED = 1;
 const STOP_STATE_DEFECT = 2;
+
+/** The state word: the state in bits 0 and 1, the entry in force in bit 2, the bytes of its text from bit 3. */
+const STOP_WORD_STATE_MASK = 0b11;
+const STOP_WORD_ENTRY_SHIFT = 2;
+const STOP_WORD_LENGTH_SHIFT = 3;
 
 const STOP_TEXT_ENCODER = new TextEncoder();
 const STOP_TEXT_DECODER = new TextDecoder("utf-8");
@@ -221,10 +254,9 @@ const STOP_TEXT_DECODER = new TextDecoder("utf-8");
 /** The shared stop cell of one seat worker: written by the main thread, read synchronously by the worker. */
 export interface SeatStopCell {
   readonly buffer: SharedArrayBuffer;
-  readonly state: Int32Array;
-  readonly length: Int32Array;
-  readonly time: BigInt64Array;
-  readonly text: Uint8Array;
+  readonly word: Int32Array;
+  readonly times: BigInt64Array;
+  readonly texts: Uint8Array;
 }
 
 /** A stop cell over `buffer`. A buffer too small for the cell is a defect. */
@@ -235,10 +267,9 @@ export function attachSeatStopCell(buffer: SharedArrayBuffer): SeatStopCell {
 
   return {
     buffer,
-    state: new Int32Array(buffer, 0, 1),
-    length: new Int32Array(buffer, STOP_CELL_LENGTH_OFFSET_BYTES, 1),
-    time: new BigInt64Array(buffer, STOP_CELL_TIME_OFFSET_BYTES, 1),
-    text: new Uint8Array(buffer, STOP_CELL_CAUSE_OFFSET_BYTES, STOP_CELL_CAUSE_MAX_BYTES),
+    word: new Int32Array(buffer, 0, 1),
+    times: new BigInt64Array(buffer, STOP_CELL_TIMES_OFFSET_BYTES, STOP_CELL_ENTRIES),
+    texts: new Uint8Array(buffer, STOP_CELL_TEXTS_OFFSET_BYTES, STOP_CELL_ENTRIES * STOP_TEXT_MAX_BYTES),
   };
 }
 
@@ -249,38 +280,63 @@ export function newSeatStopCell(): SeatStopCell {
 
 /** Clear the cell: no stop reached the attempt. */
 export function clearSeatStopCell(cell: SeatStopCell): void {
-  Atomics.store(cell.state, 0, STOP_STATE_NONE);
+  Atomics.store(cell.word, 0, STOP_STATE_NONE);
 }
 
-/** Writes `text` to the cell. A text longer than the cell is refused with a defect before the cell changes. */
-function writeStopText(cell: SeatStopCell, text: string): void {
+/** The entry that the state word `word` names. Pure. */
+function stopEntryOf(word: number): number {
+  return (word >> STOP_WORD_ENTRY_SHIFT) & 1;
+}
+
+/** Writes a stop with its text and time to the entry that is not in force, then puts it in force with one atomic store.
+ * The stop in force already is not written again. One thread writes a cell. A text longer than an entry is refused with
+ * a defect before the cell changes. */
+function writeStop(cell: SeatStopCell, state: typeof STOP_STATE_REQUESTED | typeof STOP_STATE_DEFECT, text: string, time: bigint): void {
   const encoded = STOP_TEXT_ENCODER.encode(text);
 
-  if (encoded.length > STOP_CELL_CAUSE_MAX_BYTES) {
+  if (encoded.length > STOP_TEXT_MAX_BYTES) {
     throw new HorsiesDefect(
       "seatStopCell",
-      `the stop text has ${String(encoded.length)} bytes, more than ${String(STOP_CELL_CAUSE_MAX_BYTES)}`,
+      `the stop text has ${String(encoded.length)} bytes, more than ${String(STOP_TEXT_MAX_BYTES)}`,
     );
   }
 
-  Atomics.store(cell.length, 0, encoded.length);
-  cell.text.set(encoded, 0);
+  const word = Atomics.load(cell.word, 0);
+  const inForce = readStopWord(cell, word);
+
+  if (inForce.state === state && inForce.text === text && inForce.time === time) {
+    return;
+  }
+
+  const entry = 1 - stopEntryOf(word);
+
+  cell.texts.set(encoded, entry * STOP_TEXT_MAX_BYTES);
+  cell.times[entry] = time;
+  Atomics.store(cell.word, 0, state | (entry << STOP_WORD_ENTRY_SHIFT) | (encoded.length << STOP_WORD_LENGTH_SHIFT));
+}
+
+/** The state, the text and the time that the state word `word` of `cell` names. */
+function readStopWord(cell: SeatStopCell, word: number): { readonly state: number; readonly text: string; readonly time: bigint } {
+  const entry = stopEntryOf(word);
+  const start = entry * STOP_TEXT_MAX_BYTES;
+
+  return {
+    state: word & STOP_WORD_STATE_MASK,
+    text: STOP_TEXT_DECODER.decode(cell.texts.slice(start, start + (word >> STOP_WORD_LENGTH_SHIFT))),
+    time: cell.times[entry] ?? 0n,
+  };
 }
 
 /** Write the stop request of the attempt: its cause name and the core's time, in microseconds. A cause longer than
  * the cell is refused with a defect before the cell changes. */
 export function writeSeatStopRequested(cell: SeatStopCell, cause: string, requestedAtUs: bigint): void {
-  writeStopText(cell, cause);
-  cell.time[0] = requestedAtUs;
-  Atomics.store(cell.state, 0, STOP_STATE_REQUESTED);
+  writeStop(cell, STOP_STATE_REQUESTED, cause, requestedAtUs);
 }
 
 /** Write that reading the stop request failed on the main thread, with the cause text. A message longer than the
  * cell is refused with a defect before the cell changes. */
 export function writeSeatStopDefect(cell: SeatStopCell, message: string): void {
-  writeStopText(cell, message);
-  cell.time[0] = 0n;
-  Atomics.store(cell.state, 0, STOP_STATE_DEFECT);
+  writeStop(cell, STOP_STATE_DEFECT, message, 0n);
 }
 
 /** The stop cell as the seat reads it. */
@@ -291,27 +347,20 @@ export type SeatStopReading =
 
 /** Read the stop cell synchronously. */
 export function readSeatStopCell(cell: SeatStopCell): SeatStopReading {
-  const state = Atomics.load(cell.state, 0);
+  const word = Atomics.load(cell.word, 0);
+  const state = word & STOP_WORD_STATE_MASK;
 
   switch (state) {
     case STOP_STATE_NONE:
       return { kind: "none" };
     case STOP_STATE_REQUESTED: {
-      const length = Atomics.load(cell.length, 0);
+      const { text, time } = readStopWord(cell, word);
 
-      return {
-        kind: "requested",
-        cause: STOP_TEXT_DECODER.decode(cell.text.subarray(0, length)),
-        requestedAtUs: cell.time[0] ?? 0n,
-      };
+      return { kind: "requested", cause: text, requestedAtUs: time };
     }
 
-    case STOP_STATE_DEFECT: {
-      const length = Atomics.load(cell.length, 0);
-
-      return { kind: "defect", message: STOP_TEXT_DECODER.decode(cell.text.subarray(0, length)) };
-    }
-
+    case STOP_STATE_DEFECT:
+      return { kind: "defect", message: readStopWord(cell, word).text };
     default:
       return { kind: "defect", message: `the shared stop cell has unknown state ${String(state)}` };
   }

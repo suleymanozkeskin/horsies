@@ -3,14 +3,18 @@
 // An async attempt ends only when its body and every timer that it started have ended (the left work of the attempt).
 // The core child host owns that rule: it waits for the work of the run, then asks it to stop in cancel rounds, and
 // reports what stays alive. Work that runs on the host's event loop is known to the core only when the host registers
-// it as host-held work of the run (`RunHandle::register_host_work`). This module does that registration for TypeScript.
+// it as host-held work of the run (`RunHandle::register_host_work`). This module does that registration for the timers
+// of a body; the bridge does it for the body itself.
 //
 // - A run marks the JavaScript async context of its body (`AsyncLocalStorage`): every timer that the body creates, and
 //   every timer that such a timer's callback creates, runs in that context.
 // - While the body runs, the timers that it creates are kept in the run state of this module; no native call is made.
-//   A timer that ends or is cleared while the body runs leaves that state at once.
+//   A timer that ends or is cleared while the body runs leaves that state at once, whatever way ends it: its callback,
+//   `clearTimeout` with the handle or with its number, `close()` or `[Symbol.dispose]()` of the handle.
 // - When the body's promise settles, before the body's answer reaches the core, the module registers one piece of
 //   host-held work of the run for each timer still pending. The core then sees the left work when the body returns.
+// - A timer that the program marked with `unref()` does not keep a process alive, so it does not keep an attempt open:
+//   it is detached work. The run neither waits for it nor clears it. `ref()` takes the mark away.
 // - After the body's promise settled, a timer that a left timer's callback creates registers its piece at creation,
 //   before the creating timer ends its own piece. The run's work set is never empty between them.
 // - A one-shot timer ends its piece after its callback returns. An interval ends its piece when its callback is cleared
@@ -20,27 +24,44 @@
 //
 // What is tracked: `setTimeout`, `setInterval` and `setImmediate` created in the body's `AsyncLocalStorage` context,
 // and timers that those timers' callbacks create (the context follows them). What is not tracked: promises and
-// microtasks, async I/O callbacks, a timer created outside the context, and a timer that a callback creates after the
-// run ended. Work of a `SHARED_THREAD` body (a worker-thread seat) is not tracked: its body runs on its own thread and
-// the core has no run work set for it.
+// microtasks, async I/O callbacks, a timer created outside the context, a timer with the mark of `unref()`, and a timer
+// that code of an ended run creates: it belongs to no attempt, and it runs. Work of a `SHARED_THREAD` body (a
+// worker-thread seat) is not tracked: its body runs on its own thread and the core has no run work set for it.
 //
-// A timer that the core refuses as work (the run ended, or it holds the most work that a run may hold) is cleared at
-// once only when it was created after the body's promise settled. A timer created while the body ran is not cleared
-// by this module when registration is refused: it stays running untracked. A timer that the body awaits is therefore
-// never cleared by the tracker.
+// A timer that the core refuses as work is one of these:
+//
+// - The run is being stopped: the timer is cleared at once. This is so for the timers of a body that settles after its
+//   timeout and its cancel grace, so nothing of the body runs beside the next attempt.
+// - The run holds the most work that a run may hold: a timer that was created after the body's promise settled is
+//   cleared at once. One that was created while the body ran stays running untracked. A timer that the body awaits is
+//   therefore never cleared by the tracker.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { getAddon, unwrapSync } from "./bridge.ts";
+import { getAddon, unwrapSync, type NativeHostWorkRegistration } from "./bridge.ts";
 
 type TimerKind = "setTimeout" | "setInterval" | "setImmediate";
 
+/** Where a timer stands for its run. */
+type TimerPlace =
+  /** The body still runs. */
+  | { readonly kind: "WITH_BODY" }
+  /** The body settled, and the run waits for the timer: this piece of its work. */
+  | { readonly kind: "HELD"; readonly pieceId: bigint }
+  /** The body settled, and the run does not wait for the timer. */
+  | { readonly kind: "DETACHED" }
+  /** The timer ran for the last time, or it was cleared. */
+  | { readonly kind: "ENDED" };
+
 interface LeftTimer {
-  readonly runToken: bigint;
+  readonly run: RunLeftWork;
   readonly kind: TimerKind;
   readonly handle: unknown;
-  pieceId: bigint | null;
-  ended: boolean;
+  place: TimerPlace;
+  /** The number that the body took of the handle (`Number(handle)`), once it took one. */
+  number: number | null;
+  /** A one-shot timer: its callback called `refresh()`, so the timer runs once more after this run. */
+  startedAgain: boolean;
 }
 
 interface RunLeftWork {
@@ -60,8 +81,13 @@ interface OriginalTimers {
 }
 
 const storage = new AsyncLocalStorage<RunLeftWork>();
+
+/** The runs that have a body or a held timer: a cancel round finds a held timer here. */
 const runs = new Map<bigint, RunLeftWork>();
 const timersByHandle = new Map<unknown, LeftTimer>();
+
+/** The live timers whose handle gave its number: `clearTimeout` takes the number too. */
+const timersByNumber = new Map<number, LeftTimer>();
 let originals: OriginalTimers | undefined;
 let installed = false;
 
@@ -88,114 +114,249 @@ function clearOriginal(kind: TimerKind, handle: unknown): void {
   }
 }
 
-function removeRunWhenDone(state: RunLeftWork): void {
-  if (!state.bodyDone || state.pending.size > 0 || state.pieces.size > 0) {
+function removeRunWhenDone(run: RunLeftWork): void {
+  if (!run.bodyDone || run.pending.size > 0 || run.pieces.size > 0) {
     return;
   }
 
-  runs.delete(state.runToken);
+  runs.delete(run.runToken);
 }
 
+/** Ends the piece `pieceId` of `run`: the run waits for its timer no longer. */
+function endPiece(run: RunLeftWork, pieceId: bigint): void {
+  run.pieces.delete(pieceId);
+  unwrapSync("hostWorkEnd", () => getAddon().hostWorkEnd(run.runToken, pieceId));
+  removeRunWhenDone(run);
+}
+
+/** The timer `timer` ended: it leaves its run, and the two tables that find a timer by what a body gives to
+ * `clearTimeout`. */
 function endTimer(timer: LeftTimer): void {
-  if (timer.ended) {
-    return;
-  }
+  const { run, place } = timer;
 
-  timer.ended = true;
-  const state = runs.get(timer.runToken);
-
-  if (state !== undefined) {
-    state.pending.delete(timer);
-
-    if (timer.pieceId !== null) {
-      state.pieces.delete(timer.pieceId);
-    }
-  }
-
+  timer.place = { kind: "ENDED" };
   timersByHandle.delete(timer.handle);
 
-  const pieceId = timer.pieceId;
-
-  if (pieceId !== null) {
-    unwrapSync("hostWorkEnd", () => getAddon().hostWorkEnd(timer.runToken, pieceId));
+  if (timer.number !== null) {
+    timersByNumber.delete(timer.number);
   }
 
-  if (state !== undefined) {
-    removeRunWhenDone(state);
+  switch (place.kind) {
+    case "WITH_BODY":
+      run.pending.delete(timer);
+
+      return;
+    case "HELD":
+      endPiece(run, place.pieceId);
+
+      return;
+    case "DETACHED":
+    case "ENDED":
+      return;
   }
+}
+
+function clearTimer(timer: LeftTimer): void {
+  clearOriginal(timer.kind, timer.handle);
+  endTimer(timer);
 }
 
 function endTimerByHandle(handle: unknown): void {
-  const timer = timersByHandle.get(handle);
+  const timer = typeof handle === "number" || typeof handle === "string" ? timersByNumber.get(Number(handle)) : timersByHandle.get(handle);
 
   if (timer !== undefined) {
     endTimer(timer);
   }
 }
 
-function registerPiece(state: RunLeftWork, kind: TimerKind): bigint | null {
-  return unwrapSync("hostWorkRegister", () => getAddon().hostWorkRegister(state.runToken, kind));
+/** Runs `seen` at each call of the method `name` of `handle`, before the method; the method keeps what it does. */
+function beforeMethod(handle: object, name: string | symbol, seen: () => void): void {
+  const method: unknown = Reflect.get(handle, name);
+
+  if (!isCallback(method)) {
+    return;
+  }
+
+  const watched = (...args: unknown[]): unknown => {
+    seen();
+
+    return Reflect.apply(method, handle, args);
+  };
+
+  Object.defineProperty(handle, name, { value: watched, configurable: true, enumerable: false, writable: true });
 }
 
-function startTracking(state: RunLeftWork, kind: TimerKind, handle: unknown): LeftTimer | undefined {
-  const timer: LeftTimer = { runToken: state.runToken, kind, handle, pieceId: null, ended: false };
+/** Sees what the body does with the handle of `timer` itself: `close()` and `[Symbol.dispose]()` end the timer with no
+ * call of `clearTimeout`, `refresh()` starts it again, and the number of the handle stands for it in `clearTimeout`. */
+function watchHandle(timer: LeftTimer): void {
+  const { handle } = timer;
 
-  if (!state.bodyDone) {
-    state.pending.add(timer);
+  if (typeof handle !== "object" || handle === null) {
+    return;
+  }
+
+  for (const ending of ["close", Symbol.dispose]) {
+    beforeMethod(handle, ending, () => {
+      endTimer(timer);
+    });
+  }
+
+  beforeMethod(handle, "refresh", () => {
+    timer.startedAgain = true;
+  });
+
+  const toNumber: unknown = Reflect.get(handle, Symbol.toPrimitive);
+
+  if (!isCallback(toNumber)) {
+    return;
+  }
+
+  const numbered = (...args: unknown[]): unknown => {
+    const number: unknown = Reflect.apply(toNumber, handle, args);
+
+    if (typeof number === "number" && timer.place.kind !== "ENDED") {
+      timer.number = number;
+      timersByNumber.set(number, timer);
+    }
+
+    return number;
+  };
+
+  Object.defineProperty(handle, Symbol.toPrimitive, { value: numbered, configurable: true, enumerable: false, writable: true });
+}
+
+/** Whether the program marked the timer of `handle` with `unref()`. */
+function isUnrefed(handle: unknown): boolean {
+  if (typeof handle !== "object" || handle === null) {
+    return false;
+  }
+
+  const hasRef: unknown = Reflect.get(handle, "hasRef");
+
+  return isCallback(hasRef) && Reflect.apply(hasRef, handle, []) === false;
+}
+
+/** Follows the mark of `unref()` of a timer after the body settled. Before that, the mark is read once, at the settle. */
+function watchMark(timer: LeftTimer): void {
+  const { handle } = timer;
+
+  if (typeof handle !== "object" || handle === null) {
+    return;
+  }
+
+  beforeMethod(handle, "unref", () => {
+    const { place } = timer;
+
+    if (place.kind === "HELD") {
+      timer.place = { kind: "DETACHED" };
+      endPiece(timer.run, place.pieceId);
+    }
+  });
+  beforeMethod(handle, "ref", () => {
+    if (timer.place.kind !== "DETACHED") {
+      return;
+    }
+
+    switch (holdTimer(timer)) {
+      case "registered":
+      case "runOver":
+        return;
+      case "runEnding":
+      case "tooMuchWork":
+        clearTimer(timer);
+
+        return;
+    }
+  });
+}
+
+/** Asks the run of `timer`, whose body settled, to wait for the timer: `HELD` when the run takes it, else unchanged. */
+function holdTimer(timer: LeftTimer): NativeHostWorkRegistration["kind"] {
+  const { run, kind } = timer;
+  const registration = unwrapSync("hostWorkRegister", () => getAddon().hostWorkRegister(run.runToken, kind));
+
+  if (registration.kind === "registered") {
+    timer.place = { kind: "HELD", pieceId: registration.pieceId };
+    run.pieces.set(registration.pieceId, timer);
+    // The run left the table when its body settled with no timer alive. The core takes work until it has the answer of
+    // the body, so a detached part of the body can bring the run back.
+    runs.set(run.runToken, run);
+  }
+
+  return registration.kind;
+}
+
+/** Tracks the timer `handle`, which the program creates now in the context of `run`. `undefined`: it is not tracked. */
+function startTracking(run: RunLeftWork, kind: TimerKind, handle: unknown): LeftTimer | undefined {
+  const timer: LeftTimer = { run, kind, handle, place: { kind: "WITH_BODY" }, number: null, startedAgain: false };
+
+  if (!run.bodyDone) {
+    run.pending.add(timer);
     timersByHandle.set(handle, timer);
+    watchHandle(timer);
 
     return timer;
   }
 
-  const pieceId = registerPiece(state, kind);
+  timer.place = { kind: "DETACHED" };
 
-  if (pieceId === null) {
-    clearOriginal(kind, handle);
+  switch (holdTimer(timer)) {
+    case "registered":
+      timersByHandle.set(handle, timer);
+      watchHandle(timer);
+      watchMark(timer);
 
-    return undefined;
+      return timer;
+    case "runOver":
+      return undefined;
+    case "runEnding":
+    case "tooMuchWork":
+      // The program can mark the timer only after it has the handle, and a timer never runs before the next microtask.
+      queueMicrotask(() => {
+        if (!isUnrefed(handle)) {
+          clearOriginal(kind, handle);
+        }
+      });
+
+      return undefined;
   }
-
-  timer.pieceId = pieceId;
-  state.pieces.set(pieceId, timer);
-  timersByHandle.set(handle, timer);
-
-  return timer;
 }
 
-function adoptPendingTimers(state: RunLeftWork): void {
-  const pending = [...state.pending];
+/** The body of `run` settled: the run waits for its pending timers from now on. */
+function adoptPendingTimers(run: RunLeftWork): void {
+  const pending = [...run.pending];
 
-  state.pending.clear();
+  run.pending.clear();
+  run.bodyDone = true;
 
   for (const timer of pending) {
-    if (timer.ended) {
+    timer.place = { kind: "DETACHED" };
+    watchMark(timer);
+
+    if (isUnrefed(timer.handle)) {
       continue;
     }
 
-    const pieceId = registerPiece(state, timer.kind);
-
-    if (pieceId === null) {
-      timersByHandle.delete(timer.handle);
-      continue;
+    switch (holdTimer(timer)) {
+      case "registered":
+      case "tooMuchWork":
+        break;
+      case "runEnding":
+      case "runOver":
+        clearTimer(timer);
+        break;
     }
-
-    timer.pieceId = pieceId;
-    state.pieces.set(pieceId, timer);
   }
 
-  state.bodyDone = true;
-  removeRunWhenDone(state);
+  removeRunWhenDone(run);
 }
 
 function stopTimers(runToken: bigint, pieceId: bigint): void {
   const timer = runs.get(runToken)?.pieces.get(pieceId);
 
-  if (timer === undefined) {
-    return;
+  if (timer !== undefined) {
+    clearTimer(timer);
   }
-
-  clearOriginal(timer.kind, timer.handle);
-  endTimer(timer);
 }
 
 function copyTimerProperties(from: object, to: object): void {
@@ -215,17 +376,24 @@ function copyTimerProperties(from: object, to: object): void {
   }
 }
 
+/** The callback of a one-shot timer. The timer ends with its callback, unless the callback started it again. */
 function timeoutCallback(
   state: RunLeftWork,
   callback: (...args: unknown[]) => unknown,
   timerRef: { timer: LeftTimer | undefined },
 ): (...args: unknown[]) => unknown {
   return function (this: unknown, ...callbackArgs: unknown[]): unknown {
+    const { timer } = timerRef;
+
+    if (timer !== undefined) {
+      timer.startedAgain = false;
+    }
+
     try {
       return storage.run(state, () => Reflect.apply(callback, this, callbackArgs));
     } finally {
-      if (timerRef.timer !== undefined) {
-        endTimer(timerRef.timer);
+      if (timer !== undefined && !timer.startedAgain) {
+        endTimer(timer);
       }
     }
   };

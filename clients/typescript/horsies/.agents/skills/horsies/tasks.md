@@ -127,7 +127,8 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
-  An async attempt ends only after the timers that its body started end. Clear an interval before you return.
+  An async attempt ends only after the timers that its body started end. Clear an interval before you return. A timer with the mark of `unref()` does not hold the attempt (`pg`: `new Pool({ allowExitOnIdle: true })`).
+  JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. A retry never starts beside it. To retry after a timeout, list both codes; the retry of a stuck attempt waits until a worker has an `isolated` group.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),

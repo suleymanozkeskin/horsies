@@ -1,4 +1,5 @@
-//! Host-held work that a TypeScript async task body leaves on its event loop.
+//! The work of a TypeScript async task body on its event loop: the body
+//! itself, and the timers that it leaves.
 //!
 //! The core child host ends an async attempt only after the work of its run
 //! has ended: it waits, then asks the work to stop in cancel rounds, and
@@ -7,38 +8,52 @@
 //! (`RunHandle::register_host_work`). This module keeps that registration for
 //! TypeScript.
 //!
+//! - The body is one piece of the run from before its start to its settle
+//!   call ([`BodyWork`]). The core drops the Rust future of a body that it
+//!   stops, and JavaScript cannot stop a running function, so that future is
+//!   not the body: [`BodyCall`] decides what becomes of a body that runs on.
 //! - The JavaScript side (`horsies/src/engine/left_work.ts`) tracks the timers
 //!   that a body creates in its `AsyncLocalStorage` context. It calls
-//!   [`host_work_register`] when a timer is created and [`host_work_end`]
-//!   when the timer fires, is cleared, or is stopped.
+//!   [`host_work_register`] when the run must wait for a timer and
+//!   [`host_work_end`] when the timer fires, is cleared, is detached
+//!   (`unref()`), or is stopped.
 //! - Each accepted timer is one `HostWork` of the run. A watcher task of the
 //!   run waits for the cancel rounds of the core and calls the JavaScript stop
 //!   callback (`setHostWorkStop`) once per round with the run token and the
 //!   piece id. The JavaScript side clears the timer and ends the piece.
 //! - The session stays in the process table while the body runs, and after
-//!   it returns while a piece is alive. It leaves the table when the body has
-//!   returned and no piece is alive. A registration that arrives after the
-//!   run closed is refused, and the timer is cleared at once.
+//!   it settles while a piece is alive. It leaves the table when the body has
+//!   settled and no piece is alive: a registration then answers
+//!   [`HostWorkRegistration::RunOver`]. A run that is being stopped refuses
+//!   a registration ([`HostWorkRegistration::RunEnding`]).
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 
-use horsies_core::host::{current_run, HostWork, RunHandle};
+use horsies_core::host::{
+    current_run, run_cancel_signal, CancelCause, HostWork, HostWorkRefused, RunCancelSignal,
+    RunHandle, RunStopRequest, MAX_RUN_WORK,
+};
 use napi::bindgen_prelude::{BigInt, FnArgs, Function};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
 use tokio::sync::oneshot;
 
+use crate::call::callback::{AnswerWait, CallbackFailure, LeftCall};
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::{bigint_of_u64, u64_of_bigint};
 
-/// The queue bound of JavaScript stop calls. Engine tuning: a full queue
-/// drops that round's stop call, and the next cancel round asks again, so
-/// correctness does not depend on this bound.
-const STOP_QUEUE_BOUND: usize = 1024;
+/// The queue bound of JavaScript stop calls: every piece that one run may
+/// hold has a place. A run asks its work to stop in few rounds, so a piece
+/// whose call finds no place in any of them would never be stopped. When more
+/// runs stop at once and the queue is full, the next round asks again.
+const STOP_QUEUE_BOUND: usize = MAX_RUN_WORK;
 
 /// The threadsafe function that asks JavaScript to stop one timer piece.
 type JsHostWorkStop = ThreadsafeFunction<
@@ -108,29 +123,33 @@ impl RunWorkSession {
         }
     }
 
-    /// Register one piece named `name`. `None` when the core refuses it, or
-    /// when the body answered and no piece is alive.
-    fn register(self: &Arc<Self>, name: &str) -> Option<u64> {
+    /// Register one piece named `name`, when the run still takes work.
+    fn register(self: &Arc<Self>, name: &str) -> HostWorkRegistration {
         let sessions = lock_sessions();
-        if !sessions.contains_key(&self.token) {
-            return None;
-        }
         let mut state = self.lock_state();
-        if state.body_finished && state.pieces.is_empty() {
-            return None;
+        let over = state.body_finished && state.pieces.is_empty();
+        if over || !sessions.contains_key(&self.token) {
+            return HostWorkRegistration::RunOver;
         }
-        let work = self.handle.register_host_work(name).ok()?;
+        let work = match self.handle.register_host_work(name) {
+            Ok(work) => work,
+            Err(HostWorkRefused::RunEnded) => return HostWorkRegistration::RunEnding,
+            Err(HostWorkRefused::TooMuchWork { bound: _ }) => {
+                return HostWorkRegistration::TooMuchWork
+            }
+        };
         let piece_id = state.next_piece;
         state.next_piece = state.next_piece.wrapping_add(1);
         let (ended_tx, ended_rx) = oneshot::channel();
         state.pieces.insert(piece_id, Piece { ended: ended_tx });
         drop(state);
         drop(sessions);
-        let token = self.token;
         let _detached = self
             .runtime
-            .spawn(watch_piece(work, ended_rx, token, piece_id));
-        Some(piece_id)
+            .spawn(watch_piece(work, ended_rx, self.token, piece_id));
+        HostWorkRegistration::Registered {
+            piece_id: bigint_of_u64(piece_id),
+        }
     }
 
     /// End the piece `piece_id`: its watcher ends the core `HostWork`.
@@ -178,16 +197,32 @@ fn notify_stop(token: u64, piece_id: u64) {
     );
 }
 
-/// The host-held work session of the async body that runs now. `None`
-/// outside an async task run (the test runtime, a blocking body).
-pub(crate) struct RunWorkBody {
-    session: Option<Arc<RunWorkSession>>,
+/// The async body that runs now, as work of its run: its piece of host-held
+/// work, and the session of its timers. The drop ends both, in the order
+/// "the session, then the piece": the body settled, or its run waits for it
+/// no longer.
+pub(crate) struct BodyWork {
+    session: Arc<RunWorkSession>,
+    cancel: RunCancelSignal,
+    /// Held for its drop, which ends the piece.
+    _piece: HostWork,
 }
 
-impl RunWorkBody {
-    pub(crate) fn of_current_run() -> Option<RunWorkBody> {
-        let handle = current_run().ok()?;
-        let runtime = tokio::runtime::Handle::try_current().ok()?;
+impl BodyWork {
+    /// Enter the body of the current run into its work, named `name` in
+    /// reports, before JavaScript starts it. `None` outside an async run (a
+    /// stand-in of the test runtime, a blocking body).
+    ///
+    /// Errors: the refusal of the core; the body must not start then.
+    pub(crate) fn of_current_run(name: &str) -> Result<Option<Self>, HostWorkRefused> {
+        let (Ok(handle), Ok(cancel), Ok(runtime)) = (
+            current_run(),
+            run_cancel_signal(),
+            tokio::runtime::Handle::try_current(),
+        ) else {
+            return Ok(None);
+        };
+        let piece = handle.register_host_work(name)?;
         let token = NEXT_RUN_TOKEN.fetch_add(1, Ordering::Relaxed);
         let session = Arc::new(RunWorkSession {
             token,
@@ -201,30 +236,123 @@ impl RunWorkBody {
         });
         let previous = lock_sessions().insert(token, Arc::clone(&session));
         debug_assert!(previous.is_none(), "a run token is unique");
-        Some(RunWorkBody {
-            session: Some(session),
-        })
+        Ok(Some(Self {
+            session,
+            cancel,
+            _piece: piece,
+        }))
     }
 
     /// The token that JavaScript uses for the timers of this run.
-    pub(crate) fn token(&self) -> Option<BigInt> {
-        self.session
-            .as_ref()
-            .map(|session| bigint_of_u64(session.token))
+    pub(crate) fn token(&self) -> BigInt {
+        bigint_of_u64(self.session.token)
     }
 
-    /// Mark the body as answered. Further work is refused when no piece is
-    /// alive; the session stays while a piece is alive.
-    pub(crate) fn finish(&mut self) {
-        if let Some(session) = self.session.take() {
-            session.finish_body();
+    /// The core dropped the future of this body, and the body runs on with the
+    /// open call `call`: keep the body in its run until it settles, or let its
+    /// run go on without it ([`left_body_after`]).
+    fn leave<Answer: Send + 'static>(self, call: AnswerWait<Answer>) {
+        match left_body_after(self.cancel.stop_request()) {
+            LeftBody::Abandoned => {}
+            LeftBody::Held => {
+                let runtime = self.session.runtime.clone();
+                let _detached = runtime.spawn(async move {
+                    let _answer_with_no_reader = call.await;
+                    drop(self);
+                });
+            }
         }
     }
 }
 
-impl Drop for RunWorkBody {
+impl Drop for BodyWork {
     fn drop(&mut self) {
-        self.finish();
+        self.session.finish_body();
+    }
+}
+
+/// What becomes of a body that runs on after its attempt was stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftBody {
+    /// It stays work of its run until it settles, or until the worker kills
+    /// the child process.
+    Held,
+    /// Its run waits for it no longer.
+    Abandoned,
+}
+
+/// What becomes of a body that runs on after the stop `stop`. Pure.
+///
+/// A cancelled run starts no other attempt, and the work of a lost claim is
+/// with another claim already: a wait for the body changes nothing. After
+/// every other stop (the timeout of the attempt, the time limit of the
+/// wake-up) an attempt of the same work can follow, and it must not start
+/// beside this body.
+fn left_body_after(stop: RunStopRequest) -> LeftBody {
+    match stop {
+        RunStopRequest::Requested {
+            cause:
+                CancelCause::Operator
+                | CancelCause::WorkflowEnding
+                | CancelCause::WorkflowStopSteps
+                | CancelCause::RunCancel
+                | CancelCause::ClaimLost,
+            requested_at: _,
+        } => LeftBody::Abandoned,
+        RunStopRequest::Requested {
+            cause:
+                CancelCause::Deadline | CancelCause::WakeUpTimeLimit | CancelCause::WorkerDraining,
+            requested_at: _,
+        }
+        | RunStopRequest::NotRequested
+        | RunStopRequest::NotInARun => LeftBody::Held,
+    }
+}
+
+/// The wait for the answer of one async body, with the work of its run
+/// (`None` outside a run).
+///
+/// The work of the body ends before its answer is given: the core then sees
+/// only what the body left. The core drops this wait when it stops the body
+/// and the body does not settle in its grace. A body that JavaScript has not
+/// started (another body held the thread) then never starts; one that runs is
+/// left ([`BodyWork::leave`]).
+pub(crate) struct BodyCall<Answer: Send + 'static> {
+    /// `None` after the answer.
+    open: Option<(AnswerWait<Answer>, Option<BodyWork>)>,
+}
+
+impl<Answer: Send + 'static> BodyCall<Answer> {
+    pub(crate) fn new(call: AnswerWait<Answer>, work: Option<BodyWork>) -> Self {
+        Self {
+            open: Some((call, work)),
+        }
+    }
+}
+
+impl<Answer: Send + 'static> Future for BodyCall<Answer> {
+    type Output = Result<Answer, CallbackFailure>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let Some((call, _work)) = this.open.as_mut() else {
+            panic!("client defect: a body call was polled after its answer");
+        };
+        let answer = std::task::ready!(Pin::new(call).poll(context));
+        this.open = None;
+        Poll::Ready(answer)
+    }
+}
+
+impl<Answer: Send + 'static> Drop for BodyCall<Answer> {
+    fn drop(&mut self) {
+        let Some((call, work)) = self.open.take() else {
+            return;
+        };
+        match (call.end_unless_taken(), work) {
+            (LeftCall::Runs(call), Some(work)) => work.leave(call),
+            (LeftCall::Runs(_) | LeftCall::Ended, _) => {}
+        }
     }
 }
 
@@ -277,21 +405,36 @@ pub fn host_work_bound() -> Envelope<u32> {
     })
 }
 
+/// What a run answered to the registration of one piece of host-held work.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HostWorkRegistration {
+    /// The run waits for the piece until `hostWorkEnd`.
+    Registered { piece_id: BigInt },
+    /// The run is being stopped: it takes no new piece.
+    RunEnding,
+    /// The run holds the most pieces that one run may hold.
+    TooMuchWork,
+    /// The body settled and every piece ended before: the run waits for
+    /// nothing any more.
+    RunOver,
+}
+
 /// Register one piece of host-held work of the run `run_token`, named
-/// `name`. Gives the piece id, or `null` when the core refused the piece.
-#[napi(ts_return_type = "NativeEnvelope<bigint | null>")]
-pub fn host_work_register(run_token: BigInt, name: String) -> Envelope<Option<BigInt>> {
+/// `name`.
+#[napi(ts_return_type = "NativeEnvelope<HostWorkRegistration>")]
+pub fn host_work_register(run_token: BigInt, name: String) -> Envelope<HostWorkRegistration> {
     sync_call("host_work_register", || {
-        let token = match u64_of_bigint("runToken", &run_token) {
-            Ok(token) => token,
-            Err(refusal) => return Envelope::Thrown(refusal.into()),
-        };
-        let Some(session) = session_of(token) else {
-            return Envelope::Value(None);
-        };
-        match session.register(&name) {
-            Some(piece_id) => Envelope::Value(Some(bigint_of_u64(piece_id))),
-            None => Envelope::Value(None),
+        match u64_of_bigint("runToken", &run_token) {
+            Ok(token) => Envelope::Value(match session_of(token) {
+                Some(session) => session.register(&name),
+                None => HostWorkRegistration::RunOver,
+            }),
+            Err(refusal) => Envelope::Thrown(refusal.into()),
         }
     })
 }
@@ -324,10 +467,47 @@ mod tests {
     fn a_refused_bigint_is_a_client_defect_envelope() {
         let refused = u64_of_bigint("runToken", &BigInt::from(-1_i64))
             .expect_err("a negative run token is outside u64");
-        let envelope: Envelope<Option<BigInt>> = Envelope::Thrown(refused.into());
+        let envelope: Envelope<HostWorkRegistration> = Envelope::Thrown(refused.into());
         assert!(matches!(
             envelope,
             Envelope::Thrown(NativeThrown::ClientDefect { .. })
         ));
+    }
+
+    fn stopped_by(cause: CancelCause) -> RunStopRequest {
+        RunStopRequest::Requested {
+            cause,
+            requested_at: chrono::Utc::now(),
+        }
+    }
+
+    #[test]
+    fn a_body_that_runs_on_after_its_time_passed_is_held() {
+        for stop in [
+            stopped_by(CancelCause::Deadline),
+            stopped_by(CancelCause::WakeUpTimeLimit),
+            stopped_by(CancelCause::WorkerDraining),
+            RunStopRequest::NotRequested,
+            RunStopRequest::NotInARun,
+        ] {
+            assert_eq!(left_body_after(stop), LeftBody::Held, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_runs_on_after_a_cancel_or_a_lost_claim_is_abandoned() {
+        for cause in [
+            CancelCause::Operator,
+            CancelCause::WorkflowEnding,
+            CancelCause::WorkflowStopSteps,
+            CancelCause::RunCancel,
+            CancelCause::ClaimLost,
+        ] {
+            assert_eq!(
+                left_body_after(stopped_by(cause)),
+                LeftBody::Abandoned,
+                "{cause:?}"
+            );
+        }
     }
 }

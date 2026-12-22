@@ -250,7 +250,9 @@ slow_fetch: TASK_TIMEOUT
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A run runs again, alone in an isolated child, only if its retry policy lists this code. Otherwise the run ends failed. |
-| An async body is still running at its timeout | `TASK_TIMEOUT` | The worker cancels the body after `timeout`. |
+| An isolated body is still running at its timeout | `TASK_TIMEOUT` | The worker kills the child. |
+| An async body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request. |
+| An async body on a shared seat goes on after its timeout and its `cancelGrace` | `TASK_STUCK` | JavaScript cannot stop a running function. The worker kills the child when its other runs have ended, and after `maxDrainTime` at the latest. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
 | A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled: the run ends after its body returns, or when the worker kills the child. |
 
 A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).

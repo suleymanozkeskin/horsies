@@ -44,6 +44,7 @@ type LeftCase =
   | "alive_after_grace"
   | "interval_after_grace"
   | "cleared_timers"
+  | "starts_itself_again"
   | "past_the_deadline"
   | "awaits_many_timers";
 
@@ -53,6 +54,7 @@ const TIMEOUTS: Record<LeftCase, { readonly timeout: number; readonly grace: num
   alive_after_grace: { timeout: 10, grace: 1 },
   interval_after_grace: { timeout: 10, grace: 1 },
   cleared_timers: { timeout: 10, grace: 3 },
+  starts_itself_again: { timeout: 10, grace: 3 },
   past_the_deadline: { timeout: 1, grace: 3 },
   awaits_many_timers: { timeout: 60, grace: 1 },
 };
@@ -82,6 +84,7 @@ const TASKS: Record<LeftKind, Record<LeftCase, TaskDefinition<LeftInput, string,
     alive_after_grace: leftTask("shared", "alive_after_grace", TIMEOUTS.alive_after_grace.timeout, TIMEOUTS.alive_after_grace.grace),
     interval_after_grace: leftTask("shared", "interval_after_grace", TIMEOUTS.interval_after_grace.timeout, TIMEOUTS.interval_after_grace.grace),
     cleared_timers: leftTask("shared", "cleared_timers", TIMEOUTS.cleared_timers.timeout, TIMEOUTS.cleared_timers.grace),
+    starts_itself_again: leftTask("shared", "starts_itself_again", TIMEOUTS.starts_itself_again.timeout, TIMEOUTS.starts_itself_again.grace),
     past_the_deadline: leftTask("shared", "past_the_deadline", TIMEOUTS.past_the_deadline.timeout, TIMEOUTS.past_the_deadline.grace),
     awaits_many_timers: leftTask("shared", "awaits_many_timers", TIMEOUTS.awaits_many_timers.timeout, TIMEOUTS.awaits_many_timers.grace),
   },
@@ -91,6 +94,7 @@ const TASKS: Record<LeftKind, Record<LeftCase, TaskDefinition<LeftInput, string,
     alive_after_grace: leftTask("isolated", "alive_after_grace", TIMEOUTS.alive_after_grace.timeout, TIMEOUTS.alive_after_grace.grace),
     interval_after_grace: leftTask("isolated", "interval_after_grace", TIMEOUTS.interval_after_grace.timeout, TIMEOUTS.interval_after_grace.grace),
     cleared_timers: leftTask("isolated", "cleared_timers", TIMEOUTS.cleared_timers.timeout, TIMEOUTS.cleared_timers.grace),
+    starts_itself_again: leftTask("isolated", "starts_itself_again", TIMEOUTS.starts_itself_again.timeout, TIMEOUTS.starts_itself_again.grace),
     past_the_deadline: leftTask("isolated", "past_the_deadline", TIMEOUTS.past_the_deadline.timeout, TIMEOUTS.past_the_deadline.grace),
     awaits_many_timers: leftTask("isolated", "awaits_many_timers", TIMEOUTS.awaits_many_timers.timeout, TIMEOUTS.awaits_many_timers.grace),
   },
@@ -102,6 +106,7 @@ const ALL_TASKS: readonly TaskDefinition<LeftInput, string, never>[] = [
   TASKS.shared.alive_after_grace,
   TASKS.shared.interval_after_grace,
   TASKS.shared.cleared_timers,
+  TASKS.shared.starts_itself_again,
   TASKS.shared.past_the_deadline,
   TASKS.shared.awaits_many_timers,
   TASKS.isolated.ends_within_grace,
@@ -109,6 +114,7 @@ const ALL_TASKS: readonly TaskDefinition<LeftInput, string, never>[] = [
   TASKS.isolated.alive_after_grace,
   TASKS.isolated.interval_after_grace,
   TASKS.isolated.cleared_timers,
+  TASKS.isolated.starts_itself_again,
   TASKS.isolated.past_the_deadline,
   TASKS.isolated.awaits_many_timers,
 ];
@@ -167,6 +173,18 @@ function workerSource(): string {
     `      clearTimeout(setTimeout(() => append(input.path, input.label + ":timeout_ran"), 600));`,
     `      clearInterval(setInterval(() => append(input.path, input.label + ":interval_ran"), 300));`,
     `      clearImmediate(setImmediate(() => append(input.path, input.label + ":immediate_ran")));`,
+    `      return ok("returned");`,
+    `    },`,
+    `  },`,
+    `  starts_itself_again: {`,
+    `    timeout: 10, grace: 3,`,
+    `    body: async (input) => {`,
+    `      let runs = 0;`,
+    `      const timer = setTimeout(() => {`,
+    `        runs += 1;`,
+    `        append(input.path, input.label + ":run_" + runs);`,
+    `        if (runs < 3) { timer.refresh(); }`,
+    `      }, 400);`,
     `      return ok("returned");`,
     `    },`,
     `  },`,
@@ -419,6 +437,13 @@ describe("work left by an async body on a live worker", () => {
         endedAtSeconds - startedAtSeconds < 2.0,
         `the run waited ${(endedAtSeconds - startedAtSeconds).toFixed(2)}s after its cleared timers`,
       );
+    }, TEST_TIMEOUT_MS);
+
+    test(`a timer that its own callback starts again is waited for until its last run [${kind}]`, async () => {
+      const { atEnd, later } = await runLeftCase(kind, "starts_itself_again", "g");
+
+      assert.deepEqual(eventsOf(atEnd), ["run_1", "run_2", "run_3"], `the run ended before the last run of its timer: ${JSON.stringify(later)}`);
+      assert.deepEqual(later, atEnd);
     }, TEST_TIMEOUT_MS);
 
     test(`a deadline that passes while left work runs keeps the result that the body returned [${kind}]`, async () => {
