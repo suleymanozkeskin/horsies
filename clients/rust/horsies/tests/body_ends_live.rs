@@ -1874,17 +1874,16 @@ fn wrong_lines(case: &Case, bodies: &[Body], ends: &[RecordedEnd]) -> Vec<String
     let mut problems = bodies_beside_each_other(bodies, 1);
     if let Some(first) = bodies.first() {
         problems.extend(wrong_row(case, first));
-        problems.extend(ends.first().and_then(|end| late_lines(case, first, end)));
+        problems.extend(ends.first().and_then(|end| late_lines(first, end)));
     }
     problems
 }
 
-/// What `first`, the first body of `case`, wrote after `end`, its recorded end. That end is written when the body
-/// ended, or when its process is gone. Only the cancel of an operator ends a run at once. The test server runs on this
-/// host, so both times come from one clock. Pure.
-fn late_lines(case: &Case, first: &Body, end: &RecordedEnd) -> Option<String> {
-    let is_late = case.stop != Stop::OperatorCancel && first.last > end.at;
-    is_late.then(|| {
+/// What `first`, the first body of a run, wrote after `end`, its recorded end. That end is written when the body ended,
+/// or when its process is gone, whatever stopped the body. The test server runs on this host, so both times come from
+/// one clock. Pure.
+fn late_lines(first: &Body, end: &RecordedEnd) -> Option<String> {
+    (first.last > end.at).then(|| {
         let late = (first.last - end.at) / 1_000;
         format!(
             "the first body wrote lines until {late} ms after its recorded end {}",
@@ -2266,20 +2265,17 @@ fn a_body_that_does_not_do_what_its_case_says_is_a_problem() -> Result<(), Strin
 }
 
 fn a_line_after_the_recorded_end_is_a_problem() -> Result<(), String> {
-    let ends_at = |id: &str, at: u64| -> Vec<String> {
+    let ends_at = |at: u64| -> Vec<String> {
         let end = RecordedEnd {
             code: "COMPLETED".to_owned(),
             at,
         };
-        late_lines(&case_of(id), &body_with("0 START, 50 END"), &end)
+        late_lines(&body_with("0 START, 50 END"), &end)
             .into_iter()
             .collect()
     };
-    has(&ends_at("shared_async_task_returns", 50_000), 0)?;
-    has(&ends_at("shared_async_task_returns", 49_999), 1)?;
-    // The cancel of an operator ends the run at once, and the body later.
-    let cancelled = "shared_async_task_stops_at_the_request_of_an_operator";
-    has(&ends_at(cancelled, 10_000), 0)
+    has(&ends_at(50_000), 0)?;
+    has(&ends_at(49_999), 1)
 }
 
 fn every_case_of_the_list_that_rust_has_has_a_program() -> Result<(), String> {
