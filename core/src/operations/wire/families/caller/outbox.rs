@@ -34,8 +34,8 @@ use crate::broker::registries::{
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::defaults::{KEY_TEXT_STORED_MAXIMUM, OPERATOR_REASON_MAXIMUM};
 use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendBatch,
-    TaskSendItem, TaskSendTrace,
+    DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
+    TaskSendBatch, TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::key_horizon::KeyKeepWindow;
 use crate::core::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
@@ -311,8 +311,10 @@ fn raw_task_item(
             task_name: task_name.to_owned(),
             queue_override,
             priority,
+            priority_source: OptionSource::of(item.priority.is_some()),
             max_attempts,
             retention_class_id: 1,
+            retention_source: OptionSource::of(item.retention.is_some()),
             plain_input: item.input.0.clone(),
             due: item.due.0,
             deadline: item.deadline.map(|deadline| deadline.0),
@@ -465,6 +467,7 @@ fn raw_start_item(
             version: Some(to_i16(target.version.0)),
             priority_override: item.priority.map(|priority| to_i16(priority.0)),
             retention_class_id: 1,
+            retention_source: OptionSource::of(item.retention.is_some()),
             plain_input: item.input.0.clone(),
             due: item.due.of_workflow(),
             deadline: item.deadline.0,

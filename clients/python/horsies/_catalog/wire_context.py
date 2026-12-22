@@ -1946,7 +1946,8 @@ class CtxSendReq:
     task_run_id: uuid.UUID | None = None
     task_name: str
     queue_override: str | None = None
-    priority: int
+    priority_override: int | None = None
+    queue_priority: int
     max_attempts: int
     retention: CtxSendReqRetention | None = None
     plain_input: bytes
@@ -7737,7 +7738,9 @@ def _enc_CtxSendReq(val: CtxSendReq, enc: WireEncoder) -> dict[str, object]:
     obj['task_name'] = val.task_name
     if (v := val.queue_override) is not None:
         obj['queue_override'] = v
-    obj['priority'] = val.priority
+    if (v := val.priority_override) is not None:
+        obj['priority_override'] = v
+    obj['queue_priority'] = val.queue_priority
     obj['max_attempts'] = val.max_attempts
     if (v := val.retention) is not None:
         obj['retention'] = _enc_CtxSendReqRetention(v, enc)

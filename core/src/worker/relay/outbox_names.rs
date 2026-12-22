@@ -40,8 +40,8 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{read_workflow_run_definition, WorkflowReadOutcome};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
-    PreparedTaskSendBatch, SendValidationError, TaskSendItem,
+    encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedOnceKey,
+    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendItem,
 };
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
@@ -203,8 +203,10 @@ fn resolve_task_item(
         task_name: item.task_name.clone(),
         queue_override: item.queue_override.clone(),
         priority,
+        priority_source: OptionSource::of(item.priority.is_some()),
         max_attempts,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.kind().is_some()),
         plain_input: Vec::new(),
         due: item.due,
         deadline: item.deadline,
@@ -267,6 +269,7 @@ fn resolve_start_item(
         version: Some(item.version),
         priority_override: item.priority_override,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.kind().is_some()),
         plain_input: plain,
         due: item.due,
         deadline: item.deadline,

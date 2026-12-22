@@ -1537,7 +1537,7 @@ fn started_child_root(
         step_seq,
         placement,
         run_due_at,
-        request_digest: workflow_request_digest(&spec.workflow_name, meta.version, &input, &[]),
+        request_digest: workflow_request_digest(&spec.workflow_name, &input, &[]),
         workflow_version_id: meta.workflow_version_id,
         form: meta.form,
         build_stage,

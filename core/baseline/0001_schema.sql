@@ -1276,7 +1276,8 @@ CREATE TABLE horsies_idempotency_keys (
     key_digest uuid NOT NULL,             -- 128-bit digest of (subject kind, scope name, key text)
     subject_id uuid NOT NULL,             -- the newest task run or workflow run of the key (a key moves to a new run
                                           -- after the end of its run and its keep window)
-    request_digest uuid NOT NULL,         -- S5, R03p, R04p: the same request or another request
+    request_digest uuid NOT NULL,         -- S5, R03p, R04p: the same request or another request:
+                                          -- the target, the plain input and the options that the caller gave
     expires_at timestamptz NULL,          -- set when the subject ends: end + keep, or 'infinity' when keep IS NULL
     keep interval NULL,                   -- post-end window (>= 0), or NULL for indefinite retention (Once.forever)
     subject_kind smallint NOT NULL,       -- 1 task run, 2 workflow run
@@ -1680,7 +1681,7 @@ CREATE TABLE horsies_workflow_runs (
     id uuid NOT NULL,
     root_workflow_run_id uuid NOT NULL,
     parent_workflow_run_id uuid NULL,
-    request_digest uuid NOT NULL,         -- R04p: workflow version + typed inputs
+    request_digest uuid NOT NULL,         -- R04p: the workflow, the typed input and the options that the caller gave
     key_digest uuid NULL,                 -- the idempotency key of the workflow run
     limit_key_digest uuid NULL,           -- a limited workflow run: its limit key
     rerun_of_workflow_run_id uuid NULL,   -- origin 4: the source of a rerun (the lineage)

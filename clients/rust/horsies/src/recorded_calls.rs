@@ -41,7 +41,7 @@ use horsies_core::operations::wire::context::scalars::{Small, StepPriority};
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, LocationRetentionWire, TaskSendDeadline, TaskSendDue, WorkflowStartDeadline,
 };
-use horsies_core::operations::wire::scalars::Decimal;
+use horsies_core::operations::wire::scalars::{Decimal, Int};
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
     ValueCodec as CoreValueCodec, ValueCodecError, decode_stored_bytes,
@@ -115,9 +115,9 @@ fn once_of(call: CallName, key: &Once) -> Result<ContextOnceWire, InvalidCall> {
 
 /// The request of `ctx.send` for `call`, with the idempotency key `key` when it has one.
 ///
-/// The core stores the priority and the number of attempts as the request gives them. The attempts come from the
-/// definition that made the call. The priority is the one of the call, else the one of the queue that the call names,
-/// else the one of the queue of the definition. A task that the database does not register is refused by its name
+/// The core stores the number of attempts as the request gives it, from the definition that made the call. The priority
+/// is the one of the call. A call that names none has the priority of the queue that it goes to: the queue that the
+/// call names, else the queue of the definition. A task that the database does not register is refused by its name
 /// (`SENT_RUN_NOT_IN_DEFINITIONS`), whatever the request holds.
 fn send_call_of<In: Value, T, E>(
     specs: &CallSpecs,
@@ -128,10 +128,9 @@ fn send_call_of<In: Value, T, E>(
     let (_target, item) = wire::task_target_and_item(specs, call, key, name)?;
     let definition = call.send_facts();
     let max_attempts = crate::link::narrowed::<u32, i16>("max_attempts", definition.max_attempts);
-    let priority = match (item.priority, &call.options().queue) {
-        (Some(priority), _) => crate::link::narrowed::<i64, i16>("priority", priority.get()),
-        (None, Some(named)) => i16::from(named.priority()),
-        (None, None) => i16::from(definition.queue_priority),
+    let queue_priority = match &call.options().queue {
+        Some(named) => i16::from(named.priority()),
+        None => i16::from(definition.queue_priority),
     };
     let deadline = match call.options().deadline.as_ref() {
         None => None,
@@ -150,7 +149,8 @@ fn send_call_of<In: Value, T, E>(
         task_run_id: None,
         task_name: wire::text(name, "task", call.task_name())?,
         queue_override: item.queue,
-        priority: Small(priority),
+        priority_override: item.priority.map(step_priority),
+        queue_priority: Small(queue_priority),
         max_attempts: Small(max_attempts),
         retention: item.retention,
         plain_input: item.input,
@@ -161,6 +161,14 @@ fn send_call_of<In: Value, T, E>(
         trace: crate::trace_context::context_trace(name, "input")?,
         sent_at: None,
     })
+}
+
+/// The priority that a call names, in the form of a recorded call.
+fn step_priority<const LOW: i64, const HIGH: i64>(priority: Int<LOW, HIGH>) -> StepPriority {
+    StepPriority(crate::link::narrowed::<i64, i16>(
+        "priority",
+        priority.get(),
+    ))
 }
 
 fn scope_of(scope: DeadlineScope) -> DeadlineScopeWire {
@@ -200,12 +208,7 @@ fn start_call_named<S: StartCall>(
         workflow_run_id: None,
         workflow_name: wire::text(name, "workflow", parts.name)?,
         version: Some(Small(version)),
-        priority_override: item.priority.map(|priority| {
-            StepPriority(crate::link::narrowed::<i64, i16>(
-                "priority",
-                priority.get(),
-            ))
-        }),
+        priority_override: item.priority.map(step_priority),
         retention: item.retention,
         plain_input: item.input,
         due: due_of(item.due.0),
@@ -1557,11 +1560,19 @@ mod tests {
         };
         let request = send_call_of(&specs, &Ships::call(1), None).expect("a request");
         assert_eq!(
-            (request.priority, request.max_attempts),
-            (Small(7), Small(4))
+            (
+                request.priority_override,
+                request.queue_priority,
+                request.max_attempts
+            ),
+            (None, Small(7), Small(4))
         );
         let named = send_call_of(&specs, &Ships::call(1).priority(3), None).expect("a request");
-        assert_eq!((named.priority, named.max_attempts), (Small(3), Small(4)));
+        assert_eq!(named.priority_override, Some(StepPriority(3)));
+        assert_eq!(
+            (named.queue_priority, named.max_attempts),
+            (Small(7), Small(4))
+        );
     }
 
     #[test]
@@ -1578,11 +1589,13 @@ mod tests {
         let request = |call: TaskCall<i64, i64, crate::NoError>| {
             send_call_of(&specs, &call, None).expect("a request")
         };
-        assert_eq!(request(Ships::call(1).queue(BULK)).priority, Small(90));
+        let unnamed = request(Ships::call(1).queue(BULK));
         assert_eq!(
-            request(Ships::call(1).queue(BULK).priority(3)).priority,
-            Small(3)
+            (unnamed.priority_override, unnamed.queue_priority),
+            (None, Small(90))
         );
+        let named = request(Ships::call(1).queue(BULK).priority(3));
+        assert_eq!(named.priority_override, Some(StepPriority(3)));
     }
 
     #[test]

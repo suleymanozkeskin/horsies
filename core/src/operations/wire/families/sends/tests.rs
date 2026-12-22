@@ -175,6 +175,40 @@ async fn a_keyed_wire_send_made_twice_answers_replayed_with_the_first_run() {
     assert!(second["item"]["end"].is_null());
 }
 
+/// The caller left the priority and the retention out, so they are no part of
+/// its request: the same call after a deploy that changed both is the same
+/// request. An option that the caller gives is a part of it.
+#[tokio::test]
+async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_is_the_same_request()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"k\":1}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("order-1");
+    item["priority"] = Value::Null;
+    item["retention"] = Value::Null;
+    let (first, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    for deploy in [
+        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    ] {
+        let statement = sql::query(deploy);
+        let statement = if deploy.contains("$1") {
+            statement.bind(fixture.forever_class)
+        } else {
+            statement
+        };
+        let _changed = statement.execute(&fixture.pool).await.expect("deploy");
+    }
+    let (again, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    assert_eq!(again["item"]["kind"], "replayed", "{again}");
+    assert_eq!(run_of(&first["item"]), run_of(&again["item"]));
+    item["priority"] = json!(7);
+    let other = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(other["class"], "KeyConflict", "{other}");
+}
+
 #[tokio::test]
 async fn a_subsecond_key_window_in_microseconds_is_accepted_and_stored() {
     let fixture = TaskSendFixture::new().await;

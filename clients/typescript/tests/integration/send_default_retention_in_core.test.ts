@@ -96,8 +96,8 @@ async function classOfRun(
 }
 
 describe("send and start default retention lives in the core", () => {
-  test("encodeRetentionOption returns null when neither call nor definition sets retention", () => {
-    assert.equal(encodeRetentionOption(undefined, undefined), null);
+  test("encodeRetentionOption returns null when the call names no retention", () => {
+    assert.equal(encodeRetentionOption(undefined), null);
   });
 
   test("send and start with no retention land in the registered default class", async () => {

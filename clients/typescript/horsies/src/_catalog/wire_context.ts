@@ -979,7 +979,8 @@ export interface CtxSendReq {
   readonly taskRunId?: string | null | undefined;
   readonly taskName: string;
   readonly queueOverride?: string | null | undefined;
-  readonly priority: number;
+  readonly priorityOverride?: number | null | undefined;
+  readonly queuePriority: number;
   readonly maxAttempts: number;
   readonly retention?: CtxSendReqRetention | null | undefined;
   readonly plainInput: Uint8Array;
@@ -7203,7 +7204,12 @@ function encCtxSendReq(val: CtxSendReq, enc: WireEncoder): Record<string, WireJs
     obj["queue_override"] = vQueueOverride;
   }
 
-  obj["priority"] = val.priority;
+  if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
+    const vPriorityOverride = val.priorityOverride;
+    obj["priority_override"] = vPriorityOverride;
+  }
+
+  obj["queue_priority"] = val.queuePriority;
   obj["max_attempts"] = val.maxAttempts;
 
   if (val.retention !== undefined && val.retention !== null) {

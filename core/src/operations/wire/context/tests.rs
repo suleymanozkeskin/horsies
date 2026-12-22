@@ -283,7 +283,7 @@ fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 32_768,
     });
     assert_eq!(
@@ -809,7 +809,7 @@ fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireO
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": {"kind": "days", "days": 14},
         "plain_input": input,
@@ -863,6 +863,32 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
     }
 }
 
+/// The options that a recorded send leaves out come from the definition: its run
+/// has the priority of its queue, and its request does not name one.
+#[test]
+fn a_recorded_send_tells_the_options_that_its_call_names_from_the_ones_of_the_definition() {
+    use crate::core::history::enqueue::OptionSource;
+
+    let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
+    let options_of = |change: fn(&mut Value)| {
+        let (mut members, out) = recorded_send(|_| Value::Null);
+        change(&mut members);
+        let values = out.into_values();
+        let item = SendCall::read_arguments(&Reader::root(&members, ValueArea::new(&values)))
+            .expect("a recorded send")
+            .into_item(1, recording_run);
+        (item.priority, item.priority_source, item.retention_source)
+    };
+    assert_eq!(
+        options_of(|members| members["retention"] = Value::Null),
+        (50, OptionSource::Definition, OptionSource::Definition)
+    );
+    assert_eq!(
+        options_of(|members| members["priority_override"] = json!(5)),
+        (5, OptionSource::Caller, OptionSource::Caller)
+    );
+}
+
 #[test]
 fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
     use super::requests::StartCall;
@@ -876,7 +902,7 @@ fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": null,
         "plain_input": input,

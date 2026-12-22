@@ -14,9 +14,9 @@ use crate::core::defaults::{
     OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, DeclaredRunLimitBinding, PrepareSendConfig, PreparedOnceKey,
-    PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
-    TaskSendItem, TaskSendTrace,
+    encode_send_options_fingerprint, DeclaredRunLimitBinding, OptionSource, PrepareSendConfig,
+    PreparedOnceKey, PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendDeadline,
+    TaskSendDue, TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::fingerprint::task_rerun_request_digest;
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
@@ -517,10 +517,12 @@ pub fn prepare_task_rerun_from_source(
     let fp_item = TaskSendItem {
         task_run_id: Some(new_task_run_id),
         task_name: run.task_name.clone(),
-        queue_override: queue_override.clone(),
+        queue_override: request.queue_override.clone(),
         priority,
+        priority_source: OptionSource::of(request.priority.is_some()),
         max_attempts,
         retention_class_id: request.retention_class_id,
+        retention_source: OptionSource::Definition,
         plain_input: Vec::new(),
         due: request.due,
         deadline: request.deadline,

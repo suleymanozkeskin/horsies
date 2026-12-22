@@ -2360,12 +2360,7 @@ impl DurableContext {
                 }
             }
 
-            let req_digest = workflow_request_digest(
-                &req.workflow_name,
-                child_version_num,
-                &req.plain_input,
-                &[],
-            );
+            let req_digest = workflow_request_digest(&req.workflow_name, &req.plain_input, &[]);
             let (child_seg, child_first_seq, child_build_stage): (
                 Option<i32>,
                 Option<i32>,

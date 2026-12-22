@@ -66,8 +66,8 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
-    PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
+    PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
@@ -687,8 +687,10 @@ async fn prepare_plain_send(
         queue_override: None,
         plain_input: payload.to_vec(),
         priority: 50,
+        priority_source: OptionSource::Definition,
         max_attempts,
         retention_class_id: fx.period_14d_class,
+        retention_source: OptionSource::Definition,
         due,
         deadline: None,
         once,
@@ -1511,8 +1513,10 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             queue_override: None,
             plain_input: format!("end-batch-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 3,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: None,
@@ -3208,8 +3212,10 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
             queue_override: None,
             plain_input: format!("batch-lost-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 2,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: if i % 2 == 0 {

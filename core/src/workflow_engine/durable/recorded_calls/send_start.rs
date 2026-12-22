@@ -42,10 +42,7 @@ use crate::broker::enqueue_task::{
 };
 use crate::broker::error::BrokerError;
 use crate::catalog::{DeployCode, RunEndKind};
-use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, prepare_task_send, PrepareSendConfig, TaskSendItem,
-};
-use crate::core::history::identity::fingerprint::task_request_digest;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::db::{IsolationLevel, SqlScript, Transaction, WorkDeadline};
 use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
@@ -59,7 +56,6 @@ use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail, SentCal
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart, WorkflowStartItem,
 };
-use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 use crate::workflow_engine::start_statement::{
     apply_start_items_with_lineage_on_tx, StartLimitDisposition, StartLineage, StartMode,
     StartWorkflowError, StartWorkflowItemOutcome,
@@ -254,34 +250,49 @@ pub(super) struct NewRecordedStep {
     pub target_text: String,
 }
 
-/// The step input digest of a send: the request digest (the task, the plain
-/// input and the options, never the run id) and the key text.
+/// The step input digest of a send: the task, the plain input and the key
+/// text. The options are not in it, as in the digest of a step: a deploy that
+/// changes a retry policy, a priority or a retention is no other call.
 fn send_digest(item: &TaskSendItem) -> Uuid {
-    let request = task_request_digest(
+    keyed_digest(
+        DurableStepKind::Send,
         &item.task_name,
         &item.plain_input,
-        &encode_send_options_fingerprint(item),
-    );
-    let key = item.once.as_ref().map(|once| once.key.as_str());
-    keyed_digest(DurableStepKind::Send, &item.task_name, request, key)
+        item.once.as_ref(),
+    )
 }
 
-/// The step input digest of a start: the start's request digest and its key text.
+/// The step input digest of a start: the workflow, the plain input and the key
+/// text. Its version and its options are not in it, as in [`send_digest`].
 pub(super) fn start_digest(item: &WorkflowStartItem) -> Uuid {
-    let request = compute_workflow_start_digest(item);
-    let key = item.once.as_ref().map(|once| once.key.as_str());
-    keyed_digest(DurableStepKind::Start, &item.workflow_name, request, key)
+    keyed_digest(
+        DurableStepKind::Start,
+        &item.workflow_name,
+        &item.plain_input,
+        item.once.as_ref(),
+    )
 }
 
-fn keyed_digest(kind: DurableStepKind, name: &str, request: Uuid, key: Option<&str>) -> Uuid {
-    let mut bytes = request.as_bytes().to_vec();
-    match key {
-        Some(text) => {
+/// The digest of a recorded call to `name`. A call with no key has its own
+/// mark, and the length of a key stands before its text, so no key and input
+/// read as another key and input.
+fn keyed_digest(
+    kind: DurableStepKind,
+    name: &str,
+    plain_input: &[u8],
+    once: Option<&SendOnce>,
+) -> Uuid {
+    let mut bytes = Vec::with_capacity(plain_input.len());
+    match once {
+        Some(once) => {
             bytes.push(1);
-            bytes.extend_from_slice(text.as_bytes());
+            let key_length = u64::try_from(once.key.len()).unwrap_or(u64::MAX);
+            bytes.extend_from_slice(&key_length.to_be_bytes());
+            bytes.extend_from_slice(once.key.as_bytes());
         }
         None => bytes.push(0),
     }
+    bytes.extend_from_slice(plain_input);
     compute_durable_input_digest(kind, name, &bytes)
 }
 
@@ -962,5 +973,45 @@ pub(super) fn start_refusal(
             let run = format!("workflow run {workflow_run_id}, which step {step_seq} starts,");
             Err(ContractBreach::impossible(run, "it exists before its start").into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keyed(key: &str, input: &[u8]) -> WorkflowStartItem {
+        let mut item = WorkflowStartItem::new("orders.flow", Some(1), 1, input.to_vec());
+        item.once = Some(SendOnce::new(key, 60).expect("a key"));
+        item
+    }
+
+    #[test]
+    fn the_digest_of_a_start_holds_its_name_its_input_and_its_key_and_no_option() {
+        let base = keyed("k", b"1");
+        let after_a_deploy = WorkflowStartItem {
+            version: Some(2),
+            priority_override: Some(7),
+            retention_class_id: 9,
+            ..base.clone()
+        };
+        assert_eq!(start_digest(&base), start_digest(&after_a_deploy));
+        let without_key = WorkflowStartItem::new("orders.flow", Some(1), 1, b"1".to_vec());
+        for other in [
+            without_key,
+            keyed("l", b"1"),
+            keyed("k", b"2"),
+            WorkflowStartItem {
+                workflow_name: "refunds.flow".to_owned(),
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(start_digest(&base), start_digest(&other), "{other:?}");
+        }
+        assert_ne!(
+            start_digest(&keyed("a", b"b1")),
+            start_digest(&keyed("ab", b"1")),
+            "the key and the input do not run together"
+        );
     }
 }
