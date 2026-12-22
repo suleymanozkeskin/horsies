@@ -3012,6 +3012,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::IdGenerationFailed => {
             Some(horsies_core::refusal::RefusalCode::IdGenerationFailed)
         }
+        ReasonCode::TextHasNul => Some(horsies_core::refusal::RefusalCode::TextHasNul),
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
@@ -3519,7 +3520,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::IdGenerationFailed => {
             Some(ReasonCode::IdGenerationFailed)
         }
-        horsies_core::refusal::RefusalCode::TextHasNul => None,
+        horsies_core::refusal::RefusalCode::TextHasNul => Some(ReasonCode::TextHasNul),
         horsies_core::refusal::RefusalCode::KeyConflict => None,
         horsies_core::refusal::RefusalCode::RunLimitFull => Some(ReasonCode::RunLimitFull),
         horsies_core::refusal::RefusalCode::RunOfAnotherDefinition => {
