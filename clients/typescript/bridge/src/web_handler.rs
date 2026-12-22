@@ -1,5 +1,6 @@
 //! `CoreWebHandler`: N-API wrapper around `horsies_core::web::WebHandler`.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use horsies_core::web::{
@@ -80,6 +81,43 @@ impl From<RouteAccess> for NativeRouteAccess {
 
 fn parse_method(text: &str) -> Result<Method, String> {
     Method::from_bytes(text.as_bytes()).map_err(|_| format!("invalid HTTP method {text:?}"))
+}
+
+/// The declared step limit of one durable function version of the app.
+#[napi(object)]
+pub struct NativeSegmentLimit {
+    pub name: String,
+    pub version: i32,
+    pub step_limit: i32,
+}
+
+/// The declared step limits of the durable function versions of the app.
+fn parse_segment_limits(
+    entries: Vec<NativeSegmentLimit>,
+) -> Result<BTreeMap<(String, i16), u32>, String> {
+    let mut limits = BTreeMap::new();
+    for entry in entries {
+        let version = i16::try_from(entry.version).map_err(|_| {
+            format!(
+                "the segment limit version {} of {} is outside the workflow version bound",
+                entry.version, entry.name
+            )
+        })?;
+        if version < 1 {
+            return Err(format!(
+                "the segment limit version {version} of {} is below 1",
+                entry.name
+            ));
+        }
+        let limit = u32::try_from(entry.step_limit).map_err(|_| {
+            format!(
+                "the segment limit {} of {} is negative",
+                entry.step_limit, entry.name
+            )
+        })?;
+        let _previous = limits.insert((entry.name, version), limit);
+    }
+    Ok(limits)
 }
 
 fn parse_verdict(field: &str, text: &str) -> Result<Verdict, String> {
@@ -169,17 +207,37 @@ impl CoreWebHandler {
     }
 }
 
-/// Create a `CoreWebHandler` from a standalone `CoreClient`.
+/// Create a `CoreWebHandler` from a standalone `CoreClient`, with the declared step limit of each durable function
+/// version of the app.
 #[napi(ts_return_type = "NativeEnvelope<CoreWebHandler>")]
-pub fn create_web_handler(client: &CoreClient, allow_commands: bool) -> Envelope<CoreWebHandler> {
-    sync_call("create_web_handler", || match client.standalone_arc() {
-        Some(arc) => Envelope::Value(CoreWebHandler {
-            inner: Arc::new(CoreHandler::from_client(arc, allow_commands)),
-        }),
-        None => Envelope::Thrown(NativeThrown::ClientDefect {
-            subject: "create_web_handler".to_owned(),
-            rule: "WebUi requires a standalone Horsies client (not a TestRuntime client)"
-                .to_owned(),
-        }),
+pub fn create_web_handler(
+    client: &CoreClient,
+    allow_commands: bool,
+    segment_limits: Vec<NativeSegmentLimit>,
+) -> Envelope<CoreWebHandler> {
+    sync_call("create_web_handler", || {
+        let Some(arc) = client.standalone_arc() else {
+            return Envelope::Thrown(NativeThrown::ClientDefect {
+                subject: "create_web_handler".to_owned(),
+                rule: "WebUi requires a standalone Horsies client (not a TestRuntime client)"
+                    .to_owned(),
+            });
+        };
+        let limits = match parse_segment_limits(segment_limits) {
+            Ok(limits) => limits,
+            Err(rule) => {
+                return Envelope::Thrown(NativeThrown::ClientDefect {
+                    subject: "create_web_handler".to_owned(),
+                    rule,
+                });
+            }
+        };
+        Envelope::Value(CoreWebHandler {
+            inner: Arc::new(CoreHandler::from_client_with_segment_limits(
+                arc,
+                allow_commands,
+                limits,
+            )),
+        })
     })
 }

@@ -592,6 +592,30 @@ impl Registry {
             .max_by_key(|entry| entry.version)
     }
 
+    /// The declared step limit of each durable function version of the app.
+    pub(crate) fn segment_limits(&self) -> std::collections::BTreeMap<(String, i16), u32> {
+        let mut limits = std::collections::BTreeMap::new();
+        for entry in &self.workflows {
+            match &entry.kind {
+                WorkflowKindEntry::Durable { spec, .. } => {
+                    let version = i16::try_from(entry.version).unwrap_or_else(|_| {
+                        crate::link::defect(
+                            "segment_limits".to_owned(),
+                            format!(
+                                "the workflow version {} of {} is outside 1 to 32767",
+                                entry.version, entry.name
+                            ),
+                        )
+                    });
+                    let _previous =
+                        limits.insert((entry.name.to_owned(), version), spec.max_steps_per_segment);
+                }
+                WorkflowKindEntry::Graph { .. } => {}
+            }
+        }
+        limits
+    }
+
     /// Lightweight, body-free call metadata for building sends, starts, and graph nodes, under the stored value limit
     /// `stored_value_limit` of the cluster; no stored options of the steps.
     pub(crate) fn call_specs(&self, stored_value_limit: StoredValueLimit) -> Arc<CallSpecs> {
