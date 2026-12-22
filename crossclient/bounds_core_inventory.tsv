@@ -588,10 +588,11 @@ core/src/test_runtime/stepping.rs	75	CHILD_EXIT_SIGNAL	i32	9	no
 core/src/test_support/allocator.rs	21	HELD_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/allocator.rs	24	PEAK_BYTES	Cell<isize>	const { Cell::new(0) }	no
 core/src/test_support/database.rs	54	MAX_PREFIX_BYTES	usize	24	no
+core/src/test_support/database.rs	318	TERMINATE_WAIT_MS	i64	10_000	no
 core/src/test_support/log_capture.rs	33	MAX_CAPTURED_EVENTS	usize	10_000	no
-core/src/test_support/mod.rs	37	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
-core/src/test_support/mod.rs	58	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
-core/src/test_support/mod.rs	66	MIGRATED_POOL_CONNECTIONS	u32	5	no
+core/src/test_support/mod.rs	38	TEST_KEY_HORIZON	crate::KeyHorizon	match crate::KeyHorizon::from_days(1) {	no
+core/src/test_support/mod.rs	59	TEST_WORK_BOUND	Duration	Duration::from_secs(60)	no
+core/src/test_support/mod.rs	67	MIGRATED_POOL_CONNECTIONS	u32	5	no
 core/src/test_support/owed_notices.rs	20	OUTBOX_EMPTY_DRAINS	u32	500	no
 core/src/test_support/owed_notices.rs	21	OUTBOX_EMPTY_INTERVAL	Duration	Duration::from_millis(10)	no
 core/src/test_support/owed_notices.rs	24	PUMP_IDLE_POLLS	u32	1_000	no
@@ -878,8 +879,22 @@ clients/rust/horsies/src/child.rs	21	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	162	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	44	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
 clients/rust/horsies/src/compile.rs	49	DAY_FRACTION_DIGITS	u32	14	no
-clients/rust/horsies/src/definitions.rs	2288	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2291	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	1152	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1154	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1198	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1200	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1410	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1412	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1435	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1437	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1526	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1528	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1567	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1569	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1874	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1876	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	2351	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2354	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	968	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/graph_build.rs	39	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/step_connection.rs	23	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no

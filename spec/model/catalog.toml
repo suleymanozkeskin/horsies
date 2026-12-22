@@ -1297,6 +1297,7 @@ DeadlinePassed = ["l_task", "l_workflow"]
 # (#[code_catalog(remedy = "...")]). tools/gen_code_sets.py reports every difference.
 NODE_ID_REPEATED = "Give each node of the graph a node id that no other node of the graph uses."
 NODE_ID_INVALID = "Give the node an id of 1 to 255 UTF-8 bytes."
+NODE_INPUT_TYPE_MISMATCH = "Give the static input a value of the input type of the node's task or workflow, or change that input type."
 NODE_VALUE_USED_OUTSIDE_INPUT = "Place the node in the input of the node that needs its value; never use its value as a plain value in builder code."
 NODE_INPUT_NOT_A_DEPENDENCY = "Add the node whose value this input reads to the node's `waits_for`, or remove the read."
 NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR = "Make the node's `waits_for` require the source node to complete (`AllOf` with it), or read `outcome()` instead of `value()`."
