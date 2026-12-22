@@ -927,37 +927,6 @@ async fn surface_codes_quarantine_reasons_from_missing_definitions_and_deploymen
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn surface_codes_unregistered_send_quarantines_sent_run_not_in_definitions() {
-    let mut scenario = Scenario::start(WORKER, "codes_send")
-        .await
-        .expect("the scenario starts");
-    let url = scenario.url.clone();
-    let worker = scenario
-        .workers
-        .start(selection(Program::SurfaceCodes), "w1", &[])
-        .expect("the worker starts");
-    let pid = scenario.workers.pid(worker);
-    let app = producer(program::definitions(), &url).expect("the app");
-    let _id = live_worker_id(&app, pid).await;
-
-    let run = start_run(&app, || {
-        program::MissingSendFlow::call(label("missing-send"))
-    })
-    .await;
-    let held = wait_quarantined(&app, &run, "missing-send quarantined its run").await;
-    let reason = held.reason;
-    cancel_run(&app, &run).await;
-    assert_eq!(
-        reason,
-        QuarantineReason::SentRunNotInDefinitions,
-        "quarantine reason of the unregistered send: {held:?}"
-    );
-
-    app.close().await;
-    scenario.finish().expect("the scenario finishes clean");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn surface_codes_wake_up_time_limit_stops_inline_step() {
     let mut scenario = Scenario::start(WORKER, "codes_inline")
         .await

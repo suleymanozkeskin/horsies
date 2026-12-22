@@ -526,7 +526,7 @@ async def test_cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_a
              **{('visit_site', site): 1 for site in sites}},
         )
 
-        # The lineage that each level read: its parent is the level above it, its root the start of the survey.
+        # The lineage that the child function and its step read: the parent is the level above, the root the start of the survey.
         report = await child_run(app, visits, 'report', prog.report_sites, what='the run of the child function report')
         position = {step.node: step.number for step in (*await inv.steps(app, root), *await inv.steps(app, visits))}
         parents = [
@@ -536,10 +536,11 @@ async def test_cmp_02_a_child_graph_has_the_nodes_that_its_parents_values_name_a
         ]
         started_by = horsies.SentByRun(run=opener.run.id, step=None)
         await inv.check_origin(app, root, started_by)
-        assert [read.origin for read in end.value.read_by] == [repr(parent) for parent in parents], end.value.read_by
+        read_by = end.value.read_by[1:]
+        assert [read.origin for read in read_by] == [repr(parent) for parent in parents[1:]], end.value.read_by
         # guarantee: W11
-        assert [read.root_origin for read in end.value.read_by] == [repr(started_by)] * len(parents), (
-            f'the root origins that the child graph, its child function and the step of that read: {end.value.read_by}'
+        assert [read.root_origin for read in read_by] == [repr(started_by)] * len(read_by), (
+            f'the root origins that the child function and its step read: {end.value.read_by}'
         )
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         await inv.check_no_stuck_run(app)

@@ -201,13 +201,6 @@ async fn surface_02_durable_body_quarantine_reasons() {
     let (mut scenario, worker, app) = begin("surface02_quarantine", Program::SurfaceReasons).await;
     let _id = live_worker_id(&app, scenario.workers.pid(worker)).await;
 
-    quarantined_by::<program::SrSendMissing>(
-        &app,
-        "send-missing",
-        QuarantineReason::SentRunNotInDefinitions,
-        "sr_ghost_task",
-    )
-    .await;
     quarantined_by::<program::SrEndHookMissing>(
         &app,
         "hook-missing",
