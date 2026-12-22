@@ -6,6 +6,8 @@ definitions that UTF-8 cannot encode (`TEXT_NOT_UTF8`, the subject names which t
 (`DATABASE_URL_MALFORMED`), an error code that is not text (`ERROR_CODE_TEXT_INVALID`), an app database name listed
 twice (`APP_DATABASE_NAME_REPEATED`), a length below zero (`DURATION_NOT_ABOVE_ZERO`), and the settings of the app
 that the bridge reads in a fixed width (`VALUE_OUT_OF_BOUND` with the bound of the API model, `definitions.toml`).
+Each number and each text of the settings that the bridge reads is checked here, so `create` answers `InvalidConfig` for
+it and the bridge does not raise.
 Every function reads its arguments and does no I/O. The problems are public `ConfigProblem`s, not host problems: a host
 problem carries a code of the client only.
 """
@@ -39,8 +41,28 @@ SCHEDULER_INTERVAL_MAXIMUM: Final[timedelta] = timedelta(seconds=60)
 """The scheduler check interval is whole seconds from 1 to 60."""
 
 WIRE_INTEGER_MAXIMUM: Final[int] = 18_446_744_073_709_551_615
-_MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
 """The widest unsigned field of the core: no setting is above it, and no setting is negative."""
+
+WIRE_COUNT_MAXIMUM: Final[int] = 4_294_967_295
+"""The largest count of the settings that the bridge reads: a number of 32 bits with no sign."""
+
+WIRE_COUNT_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        'pool_size',
+        'count',
+        'seats_per_process',
+        'database_step_connections',
+        'recycle_after_count',
+        'wake_up_crash_limit',
+        'prefetch_buffer',
+    }
+)
+"""The settings that the bridge reads as a count of 32 bits. It reads each other number with 64 bits."""
+
+_URL_FIELDS: Final[frozenset[str]] = frozenset({'url', 'pooler_session_url', 'session_url'})
+"""The settings that hold a database URL."""
+
+_MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
 
 
 def _problem(code: CheckProblemCode, subject: str, detail: str) -> ConfigProblem:
@@ -296,38 +318,61 @@ def _is_duration_micros_field(path: str) -> bool:
     return key.endswith('_us') or key == 'every_micros'
 
 
-# SAFETY: `value` is a value of the compiled client settings (a number, text, list or mapping); the function reports a number outside its bound and walks into lists and mappings.
-def _integer_problems(path: str, value: object, found: list[ConfigProblem]) -> None:
-    """A whole number of the compiled settings below 0 or above `WIRE_INTEGER_MAXIMUM`, and the same in a nested list
-    or mapping. A duration in microseconds below zero is `DURATION_NOT_ABOVE_ZERO`. A boolean is not a number here."""
+def _shown(text: str) -> str:
+    """`text` with each lone surrogate as its escape, so that UTF-8 can encode a subject that holds it. Pure."""
+    return text.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _integer_problem(path: str, value: int) -> ConfigProblem | None:
+    """The problem of a whole number at `path` that is below 0 or above the width of its field, else `None`. A duration
+    in microseconds below zero is `DURATION_NOT_ABOVE_ZERO`. Pure."""
+    maximum = WIRE_COUNT_MAXIMUM if path.rsplit('.', 1)[-1] in WIRE_COUNT_FIELDS else WIRE_INTEGER_MAXIMUM
+    if value < 0 and _is_duration_micros_field(path):
+        return _problem(
+            CheckProblemCode.DURATION_NOT_ABOVE_ZERO, f'config {path}', f'{path} is {value}; a duration is above zero'
+        )
+    if not 0 <= value <= maximum:
+        return _out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {maximum}')
+    return None
+
+
+def _unencodable_setting(path: str) -> ConfigProblem:
+    """The problem of the text at `path`, which UTF-8 cannot encode. Pure."""
+    is_url = path.rsplit('.', 1)[-1] in _URL_FIELDS
+    return _problem(
+        CheckProblemCode.DATABASE_URL_MALFORMED if is_url else CheckProblemCode.TEXT_NOT_UTF8,
+        f'config {path}',
+        f'{path} has a lone surrogate that UTF-8 cannot encode',
+    )
+
+
+# SAFETY: `value` is a value of the compiled client settings (a number, text, list or mapping); the function reports a value that the bridge cannot read and walks into lists and mappings.
+def _unreadable_values(path: str, value: object, found: list[ConfigProblem]) -> None:
+    """Adds to `found` each number (`_integer_problem`), text and name at or below `path` that the bridge cannot read.
+    A boolean is not a number here."""
     if isinstance(value, bool):
         return
     if isinstance(value, int):
-        if value < 0:
-            if _is_duration_micros_field(path):
-                found.append(
-                    _problem(
-                        CheckProblemCode.DURATION_NOT_ABOVE_ZERO,
-                        f'config {path}',
-                        f'{path} is {value}; a duration is above zero',
-                    )
-                )
-            else:
-                found.append(
-                    _out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}')
-                )
-        elif value > WIRE_INTEGER_MAXIMUM:
-            found.append(_out_of_bound(f'config {path}', f'{path} is {value}; it is 0 to {WIRE_INTEGER_MAXIMUM}'))
+        problem = _integer_problem(path, value)
+        if problem is not None:
+            found.append(problem)
+        return
+    if isinstance(value, str):
+        if is_unencodable_text(value):
+            found.append(_unencodable_setting(path))
         return
     if isinstance(value, Mapping):
         # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
         for key, item in cast('Mapping[str, object]', value).items():
-            _integer_problems(f'{path}.{key}', item, found)
+            item_path = f'{path}.{_shown(key)}'
+            if is_unencodable_text(key):
+                found.append(unencodable_name(f'config {item_path}'))
+            _unreadable_values(item_path, item, found)
         return
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+    if isinstance(value, Sequence) and not isinstance(value, bytes):
         # SAFETY: the isinstance above proves a sequence; the compiled client settings hold their lists as sequences.
         for index, item in enumerate(cast('Sequence[object]', value)):
-            _integer_problems(f'{path}[{index}]', item, found)
+            _unreadable_values(f'{path}[{index}]', item, found)
 
 
 def config_bound_problems(
@@ -337,16 +382,22 @@ def config_bound_problems(
     """The bound problems of the compiled settings (`compile_client_config`), which are not declarations and which the
     bridge reads in a fixed width: a number outside the width of its field, a duration below zero
     (`DURATION_NOT_ABOVE_ZERO`), a metrics port outside 1 to 65535, a logs value outside its enum, an app database
-    name listed twice (`APP_DATABASE_NAME_REPEATED`), and a name or a url that UTF-8 cannot encode. The cluster
-    settings are part of the definitions, whose numbers the core checks; every other positive setting goes to the core,
-    which gives its cause code."""
+    name listed twice (`APP_DATABASE_NAME_REPEATED`), and a text that UTF-8 cannot encode. The cluster settings are part
+    of the definitions, whose numbers the core checks; every other positive setting goes to the core, which gives its
+    cause code. The launch command of the children is a text of the operating system, which the bridge reads as it is."""
     from horsies._app import LogFormat
 
     found: list[ConfigProblem] = []
     # The scheduler section below owns `scheduler.check_interval` once for all its causes.
-    for key in ('database', 'app_databases', 'worker'):
-        _integer_problems(key, config.get(key), found)
-    for name in duplicate_app_databases:
+    for key in ('database', 'app_databases'):
+        _unreadable_values(key, config.get(key), found)
+    worker = config.get('worker')
+    if isinstance(worker, Mapping):
+        # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
+        for key, value in cast('Mapping[str, object]', worker).items():
+            if key != 'launch':
+                _unreadable_values(f'worker.{key}', value, found)
+    for name in map(_shown, duplicate_app_databases):
         found.append(
             _problem(
                 CheckProblemCode.APP_DATABASE_NAME_REPEATED,
@@ -372,7 +423,9 @@ def config_bound_problems(
             )
         )
     otlp = telemetry.get('otlp_trace')
-    if isinstance(otlp, str) and not is_unencodable_text(otlp):
+    if isinstance(otlp, str) and is_unencodable_text(otlp):
+        found.append(_unencodable_setting('telemetry.otlp_trace'))
+    elif isinstance(otlp, str):
         size = len(otlp.encode('utf-8'))
         if size == 0 or size > OTLP_ENDPOINT_MAXIMUM_BYTES:
             found.append(
@@ -384,9 +437,10 @@ def config_bound_problems(
     app_databases = config.get('app_databases')
     if isinstance(app_databases, Mapping):
         # SAFETY: `isinstance(app_databases, Mapping)` above; the compiled app databases map names to entry mappings.
-        for name, entry in cast('Mapping[str, object]', app_databases).items():
+        for given_name, entry in cast('Mapping[str, object]', app_databases).items():
             if not isinstance(entry, Mapping):
                 continue
+            name = _shown(given_name)
             # SAFETY: `isinstance(entry, Mapping)` above; the compiled app database entry is a mapping.
             entry_map = cast('Mapping[str, object]', entry)
             schema = entry_map.get('schema')
@@ -445,19 +499,4 @@ def config_bound_problems(
                     f'check_interval is {timedelta(microseconds=interval_us)}; it is whole seconds from 1 to 60',
                 )
             )
-    # SAFETY: `compile_client_config` always writes the `database` section as a mapping.
-    database = cast('Mapping[str, object]', config['database'])
-    url = database['url']
-    if isinstance(url, str) and is_unencodable_text(url):
-        found.append(
-            _problem(
-                CheckProblemCode.DATABASE_URL_MALFORMED, 'config database.url', 'the url has a character that UTF-8 cannot encode'
-            )
-        )
-    worker = config.get('worker')
-    if isinstance(worker, Mapping):
-        # SAFETY: the isinstance above proves a mapping; the compiled client settings have text keys.
-        name = cast('Mapping[str, object]', worker)['name']
-        if isinstance(name, str) and is_unencodable_text(name):
-            found.append(_unencodable_problem('config worker.name', 'worker name'))
     return found

@@ -888,9 +888,10 @@ value = 4294967295
 unit = "count"
 kind = "PROTOCOL"
 status = "reasoned"
-reason = "The largest count that the bridge of the TypeScript client reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, so the package refuses such a count before the call. The core judges every smaller bound."
-reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number)"
+reason = "The largest count that the bridge of a client reads: an unsigned number of 32 bits. The addon of the TypeScript client would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, and the bridge of the Python client would raise, so each package refuses such a count before the call. The core judges every smaller bound."
+reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number); `req_u32` and `opt_u32` in clients/python/bridge/src/parse_config.rs"
 uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "WIRE_COUNT_MAXIMUM", expr = "4_294_967_295" },
   { language = "typescript", file = "clients/typescript/horsies/src/engine/bridge.ts", name = "LARGEST_BRIDGE_COUNT", expr = "4_294_967_295" },
 ]
 
