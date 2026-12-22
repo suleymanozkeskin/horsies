@@ -30,7 +30,7 @@ The worker needs the group `shared_async=SharedAsyncProcesses(count=..., seats_p
 | `count` | 1 to 1,024 | The number of shared async child processes. |
 | `seats_per_process` | 1 to 1,000 | The runs that one child serves at the same time. |
 | `max_drain_time` | required | The bound for a child with a stuck run. The child takes no new run. The worker kills it when only stuck runs remain, or this time after the first run got stuck. |
-| `database_step_connections` | default 0, at most `Database.pool_size` | A number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) uses the pool of its child with every value, also with 0. |
+| `database_step_connections` | default 0, at most `Database.pool_size` | A number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child. |
 | `recycle_after_count` | default none | The child retires after it served this number of runs. |
 | `recycle_above_memory_bytes` | default none | The child retires above this memory size. |
 

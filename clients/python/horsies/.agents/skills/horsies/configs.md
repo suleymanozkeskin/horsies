@@ -76,7 +76,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `SharedThreadProcesses` | `Execution.SHARED` + `def` | `count`, `seats_per_process` 1 to 256, `max_drain_time`, `database_step_connections` |
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
-`database_step_connections` (default 0, at most `Database.pool_size`) is a number that `horsies check --live` adds to the connections of each shared child. `ctx.run_database_step` uses the pool of its child with every value, also with 0.
+`database_step_connections` (default 0, at most `Database.pool_size`) is a number that `horsies check --live` adds to the connections of each shared child. `ctx.run_database_step` uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child.
 
 ```python
 from horsies import ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
