@@ -58,6 +58,20 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("python-typing", names)
         self.assertNotIn("fallback", names)
 
+    def test_a_change_of_a_place_that_holds_a_seat_selects_the_suite_of_each_client(self) -> None:
+        suites = {"body-ends-python", "body-ends-typescript", "body-ends-rust"}
+        for path in (
+            "core/src/worker/executor/child_host/run_work.rs",
+            "core/src/worker/executor/slots/shared_slot.rs",
+            "core/src/workflow_engine/durable/inline_step.rs",
+            "core/src/host/context_handle.rs",
+            "core/tests/fixtures/body_ends/cases.toml",
+        ):
+            self.assertLessEqual(suites, set(self.names(self.select(path))), path)
+        self.assertIn("body-ends-python", self.names(self.select("clients/python/bridge/src/run_tasks.rs")))
+        self.assertIn("body-ends-typescript", self.names(self.select("clients/typescript/bridge/src/run_work.rs")))
+        self.assertNotIn("body-ends-rust", self.names(self.select("core/src/workflow_engine/start.rs")))
+
     def test_spec_change_selects_spec_rules(self) -> None:
         selection = self.select("spec/model/catalog.toml")
         names = self.names(selection)

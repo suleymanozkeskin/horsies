@@ -109,11 +109,11 @@ groups = ["core-worker-supervisor"]
 
 [[rules]]
 paths = ["core/src/worker/executor/slots/**"]
-groups = ["core-worker-slots"]
+groups = ["core-worker-slots", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
 paths = ["core/src/worker/executor/**"]
-groups = ["core-worker-executor"]
+groups = ["core-worker-executor", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
 paths = ["core/src/worker/from_manifest/**"]
@@ -142,6 +142,11 @@ groups = ["core-worker-lifecycle"]
 [[rules]]
 paths = ["core/src/worker/**"]
 groups = ["core-worker"]
+
+# The durable engine waits for the end of a body before it frees its seat.
+[[rules]]
+paths = ["core/src/workflow_engine/durable/**"]
+groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]
@@ -182,12 +187,17 @@ groups = ["core-db"]
 
 [[rules]]
 paths = ["core/src/host/**"]
-groups = ["core-host"]
+groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 # The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
 [[rules]]
 paths = ["core/src/catalog.rs", "core/src/catalog/**", "core/src/refusal/**"]
 groups = ["core-contracts", "rust-client-generated"]
+
+# The list of the cases that the three suites run.
+[[rules]]
+paths = ["core/tests/fixtures/body_ends/**"]
+groups = ["body-ends-python", "body-ends-typescript", "body-ends-rust"]
 
 [[rules]]
 paths = ["core/src/**", "core/tests/**", "core/Cargo.toml", "core/check-rules/**", "core/derive/**"]
@@ -207,7 +217,11 @@ paths = ["clients/python/horsies/**"]
 groups = ["python-unit", "python-typing"]
 
 [[rules]]
-paths = ["clients/python/bridge/**", "clients/python/codegen/**"]
+paths = ["clients/python/bridge/**"]
+groups = ["python-unit", "python-extension", "body-ends-python"]
+
+[[rules]]
+paths = ["clients/python/codegen/**"]
 groups = ["python-unit", "python-extension"]
 
 [[rules]]
@@ -231,6 +245,10 @@ paths = ["clients/python/tests/e2e/generated/**"]
 groups = ["python-generated-unit"]
 
 [[rules]]
+paths = ["clients/python/tests/e2e/*body_ends*"]
+groups = ["body-ends-python"]
+
+[[rules]]
 paths = ["clients/python/tests/e2e/**"]
 groups = ["python-e2e-scenarios"]
 
@@ -252,7 +270,11 @@ paths = ["clients/typescript/horsies/**"]
 groups = ["typescript-unit", "typescript-typing"]
 
 [[rules]]
-paths = ["clients/typescript/bridge/**", "clients/typescript/codegen/**"]
+paths = ["clients/typescript/bridge/**"]
+groups = ["typescript-unit", "body-ends-typescript"]
+
+[[rules]]
+paths = ["clients/typescript/codegen/**"]
 groups = ["typescript-unit"]
 
 [[rules]]
@@ -282,6 +304,10 @@ groups = ["typescript-integration"]
 [[rules]]
 paths = ["clients/typescript/tests/e2e/generated/**"]
 groups = ["typescript-e2e-generated"]
+
+[[rules]]
+paths = ["clients/typescript/tests/e2e/body_ends*", "clients/typescript/tests/support/body_end*"]
+groups = ["body-ends-typescript"]
 
 [[rules]]
 paths = ["clients/typescript/tests/e2e/**"]
@@ -317,6 +343,10 @@ groups = ["rust-programs"]
 [[rules]]
 paths = ["clients/rust/tests/acme-billing/**"]
 groups = ["rust-acme"]
+
+[[rules]]
+paths = ["clients/rust/horsies/tests/body_ends_live.rs"]
+groups = ["body-ends-rust"]
 
 [[rules]]
 paths = ["clients/rust/horsies/tests/**"]
@@ -737,6 +767,26 @@ command = "cd clients/typescript && bun test ./tests/e2e/live_worker.test.ts --t
 timeout_seconds = 240
 runner = "bun"
 targets = ["clients/typescript/tests/e2e/live_worker.test.ts"]
+
+# How a body ends, against a live worker: one suite for each client over the one list of cases in
+# core/tests/fixtures/body_ends. The cases run beside each other; the longest one waits for a child that is stuck.
+[groups.body-ends-python]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/test_body_ends_live.py"
+timeout_seconds = 300
+runner = "pytest"
+targets = ["clients/python/tests/e2e/test_body_ends_live.py"]
+
+[groups.body-ends-typescript]
+command = "cd clients/typescript && bun test ./tests/e2e/body_ends_live.test.ts --timeout 240000"
+timeout_seconds = 300
+runner = "bun"
+targets = ["clients/typescript/tests/e2e/body_ends_live.test.ts"]
+
+[groups.body-ends-rust]
+command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --test body_ends_live -- --test-threads 1"
+timeout_seconds = 300
+runner = "cargo"
+targets = ["body_ends_live"]
 
 [groups.typescript-e2e-generated]
 command = "cd clients/typescript && HORSIES_GEN_SEED=1 bun test tests/e2e/generated/test_generated.test.ts tests/e2e/generated/test_generated_runner.test.ts --timeout 120000"
