@@ -247,6 +247,7 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
     'early_end_request': frozenset({'END_REQUEST'}),
     'task_ended': frozenset({'TASK_END'}),
     'workflow_ended': frozenset({'WORKFLOW_END'}),
+    'ended_value_too_large': frozenset({'TASK_END', 'WORKFLOW_END'}),
     'workflow_state': frozenset({'WORKFLOW_STATE'}),
     'task_published': frozenset({'TASK_PUBLISHED'}),
     'workflow_published': frozenset({'WORKFLOW_PUBLISHED'}),
