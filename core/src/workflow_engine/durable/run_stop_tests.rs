@@ -171,6 +171,6 @@ async fn a_cancel_that_lets_running_tasks_finish_leaves_the_inline_step_alone() 
     let end = step_run_end(&fx, run).await.expect("the step ended");
     assert_eq!(
         (end.outcome, end.final_attempt),
-        (RunEndKind::Succeeded.to_db_code(), Some(1))
+        (RunEndKind::Completed.to_db_code(), Some(1))
     );
 }
