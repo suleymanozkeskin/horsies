@@ -37,8 +37,8 @@ describe('the task runs view', () => {
 
     expect(await screen.findByLabelText('Task run detail')).toBeTruthy();
     expect(screen.getByText('42 bytes stored')).toBeTruthy();
-    expect(screen.getByRole('img', { name: '2 attempts' })).toBeTruthy();
-    expect(screen.getByText('erased: the key of its run tree was destroyed')).toBeTruthy();
+    expect(within(screen.getByRole('list', { name: 'Attempts' })).getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByRole('list', { name: 'Published values' }).textContent).toContain('"pct": 80');
   });
 
   it('asks only for the live runs when the box is checked', async () => {

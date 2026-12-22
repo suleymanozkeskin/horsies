@@ -5,14 +5,16 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
+import { LogAxis, TRACK } from '@/components/views/log-axis';
 import { Drawing } from '@/components/views/marks';
 import { markStyle, type KeyItem } from '@/components/views/shared';
 import { clockTextFrom, dateLineText } from '@/lib/clock-text';
-import { logDomain, logMajorTicks, logMinorTicks, logPct, type LogDomain } from '@/lib/duration-axis';
-import { formatAxisTick, formatMilliseconds } from '@/lib/format-duration';
+import { logDomain, logPct, type LogDomain } from '@/lib/duration-axis';
+import { exitText } from '@/lib/exit-text';
+import { formatMilliseconds } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import type { ChildExitKind, WakeUpEnd, WakeUpTurn } from '@/types/api';
+import type { WakeUpEnd, WakeUpTurn } from '@/types/api';
 
 const TURN_OUTCOMES = ['goes_on', 'run_ended', 'quarantined', 'blamed', 'lost'] as const;
 /** What the end of a turn means for the run. */
@@ -84,23 +86,6 @@ const durationMs = (turn: WakeUpTurn): number => instantMs(turn.ended_at) - inst
 
 const countText = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
-/** How a child process ended: `signal 9`, `exit code 1`, `exit not seen`. */
-function exitText(kind: ChildExitKind, value: number | null): string {
-  const code = value === null ? '' : ` ${value}`;
-  switch (kind) {
-    case 'OS_SIGNAL':
-      return `signal${code}`;
-    case 'CORE_STOPPED':
-      return `core stopped, exit code${code}`;
-    case 'EXIT_CODE':
-      return `exit code${code}`;
-    case 'PROTOCOL_VIOLATION':
-      return 'protocol violation';
-    case 'NOT_SEEN':
-      return 'exit not seen';
-  }
-}
-
 /** How the turn ended, in words, with the exit of the child process when it
  * ended one: `suspended`, `worker lost`, `… · signal 9`. */
 export function turnEndText(turn: WakeUpTurn): string {
@@ -124,34 +109,13 @@ function turnWords(turn: WakeUpTurn, baseMs: number): string {
 
 const TURN_COLUMNS = 'grid grid-cols-[2.5rem_5rem_minmax(8rem,1fr)_4.5rem_minmax(8rem,16rem)] items-center gap-x-3';
 
-/** The space of the bars. The room at its right end is for the time after the
- * longest bar. */
-const TRACK = 'relative mr-16 block';
-
-/** The labels of the axis over the bars, with ticks between them. */
+/** The labels of the columns, and the axis over the bars. */
 function AxisRow({ domain }: { domain: LogDomain }): ReactNode {
   return (
     <div className={`${TURN_COLUMNS} text-11 text-muted-foreground`}>
       <span>turn</span>
       <span>worker</span>
-      <Hint text="How long each turn ran. The axis is a log scale: each labeled line is far more than one step from the line before it.">
-        <span className={`${TRACK} h-6`} data-axis="duration">
-          {logMinorTicks(domain).map(ms => (
-            <span
-              key={ms}
-              className="absolute bottom-0 h-[3px] w-px bg-hairline-strong"
-              style={{ left: `${logPct(ms, domain)}%` }}
-            />
-          ))}
-          {logMajorTicks(domain).map(ms => (
-            <span key={ms} className="absolute bottom-0 h-[5px] w-px bg-tick" style={{ left: `${logPct(ms, domain)}%` }}>
-              <span className="absolute bottom-2 left-0 -translate-x-1/2 font-mono text-10 whitespace-nowrap">
-                {formatAxisTick(ms)}
-              </span>
-            </span>
-          ))}
-        </span>
-      </Hint>
+      <LogAxis domain={domain} what="How long each turn ran." />
       <span>recorded</span>
       <span>end</span>
     </div>
@@ -184,7 +148,7 @@ function TurnRow({ turn, domain, baseMs }: { turn: WakeUpTurn; domain: LogDomain
   );
 }
 
-/** The turns of a run. `truncated`: the run has more turns than the list. */
+/** The newest turns of a run. `truncated`: the run had older turns. */
 export function WakeUpTurns({ turns, truncated }: { turns: WakeUpTurn[]; truncated: boolean }): ReactNode {
   const first = turns[0];
   if (first === undefined) {
@@ -195,7 +159,7 @@ export function WakeUpTurns({ turns, truncated }: { turns: WakeUpTurn[]; truncat
   return (
     <Drawing legend={turnKey(turns)}>
       <p className="text-xs text-muted-foreground">
-        {truncated && 'the first '}
+        {truncated && 'the newest '}
         {countText(turns.length, 'turn')} · {dateLineText(baseMs)}
       </p>
       <div className="max-h-96 overflow-auto">

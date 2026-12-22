@@ -33,10 +33,11 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use uuid::Uuid;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::catalog::WorkflowOrigin;
 use crate::client::ListenerAccess;
+use crate::core::task::TaskRunOrigin;
 use crate::db::{
     CheckoutClass, CorePool, NotSentCause, ParameterType, StatementFailure, TypedStatement,
 };
@@ -47,9 +48,9 @@ use crate::feed::reader::{
     FeedFactsError, FeedReadError, PositionedEvent, WindowBounds,
 };
 
-use super::app::WebState;
+use super::app::{open_pools_of, WebState};
 use super::common::{ApiCode, ApiError, QueryValues};
-use super::time_text::utc;
+use super::time_text::{utc, RunIdView};
 
 /// The `retry:` of a window that carried groups: ask again at once.
 pub(crate) const STREAM_RETRY_AFTER_GROUPS_MS: u32 = 100;
@@ -114,8 +115,11 @@ static READ_WINDOW: TypedStatement = TypedStatement::new(
 #[derive(Debug, Serialize)]
 pub(crate) struct EventView {
     pub(super) kind: &'static str,
-    pub(super) subject: Option<Uuid>,
-    pub(super) other: Option<Uuid>,
+    /// The run that the event is about. `None`: it is about no run.
+    pub(super) subject: Option<RunIdView>,
+    /// The other run of the event: the run that owns, sent, started or was
+    /// the source of the subject. `None`: there is none.
+    pub(super) other: Option<RunIdView>,
     pub(super) code: i16,
     pub(super) detail: i16,
     pub(super) number: i64,
@@ -148,12 +152,51 @@ pub(crate) const fn kind_text(kind: FeedEventKind) -> &'static str {
     }
 }
 
+/// The run that `event` is about.
+fn subject_run(event: &PackedEvent) -> Option<RunIdView> {
+    match event.kind {
+        FeedEventKind::TaskRunSent
+        | FeedEventKind::TaskRunEnded
+        | FeedEventKind::AttemptSuperseded => event.subject.map(RunIdView::Task),
+        FeedEventKind::WorkflowRunStarted
+        | FeedEventKind::SignalReceived
+        | FeedEventKind::WakeUpEnded
+        | FeedEventKind::WorkflowRunEvent => event.subject.map(RunIdView::Workflow),
+        FeedEventKind::ChildProcessIncident | FeedEventKind::ScheduleFireRefused => None,
+    }
+}
+
+/// The other run of `event`: a workflow run, except the task run that sent a
+/// task run or started a workflow run (the code of those events is the origin
+/// of the subject).
+fn other_run(event: &PackedEvent) -> Option<RunIdView> {
+    let by_a_task_run = match event.kind {
+        FeedEventKind::TaskRunSent => {
+            TaskRunOrigin::from_db_code(event.code) == Some(TaskRunOrigin::SentByTaskRun)
+        }
+        FeedEventKind::WorkflowRunStarted => {
+            WorkflowOrigin::from_db_code(event.code) == Some(WorkflowOrigin::StartedByTaskRun)
+        }
+        FeedEventKind::TaskRunEnded
+        | FeedEventKind::AttemptSuperseded
+        | FeedEventKind::SignalReceived
+        | FeedEventKind::WakeUpEnded
+        | FeedEventKind::WorkflowRunEvent
+        | FeedEventKind::ChildProcessIncident
+        | FeedEventKind::ScheduleFireRefused => false,
+    };
+    event.other.map(match by_a_task_run {
+        true => RunIdView::Task,
+        false => RunIdView::Workflow,
+    })
+}
+
 impl From<&PackedEvent> for EventView {
     fn from(event: &PackedEvent) -> Self {
         Self {
             kind: kind_text(event.kind),
-            subject: event.subject,
-            other: event.other,
+            subject: subject_run(event),
+            other: other_run(event),
             code: event.code,
             detail: event.detail,
             number: event.number,
@@ -367,9 +410,7 @@ pub(crate) async fn events(
     query.refuse_unknown(STREAM_PARAMETERS)?;
     let after = query.last("after").map(parse_after).transpose()?;
     let connected = state.connect().await?;
-    let pools = connected
-        .open_pools()
-        .map_err(|error| ApiError::unavailable(format!("the pools cannot open: {error}")))?;
+    let pools = open_pools_of(&connected)?;
     let pool = pools.main();
     let Some(after) = after else {
         return start_here(pool).await;
@@ -416,6 +457,51 @@ mod tests {
         assert_eq!(names.len(), FeedEventKind::ALL.len());
     }
 
+    /// The JSON ids of an event of `kind` with the code `code`: its subject and
+    /// the other run.
+    fn ids(kind: FeedEventKind, code: i16) -> (serde_json::Value, serde_json::Value) {
+        let event = PackedEvent {
+            other: Some(Uuid::from_u128(2)),
+            code,
+            ..event_of(kind, Uuid::from_u128(1), Utc::now())
+        };
+        let json = serde_json::to_value(EventView::from(&event)).expect("the event serializes");
+        (json["subject"].clone(), json["other"].clone())
+    }
+
+    #[test]
+    fn an_event_names_each_run_in_the_form_of_its_kind() {
+        let task = |number: u128| task_run_text(Uuid::from_u128(number)).expect("a task run id");
+        let workflow =
+            |number: u128| workflow_run_text(Uuid::from_u128(number)).expect("a workflow run id");
+        let by_a_task = TaskRunOrigin::SentByTaskRun.to_db_code();
+        let by_a_step = TaskRunOrigin::WorkflowStep.to_db_code();
+        let started_by_a_task = WorkflowOrigin::StartedByTaskRun.to_db_code();
+        let started_by_a_run = WorkflowOrigin::DurableStart.to_db_code();
+
+        assert_eq!(
+            ids(FeedEventKind::TaskRunSent, by_a_task),
+            (task(1).into(), task(2).into())
+        );
+        assert_eq!(
+            ids(FeedEventKind::TaskRunSent, by_a_step),
+            (task(1).into(), workflow(2).into())
+        );
+        assert_eq!(
+            ids(FeedEventKind::WorkflowRunStarted, started_by_a_task),
+            (workflow(1).into(), task(2).into())
+        );
+        assert_eq!(
+            ids(FeedEventKind::WorkflowRunStarted, started_by_a_run),
+            (workflow(1).into(), workflow(2).into())
+        );
+        assert_eq!(
+            ids(FeedEventKind::SignalReceived, by_a_task),
+            (workflow(1).into(), workflow(2).into()),
+            "the code of a signal is no origin"
+        );
+    }
+
     #[test]
     fn a_frame_has_its_id_its_name_and_one_json_line() {
         let text = frame(Some("pos"), "group", &PositionView { position: "p" }).expect("frame");
@@ -439,6 +525,8 @@ mod tests {
     use crate::feed::sequencer::{sequence_until_idle, SequenceBatch};
     use crate::feed::support::{event_of, write_group};
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::web::time_text::{task_run_text, workflow_run_text};
+    use uuid::Uuid;
 
     const POLL_LIMITS: StreamLimits = StreamLimits {
         window_wait: Duration::from_secs(8),

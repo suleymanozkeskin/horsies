@@ -182,11 +182,15 @@ impl TelemetryOn {
                 let _counted = self.metrics.wake_ups_unwritten.add((cause,), 1);
             }
             WakeUpCount::UnknownSeatEnd { ended_how } => tracing::error!(
+                workflow_run_id = %wake_up.workflow_run_id,
+                wake_up_generation = wake_up.claim_generation,
                 ended_how,
                 "a wake-up ended with the seat end code {ended_how}, which the database does not \
                  know; the end is not counted"
             ),
             WakeUpCount::NegativeStepCount { steps_recorded } => tracing::error!(
+                workflow_run_id = %wake_up.workflow_run_id,
+                wake_up_generation = wake_up.claim_generation,
                 steps_recorded,
                 "a wake-up ended with a negative number of recorded steps; the end is not counted"
             ),

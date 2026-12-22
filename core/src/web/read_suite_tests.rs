@@ -651,7 +651,10 @@ async fn a_stream_window_carries_the_group_that_the_sequencer_moved_after_its_po
         group["position"].as_str(),
         "the id of a frame is the position of its last event"
     );
-    assert_eq!(group["events"][0]["subject"], subject.to_string());
+    assert_eq!(
+        group["events"][0]["subject"],
+        super::time_text::task_run_text(subject).expect("a task run id")
+    );
     assert!(
         !data.contains("reason"),
         "a stream carries no reason text: {data}"

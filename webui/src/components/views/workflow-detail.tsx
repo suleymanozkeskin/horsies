@@ -1,7 +1,7 @@
 // The detail of one workflow run: its facts, where its code stands, what
 // holds it, its steps and nodes, and the turns that ran it.
 
-import type { ReactNode } from 'react';
+import { lazy, Suspense, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
@@ -9,11 +9,15 @@ import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { NoteLine } from '@/components/ui/note-line';
 import { CommandButton } from '@/components/views/command-button';
+import { EndHooks } from '@/components/views/end-hooks';
 import { ErrorState } from '@/components/views/error-state';
 import { Drawing, SegmentBar, stepKey, StepStrip, type Segment } from '@/components/views/marks';
+import { OpenWaits } from '@/components/views/open-waits';
+import { PublishedValues } from '@/components/views/published-values';
 import type { RunToOpen } from '@/components/views/run-trail';
 import { errorText, ShortId, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
-import { StepTable } from '@/components/views/step-table';
+import { Signals } from '@/components/views/signals';
+import { nodeNames, StepTable } from '@/components/views/step-table';
 import { valueText } from '@/components/views/task-detail';
 import { WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useMeta } from '@/hooks/use-meta';
@@ -23,7 +27,9 @@ import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import { commandWorkflow, getWorkflow } from '@/services/api';
 import type {
+  GraphNode,
   SegmentFillWarning,
+  Step,
   WorkflowCommand,
   WorkflowDetail,
   WorkflowForm,
@@ -304,11 +310,17 @@ function Facts({ run, onOpen }: { run: WorkflowRun; onOpen: (run: RunToOpen) => 
 
 // ---- the panel ----
 
-function Heading({ children }: { children: ReactNode }): ReactNode {
-  return <h3 className="text-sm font-semibold">{children}</h3>;
+/** One part of the detail under its heading. */
+function Part({ title, children }: { title: string; children: ReactNode }): ReactNode {
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {children}
+    </div>
+  );
 }
 
-const REFRESH_KEYS = ['workflow', 'workflows'];
+const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'];
 
 function Commands({ run }: { run: WorkflowRun }): ReactNode {
   const { meta } = useMeta();
@@ -332,13 +344,52 @@ function Commands({ run }: { run: WorkflowRun }): ReactNode {
         refreshKeys={REFRESH_KEYS}
       />
       <CommandButton
+        label="Unblock"
+        hint="Lift this quarantine after its cause is fixed. The run goes on where it stood."
+        enabled={allowed('UNBLOCK') && run.quarantine_id !== null}
+        send={reason => commandWorkflow(id, 'unblock', reason, run.quarantine_id)}
+        refreshKeys={REFRESH_KEYS}
+      />
+      <CommandButton
         label="Cancel"
-        hint="End the run as cancelled."
+        hint="End the run as cancelled. Steps that wait are stopped; running steps finish."
         enabled={allowed('CANCEL')}
         send={reason => commandWorkflow(id, 'cancel', reason, null)}
         refreshKeys={REFRESH_KEYS}
       />
+      <CommandButton
+        label="Fail"
+        hint="End the run as failed. Steps that wait are stopped; running steps finish."
+        enabled={allowed('FAIL')}
+        send={reason => commandWorkflow(id, 'fail', reason, null)}
+        refreshKeys={REFRESH_KEYS}
+      />
     </>
+  );
+}
+
+/** The drawing library loads with the first graph, not with the page. */
+const RunGraph = lazy(() => import('@/components/views/run-graph').then(module => ({ default: module.RunGraph })));
+
+/** The steps of a run as a drawing: the graph of its nodes, or the strip of
+ * its steps in the order of the record. */
+function StepDrawing({
+  steps,
+  graph,
+  onOpen,
+}: {
+  steps: Step[];
+  graph: GraphNode[] | null;
+  onOpen: (run: RunToOpen) => void;
+}): ReactNode {
+  return graph === null ? (
+    <Drawing legend={stepKey(steps)}>
+      <StepStrip steps={steps} onOpen={onOpen} />
+    </Drawing>
+  ) : (
+    <Suspense fallback={<p className="text-sm text-muted-foreground">Loading the graph…</p>}>
+      <RunGraph graph={graph} steps={steps} onOpen={onOpen} />
+    </Suspense>
   );
 }
 
@@ -349,7 +400,8 @@ export function WorkflowDetailBody({
   detail: WorkflowDetail;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
-  const { run, steps, graph } = detail;
+  const { run, steps, graph, open_waits, signals, published_values, end_hooks } = detail;
+  const ended = run.ended_at !== null;
   return (
     <section className="content-surface flex flex-col gap-4 rounded-xl p-4" aria-label="Workflow run detail">
       <header className="flex flex-wrap items-center gap-3">
@@ -359,22 +411,30 @@ export function WorkflowDetailBody({
         <Commands run={run} />
       </header>
       <CodeLine run={run} />
+      {open_waits.length > 0 && <OpenWaits waits={open_waits} names={nodeNames(graph ?? [])} />}
       <Holds run={run} />
+      {published_values.length > 0 && <PublishedValues values={published_values} />}
       <Facts run={run} onOpen={onOpen} />
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
       {steps.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <Heading>{graph === null ? 'Steps' : 'Nodes'}</Heading>
-          <Drawing legend={stepKey(steps)}>
-            <StepStrip steps={steps} onOpen={onOpen} />
-          </Drawing>
+        <Part title={graph === null ? 'Steps' : 'Nodes'}>
+          <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
           <StepTable steps={steps} graph={graph} onOpen={onOpen} />
-        </div>
+        </Part>
       )}
-      <div className="flex flex-col gap-2">
-        <Heading>Turns</Heading>
+      {signals.length > 0 && (
+        <Part title="Signals">
+          <Signals signals={signals} truncated={detail.signals_truncated} runEnded={ended} />
+        </Part>
+      )}
+      {end_hooks.length > 0 && (
+        <Part title="End hooks">
+          <EndHooks hooks={end_hooks} onOpen={onOpen} />
+        </Part>
+      )}
+      <Part title="Turns">
         <WakeUpTurns turns={detail.wake_ups} truncated={detail.wake_ups_truncated} />
-      </div>
+      </Part>
     </section>
   );
 }

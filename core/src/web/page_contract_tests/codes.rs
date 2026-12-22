@@ -11,10 +11,13 @@ use crate::catalog::{
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::{ExecutionMode, TaskRunOrigin};
 use crate::web::app::ActionsDisabledReason;
+use crate::web::run_parts::delivery_text;
 use crate::web::schema::SchemaState;
 use crate::web::view::{step_kind_text, step_state_text};
 use crate::web::worker_facts::{ChildState, TelemetryState};
 use crate::web::Actions;
+use crate::workflow_engine::hooks::model::HookNotStartedCause;
+use crate::workflow_engine::signals::SignalDelivery;
 
 /// Every value of a closed type with no list of its own, from `first` on.
 /// `next` matches each value, so a new value does not compile before it has a
@@ -38,6 +41,13 @@ const fn next_telemetry_state(state: TelemetryState) -> Option<TelemetryState> {
         TelemetryState::Binding => Some(TelemetryState::Serving),
         TelemetryState::Serving => Some(TelemetryState::Down),
         TelemetryState::Down => None,
+    }
+}
+
+const fn next_delivery(delivery: SignalDelivery) -> Option<SignalDelivery> {
+    match delivery {
+        SignalDelivery::Delivered => Some(SignalDelivery::Buffered),
+        SignalDelivery::Buffered => None,
     }
 }
 
@@ -201,6 +211,18 @@ fn step_and_wake_up_lists() -> Vec<CodeList> {
             &WakeUpQueueState::ALL,
         ),
         CodeList::serialized("WAKE_UP_ENDS", "WakeUpEnd", &WakeUpEndCode::ALL),
+        CodeList::texts(
+            "SIGNAL_DELIVERIES",
+            "SignalDelivery",
+            every(SignalDelivery::Delivered, next_delivery)
+                .into_iter()
+                .map(|delivery| delivery_text(delivery).to_owned()),
+        ),
+        CodeList::texts(
+            "HOOK_NOT_STARTED_CAUSES",
+            "HookNotStartedCause",
+            HookNotStartedCause::ALL.map(|cause| cause.as_str().to_owned()),
+        ),
         CodeList::serialized(
             "BLAMED_WAKE_UP_ENDS",
             "BlamedWakeUpEnd",

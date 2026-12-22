@@ -5,15 +5,16 @@ import type { ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { AttemptPanel } from '@/components/views/attempt-panel';
 import { CommandButton } from '@/components/views/command-button';
 import { ErrorState } from '@/components/views/error-state';
-import { attemptKey, AttemptStrip, Drawing } from '@/components/views/marks';
+import { PublishedValues } from '@/components/views/published-values';
 import { errorText, ShortId, StateChip } from '@/components/views/shared';
 import { useMeta } from '@/hooks/use-meta';
+import { exitText } from '@/lib/exit-text';
 import { formatTime } from '@/lib/format-duration';
 import { cancelTask, getTask } from '@/services/api';
-import type { EndedRun, LiveAttempt, TaskDetail, ValueView } from '@/types/api';
+import type { Attempt, EndedRun, LiveAttempt, TaskDetail, ValueView } from '@/types/api';
 
 /** A stored value as words: its size, or its erasure. The value is never shown. */
 export function valueText(value: ValueView | null): string {
@@ -47,7 +48,9 @@ function LiveFacts({ live }: { live: LiveAttempt }): ReactNode {
   );
 }
 
-function EndedFacts({ ended }: { ended: EndedRun }): ReactNode {
+/** How the run ended. `isErrorOfAttempt`: an attempt below shows the error of
+ * the run, so it does not show here a second time. */
+function EndedFacts({ ended, isErrorOfAttempt }: { ended: EndedRun; isErrorOfAttempt: boolean }): ReactNode {
   return (
     <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
       <dt className="text-muted-foreground">ended</dt>
@@ -58,26 +61,34 @@ function EndedFacts({ ended }: { ended: EndedRun }): ReactNode {
       <dd>{valueText(ended.result)}</dd>
       {ended.error_code !== null && (
         <>
-          <dt className="text-muted-foreground">error</dt>
-          <dd>
-            <span className="font-mono">{ended.error_code}</span>
-            {ended.error_message !== null && `: ${ended.error_message}`}
-          </dd>
+          {!isErrorOfAttempt && (
+            <>
+              <dt className="text-muted-foreground">error</dt>
+              <dd>
+                <span className="font-mono">{ended.error_code}</span>
+                {ended.error_message !== null && `: ${ended.error_message}`}
+              </dd>
+            </>
+          )}
           <dt className="text-muted-foreground">error data</dt>
           <dd>{valueText(ended.error_data)}</dd>
         </>
       )}
       {ended.exit_kind !== null && (
         <>
-          <dt className="text-muted-foreground">child exit</dt>
-          <dd>
-            kind {ended.exit_kind}, value {ended.exit_value ?? 'none'}
-          </dd>
+          <dt className="text-muted-foreground">child process</dt>
+          <dd>{exitText(ended.exit_kind, ended.exit_value)}</dd>
         </>
       )}
     </dl>
   );
 }
+
+/** Whether an attempt has the error that the run ended with. */
+const hasError = (attempts: Attempt[], ended: EndedRun): boolean =>
+  attempts.some(
+    attempt => attempt.error_code === ended.error_code && attempt.error_message === ended.error_message
+  );
 
 export function TaskDetailPanel({ taskRunId }: { taskRunId: string }): ReactNode {
   const query = useQuery({ queryKey: ['task', taskRunId], queryFn: () => getTask(taskRunId) });
@@ -117,33 +128,10 @@ function TaskDetailBody({ detail }: { detail: TaskDetail }): ReactNode {
       {run.lifecycle.kind === 'live' ? (
         <LiveFacts live={run.lifecycle} />
       ) : (
-        <EndedFacts ended={run.lifecycle} />
+        <EndedFacts ended={run.lifecycle} isErrorOfAttempt={hasError(attempts, run.lifecycle)} />
       )}
-      <Drawing legend={attemptKey(attempts)}>
-        <AttemptStrip attempts={attempts} />
-      </Drawing>
-      {published_values.length > 0 && (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>value name id</TableHead>
-              <TableHead>publishes</TableHead>
-              <TableHead>attempt</TableHead>
-              <TableHead>stored</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {published_values.map(value => (
-              <TableRow key={value.value_name_id}>
-                <TableCell>{value.value_name_id}</TableCell>
-                <TableCell>{value.publish_count}</TableCell>
-                <TableCell>{value.attempt}</TableCell>
-                <TableCell>{valueText(value.value)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+      {attempts.length > 0 && <AttemptPanel attempts={attempts} dueAt={run.due_at} />}
+      {published_values.length > 0 && <PublishedValues values={published_values} />}
     </section>
   );
 }

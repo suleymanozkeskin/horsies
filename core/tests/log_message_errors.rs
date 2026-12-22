@@ -15,10 +15,17 @@
 //! positional argument (`{}` or `{0}` with `error`). Expressions compare as
 //! token text.
 //!
-//! A second rule holds for the files of the worker parent that act on an
-//! attempt of a task ([`is_attempt_scoped`]), the outcome writer and the
-//! reaper included: an event with a `task_run_id` field also has an `attempt`
-//! field, so each log record of an attempt names it.
+//! A second rule holds for each event with a `task_run_id` field
+//! ([`ATTEMPT_FIELDS`]): it also has the field `attempt`, and the fields
+//! `workflow_run_id` and `step_seq`, which are empty for a task run that is no
+//! step. So each log record of an attempt names the attempt and its step. The
+//! few events of a process that has neither the claim row nor the run frame of
+//! the task run are listed ([`NAMES_ITS_TASK_RUN_ALONE`]).
+//!
+//! A third rule holds for each other event with a `workflow_run_id` field: it
+//! also has the field `wake_up_generation`, so each log record of a wake-up
+//! names its turn. The events about a run or a step as a whole are listed
+//! ([`NAMES_NO_WAKE_UP`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -561,166 +568,379 @@ fn calls_of_other_macros_are_not_events() {
     assert!(events.is_empty(), "{events:?}");
 }
 
-/// Whether the file at `relative` (under `src/worker/`) acts on an attempt
-/// of a task in the worker parent: every file but the tests, the scheduler
-/// (`scheduler/`), which sends tasks and runs no attempt, and the child
-/// host, which runs in the child (`executor/child_host/`). The finalize and
-/// phase-2 steps (`execution.rs`, `execution/`) are in: each of their
-/// records names the attempt whose write it is. The reaper (`recovery.rs`,
-/// `recovery/`) is in: each of its records of a task names the attempt that
-/// the recovery ended, the retry count of the row plus 1.
-fn is_attempt_scoped(relative: &Path) -> bool {
-    let first = relative
-        .components()
-        .next()
-        .and_then(|component| component.as_os_str().to_str())
-        .unwrap_or_default();
+/// The fields that an event with a `task_run_id` field also has.
+const ATTEMPT_FIELDS: [&str; 3] = ["attempt", "workflow_run_id", "step_seq"];
+
+/// The events that name a task run and not its attempt or not its step: the
+/// process has no claim row and no run frame of it. Each entry is a file
+/// under `src/` and the start of the message.
+const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 4] = [
+    // The claim row holds the attempt and no step position.
+    (
+        "broker/claims/take.rs",
+        "a claimed attempt that a refused claim pass read",
+    ),
+    // The frame of a stop names the task run alone, and the run ended first.
+    (
+        "worker/executor/child_host/seats.rs",
+        "a cancel_run came with no run in flight",
+    ),
+    (
+        "worker/executor/child_host/seats.rs",
+        "a cancel_run names a task that this child does not run",
+    ),
+    (
+        "worker/executor/child_host/seats.rs",
+        "a cancel_run names a run that this child does not run",
+    ),
+];
+
+/// The events that name a workflow run and are about no wake-up of it: a wait
+/// of a client, and the spans of a run and of a step.
+const NAMES_NO_WAKE_UP: [(&str, &str); 5] = [
+    (
+        "broker/workflow_waits/change.rs",
+        "a change wait cannot subscribe to run_change",
+    ),
+    (
+        "telemetry/hierarchy/commit.rs",
+        "the run has more signal events than",
+    ),
+    (
+        "telemetry/hierarchy/commit.rs",
+        "the wait step has more signal events than",
+    ),
+    (
+        "telemetry/hierarchy/commit.rs",
+        "a run span could not be built",
+    ),
+    (
+        "telemetry/hierarchy/commit.rs",
+        "a step span could not be built",
+    ),
+];
+
+/// The events of one file under `src/`.
+struct FileEvents {
+    /// The path below `src/`, with `/` between its parts.
+    relative: String,
+    events: Vec<Event>,
+}
+
+/// Whether the file at `relative` (under `src/`) is code of a test.
+fn is_test_file(relative: &Path) -> bool {
     let name = relative
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let is_test = name == "tests.rs"
+    name == "tests.rs"
         || name.ends_with("_tests.rs")
-        || relative
-            .components()
-            .any(|component| component.as_os_str() == "tests");
-    let outside_the_attempts = first == "scheduler";
-    !is_test && !outside_the_attempts && !relative.starts_with("executor/child_host")
+        || relative.components().any(|component| {
+            ["tests", "test_support"]
+                .iter()
+                .any(|directory| component.as_os_str() == *directory)
+        })
+}
+
+/// The events of each file under `src/` that is no code of a test, by path.
+fn events_of_the_core() -> Vec<FileEvents> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&src, 0, &mut files);
+    files.sort();
+    files
+        .iter()
+        .filter_map(|path| {
+            let relative = path.strip_prefix(&src).expect("a file under src/");
+            if is_test_file(relative) {
+                return None;
+            }
+            let source = fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            let events = events_of(&source)
+                .unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
+            let parts: Vec<_> = relative
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            Some(FileEvents {
+                relative: parts.join("/"),
+                events,
+            })
+        })
+        .collect()
 }
 
 fn has_field(event: &Event, name: &str) -> bool {
     event.fields.iter().any(|field| field.name == name)
 }
 
-/// The lines of the events of `events` with a `task_run_id` field and no
-/// `attempt` field.
-fn missing_attempts(events: &[Event]) -> Vec<usize> {
+/// The fields of `wanted` that `event` does not have.
+fn fields_left_out<'a>(event: &Event, wanted: &[&'a str]) -> Vec<&'a str> {
+    wanted
+        .iter()
+        .copied()
+        .filter(|name| !has_field(event, name))
+        .collect()
+}
+
+/// Whether `event` of the file `relative` is an entry of `listed`.
+fn is_listed(event: &Event, relative: &str, listed: &[(&str, &str)]) -> bool {
+    let Message::Literal { text, .. } = &event.message else {
+        return false;
+    };
+    listed
+        .iter()
+        .any(|(file, start)| *file == relative && text.starts_with(start))
+}
+
+/// The entries of `listed` that no event of `files` is: an entry of an event
+/// that is gone hides nothing, and it leaves the list.
+fn entries_without_an_event(files: &[FileEvents], listed: &[(&str, &str)]) -> Vec<String> {
+    listed
+        .iter()
+        .filter(|entry| {
+            !files.iter().any(|file| {
+                file.events
+                    .iter()
+                    .any(|event| is_listed(event, &file.relative, &[**entry]))
+            })
+        })
+        .map(|(file, start)| format!("{file}: {start}"))
+        .collect()
+}
+
+/// Each event of `events` with a `task_run_id` field that leaves a field of
+/// [`ATTEMPT_FIELDS`] out: its line and the fields.
+fn attempt_fields_left_out(events: &[&Event]) -> Vec<(usize, Vec<&'static str>)> {
     events
         .iter()
-        .filter(|event| has_field(event, "task_run_id") && !has_field(event, "attempt"))
+        .filter(|event| has_field(event, "task_run_id"))
+        .map(|event| (event.line, fields_left_out(event, &ATTEMPT_FIELDS)))
+        .filter(|(_line, left_out)| !left_out.is_empty())
+        .collect()
+}
+
+/// The lines of the events of `events` that name a workflow run, no task run
+/// and no wake-up.
+fn wake_ups_left_out(events: &[&Event]) -> Vec<usize> {
+    events
+        .iter()
+        .filter(|event| has_field(event, "workflow_run_id") && !has_field(event, "task_run_id"))
+        .filter(|event| !has_field(event, "wake_up_generation"))
         .map(|event| event.line)
         .collect()
 }
 
+/// The events of `file` that are no entry of `listed`.
+fn unlisted<'a>(file: &'a FileEvents, listed: &[(&str, &str)]) -> Vec<&'a Event> {
+    file.events
+        .iter()
+        .filter(|event| !is_listed(event, &file.relative, listed))
+        .collect()
+}
+
+/// Whether an event of `relative` whose message starts with `start` has each
+/// field of `fields`: a known positive of a scan.
+fn scan_reaches(files: &[FileEvents], relative: &str, start: &str, fields: &[&str]) -> bool {
+    files
+        .iter()
+        .filter(|file| file.relative == relative)
+        .flat_map(|file| &file.events)
+        .any(|event| {
+            is_listed(event, relative, &[(relative, start)])
+                && fields_left_out(event, fields).is_empty()
+        })
+}
+
 #[test]
-fn every_event_of_an_attempt_of_the_worker_names_its_attempt() {
-    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src")
-        .join("worker");
-    let known_site = worker.join("executor").join("slots").join("outcome.rs");
-    let known_reaper_site = worker.join("recovery.rs");
-    let mut files = Vec::new();
-    rust_files(&worker, 1, &mut files);
-    files.retain(|path| {
-        is_attempt_scoped(
-            path.strip_prefix(&worker)
-                .expect("a file under src/worker/"),
-        )
-    });
-    files.sort();
-    let mut task_events = 0;
-    let mut known_site_found = false;
-    let mut known_reaper_site_found = false;
-    let mut report = Vec::new();
-    for path in &files {
-        let source = fs::read_to_string(path)
-            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-        let events =
-            events_of(&source).unwrap_or_else(|error| panic!("lex {}: {error}", path.display()));
-        task_events += events
-            .iter()
-            .filter(|event| has_field(event, "task_run_id"))
-            .count();
-        known_site_found |= *path == known_site
-            && events
-                .iter()
-                .any(|event| has_field(event, "task_run_id") && has_field(event, "attempt"));
-        known_reaper_site_found |= *path == known_reaper_site
-            && events.iter().any(|event| {
-                has_field(event, "task_run_id")
-                    && has_field(event, "attempt")
-                    && matches!(
-                        &event.message,
-                        Message::Literal { text, .. } if text == "stale RUNNING task marked FAILED"
-                    )
-            });
-        let relative = path
-            .strip_prefix(&worker)
-            .expect("a file under src/worker/");
-        report.extend(
-            missing_attempts(&events)
-                .into_iter()
-                .map(|line| format!("{}:{line}", relative.display())),
+fn every_event_of_an_attempt_names_its_attempt_and_its_step() {
+    let files = events_of_the_core();
+    // Known positives: the scan reaches the outcome writer and the reaper.
+    for (relative, start) in [
+        (
+            "worker/executor/slots/outcome.rs",
+            "the end write of task run",
+        ),
+        ("worker/recovery.rs", "stale RUNNING task marked FAILED"),
+    ] {
+        assert!(
+            scan_reaches(&files, relative, start, &ATTEMPT_FIELDS),
+            "the scan of {} files found no event {start:?} with {ATTEMPT_FIELDS:?} in {relative}",
+            files.len()
         );
     }
-    // A known positive: the scan reaches the events of the outcome writer,
-    // which name the attempt of their task.
-    assert!(
-        known_site_found,
-        "the scan of {} files found no event with task_run_id and attempt in {}",
-        files.len(),
-        known_site.display()
-    );
-    // A second known positive: the reaper's record of a stale RUNNING row
-    // that it failed names the attempt that it ended.
-    assert!(
-        known_reaper_site_found,
-        "the scan of {} files found no reaper event with task_run_id and attempt in {}",
-        files.len(),
-        known_reaper_site.display()
-    );
+
+    let report: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            attempt_fields_left_out(&unlisted(file, &NAMES_ITS_TASK_RUN_ALONE))
+                .into_iter()
+                .map(move |(line, left_out)| {
+                    format!("{}:{line}: no {}", file.relative, left_out.join(", "))
+                })
+        })
+        .collect();
     assert!(
         report.is_empty(),
-        "{} of {task_events} events with a task_run_id field have no attempt field; add \
-         `attempt = task.retry.attempt().get()` and `trace_id = task.trace_id.log_field()`:\n{}",
+        "{} events with a task_run_id field leave a field of the attempt out; take them from the \
+         attempt log of the claim or of the run frame (`attempt = log.attempt.get()`, \
+         `workflow_run_id = log.step.run_field()`, `step_seq = log.step.seq_field()`):\n{}",
         report.len(),
+        report.join("\n")
+    );
+    let gone = entries_without_an_event(&files, &NAMES_ITS_TASK_RUN_ALONE);
+    assert!(gone.is_empty(), "these entries have no event: {gone:?}");
+}
+
+#[test]
+fn every_event_of_a_wake_up_names_its_generation() {
+    let files = events_of_the_core();
+    // Known positives: a seat of a child, and the settlement in the worker.
+    for (relative, start) in [
+        (
+            "worker/executor/child_host/wake_up_seat.rs",
+            "the end of the wake-up was not committed",
+        ),
+        (
+            "worker/from_manifest/wake_ups.rs",
+            "the end of the wake-up of workflow run",
+        ),
+    ] {
+        assert!(
+            scan_reaches(
+                &files,
+                relative,
+                start,
+                &["workflow_run_id", "wake_up_generation"]
+            ),
+            "the scan of {} files found no event {start:?} with its wake-up in {relative}",
+            files.len()
+        );
+    }
+
+    let report: Vec<String> = files
+        .iter()
+        .flat_map(|file| {
+            wake_ups_left_out(&unlisted(file, &NAMES_NO_WAKE_UP))
+                .into_iter()
+                .map(move |line| format!("{}:{line}", file.relative))
+        })
+        .collect();
+    assert!(
+        report.is_empty(),
+        "{} events with a workflow_run_id field have no wake_up_generation field; add the claim \
+         generation of the wake-up, or list an event that is about no wake-up:\n{}",
+        report.len(),
+        report.join("\n")
+    );
+    let gone = entries_without_an_event(&files, &NAMES_NO_WAKE_UP);
+    assert!(gone.is_empty(), "these entries have no event: {gone:?}");
+}
+
+/// The generation of a wake-up has one field name in the log records.
+#[test]
+fn no_event_names_a_generation_by_another_field() {
+    let report: Vec<String> = events_of_the_core()
+        .iter()
+        .flat_map(|file| {
+            file.events
+                .iter()
+                .filter(|event| has_field(event, "claim_generation"))
+                .map(move |event| format!("{}:{}", file.relative, event.line))
+        })
+        .collect();
+    assert!(
+        report.is_empty(),
+        "these events have a claim_generation field; name it wake_up_generation:\n{}",
         report.join("\n")
     );
 }
 
-/// One event per line from line 3 to line 6: the first and the third name
-/// their task and not its attempt.
+/// One event per line from line 3 to line 7: the first names its task alone,
+/// the second leaves its step out, the third its attempt and its step.
 const EVENTS_OF_AN_ATTEMPT: &str = r#"
-fn sites(task: &Task, task_run_id: Uuid) {
+fn sites(task: &Task, task_run_id: Uuid, log: AttemptLog) {
     tracing::warn!(task_run_id = %task.task_id, "a write failed");
     tracing::warn!(%task_run_id, attempt = task.attempt, "a write failed");
     tracing::debug!(task_run_id, "a run ended");
-    tracing::warn!(task_run_id = %task_run_id, attempt = 2, trace_id = task.trace_id, "a write failed");
+    tracing::warn!(task_run_id = %task_run_id, attempt = 2, workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(), "a write failed");
     tracing::info!(attempt = 2, "no task is named");
 }
 "#;
 
 #[test]
-fn an_event_that_names_its_task_and_not_its_attempt_is_found() {
+fn an_event_that_names_its_task_and_not_its_attempt_or_its_step_is_found() {
     let events = events_of(EVENTS_OF_AN_ATTEMPT).expect("the fixture lexes");
 
     assert_eq!(events.len(), 5, "{events:?}");
-    assert_eq!(missing_attempts(&events), vec![3, 5]);
+    assert_eq!(
+        attempt_fields_left_out(&events.iter().collect::<Vec<_>>()),
+        vec![
+            (3, vec!["attempt", "workflow_run_id", "step_seq"]),
+            (4, vec!["workflow_run_id", "step_seq"]),
+            (5, vec!["attempt", "workflow_run_id", "step_seq"]),
+        ]
+    );
+}
+
+/// One event per line from line 3 to line 6: the first and the second name a
+/// wake-up and not its generation.
+const EVENTS_OF_A_WAKE_UP: &str = r#"
+fn sites(key: WakeUpFenceKey, task_run_id: Uuid) {
+    tracing::warn!(workflow_run_id = %key.workflow_run_id, "a write failed");
+    tracing::warn!(workflow_run_id = %key.workflow_run_id, claim_generation = 4, "a write failed");
+    tracing::warn!(workflow_run_id = %key.workflow_run_id, wake_up_generation = 4, "a write failed");
+    tracing::warn!(%task_run_id, workflow_run_id = %key.workflow_run_id, step_seq = 2, "a write failed");
+}
+"#;
+
+#[test]
+fn an_event_that_names_its_run_and_not_its_wake_up_is_found() {
+    let events = events_of(EVENTS_OF_A_WAKE_UP).expect("the fixture lexes");
+
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(
+        wake_ups_left_out(&events.iter().collect::<Vec<_>>()),
+        vec![3, 4]
+    );
+}
+
+/// An entry of a list covers the events of its file whose message starts with
+/// its text, and an entry with no event is found.
+#[test]
+fn an_entry_of_a_list_covers_its_own_event_alone() {
+    let file = |relative: &str| FileEvents {
+        relative: relative.to_owned(),
+        events: events_of(EVENTS_OF_AN_ATTEMPT).expect("the fixture lexes"),
+    };
+    let listed = [("worker/worker.rs", "a run ended")];
+
+    assert_eq!(unlisted(&file("worker/worker.rs"), &listed).len(), 4);
+    assert_eq!(unlisted(&file("worker/children.rs"), &listed).len(), 5);
+    assert_eq!(
+        entries_without_an_event(&[file("worker/children.rs")], &listed),
+        vec!["worker/worker.rs: a run ended"]
+    );
 }
 
 #[test]
-fn the_scheduler_the_child_host_and_the_tests_are_not_attempt_scoped() {
-    for scoped in [
-        "worker.rs",
-        "claim_pass.rs",
-        "children.rs",
-        "execution.rs",
-        "execution/parse.rs",
-        "executor/slots/outcome.rs",
-        "executor/slots/isolated.rs",
-        "recovery.rs",
-        "recovery/owner_gone.rs",
+fn the_files_of_the_tests_are_not_scanned() {
+    for scanned in [
+        "worker/worker.rs",
+        "worker/scheduler/service.rs",
+        "worker/executor/child_host/run.rs",
+        "worker/recovery/owner_gone.rs",
+        "broker/claims/take.rs",
     ] {
-        assert!(is_attempt_scoped(Path::new(scoped)), "{scoped}");
+        assert!(!is_test_file(Path::new(scanned)), "{scanned}");
     }
-    for outside in [
-        "scheduler/service.rs",
-        "execution/finalize_spec_tests.rs",
-        "executor/child_host/run.rs",
-        "executor/slots/settle_tests.rs",
-        "executor/slots/tests.rs",
-        "executor/slots/tests/settle_tests.rs",
+    for test in [
+        "worker/execution/finalize_spec_tests.rs",
+        "worker/executor/slots/tests.rs",
+        "worker/executor/slots/tests/settle_tests.rs",
+        "test_support/log_capture.rs",
     ] {
-        assert!(!is_attempt_scoped(Path::new(outside)), "{outside}");
+        assert!(is_test_file(Path::new(test)), "{test}");
     }
 }

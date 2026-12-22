@@ -44,6 +44,23 @@ async fn get_json(web: &WebUi, path: &str) -> Value {
     value
 }
 
+/// The published values that the run detail at `path` shows, with no time.
+async fn shown_values(web: &WebUi, path: &str) -> Vec<Value> {
+    let detail = get_json(web, path).await;
+    detail["published_values"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{path}: no list of published values: {detail}"))
+        .iter()
+        .map(|value| {
+            json!({
+                "name": value["name"],
+                "publish_count": value["publish_count"],
+                "value": value["value"],
+            })
+        })
+        .collect()
+}
+
 fn workflow_uuid(id: &WorkflowRunId) -> uuid::Uuid {
     let text = id.to_string();
     WorkflowRunIdText::parse(&text)
@@ -273,33 +290,24 @@ async fn obs_04_published_values_read_with_no_worker_through_app_sql_and_the_tas
     assert!(task_rows[0].get::<_, i64>(2) > 0, "{task_rows:?}");
 
     let web = app.ops().web_ui(false);
-    let detail = get_json(&web, &format!("/api/tasks/{feed_uuid}")).await;
-    let published_values = detail["published_values"]
-        .as_array()
-        .expect("the task published values");
-    // guarantee: E07p
-    assert_eq!(published_values.len(), 1, "{published_values:?}");
-    let value = &published_values[0];
     // guarantee: E07p
     assert_eq!(
-        value["publish_count"].as_i64(),
-        Some(QUOTE_COUNT),
-        "{value}"
+        shown_values(&web, &format!("/api/tasks/{feed_uuid}")).await,
+        [json!({
+            "name": "dur04_quote",
+            "publish_count": QUOTE_COUNT,
+            "value": {"kind": "shown", "json": QUOTE_COUNT.to_string()},
+        })]
     );
     // guarantee: E07p
-    assert_eq!(value["value"]["kind"].as_str(), Some("stored"), "{value}");
-    // guarantee: E07p
-    assert!(value["value"]["bytes"].as_i64().unwrap_or(0) > 0, "{value}");
-    let value_name_id = value["value_name_id"].as_i64().expect("the value name id");
-    let name_row = client
-        .query_one(
-            "SELECT name FROM horsies.horsies_value_names WHERE value_name_id::bigint = $1",
-            &[&value_name_id],
-        )
-        .await
-        .expect("the value name row");
-    // guarantee: E07p
-    assert_eq!(name_row.get::<_, String>(0), "dur04_quote");
+    assert_eq!(
+        shown_values(&web, &format!("/api/workflows/{run_uuid}")).await,
+        [json!({
+            "name": "dur04_watch",
+            "publish_count": 2,
+            "value": {"kind": "shown", "json": "2"},
+        })]
+    );
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

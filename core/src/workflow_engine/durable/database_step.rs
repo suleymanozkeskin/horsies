@@ -656,6 +656,38 @@ struct OpenAttempt {
     hooks: StepHookPlan,
 }
 
+/// What the log record of a failed rollback names: the step, its wake-up, its
+/// task run, and its attempt once the attempt opened.
+#[derive(Debug, Clone, Copy)]
+struct RollbackLog {
+    workflow_run_id: Uuid,
+    step_seq: i32,
+    wake_up_generation: i64,
+    task_run_id: Uuid,
+    attempt: Option<i16>,
+}
+
+impl RollbackLog {
+    /// Before the attempt opened: its number is not known yet.
+    fn before_open(call: &DatabaseStepCall<'_>, step: &PreparedStep) -> Self {
+        Self {
+            workflow_run_id: call.req.workflow_run_id,
+            step_seq: call.req.step_seq,
+            wake_up_generation: call.req.claim_generation,
+            task_run_id: step.task_run_id,
+            attempt: None,
+        }
+    }
+
+    /// Of the attempt that `open` opened.
+    fn of_open(call: &DatabaseStepCall<'_>, step: &PreparedStep, open: &OpenAttempt) -> Self {
+        Self {
+            attempt: Some(open.attempt),
+            ..Self::before_open(call, step)
+        }
+    }
+}
+
 /// The open of an attempt: begun, or ended before its body.
 enum AttemptOpening {
     Open(OpenAttempt),
@@ -856,24 +888,26 @@ where
         .await
         .map_err(BrokerError::from)?;
     let opened = open_attempt_in(&mut tx, call, step, deadline).await;
+    let unopened = RollbackLog::before_open(call, step);
     let open = match opened {
         Ok(AttemptOpening::Open(open)) => open,
         Ok(AttemptOpening::Closed(end)) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, unopened, deadline).await;
             return Ok(end);
         }
         Err(error) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, unopened, deadline).await;
             return Err(error);
         }
     };
+    let named = RollbackLog::of_open(call, step, &open);
     // The budget again, right before the body's statements.
     let Some(budget) = budget_of(call) else {
-        roll_back_attempt(tx, deadline).await;
+        roll_back_attempt(tx, named, deadline).await;
         return Ok(stopped_by_wake_up(call, false));
     };
     if let Err(error) = enter_body_scope_in(&mut tx, call.log, budget, deadline).await {
-        roll_back_attempt(tx, deadline).await;
+        roll_back_attempt(tx, named, deadline).await;
         return Err(error.into());
     }
     let end = run_body_in(&mut tx, call, &open, budget, body, deadline).await;
@@ -1478,17 +1512,18 @@ async fn end_attempt(
     end: BodyEnd,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
+    let named = RollbackLog::of_open(call, step, open);
     match end {
         BodyEnd::StoppedByWakeUp { backend_cancelled } => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             Ok(stopped_by_wake_up(call, backend_cancelled))
         }
         BodyEnd::TransactionLost(error) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             Err(DurableBodyError::Broker(error))
         }
         BodyEnd::DeclaredCodeRefused(refusal) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             Err(DurableBodyError::InvalidCall(
                 InvalidDurableCall::DeclaredErrorCodeRefused(refusal),
             ))
@@ -1508,6 +1543,7 @@ async fn end_returned(
     output: Vec<u8>,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
+    let named = RollbackLog::of_open(call, step, open);
     let context = CodecContext {
         root: CodecRoot::workflow_run(call.req.root_workflow_run_id),
         role: CodecRole::Output,
@@ -1528,7 +1564,7 @@ async fn end_returned(
             return end_failed(tx, call, step, open, failure, deadline).await;
         }
         Err(error) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             return Err(DurableBodyError::Quarantine(
                 QuarantineDetail::record_unreadable(
                     UnreadableRecord::ValueToStore,
@@ -1538,7 +1574,7 @@ async fn end_returned(
         }
     };
     let written = write_success_in(&mut tx, call, step, open, &stored, deadline).await;
-    let ended_at = finish_attempt_tx(tx, written, deadline).await?;
+    let ended_at = finish_attempt_tx(tx, written, named, deadline).await?;
     Ok(AttemptEnd::Ended(DatabaseStepOutcome::Succeeded {
         step_seq: call.req.step_seq,
         task_run_id: step.task_run_id,
@@ -1586,14 +1622,15 @@ async fn end_failed(
     failure: AttemptFailure,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
+    let named = RollbackLog::of_open(call, step, open);
     if let Err(error) = undo_body_in(&mut tx, call.log, deadline).await {
-        roll_back_attempt(tx, deadline).await;
+        roll_back_attempt(tx, named, deadline).await;
         return Err(DurableBodyError::Broker(error));
     }
     let error_data = match stored_error_data(call, failure.error_data.as_deref()) {
         Ok(error_data) => error_data,
         Err(error) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             return Err(error);
         }
     };
@@ -1610,7 +1647,7 @@ async fn end_failed(
                 retry: Some(delay),
             };
             let written = write_retry_in(&mut tx, call, step, open, row_end, deadline).await;
-            let retry_due_at = finish_attempt_tx(tx, written, deadline).await?;
+            let retry_due_at = finish_attempt_tx(tx, written, named, deadline).await?;
             Ok(AttemptEnd::Retried { retry_due_at })
         }
         AfterFailure::EndStep => {
@@ -1621,7 +1658,7 @@ async fn end_failed(
             };
             let written =
                 write_final_failure_in(&mut tx, call, step, open, row_end, deadline).await;
-            let (ended_at, envelope) = finish_attempt_tx(tx, written, deadline).await?;
+            let (ended_at, envelope) = finish_attempt_tx(tx, written, named, deadline).await?;
             Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
                 step_seq: call.req.step_seq,
                 task_run_id: step.task_run_id,
@@ -1841,6 +1878,7 @@ async fn end_attempt_row_in(
 async fn finish_attempt_tx<T>(
     tx: Transaction<'_>,
     written: Result<T, DurableBodyError>,
+    named: RollbackLog,
     deadline: WorkDeadline,
 ) -> Result<T, DurableBodyError> {
     match written {
@@ -1850,7 +1888,7 @@ async fn finish_attempt_tx<T>(
             Ok(value)
         }
         Err(error) => {
-            roll_back_attempt(tx, deadline).await;
+            roll_back_attempt(tx, named, deadline).await;
             Err(error)
         }
     }
@@ -1859,12 +1897,17 @@ async fn finish_attempt_tx<T>(
 /// Ends the attempt's transaction with a rollback: nothing of it stays. A
 /// rollback that fails, or a transaction that an earlier failure broke,
 /// leaves a discarded connection, which the server rolls back at its close.
-async fn roll_back_attempt(tx: Transaction<'_>, deadline: WorkDeadline) {
+async fn roll_back_attempt(tx: Transaction<'_>, named: RollbackLog, deadline: WorkDeadline) {
     match tx.rollback(deadline).await {
         RollbackOutcome::RolledBack
         | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => {}
         RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
             tracing::warn!(
+                workflow_run_id = %named.workflow_run_id,
+                step_seq = named.step_seq,
+                wake_up_generation = named.wake_up_generation,
+                task_run_id = %named.task_run_id,
+                attempt = named.attempt,
                 "the rollback of a database step attempt failed; its connection is discarded \
                  and the server rolls the attempt back: {failure}"
             );

@@ -11,6 +11,7 @@ use crate::web::feed_stream::{kind_text, EventView, GroupView};
 use crate::web::ops_routes::{CheckView, HealthView};
 use crate::web::routes::PausedQueueView;
 use crate::web::schema::{SchemaState, SchemaStatus};
+use crate::web::time_text::RunIdView;
 use crate::web::worker_facts::{
     ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
     WorkerFactsRead, WorkerLiveness,
@@ -196,8 +197,8 @@ fn feed_group() -> GroupView {
             .into_iter()
             .map(|kind| EventView {
                 kind: kind_text(kind),
-                subject: Some(run_id(10)),
-                other: None,
+                subject: Some(RunIdView::Workflow(run_id(10))),
+                other: Some(RunIdView::Task(run_id(1))),
                 code: 1,
                 detail: 0,
                 number: 4,

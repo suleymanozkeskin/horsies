@@ -183,7 +183,7 @@ export const failedTask = {
       "claims": 3,
       "worker_id": 7,
       "began_at": "2026-12-23T04:27:11Z",
-      "exit_kind": 1,
+      "exit_kind": "OS_SIGNAL",
       "exit_value": 9,
       "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
       "error_message": "the child process ended by signal 9",
@@ -224,7 +224,7 @@ export const failedTask = {
       "ended_at": "2026-12-23T04:27:15Z",
       "retry_due_at": null,
       "ended_by": "RECOVERY",
-      "exit_kind": 1,
+      "exit_kind": "OS_SIGNAL",
       "exit_value": 9,
       "error_code": "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
       "error_message": "the child process ended by signal 9"
@@ -294,22 +294,37 @@ export const completedTask = {
   ],
   "published_values": [
     {
-      "value_name_id": 3,
-      "publish_count": 2,
-      "attempt": 1,
+      "name": "customer",
+      "publish_count": 1,
       "published_at": "2026-12-23T04:26:52Z",
       "value": {
-        "kind": "stored",
-        "bytes": 17
+        "kind": "erased"
       }
     },
     {
-      "value_name_id": 4,
-      "publish_count": 1,
-      "attempt": 1,
-      "published_at": "2026-12-23T04:26:53Z",
+      "name": "report",
+      "publish_count": 3,
+      "published_at": "2026-12-23T04:26:52Z",
       "value": {
-        "kind": "erased"
+        "kind": "too_large_to_show",
+        "bytes": 91250
+      }
+    },
+    {
+      "name": "sealed_note",
+      "publish_count": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "unreadable"
+      }
+    },
+    {
+      "name": "stage",
+      "publish_count": 2,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "shown",
+        "json": "{\"stage\":\"review\",\"claim\":9007199254740993}"
       }
     }
   ]
@@ -452,7 +467,7 @@ export const schedulePage = {
       "retention_class_id": 1,
       "next_fire_at": "2026-12-23T06:26:40Z",
       "last_fire_at": "2026-12-23T04:26:40Z",
-      "last_fire_subject_id": "0190a3c0-0000-7000-8000-000000000001",
+      "last_fire_subject_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "paused_at": "2026-12-23T04:27:40Z",
       "fire_count": 12,
       "skipped_since_fire": 1
@@ -534,7 +549,8 @@ export const quarantinedDurableRun = {
     "failed_steps": 1,
     "pause_reason": null,
     "quarantine_reason": "JOURNAL_MISMATCH",
-    "quarantine_detail": "step 2: step 2 task target mismatch: recorded \"assess_claim\", live \"review_claim\"",
+    "quarantine_detail": "step 2: task target mismatch: recorded \"assess_claim\", live \"review_claim\"",
+    "quarantine_id": 11,
     "quarantined_at": "2026-12-23T04:28:40Z",
     "wait_summary": null,
     "limit_place_warning": "limit place held by a quarantined run",
@@ -576,7 +592,8 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:41Z",
       "ended_at": "2026-12-23T04:26:42Z",
       "recorded_at": "2026-12-23T04:26:41Z",
-      "remaining_dependencies": null
+      "remaining_dependencies": null,
+      "error_code": null
     },
     {
       "step_seq": 2,
@@ -589,7 +606,8 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:42Z",
       "ended_at": "2026-12-23T04:26:43Z",
       "recorded_at": "2026-12-23T04:26:42Z",
-      "remaining_dependencies": null
+      "remaining_dependencies": null,
+      "error_code": "CLAIM_REJECTED"
     },
     {
       "step_seq": 3,
@@ -602,7 +620,8 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:43Z",
       "ended_at": "2026-12-23T04:26:44Z",
       "recorded_at": "2026-12-23T04:26:43Z",
-      "remaining_dependencies": null
+      "remaining_dependencies": null,
+      "error_code": null
     },
     {
       "step_seq": 4,
@@ -615,7 +634,8 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:44Z",
       "ended_at": "2026-12-23T04:26:45Z",
       "recorded_at": "2026-12-23T04:26:44Z",
-      "remaining_dependencies": null
+      "remaining_dependencies": null,
+      "error_code": null
     },
     {
       "step_seq": 5,
@@ -628,10 +648,78 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:45Z",
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:45Z",
-      "remaining_dependencies": null
+      "remaining_dependencies": null,
+      "error_code": null
     }
   ],
   "graph": null,
+  "open_waits": [
+    {
+      "step_seq": 5,
+      "kind": "WAIT_FOR_FIRST",
+      "signal_names": [
+        "approval",
+        "horsies.end_request"
+      ],
+      "due_at": "2026-12-23T05:16:40Z"
+    }
+  ],
+  "signals": [
+    {
+      "name": "note",
+      "arrived_at": "2026-12-23T04:27:50Z",
+      "delivery": "BUFFERED",
+      "consumed_by_step_seq": null
+    }
+  ],
+  "signals_truncated": false,
+  "published_values": [
+    {
+      "name": "customer",
+      "publish_count": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "erased"
+      }
+    },
+    {
+      "name": "report",
+      "publish_count": 3,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "too_large_to_show",
+        "bytes": 91250
+      }
+    },
+    {
+      "name": "sealed_note",
+      "publish_count": 1,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "unreadable"
+      }
+    },
+    {
+      "name": "stage",
+      "publish_count": 2,
+      "published_at": "2026-12-23T04:26:52Z",
+      "value": {
+        "kind": "shown",
+        "json": "{\"stage\":\"review\",\"claim\":9007199254740993}"
+      }
+    }
+  ],
+  "end_hooks": [
+    {
+      "hook_index": 1,
+      "run_kind": "TASK_RUN",
+      "target_name": "notify_owner",
+      "workflow_version": null,
+      "outcome": {
+        "kind": "starts_at_the_end"
+      }
+    }
+  ],
   "wake_ups": [
     {
       "generation": 1,
@@ -706,6 +794,7 @@ export const waitingGraphRun = {
     "pause_reason": null,
     "quarantine_reason": null,
     "quarantine_detail": null,
+    "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": "waiting on a quarantined child run wr_AQIBkKPAAABwAIAAAAAAAAAMXnGLjw",
     "limit_place_warning": null,
@@ -750,7 +839,8 @@ export const waitingGraphRun = {
       "started_at": "2026-12-23T04:26:41Z",
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:41Z",
-      "remaining_dependencies": 0
+      "remaining_dependencies": 0,
+      "error_code": null
     },
     {
       "step_seq": 2,
@@ -763,7 +853,8 @@ export const waitingGraphRun = {
       "started_at": "2026-12-23T04:26:42Z",
       "ended_at": "2026-12-23T04:28:10Z",
       "recorded_at": "2026-12-23T04:26:42Z",
-      "remaining_dependencies": 0
+      "remaining_dependencies": 0,
+      "error_code": null
     },
     {
       "step_seq": 3,
@@ -776,7 +867,8 @@ export const waitingGraphRun = {
       "started_at": null,
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:43Z",
-      "remaining_dependencies": 1
+      "remaining_dependencies": 1,
+      "error_code": null
     },
     {
       "step_seq": 4,
@@ -789,7 +881,8 @@ export const waitingGraphRun = {
       "started_at": "2026-12-23T04:26:44Z",
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:44Z",
-      "remaining_dependencies": 0
+      "remaining_dependencies": 0,
+      "error_code": null
     },
     {
       "step_seq": 5,
@@ -802,7 +895,8 @@ export const waitingGraphRun = {
       "started_at": null,
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:45Z",
-      "remaining_dependencies": 2
+      "remaining_dependencies": 2,
+      "error_code": null
     }
   ],
   "graph": [
@@ -856,6 +950,20 @@ export const waitingGraphRun = {
       ]
     }
   ],
+  "open_waits": [
+    {
+      "step_seq": 1,
+      "kind": "SIGNAL_WAIT",
+      "signal_names": [
+        "approval"
+      ],
+      "due_at": "2026-12-23T04:36:40Z"
+    }
+  ],
+  "signals": [],
+  "signals_truncated": false,
+  "published_values": [],
+  "end_hooks": [],
   "wake_ups": [
     {
       "generation": 1,
@@ -897,6 +1005,7 @@ export const failedRun = {
     "pause_reason": "OPERATOR",
     "quarantine_reason": null,
     "quarantine_detail": null,
+    "quarantine_id": null,
     "quarantined_at": null,
     "wait_summary": null,
     "limit_place_warning": null,
@@ -932,8 +1041,85 @@ export const failedRun = {
       }
     }
   },
-  "steps": [],
+  "steps": [
+    {
+      "step_seq": 1,
+      "node_id": null,
+      "kind": "WAIT_FOR_FIRST",
+      "state": "SUCCEEDED",
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:41Z",
+      "ended_at": "2026-12-23T04:26:42Z",
+      "recorded_at": "2026-12-23T04:26:41Z",
+      "remaining_dependencies": null,
+      "error_code": null
+    },
+    {
+      "step_seq": 2,
+      "node_id": null,
+      "kind": "QUEUED_TASK",
+      "state": "FAILED",
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:42Z",
+      "ended_at": "2026-12-23T04:26:43Z",
+      "recorded_at": "2026-12-23T04:26:42Z",
+      "remaining_dependencies": null,
+      "error_code": "CLAIM_REJECTED"
+    }
+  ],
   "graph": null,
+  "open_waits": [],
+  "signals": [
+    {
+      "name": "receipt",
+      "arrived_at": "2026-12-23T04:27:00Z",
+      "delivery": "DELIVERED",
+      "consumed_by_step_seq": 1
+    },
+    {
+      "name": "note",
+      "arrived_at": "2026-12-23T04:27:50Z",
+      "delivery": "BUFFERED",
+      "consumed_by_step_seq": null
+    }
+  ],
+  "signals_truncated": true,
+  "published_values": [],
+  "end_hooks": [
+    {
+      "hook_index": 1,
+      "run_kind": "TASK_RUN",
+      "target_name": "notify_owner",
+      "workflow_version": null,
+      "outcome": {
+        "kind": "started",
+        "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAUjWF2qQ"
+      }
+    },
+    {
+      "hook_index": 2,
+      "run_kind": "WORKFLOW_RUN",
+      "target_name": "archive_claim",
+      "workflow_version": 4,
+      "outcome": {
+        "kind": "not_started",
+        "cause": "RUN_LIMIT_FULL"
+      }
+    },
+    {
+      "hook_index": 3,
+      "run_kind": "TASK_RUN",
+      "target_name": "notify_owner",
+      "workflow_version": null,
+      "outcome": {
+        "kind": "not_recorded"
+      }
+    }
+  ],
   "wake_ups": [
     {
       "generation": 1,
@@ -961,7 +1147,7 @@ export const quarantinePage = {
       "quarantine_id": 11,
       "since": "2026-12-23T04:28:40Z",
       "started_at": "2026-12-23T04:26:40Z",
-      "detail": "step 2: step 2 task target mismatch: recorded \"assess_claim\", live \"review_claim\""
+      "detail": "step 2: task target mismatch: recorded \"assess_claim\", live \"review_claim\""
     }
   ],
   "next_cursor": null,
@@ -1145,8 +1331,8 @@ export const feedGroup = {
   "events": [
     {
       "kind": "TASK_RUN_SENT",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1154,8 +1340,8 @@ export const feedGroup = {
     },
     {
       "kind": "TASK_RUN_ENDED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1163,8 +1349,8 @@ export const feedGroup = {
     },
     {
       "kind": "ATTEMPT_SUPERSEDED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1172,8 +1358,8 @@ export const feedGroup = {
     },
     {
       "kind": "WORKFLOW_RUN_STARTED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1181,8 +1367,8 @@ export const feedGroup = {
     },
     {
       "kind": "SIGNAL_RECEIVED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1190,8 +1376,8 @@ export const feedGroup = {
     },
     {
       "kind": "WAKE_UP_ENDED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1199,8 +1385,8 @@ export const feedGroup = {
     },
     {
       "kind": "WORKFLOW_RUN_EVENT",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1208,8 +1394,8 @@ export const feedGroup = {
     },
     {
       "kind": "CHILD_PROCESS_INCIDENT",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,
@@ -1217,8 +1403,8 @@ export const feedGroup = {
     },
     {
       "kind": "SCHEDULE_FIRE_REFUSED",
-      "subject": "0190a3c0-0000-7000-8000-00000000000a",
-      "other": null,
+      "subject": "wr_AQIBkKPAAABwAIAAAAAAAAAK8EOg-w",
+      "other": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "code": 1,
       "detail": 0,
       "number": 4,

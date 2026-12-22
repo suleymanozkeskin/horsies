@@ -32,9 +32,9 @@ describe('the turns of a run', () => {
     expect([...widths].sort((a, b) => a - b)).toEqual([widths[1], widths[0], widths[3], widths[2]]);
   });
 
-  it('says that the list is cut when the run has more turns', () => {
+  it('says that the list holds the newest turns when the run had older ones', () => {
     render(<WakeUpTurns turns={failedRun.wake_ups} truncated />);
-    expect(screen.getByText(/^the first 1 turn · /)).toBeTruthy();
+    expect(screen.getByText(/^the newest 1 turn · /)).toBeTruthy();
   });
 
   it('says that no turn ended yet', () => {

@@ -238,7 +238,8 @@ export function runOfStep(step: Step): RunToOpen | null {
 
 function stepWords(step: Step): string {
   const name = step.node_id === null ? '' : ` ${step.node_id}`;
-  return `step ${step.step_seq}${name}: ${statusLabel(step.kind)}, ${statusLabel(step.state)}`;
+  const error = step.error_code === null ? '' : `, error ${step.error_code}`;
+  return `step ${step.step_seq}${name}: ${statusLabel(step.kind)}, ${statusLabel(step.state)}${error}`;
 }
 
 /** One cell for each step, in the order of the record. A step that works
@@ -286,14 +287,14 @@ const ATTEMPT_MARK_NAMES = [
 ] as const;
 type AttemptMarkName = (typeof ATTEMPT_MARK_NAMES)[number];
 
-/** The mark of each way that an attempt stands: its cell and its key entry. */
+/** The mark of each way that an attempt stands: its bar and its key entry. */
 export const ATTEMPT_MARKS: Record<AttemptMarkName, KeyItem> = {
   live: { label: 'live', color: 'var(--info)', hint: 'The attempt waits, runs, or is parked.' },
   released: {
     label: 'released at a drain',
     color: 'var(--info)',
     style: 'outline',
-    hint: 'The worker drained and gave the attempt back. The same attempt goes on: its next cell.',
+    hint: 'The worker drained and gave the attempt back. The same attempt goes on in the next row.',
   },
   retried: { label: 'retried', color: 'var(--warning)', hint: 'The attempt failed and a retry replaced it.' },
   completed: { label: 'completed', color: 'var(--success)', hint: 'The final attempt completed.' },
@@ -347,25 +348,6 @@ export function attemptWords(attempt: Attempt): string {
     case 'final':
       return `attempt ${attempt.attempt}: ${statusLabel(attempt.status.outcome)}${where}${error}`;
   }
-}
-
-/** One cell for each entry, in time order. An attempt that a drain released
- * has more than one entry, so the position is the key of a cell. */
-export function AttemptStrip({ attempts }: { attempts: Attempt[] }): ReactNode {
-  const numbers = new Set(attempts.map(attempt => attempt.attempt));
-  return (
-    <div className="flex flex-wrap gap-1" role="img" aria-label={`${numbers.size} attempts`}>
-      {attempts.map((attempt, position) => (
-        <Hint key={position} text={attemptWords(attempt)}>
-          <span
-            className="block h-4 w-8 rounded-sm"
-            style={markStyle(ATTEMPT_MARKS[attemptMarkName(attempt)])}
-            data-attempt={attempt.attempt}
-          />
-        </Hint>
-      ))}
-    </div>
-  );
 }
 
 /** A drawing and its key, as one block. */

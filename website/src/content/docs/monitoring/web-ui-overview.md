@@ -14,8 +14,8 @@ The web UI is a page and a JSON API that read the database of a horsies cluster.
 
 | Page | Shows | Commands (when on) |
 |------|-------|--------------------|
-| Tasks | Task runs, filtered and paged. The detail of a run: state, attempts, the end and its cause. | Cancel a run. |
-| Durable functions | Workflow runs of graphs and durable functions, and the [detail of a run](#the-detail-of-a-run). | Pause, resume and cancel a run, each while the state of the run allows it. |
+| Tasks | Task runs, filtered and paged. The detail of a run: state, [attempts](#the-attempts-of-a-task-run), the end and its cause, and the values that it published. | Cancel a run. |
+| Durable functions | Workflow runs of graphs and durable functions, and the [detail of a run](#the-detail-of-a-run). | Pause, resume, unblock, cancel and fail a run, each while the state of the run allows it. |
 | Quarantines | Workflow runs in quarantine, by reason and version. | Unblock: lift the quarantine after its cause is fixed. |
 | Run limits | Each limit, its holders, its waiters and its keys. A place that a quarantined run holds has a warning. | |
 | Schedules | Each schedule, its owner, its firing state, its last fire and the fire times that it skipped. | Pause and resume. |
@@ -34,13 +34,49 @@ The detail of a workflow run has these parts:
 | Part | Shows |
 |------|-------|
 | Code or engine | Where the code of an open durable function stands, or the engine of an open graph: `waiting` (for a step, a signal or a time), `queued` (for a free seat) or `running` (with its worker). A run that a quarantine or a pause holds has no such line while no turn is queued. |
+| What the run waits for | One line for each open wait, the one that ends first at the top: a sleep and when it wakes, or a wait, the signals that end it and when it gives up. |
 | What holds the run | The quarantine with its detail. For `JOURNAL_MISMATCH`, the detail has the recorded call and the call of the new code. Also: a quarantined child run that the run waits for, a limit place that the quarantined run holds, a pause, and the wait for a place of the run limit. |
+| Published values | The latest value of each name that the run published, and when. A client reads the same value with its published call. See [A Value on the Page](#a-value-on-the-page). |
 | Facts | The form and the version, the run key, the parent run, the start, the deadline, the end, the open and failed steps, and the crashes of its code. An erased run key shows as `erased`. |
 | Segment | The used and free steps of the segment of a durable function, from four fifths of `max_steps_per_segment` on. At the limit the run is quarantined. See [Durable Functions](/horsies/concepts/workflows/durable-functions/). |
-| Steps or nodes | One cell for each step, in the order of the record, with a color for its state. A click on a cell opens the task run or the child run of the step. The table shows when a sleep wakes and when a wait gives up. |
-| Turns | One row for each wake-up that ended: the worker, how long it ran, the steps that it recorded, and how it ended. The bars use a log scale, because a turn can take microseconds or minutes. The list holds the first 1,000 turns. |
+| Steps | The steps of a durable function. One cell for each step, in the order of the record, with a color for its state. A click on a cell opens the task run or the child run of the step. The table shows when a sleep wakes, when a wait gives up, and the error code of a failed step. |
+| Nodes | The nodes of a graph. One card for each node, with its state, its time and the code of its error, and an edge to each node that waits for it. A dashed edge accepts a failure. A red edge is not met: its node ended with no success, and the next node needs one. A click on a card opens the task run or the child run of the node. The arrows next to the count of the failed nodes go from one to the next, and a search finds a node by its name. |
+| Signals | One mark for each signal that the run accepted, in the row of its name: taken by a wait, given to a wait that the next turn ends, in the buffer, or never taken because the run ended first. An end request is one of them. The list holds the newest 1,000 signals. |
+| End hooks | Each end hook of the run: that it starts at the end, the run that it started, or why it started none. |
+| Turns | One row for each wake-up that ended: the worker, how long it ran, the steps that it recorded, and how it ended. The bars use a log scale, because a turn can take microseconds or minutes. The list holds the newest 1,000 turns. |
 
-A stored value (an input, a result, a published value) shows as its size, or as erased. The page does not show the value.
+### The Attempts of a Task Run
+
+The detail of a task run shows its attempts in three parts:
+
+| Part | Shows |
+|------|-------|
+| Strip | The phases of all attempts in time order, each as wide as its share of the whole time. |
+| Rows | One row for each attempt: the worker, one bar for each phase, when the body began, and how the attempt ended. The bars use a log scale, because a phase can take a millisecond or an hour. An attempt that a drain released has a row, and the same attempt goes on in the next row. |
+| Errors | Each error once, with its message and the attempts that had it. |
+
+An attempt has these phases:
+
+| Phase | From | To |
+|-------|------|----|
+| `queue wait` | The attempt is due. | A worker claims it. |
+| `seat wait` | A worker claims the attempt. | Its body begins. |
+| `running` | The body begins. | The attempt ends. |
+| `retry wait` | The attempt fails. | Its retry is due. |
+
+### A Value on the Page
+
+An input, a result, the data of an error and the payload of a signal show as a size at most. The page and its JSON do not hold them.
+
+A published value shows as its JSON text, because a run publishes it for its readers. The server decodes it with the value codec of the app that mounts the page. In place of the text, the page shows:
+
+| Shown | Meaning |
+|-------|---------|
+| the size, `too large to show` | The value has more than 64 KiB. A client reads it with its published call. |
+| `erased` | The encryption key of the run tree was destroyed. |
+| `not readable` | The value codec of this app does not read the stored bytes: its key is missing, or another codec wrote them. |
+
+An app that must not show a published value to every viewer refuses the viewer in its access check. See [Web UI Mount](/horsies/monitoring/web-ui-mount/).
 
 ## Live Updates
 

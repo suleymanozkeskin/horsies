@@ -143,7 +143,7 @@ impl SeatWakeUpHosts {
             Some(signals) => give_signal(&signals, signal, key),
             None => tracing::debug!(
                 workflow_run_id = %workflow_run_id,
-                claim_generation,
+                wake_up_generation = claim_generation,
                 "a wake-up control frame names a wake-up that this child does not run; it is \
                  ignored"
             ),

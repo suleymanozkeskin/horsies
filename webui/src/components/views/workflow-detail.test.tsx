@@ -2,7 +2,7 @@
 // writes (`test/server-views.ts`): each field that the server sends for a run
 // has a test that fails when the page does not show it.
 
-import { fireEvent, screen, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RunToOpen } from '@/components/views/run-trail';
@@ -16,7 +16,7 @@ import {
 } from '@/components/views/workflow-detail';
 import { instantMs } from '@/lib/time-text';
 import { renderWithQueries, stubServer } from '@/test/render';
-import { actingMeta, failedRun, quarantinedDurableRun, waitingGraphRun } from '@/test/server-views';
+import { actingMeta, commandAnswer, failedRun, quarantinedDurableRun, waitingGraphRun } from '@/test/server-views';
 import type { WakeUp, WorkflowDetail, WorkflowRun } from '@/types/api';
 
 function renderDetail(detail: WorkflowDetail): RunToOpen[] {
@@ -101,6 +101,69 @@ describe('what holds a run', () => {
     expect(quarantineLine(free)).toBeNull();
     // The pause of a run that ended holds nothing any more.
     expect(holdLines(failedRun.run)).toEqual([]);
+  });
+});
+
+describe('the parts of a run', () => {
+  // guarantee: E02p, E07p
+  it('shows what the run published, waits for and received, and its end hooks', () => {
+    renderDetail(quarantinedDurableRun);
+    expect(screen.getByRole('list', { name: 'Published values' }).textContent).toContain('9007199254740993');
+    expect(screen.getByRole('list', { name: 'Open waits' }).textContent).toContain('the signal approval');
+    expect(screen.getByRole('list', { name: 'Signals by name' }).textContent).toContain('note');
+    expect(screen.getByRole('list', { name: 'End hooks' }).textContent).toContain('notify_owner');
+  });
+
+  it('speaks of a signal that no wait took as never taken once the run ended', () => {
+    renderDetail(failedRun);
+    expect(screen.getByRole('img', { name: /^note, .*: never taken$/ })).toBeTruthy();
+  });
+
+  it('has no part for what the run does not have', () => {
+    renderDetail(waitingGraphRun);
+    for (const name of ['Published values', 'Signals by name', 'End hooks']) {
+      expect(screen.queryByRole('list', { name })).toBeNull();
+    }
+  });
+});
+
+describe('the operator actions of a run', () => {
+  /** The path and the body of the one command that the page sent. */
+  async function send(command: string, detail: WorkflowDetail): Promise<[string, unknown]> {
+    const id = detail.run.workflow_run_id;
+    const server = stubServer({ '/meta': actingMeta, [`/commands/${command.toLowerCase()}`]: commandAnswer });
+    renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={() => undefined} />);
+    fireEvent.click(await screen.findByRole('button', { name: command }));
+    fireEvent.change(screen.getByLabelText(`Reason for ${command}`), { target: { value: 'fixed' } });
+    fireEvent.click(screen.getByRole('button', { name: `Confirm ${command}` }));
+    const commandCall = () => server.mock.calls.find(([url]) => String(url).includes(`/workflows/${id}/commands/`));
+    await waitFor(() => expect(commandCall()).toBeDefined());
+    const [url, request] = commandCall() as [string, RequestInit];
+    return [url.slice(url.indexOf('/commands/')), JSON.parse(String(request.body))];
+  }
+
+  // guarantee: E02p
+  it('unblocks the quarantine that the page shows', async () => {
+    expect(await send('Unblock', quarantinedDurableRun)).toEqual([
+      '/commands/unblock',
+      { reason: 'fixed', quarantine_id: quarantinedDurableRun.run.quarantine_id },
+    ]);
+  });
+
+  // guarantee: E02p
+  it('fails a run, and lets its running steps finish', async () => {
+    expect(await send('Fail', quarantinedDurableRun)).toEqual([
+      '/commands/fail',
+      { reason: 'fixed', running_steps: 'WAITING_OR_CLAIMED_ONLY' },
+    ]);
+  });
+
+  // guarantee: E02p
+  it('offers only the commands that the state of the run allows', async () => {
+    renderDetail(quarantinedDurableRun);
+    await screen.findByRole('button', { name: 'Unblock' });
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
   });
 });
 
@@ -194,6 +257,7 @@ describe('the nodes and the steps of a run', () => {
     const table = screen.getByRole('table', { name: 'Open and failed steps, child runs' });
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows.map(row => row.firstElementChild?.textContent)).toEqual(['2', '4', '5']);
+    expect(rows[0]?.textContent).toContain('CLAIM_REJECTED');
     expect(screen.getByRole('list', { name: '5 steps' })).toBeTruthy();
   });
 

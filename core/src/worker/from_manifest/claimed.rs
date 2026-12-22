@@ -197,9 +197,13 @@ fn trace_of(attempt: &PreparedBegunAttempt) -> RunTrace {
     match TraceCarrierText::new(stored.clone()) {
         Ok(text) if is_carrier_object(text.as_str()) => RunTrace::Carrier { text },
         Ok(_) | Err(_) => {
+            let log = attempt.log();
             tracing::warn!(
                 task_run_id = %attempt.task_run_id,
-                attempt = i64::from(attempt.attempt),
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
                 "the stored trace carrier of the task run is not one JSON object of texts \
                  within the frame's bound; the attempt runs without it"
             );

@@ -2,6 +2,7 @@
 //! the page. Each example is a view struct, so a new field does not compile
 //! before an example holds it.
 
+mod parts;
 mod runs;
 mod server;
 mod workflows;

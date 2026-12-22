@@ -3,10 +3,11 @@
 import type { ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
+import type { RunKind } from '@/types/api';
 
 /** A run to open: its kind, its id, and the name that the trail shows. */
 export interface RunToOpen {
-  kind: 'TASK_RUN' | 'WORKFLOW_RUN';
+  kind: RunKind;
   runId: string;
   label: string;
 }

@@ -30,8 +30,13 @@ pub(super) const ALLOWED: AccessGrant = AccessGrant {
 };
 
 pub(super) fn handler_on(url: &str) -> WebHandler {
+    handler_of(client_on(url))
+}
+
+/// The handler of the app of `client`.
+pub(super) fn handler_of(client: crate::client::ClientCore) -> WebHandler {
     WebHandler::new(
-        Arc::new(client_on(url)),
+        Arc::new(client),
         WebHandlerConfig {
             actions: Actions::Enabled,
             ui: WebUiConfig::default(),

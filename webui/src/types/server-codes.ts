@@ -217,6 +217,19 @@ export const WAKE_UP_ENDS = [
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 
+export const SIGNAL_DELIVERIES = [
+  'DELIVERED',
+  'BUFFERED',
+] as const;
+export type SignalDelivery = (typeof SIGNAL_DELIVERIES)[number];
+
+export const HOOK_NOT_STARTED_CAUSES = [
+  'DEPTH_LIMIT_REACHED',
+  'RUN_LIMIT_FULL',
+  'TARGET_IS_NOT_A_QUEUED_TASK',
+] as const;
+export type HookNotStartedCause = (typeof HOOK_NOT_STARTED_CAUSES)[number];
+
 export const BLAMED_WAKE_UP_ENDS = [
   'CRASHED_ALONE_IN_FRESH_CHILD_PROCESS',
   'TIME_LIMIT_ALONE_IN_OWN_CODE',

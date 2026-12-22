@@ -156,7 +156,7 @@ async fn workers(
 // ---- run lists ----
 
 /// What a listed run is.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(super) enum RunKindView {
     TaskRun,

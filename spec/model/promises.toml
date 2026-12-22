@@ -808,7 +808,7 @@ promise = "An end write from a worker that lost its claim changes nothing."
 id = "E02p"
 area = "Events and observability"
 status = "planned"
-promise = "The run view shows state, version, run key, deadline, status keys, the current wait in words, consumed and buffered signals, the action stack in order, reactions and their outcomes, the children tree, the allowed operator actions and command refusals."
+promise = "The run view shows state, version, run key, deadline, status keys, the current wait in words, consumed and buffered signals, the action stack in order, reactions and their outcomes, the children tree and the allowed operator actions."
 
 [[promises]]
 id = "E2"
@@ -910,7 +910,7 @@ promise = "A status event is sent at each status change except the start."
 id = "E10p"
 area = "Events and observability"
 status = "planned"
-promise = "Metrics cover runs started, ended by state and blocked by reason, step and node duration, attempts and failures, open waits by kind, actions, signals by outcome, input changes, dropped chunks, command refusals and refused schedule slots."
+promise = "Metrics cover runs started, ended by state and quarantined by reason, step and node duration, attempts and failures, open waits by kind, end hooks started and not started, signals by outcome, step input changes (as a quarantine reason), commands refused at apply and refused schedule slots."
 
 [[promises]]
 id = "E11"
@@ -946,7 +946,7 @@ promise = "An absent run reads a typed absence."
 id = "E13p"
 area = "Events and observability"
 status = "planned"
-promise = "Logs carry the run id, the step position and the turn number next to `task_id` and the attempt."
+promise = "A log record about a wake-up carries the run id and the turn number. A log record about an attempt of a step carries the run id and the step position next to `task_run_id` and the attempt number."
 
 [[promises]]
 id = "E14"

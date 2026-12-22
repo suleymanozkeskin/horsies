@@ -54,7 +54,14 @@ import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from
 import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
 import { program as webUiProgram, worker as webUiWorker } from "./programs/web_ui.ts";
 import { METRICS_PORT_VARIABLE, program as observedMetricsProgram, profile as observedMetricsProfile, workerName as observedMetricsWorkerName } from "./programs/observed_metrics.ts";
-import { enableInfoLogs, program as observedLogsProgram, profile as observedLogsProfile, workerName as observedLogsWorkerName } from "./programs/observed_logs.ts";
+import {
+  enableInfoLogs,
+  heldProgram as observedLogsHeldProgram,
+  heldWorker as observedLogsHeldWorker,
+  profile as observedLogsProfile,
+  program as observedLogsProgram,
+  workerName as observedLogsWorkerName,
+} from "./programs/observed_logs.ts";
 import { APP_DATABASE_URL_VARIABLE, appDatabase as identityAppDatabase, program as appDatabaseIdentityProgram, profile as identityProfile, workerName as identityWorkerName } from "./programs/app_database_identity.ts";
 import { program as queueWakesProgram, worker as queueWakesWorker } from "./programs/queue_wakes.ts";
 import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
@@ -472,10 +479,17 @@ function build(locator: string): Built {
     }
 
     case "observed_logs": {
-      const prog = observedLogsProgram();
-
       enableInfoLogs();
-      definitions = prog.definitions;
+
+      if (mode === "isolated") {
+        return {
+          definitions: observedLogsHeldProgram().definitions,
+          worker: observedLogsHeldWorker(),
+          telemetry: { logs: "JSON" },
+        };
+      }
+
+      definitions = observedLogsProgram().definitions;
       profile = observedLogsProfile();
       workerName = observedLogsWorkerName();
       telemetry = { logs: "JSON" };

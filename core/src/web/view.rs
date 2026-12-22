@@ -1,6 +1,7 @@
 //! The JSON views of the web routes: one frozen record per read, built from
-//! the typed read results. A view carries ids, codes, counts and times. It
-//! never carries a user value: a stored value is a size, or an erasure.
+//! the typed read results. A view carries ids, codes, counts and times. Of a
+//! value of the app it carries the size, or that it was erased. The one value
+//! that a view shows is a published value (`run_parts`).
 
 #![deny(
     clippy::too_many_lines,
@@ -17,14 +18,16 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::broker::published_values::{PublishedValueData, TaskPublishedValue};
+use crate::broker::ops::workflow_view::StepFacts;
 use crate::broker::registries::{RunLimitWhenFull, WorkflowForm};
 use crate::broker::run_limits::RunLimitFacts;
-use crate::broker::schedules::{ScheduleFiringState, ScheduleOwner, ScheduleRecord};
+use crate::broker::schedules::{
+    ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
+};
 use crate::broker::workflow_history::WakeUpRow;
 use crate::broker::workflow_reads::{
     LiveWakeUpFacts, WorkflowListEntry, WorkflowListPage, WorkflowRunDetail,
-    WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepRecord, WorkflowStepState,
+    WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepState,
 };
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, EndingTaskPolicy, GraphBuildStage, LimitPlace,
@@ -43,9 +46,10 @@ use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
+use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
 use super::time_text::{
     optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
-    workflow_run_text,
+    workflow_run_text, RunIdView,
 };
 
 /// A stored value as a view shows it: its size, or its erasure. The value
@@ -64,13 +68,6 @@ impl ValueView {
         match value {
             DecodedValue::Decoded(bytes) => Self::Stored { bytes: bytes.len() },
             DecodedValue::Erased(_) => Self::Erased,
-        }
-    }
-
-    fn of_published(value: &PublishedValueData) -> Self {
-        match value {
-            PublishedValueData::Decoded(bytes) => Self::Stored { bytes: bytes.len() },
-            PublishedValueData::Erased(_) => Self::Erased,
         }
     }
 }
@@ -238,7 +235,7 @@ pub(crate) struct EndedRunView {
     pub worker_id: Option<i32>,
     #[serde(serialize_with = "optional_utc")]
     pub began_at: Option<DateTime<Utc>>,
-    pub exit_kind: Option<i16>,
+    pub exit_kind: Option<&'static str>,
     pub exit_value: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -256,7 +253,7 @@ impl From<&TaskRunEndRecord> for EndedRunView {
             claims: end.claims,
             worker_id: end.worker_id,
             began_at: end.began_at,
-            exit_kind: end.exit_kind.map(ChildProcessExitKind::to_db_code),
+            exit_kind: end.exit_kind.map(ChildProcessExitKind::as_str),
             exit_value: end.exit_value,
             error_code: end.error_code.clone(),
             error_message: end.error_message.clone(),
@@ -360,7 +357,7 @@ pub(crate) struct AttemptView {
     #[serde(serialize_with = "optional_utc")]
     pub retry_due_at: Option<DateTime<Utc>>,
     pub ended_by: Option<AttemptEndedBy>,
-    pub exit_kind: Option<i16>,
+    pub exit_kind: Option<&'static str>,
     pub exit_value: Option<i32>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
@@ -386,32 +383,10 @@ impl From<&TaskRunAttemptEntry> for AttemptView {
             ended_at: entry.ended_at,
             retry_due_at: entry.retry_due_at,
             ended_by: entry.ended_by,
-            exit_kind: entry.exit_kind.map(ChildProcessExitKind::to_db_code),
+            exit_kind: entry.exit_kind.map(ChildProcessExitKind::as_str),
             exit_value: entry.exit_value,
             error_code: entry.error_code.clone(),
             error_message: entry.error_message.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct PublishedValueView {
-    pub value_name_id: i32,
-    pub publish_count: i32,
-    pub attempt: i16,
-    #[serde(serialize_with = "utc")]
-    pub published_at: DateTime<Utc>,
-    pub value: ValueView,
-}
-
-impl From<&TaskPublishedValue> for PublishedValueView {
-    fn from(value: &TaskPublishedValue) -> Self {
-        Self {
-            value_name_id: value.value_name_id,
-            publish_count: value.publish_count,
-            attempt: value.attempt,
-            published_at: value.published_at,
-            value: ValueView::of_published(&value.value),
         }
     }
 }
@@ -559,7 +534,7 @@ const SEGMENT_FILL_WARNING_DENOMINATOR: u32 = 5;
 /// reach the threshold of the declared limit of its version.
 pub(crate) fn segment_fill_warning(
     detail: &WorkflowRunDetail,
-    steps: &[WorkflowStepRecord],
+    steps: &[StepFacts],
     limits: &BTreeMap<(String, i16), u32>,
 ) -> Option<SegmentFillWarningView> {
     let segment = detail.run.segment?;
@@ -620,15 +595,16 @@ impl From<&WakeUpRow> for WakeUpTurnView {
             worker_id: row.worker_id,
             steps_recorded: row.steps_recorded,
             ended_how: row.ended_how.as_str(),
-            exit_kind: row.exit_kind.map(|kind| kind.as_str()),
+            exit_kind: row.exit_kind.map(ChildProcessExitKind::as_str),
             exit_value: row.exit_value,
         }
     }
 }
 
-/// The page size of the wake-up turns of a detail view: the same bound as a
-/// list page, so a view holds at most one page of turns and says when it cut.
-pub(crate) const WAKE_UP_TURNS_MAXIMUM: usize = PAGE_MAXIMUM;
+/// The most wake-up turns, and the most signals, of a detail view: the newest
+/// of each. The same bound as a list page, so a view holds at most one page of
+/// each and says when it left older ones out.
+pub(crate) const NEWEST_ROWS_MAXIMUM: usize = PAGE_MAXIMUM;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowRunView {
@@ -659,6 +635,8 @@ pub(crate) struct WorkflowRunView {
     pub pause_reason: Option<PauseReason>,
     pub quarantine_reason: Option<QuarantineReason>,
     pub quarantine_detail: Option<String>,
+    /// The id of the current quarantine, which an unblock names.
+    pub quarantine_id: Option<i64>,
     #[serde(serialize_with = "optional_utc")]
     pub quarantined_at: Option<DateTime<Utc>>,
     pub wait_summary: Option<String>,
@@ -726,6 +704,10 @@ impl From<&WorkflowRunDetail> for WorkflowRunView {
                 .quarantine
                 .as_ref()
                 .map(|quarantine| render_quarantine_detail(&quarantine.detail)),
+            quarantine_id: run
+                .quarantine
+                .as_ref()
+                .map(|quarantine| quarantine.id.event_seq()),
             quarantined_at: run.quarantined_at,
             wait_summary: None,
             limit_place_warning,
@@ -773,13 +755,19 @@ pub(crate) struct StepView {
     #[serde(serialize_with = "utc")]
     pub recorded_at: DateTime<Utc>,
     pub remaining_dependencies: Option<i16>,
+    /// The code of the error of a failed step.
+    pub error_code: Option<String>,
 }
 
-impl From<&WorkflowStepRecord> for StepView {
-    fn from(step: &WorkflowStepRecord) -> Self {
+impl StepView {
+    /// The view of `step` in a run with the graph `shape`. `None`: the run is
+    /// a durable function run, whose steps have no node.
+    fn of(step: &StepFacts, shape: Option<&DecodedGraphShape>) -> Self {
         Self {
             step_seq: step.step_seq,
-            node_id: step.node_id.clone(),
+            node_id: shape
+                .and_then(|shape| shape.node(step.step_seq))
+                .map(|node| node.node_id.clone()),
             kind: step_kind_text(step.kind),
             state: step_state_text(step.state),
             task_run_id: step.task_run_id,
@@ -789,8 +777,14 @@ impl From<&WorkflowStepRecord> for StepView {
             ended_at: step.ended_at,
             recorded_at: step.recorded_at,
             remaining_dependencies: step.remaining_dependencies,
+            error_code: step.error_code.clone(),
         }
     }
+}
+
+/// The views of `steps`, with the node names of the graph `shape`.
+pub(crate) fn step_views(steps: &[StepFacts], shape: Option<&DecodedGraphShape>) -> Vec<StepView> {
+    steps.iter().map(|step| StepView::of(step, shape)).collect()
 }
 
 pub(super) fn step_kind_text(kind: WorkflowStepKind) -> String {
@@ -857,14 +851,23 @@ pub(crate) fn graph_nodes(shape: &DecodedGraphShape) -> Vec<GraphNodeView> {
         .collect()
 }
 
-/// The detail of a workflow run: the run, its steps and, for a graph, its
-/// shape.
+/// The detail of a workflow run: the run, its steps, for a graph its shape,
+/// and what the run waits for, received, published and started at its end.
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowDetailView {
     pub run: WorkflowRunView,
     pub steps: Vec<StepView>,
     pub graph: Option<Vec<GraphNodeView>>,
+    pub open_waits: Vec<OpenWaitView>,
+    /// The newest signals, in the order of their arrival.
+    pub signals: Vec<SignalView>,
+    /// Whether the run received older signals than `signals` holds.
+    pub signals_truncated: bool,
+    pub published_values: Vec<PublishedValueView>,
+    pub end_hooks: Vec<EndHookView>,
+    /// The newest wake-up turns, in the order of their time.
     pub wake_ups: Vec<WakeUpTurnView>,
+    /// Whether the run had older turns than `wake_ups` holds.
     pub wake_ups_truncated: bool,
 }
 
@@ -961,7 +964,8 @@ pub(crate) struct ScheduleView {
     pub next_fire_at: DateTime<Utc>,
     #[serde(serialize_with = "optional_utc")]
     pub last_fire_at: Option<DateTime<Utc>>,
-    pub last_fire_subject_id: Option<Uuid>,
+    /// The run that the last fire started.
+    pub last_fire_subject_id: Option<RunIdView>,
     #[serde(serialize_with = "optional_utc")]
     pub paused_at: Option<DateTime<Utc>>,
     pub fire_count: i32,
@@ -980,7 +984,10 @@ impl From<&ScheduleRecord> for ScheduleView {
             retention_class_id: record.retention_class_id,
             next_fire_at: record.next_fire_at,
             last_fire_at: record.last_fire_at,
-            last_fire_subject_id: record.last_fire_subject_id,
+            last_fire_subject_id: record.last_fire_subject_id.map(match record.target {
+                ScheduleTarget::Task { .. } => RunIdView::Task,
+                ScheduleTarget::Workflow { .. } => RunIdView::Workflow,
+            }),
             paused_at: record.paused_at,
             fire_count: record.fire_count,
             skipped_since_fire: record.skipped_since_fire,

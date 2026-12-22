@@ -15,6 +15,7 @@ pub mod limits;
 pub mod list_runs;
 pub mod registered;
 pub mod worker_facts;
+pub(crate) mod workflow_view;
 
 /// The database clock (`horsies_now()`): the bound that a repair loop reads
 /// and gives to a list as its time bound. A time written by the engine and
@@ -31,3 +32,5 @@ mod health_tests;
 mod limits_tests;
 #[cfg(test)]
 mod registered_tests;
+#[cfg(test)]
+mod workflow_view_tests;

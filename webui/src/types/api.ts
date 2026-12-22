@@ -2,8 +2,8 @@
 // The closed codes come from `server-codes.ts`, which the core writes, and the
 // core also writes one example of each view to `test/server-views.ts`: a field
 // or a variant that these types do not hold fails the type check there. Times
-// are UTC instants as text. A stored value is a size or an erasure, never the
-// value.
+// are UTC instants as text. A stored value is a size or an erasure; the one
+// value that a view shows is a published value.
 
 import type {
   ActionsDisabledReason,
@@ -15,11 +15,13 @@ import type {
   EndingTaskPolicy,
   ExecutionMode,
   GraphBuildStage,
+  HookNotStartedCause,
   LimitPlace,
   PauseReason,
   QuarantineReason,
   RunEndKind,
   SchemaState,
+  SignalDelivery,
   StepKind,
   StepState,
   TaskRunOrigin,
@@ -104,7 +106,8 @@ export interface EndedRun {
   claims: number | null;
   worker_id: number | null;
   began_at: Instant | null;
-  exit_kind: number | null;
+  exit_kind: ChildExitKind | null;
+  /** The signal number of an `OS_SIGNAL`, else the exit code. */
   exit_value: number | null;
   error_code: string | null;
   error_message: string | null;
@@ -151,18 +154,29 @@ export interface Attempt {
   ended_at: Instant | null;
   retry_due_at: Instant | null;
   ended_by: AttemptEndedBy | null;
-  exit_kind: number | null;
+  exit_kind: ChildExitKind | null;
+  /** The signal number of an `OS_SIGNAL`, else the exit code. */
   exit_value: number | null;
   error_code: string | null;
   error_message: string | null;
 }
 
+/** A published value as the server shows it. */
+export type ShownValue =
+  /** The JSON text of the value, exact: a parse can round a large number. */
+  | { kind: 'shown'; json: string }
+  /** `bytes` counts the stored form. */
+  | { kind: 'too_large_to_show'; bytes: number }
+  | { kind: 'erased' }
+  /** The value codec of the app does not read the stored form. */
+  | { kind: 'unreadable' };
+
+/** The latest value that a run published under one name. */
 export interface PublishedValue {
-  value_name_id: number;
+  name: string;
   publish_count: number;
-  attempt: number;
   published_at: Instant;
-  value: ValueView;
+  value: ShownValue;
 }
 
 export interface TaskDetail {
@@ -170,6 +184,9 @@ export interface TaskDetail {
   attempts: Attempt[];
   published_values: PublishedValue[];
 }
+
+/** What a run is: a task run, or a run of a graph or a durable function. */
+export type RunKind = 'TASK_RUN' | 'WORKFLOW_RUN';
 
 export type WorkflowForm = 'GRAPH' | 'DURABLE_FUNCTION';
 
@@ -251,6 +268,8 @@ export interface WorkflowRun {
   /** The facts of the quarantine in words; for a journal mismatch, the
    * recorded call and the call of the code. */
   quarantine_detail: string | null;
+  /** The id of the current quarantine, which an unblock names. */
+  quarantine_id: number | null;
   quarantined_at: Instant | null;
   /** What the run waits on when a quarantined child run holds it. */
   wait_summary: string | null;
@@ -292,6 +311,8 @@ export interface Step {
   ended_at: Instant | null;
   recorded_at: Instant;
   remaining_dependencies: number | null;
+  /** The code of the error of a failed step. */
+  error_code: string | null;
 }
 
 export type GraphNodeKind = 'TASK' | 'CHILD_WORKFLOW' | 'SLEEP' | 'SIGNAL_WAIT' | 'JOIN';
@@ -303,13 +324,62 @@ export interface GraphNode {
   depends_on: { from_step_seq: number; allow_failure: boolean }[];
 }
 
+/** One open wait of a run. */
+export interface OpenWait {
+  step_seq: number;
+  kind: OpenWaitKind;
+  /** The signals that end the wait. Empty: no signal ends it. */
+  signal_names: string[];
+  /** When the sleep ends or the wait gives up. */
+  due_at: Instant | null;
+}
+
+/** The step kinds that a run waits on. */
+export type OpenWaitKind = Extract<
+  StepKind,
+  'SLEEP' | 'SIGNAL_WAIT' | 'WAIT_FOR_FIRST' | 'WAIT_FOR_ALL' | 'STOP_STEPS'
+>;
+
+/** One accepted signal. */
+export interface Signal {
+  name: string;
+  arrived_at: Instant;
+  delivery: SignalDelivery;
+  /** The step whose wait took the signal. */
+  consumed_by_step_seq: number | null;
+}
+
+/** What one end hook of a run did. */
+export type EndHookOutcome =
+  | { kind: 'starts_at_the_end' }
+  | { kind: 'started'; run_id: string }
+  | { kind: 'not_started'; cause: HookNotStartedCause }
+  | { kind: 'not_recorded' };
+
+export interface EndHook {
+  /** The place of the hook in the list of the version, from 1. */
+  hook_index: number;
+  run_kind: RunKind;
+  target_name: string;
+  /** The version that the hook starts; `null` for a task. */
+  workflow_version: number | null;
+  outcome: EndHookOutcome;
+}
+
 export interface WorkflowDetail {
   run: WorkflowRun;
   steps: Step[];
   graph: GraphNode[] | null;
-  /** The wake-ups that ended, in the order of their generation. */
+  open_waits: OpenWait[];
+  /** The newest signals, in the order of their arrival. */
+  signals: Signal[];
+  /** The run received older signals than the list holds. */
+  signals_truncated: boolean;
+  published_values: PublishedValue[];
+  end_hooks: EndHook[];
+  /** The newest wake-ups that ended, in the order of their generation. */
   wake_ups: WakeUpTurn[];
-  /** The run has more wake-ups than the list holds. */
+  /** The run had older wake-ups than the list holds. */
   wake_ups_truncated: boolean;
 }
 
@@ -346,6 +416,7 @@ export interface DataSchedule {
   retention_class_id: number;
   next_fire_at: Instant;
   last_fire_at: Instant | null;
+  /** The run that the last fire started. */
   last_fire_subject_id: string | null;
   paused_at: Instant | null;
   fire_count: number;
@@ -462,7 +533,7 @@ export type RelatedRunList = 'CHILDREN_OF' | 'STEPS_OF' | 'RERUNS_OF';
 
 /** One run of a `list_runs` page. */
 export interface RunSummary {
-  kind: 'TASK_RUN' | 'WORKFLOW_RUN';
+  kind: RunKind;
   run_id: string;
   retention_class_id: number;
   name: string;

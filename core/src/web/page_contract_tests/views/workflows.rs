@@ -1,6 +1,9 @@
 //! The examples of workflow runs: a quarantined durable function, a graph
 //! that waits on a quarantined child, and an ended run.
 
+use super::parts::{
+    ended_hooks, open_wait, published_values, received_signal, waiting_hook, waiting_signal,
+};
 use super::{at, at_second, run_id, Example};
 use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
@@ -15,7 +18,7 @@ use crate::web::view::{
     WorkflowRunView,
 };
 
-const MISMATCH_DETAIL: &str = "step 2: step 2 task target mismatch: recorded \"assess_claim\", \
+const MISMATCH_DETAIL: &str = "step 2: task target mismatch: recorded \"assess_claim\", \
                                live \"review_claim\"";
 
 /// A durable function run that is active and has recorded nothing yet.
@@ -45,6 +48,7 @@ fn active_durable_run() -> WorkflowRunView {
         pause_reason: None,
         quarantine_reason: None,
         quarantine_detail: None,
+        quarantine_id: None,
         quarantined_at: None,
         wait_summary: None,
         limit_place_warning: None,
@@ -87,6 +91,7 @@ fn quarantined_durable_run() -> WorkflowRunView {
         failed_steps: 1,
         quarantine_reason: Some(QuarantineReason::JournalMismatch),
         quarantine_detail: Some(MISMATCH_DETAIL.to_owned()),
+        quarantine_id: Some(11),
         quarantined_at: Some(at_second(120)),
         limit_place_warning: Some("limit place held by a quarantined run".to_owned()),
         segment_fill_warning: Some(SegmentFillWarningView {
@@ -124,6 +129,7 @@ fn ended_step(step_seq: i32, kind: WorkflowStepKind, state: WorkflowStepState) -
         ended_at: Some(at_second(recorded + 1)),
         recorded_at: at_second(recorded),
         remaining_dependencies: None,
+        error_code: None,
     }
 }
 
@@ -138,6 +144,7 @@ fn durable_steps() -> Vec<StepView> {
         },
         StepView {
             task_run_id: Some(run_id(2)),
+            error_code: Some("CLAIM_REJECTED".to_owned()),
             ..ended_step(2, Kind::QueuedTask, State::Failed)
         },
         StepView {
@@ -337,6 +344,16 @@ fn quarantined_durable_detail() -> WorkflowDetailView {
         run: quarantined_durable_run(),
         steps: durable_steps(),
         graph: None,
+        open_waits: vec![open_wait(
+            5,
+            WorkflowStepKind::WaitForFirst,
+            &["approval", "horsies.end_request"],
+            Some(at_second(3_000)),
+        )],
+        signals: vec![waiting_signal("note", 70)],
+        signals_truncated: false,
+        published_values: published_values(),
+        end_hooks: vec![waiting_hook()],
         wake_ups: durable_turns(),
         wake_ups_truncated: false,
     }
@@ -347,16 +364,51 @@ fn waiting_graph_detail() -> WorkflowDetailView {
         run: waiting_graph_run(),
         steps: graph_steps(),
         graph: Some(graph_nodes()),
+        open_waits: vec![open_wait(
+            1,
+            WorkflowStepKind::SignalWait,
+            &["approval"],
+            Some(at_second(600)),
+        )],
+        signals: Vec::new(),
+        signals_truncated: false,
+        published_values: Vec::new(),
+        end_hooks: Vec::new(),
         wake_ups: vec![turn(1, 7, 3_100, WakeUpEndCode::ReArmed)],
         wake_ups_truncated: false,
     }
 }
 
+/// The steps of the failed run: a wait that a signal ended, and a task that
+/// failed.
+fn failed_steps() -> Vec<StepView> {
+    vec![
+        ended_step(
+            1,
+            WorkflowStepKind::WaitForFirst,
+            WorkflowStepState::Succeeded,
+        ),
+        StepView {
+            task_run_id: Some(run_id(2)),
+            error_code: Some("CLAIM_REJECTED".to_owned()),
+            ..ended_step(2, WorkflowStepKind::QueuedTask, WorkflowStepState::Failed)
+        },
+    ]
+}
+
 fn failed_detail() -> WorkflowDetailView {
     WorkflowDetailView {
         run: failed_run(),
-        steps: Vec::new(),
+        steps: failed_steps(),
         graph: None,
+        open_waits: Vec::new(),
+        signals: vec![
+            received_signal("receipt", 20, 1),
+            waiting_signal("note", 70),
+        ],
+        signals_truncated: true,
+        published_values: Vec::new(),
+        end_hooks: ended_hooks(),
         wake_ups: vec![turn(1, 7, 9_000, WakeUpEndCode::WorkflowRunEnded)],
         wake_ups_truncated: true,
     }

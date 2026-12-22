@@ -30,15 +30,14 @@ use tokio_util::task::TaskTracker;
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
 use super::serve::{log_settlement, offer_lost_span};
-use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::AttemptConfirmation;
 use crate::worker::executor::handler_child::WorkerEndedSpans;
 use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::{
     watched_placement, AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady,
-    AttemptConfirmationRun, AttemptEnd, AttemptLog, ClaimedTask, NotRunCause, OutcomeWriter,
-    PlacementReceipt, RetryFacts, Submitted,
+    AttemptConfirmationRun, AttemptEnd, ClaimedTask, NotRunCause, OutcomeWriter, PlacementReceipt,
+    Submitted,
 };
 use crate::worker::held_ends::HeldEnds;
 use crate::worker::worker::{AttemptConfirmationBegin, WorkerCoordinator};
@@ -93,7 +92,7 @@ pub(super) fn dispatch_attempt_confirmation(
         task_id: read.claimed.task_run_id,
         claim_generation: read.claimed.claim_generation,
         options: options_of(&read.options_encoded),
-        log: log_of(&confirmation),
+        log: confirmation.read.log(),
         input: TaskInputText::new(confirmation.input.clone()),
         begin: begin_on_ready(paths.clone(), confirmation.clone(), Arc::clone(&cell)),
     };
@@ -111,22 +110,6 @@ pub(super) fn dispatch_attempt_confirmation(
     ));
 }
 
-/// The log fields of the attempt of `confirmation`. Pure.
-fn log_of(confirmation: &AttemptConfirmation) -> AttemptLog {
-    let read = &confirmation.read;
-    let retry = RetryFacts {
-        retry_count: i32::from(read.claimed.attempt) - 1,
-        max_retries: i32::from(read.max_attempts) - 1,
-    };
-    AttemptLog {
-        attempt: retry.attempt(),
-        trace_id: match read.trace_id {
-            Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
-            None => StoredTraceId::NoTraceId,
-        },
-    }
-}
-
 /// The begin of `confirmation` that its slot runs on the ready fresh child:
 /// a begun attempt is kept in the dispatched attempts (an exit of its child
 /// settles it), noted in `cell`, and gives its claimed task.
@@ -138,7 +121,7 @@ fn begin_on_ready(
     let begin = move || -> AttemptBeginFuture {
         Box::pin(async move {
             let id = confirmation.read.claimed.task_run_id;
-            let attempt_number = confirmation.read.claimed.attempt;
+            let log = confirmation.read.log();
             paths.coordinator.release_held_claim(id);
             match paths
                 .coordinator
@@ -157,7 +140,10 @@ fn begin_on_ready(
                 Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write }) => {
                     tracing::info!(
                         task_run_id = %id,
-                        attempt = i64::from(attempt_number),
+                        attempt = log.attempt.get(),
+                        workflow_run_id = log.step.run_field(),
+                        step_seq = log.step.seq_field(),
+                        trace_id = log.trace_id.log_field(),
                         write = ?write,
                         "the fresh-process confirmation was stopped before its launch"
                     );
@@ -166,7 +152,10 @@ fn begin_on_ready(
                 Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
                     tracing::info!(
                         task_run_id = %id,
-                        attempt = i64::from(attempt_number),
+                        attempt = log.attempt.get(),
+                        workflow_run_id = log.step.run_field(),
+                        step_seq = log.step.seq_field(),
+                        trace_id = log.trace_id.log_field(),
                         outcome = ?outcome,
                         "the fresh-process confirmation of the attempt has nothing to run"
                     );
@@ -175,7 +164,10 @@ fn begin_on_ready(
                 Err(error) => {
                     tracing::warn!(
                         task_run_id = %id,
-                        attempt = i64::from(attempt_number),
+                        attempt = log.attempt.get(),
+                        workflow_run_id = log.step.run_field(),
+                        step_seq = log.step.seq_field(),
+                        trace_id = log.trace_id.log_field(),
                         %error,
                         "the begin of the fresh-process confirmation failed ({error}); its entry \
                          is left to its claim lease"
@@ -269,7 +261,7 @@ async fn release_unbegun(
     cause: NotRunCause,
 ) {
     let id = confirmation.read.claimed.task_run_id;
-    let attempt_number = confirmation.read.claimed.attempt;
+    let log = confirmation.read.log();
     match paths
         .coordinator
         .release_unbegun_attempt_confirmation(confirmation)
@@ -277,7 +269,10 @@ async fn release_unbegun(
     {
         Ok(released) => tracing::info!(
             task_run_id = %id,
-            attempt = i64::from(attempt_number),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             cause = ?cause,
             released = ?released,
             "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its \
@@ -285,7 +280,10 @@ async fn release_unbegun(
         ),
         Err(error) => tracing::warn!(
             task_run_id = %id,
-            attempt = i64::from(attempt_number),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             cause = ?cause,
             %error,
             "the claim of a fresh-process confirmation that reached no child was not released \

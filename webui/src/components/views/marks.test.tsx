@@ -5,7 +5,6 @@ import {
   ATTEMPT_MARKS,
   attemptKey,
   attemptMarkName,
-  AttemptStrip,
   attemptWords,
   childCounts,
   OCCUPANCY_KEY,
@@ -119,7 +118,7 @@ describe('the steps of a run', () => {
     const buttons = screen.getAllByRole('button');
     expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
       'step 1: queued task, succeeded, open its run',
-      'step 2: queued task, failed, open its run',
+      'step 2: queued task, failed, error CLAIM_REJECTED, open its run',
       'step 4: child workflow, cancelled, open its run',
     ]);
     fireEvent.click(buttons[1]!);
@@ -149,10 +148,7 @@ describe('the attempts of a task run', () => {
     ]);
   });
 
-  it('draws one cell per entry, each with its own mark, and counts a released attempt once', () => {
-    render(<AttemptStrip attempts={runningTask.attempts} />);
-    const strip = screen.getByRole('img', { name: '2 attempts' });
-    expect(strip.querySelectorAll('[data-attempt]')).toHaveLength(3);
+  it('has a mark of its own for each way that an attempt stands', () => {
     expect(runningTask.attempts.map(attemptMarkName)).toEqual(['retried', 'released', 'live']);
     const looks = Object.values(ATTEMPT_MARKS).map(item => JSON.stringify(markStyle(item)));
     expect(new Set(looks).size).toBe(looks.length);

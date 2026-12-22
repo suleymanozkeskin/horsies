@@ -69,6 +69,15 @@ async function getJson(web: WebUi, path: string): Promise<JsonObject> {
   return jsonObject(JSON.parse(new TextDecoder().decode(response.body)), path);
 }
 
+/** The published values that the run detail at `path` shows, with no time. */
+async function shownValues(web: WebUi, path: string): Promise<readonly JsonObject[]> {
+  const detail = await getJson(web, path);
+
+  return jsonList(detail["published_values"], `${path} published_values`)
+    .map((item) => jsonObject(item, "published value"))
+    .map(({ name, publish_count, value }) => ({ name, publish_count, value }));
+}
+
 function webStateName(state: H.WorkflowRunStatus): string {
   switch (state.kind) {
     case "OPEN":
@@ -207,33 +216,15 @@ test("obs_04_published_values_read_with_no_worker_through_app_sql_and_the_task_r
       assert.ok(Number((sql.taskRows[0] as { readonly bytes: unknown }).bytes) > 0, JSON.stringify(sql.taskRows));
 
       const web = app.ops.webUi({ allowCommands: false });
-      const detail = await getJson(web, `/api/tasks/${taskUuidOf(feed.id)}`);
-
-      const publishedValues = jsonList(detail["published_values"], "task detail published_values")
-        .map((item) => jsonObject(item, "published value"));
 
       // guarantee: E07p
-      assert.equal(publishedValues.length, 1, JSON.stringify(publishedValues));
-      const value = helpersH.must(publishedValues[0], "missing published value");
-
+      assert.deepEqual(await shownValues(web, `/api/tasks/${taskUuidOf(feed.id)}`), [
+        { name: "dur04_quote", publish_count: QUOTE_COUNT, value: { kind: "shown", json: String(QUOTE_COUNT) } },
+      ]);
       // guarantee: E07p
-      assert.equal(value["publish_count"], QUOTE_COUNT, JSON.stringify(value));
-      const stored = jsonObject(value["value"], "published value bytes");
-
-      // guarantee: E07p
-      assert.ok(stored["kind"] === "stored" && Number(stored["bytes"]) > 0, JSON.stringify(value));
-
-      const nameRow = await withClient(url, async (client) => {
-        const found = await client.query(
-          "SELECT name FROM horsies.horsies_value_names WHERE value_name_id = $1",
-          [value["value_name_id"]],
-        );
-
-        return found.rows.map((row) => String((row as { readonly name: unknown }).name));
-      });
-
-      // guarantee: E07p
-      assert.deepEqual(nameRow, ["dur04_quote"], JSON.stringify(nameRow));
+      assert.deepEqual(await shownValues(web, `/api/workflows/${runUuid}`), [
+        { name: "dur04_watch", publish_count: 2, value: { kind: "shown", json: "2" } },
+      ]);
     });
   });
 }, 240_000);

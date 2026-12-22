@@ -1,5 +1,6 @@
 //! The examples of task runs, run lists, run limits and schedules.
 
+use super::parts::published_values;
 use super::{at_second, run_id, Example};
 use crate::catalog::{
     AttemptEndedBy, ChildProcessExitKind, LimitPlace, QuarantineReason, RunEndKind,
@@ -11,11 +12,10 @@ use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
 };
-use crate::web::time_text::{task_run_text, workflow_run_text};
+use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
     AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
-    PublishedValueView, RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView,
-    ValueView,
+    RunLimitView, ScheduleView, TaskDetailView, TaskEntryView, TaskRunView, ValueView,
 };
 
 fn page<T>(entries: Vec<T>) -> PageView<T> {
@@ -113,7 +113,7 @@ fn live_attempt() -> AttemptView {
 fn crashed_attempt() -> AttemptView {
     AttemptView {
         ended_by: Some(AttemptEndedBy::Recovery),
-        exit_kind: Some(ChildProcessExitKind::OsSignal.to_db_code()),
+        exit_kind: Some(ChildProcessExitKind::OsSignal.as_str()),
         exit_value: Some(9),
         error_code: Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()),
         error_message: Some("the child process ended by signal 9".to_owned()),
@@ -154,7 +154,7 @@ fn failed_lifecycle() -> LifecycleView {
         claims: Some(3),
         worker_id: Some(7),
         began_at: Some(at_second(31)),
-        exit_kind: Some(ChildProcessExitKind::OsSignal.to_db_code()),
+        exit_kind: Some(ChildProcessExitKind::OsSignal.as_str()),
         exit_value: Some(9),
         error_code: Some("ATTEMPT_CRASHED_ITS_CHILD_PROCESS".to_owned()),
         error_message: Some("the child process ended by signal 9".to_owned()),
@@ -219,25 +219,6 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
         deadline: None,
         ..step_task_run(lifecycle)
     }
-}
-
-fn published_values() -> Vec<PublishedValueView> {
-    vec![
-        PublishedValueView {
-            value_name_id: 3,
-            publish_count: 2,
-            attempt: 1,
-            published_at: at_second(12),
-            value: ValueView::Stored { bytes: 17 },
-        },
-        PublishedValueView {
-            value_name_id: 4,
-            publish_count: 1,
-            attempt: 1,
-            published_at: at_second(13),
-            value: ValueView::Erased,
-        },
-    ]
 }
 
 /// A run whose second attempt was released at a drain and runs again.
@@ -373,7 +354,7 @@ fn schedules() -> PageView<ScheduleView> {
         retention_class_id: 1,
         next_fire_at: at_second(7_200),
         last_fire_at: Some(at_second(0)),
-        last_fire_subject_id: Some(run_id(1)),
+        last_fire_subject_id: Some(RunIdView::Task(run_id(1))),
         paused_at: Some(at_second(60)),
         fire_count: 12,
         skipped_since_fire: 1,

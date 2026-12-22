@@ -65,13 +65,17 @@ export function waitsForText(node: GraphNode, names: Map<number, string>): strin
   return more === 0 ? named.join(', ') : `${named.join(', ')} and ${more} more`;
 }
 
-function StateCell({ state }: { state: StepState }): ReactNode {
-  const mark = STEP_MARKS[state];
+/** The state of a step, with the code of its error when it failed. */
+function StateCell({ step }: { step: Step }): ReactNode {
+  const mark = STEP_MARKS[step.state];
   return (
-    <Hint text={mark.hint} className="inline-flex items-center gap-1.5">
-      <span className="inline-block size-2.5 rounded-sm" style={markStyle(mark)} aria-hidden />
-      {mark.label}
-    </Hint>
+    <>
+      <Hint text={mark.hint} className="inline-flex items-center gap-1.5">
+        <span className="inline-block size-2.5 rounded-sm" style={markStyle(mark)} aria-hidden />
+        {mark.label}
+      </Hint>
+      {step.error_code !== null && <span className="ml-2 font-mono text-xs">{step.error_code}</span>}
+    </>
   );
 }
 
@@ -104,7 +108,7 @@ function DurableRows({ steps, onOpen }: { steps: Step[]; onOpen: (run: RunToOpen
           <TableCell className="font-mono">{step.step_seq}</TableCell>
           <TableCell>{statusLabel(step.kind)}</TableCell>
           <TableCell>
-            <StateCell state={step.state} />
+            <StateCell step={step} />
           </TableCell>
           <TableCell>
             <DueCell step={step} />
@@ -137,7 +141,7 @@ function GraphRows({
           <TableRow key={node.step_seq}>
             <TableCell className="font-mono">{node.node_id}</TableCell>
             <TableCell>{statusLabel(node.kind)}</TableCell>
-            <TableCell>{step !== undefined && <StateCell state={step.state} />}</TableCell>
+            <TableCell>{step !== undefined && <StateCell step={step} />}</TableCell>
             <TableCell>{waitsForText(node, names)}</TableCell>
             <TableCell>{step !== undefined && <DueCell step={step} />}</TableCell>
             <TableCell>{step !== undefined && <RunCell step={step} onOpen={onOpen} />}</TableCell>

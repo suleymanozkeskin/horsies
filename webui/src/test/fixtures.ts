@@ -109,7 +109,7 @@ export const taskDetail: TaskDetail = {
   },
   attempts: [retried, completed],
   published_values: [
-    { value_name_id: 3, publish_count: 2, attempt: 2, published_at: NOW, value: { kind: 'erased' } },
+    { name: 'progress', publish_count: 2, published_at: NOW, value: { kind: 'shown', json: '{"pct":80}' } },
   ],
 };
 
@@ -158,6 +158,7 @@ export const workflowDetail: WorkflowDetail = {
     pause_reason: null,
     quarantine_reason: 'JOURNAL_MISMATCH',
     quarantine_detail: 'step 2: recorded sleep, live a task',
+    quarantine_id: 11,
     quarantined_at: NOW,
     wait_summary: null,
     limit_place_warning: null,
@@ -190,6 +191,7 @@ export const workflowDetail: WorkflowDetail = {
       ended_at: NOW,
       recorded_at: EARLIER,
       remaining_dependencies: null,
+      error_code: null,
     },
     {
       step_seq: 1,
@@ -203,9 +205,15 @@ export const workflowDetail: WorkflowDetail = {
       ended_at: null,
       recorded_at: NOW,
       remaining_dependencies: null,
+      error_code: null,
     },
   ],
   graph: null,
+  open_waits: [],
+  signals: [],
+  signals_truncated: false,
+  published_values: [],
+  end_hooks: [],
   wake_ups: [],
   wake_ups_truncated: false,
 };

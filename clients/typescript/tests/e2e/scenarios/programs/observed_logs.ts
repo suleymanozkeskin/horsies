@@ -1,7 +1,13 @@
-// Scenario OBS-01: a durable run on a live worker that writes JSON log lines to stderr.
+// Scenario OBS-01: durable runs on a live worker that writes JSON log lines to stderr.
 //
 // The durable function `e13p_duty` runs the shared task `e13p_slow`, whose body sleeps past its one-second timeout. The
-// deadline log line names the task run and its attempt in the API text form. The worker app sets `Telemetry(logs=JSON)`.
+// deadline log line names the task run, its attempt and its step in the API text form.
+//
+// The durable function `e13p_held` blocks its isolated child past the wake-up time limit and the cancel grace, so the
+// worker kills the child. Its worker has a wake-up crash limit of 1: the run is quarantined after that one wake-up, and
+// the log line names the run and that wake-up.
+//
+// The worker apps set `Telemetry(logs=JSON)`.
 
 import {
   Duration,
@@ -13,11 +19,21 @@ import {
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
   type TaskDefinition,
+  type Worker,
 } from "../../../../horsies/src/index.ts";
 
 import { getAddon, unwrapSync } from "../../../../horsies/src/engine/bridge.ts";
 import type { NativeEnvelope } from "../../../../horsies/src/native/call/envelope.ts";
-import { RETENTION, scenarioDefinitions, type WorkerProfileOptions } from "./common.ts";
+import {
+  BEAT_INTERVAL,
+  CLAIM_LEASE,
+  LIVENESS_MARGIN,
+  RETENTION,
+  SELF_STOP_AFTER,
+  SHUTDOWN_WAIT_LIMIT,
+  scenarioDefinitions,
+  type WorkerProfileOptions,
+} from "./common.ts";
 
 interface LogLevelsAddon {
   setLogLevels(levels: {
@@ -41,6 +57,12 @@ export function enableInfoLogs(): void {
 
 export const STEP_TIMEOUT = Duration.seconds(1);
 export const SLOW_SLEEP = Duration.seconds(5);
+/** The wake-up time limit of the worker that serves `e13p_held`. */
+export const HELD_TIME_LIMIT = Duration.seconds(2);
+const HELD_TIME_SLICE = Duration.milliseconds(500);
+const HELD_LINGER = Duration.milliseconds(500);
+/** The body of `e13p_held` blocks its child for longer than the limit and the cancel grace: the worker ends it. */
+const HELD_SLEEP_MS = 120_000;
 
 export interface LogIn {
   readonly label: string;
@@ -120,6 +142,57 @@ export function program(): Program {
   };
 
   return cached;
+}
+
+export interface HeldProgram {
+  readonly definitions: DefinitionsType;
+  readonly held: DurableFunctionDefinition<LogIn, LogOut, never>;
+}
+
+let cachedHeld: HeldProgram | undefined;
+
+export function heldProgram(): HeldProgram {
+  if (cachedHeld !== undefined) {
+    return cachedHeld;
+  }
+
+  const held = defineDurableFunction({
+    name: "e13p_held",
+    version: 1,
+    input: h.object({ label: h.string() }),
+    output: h.object({ label: h.string(), timedOut: h.bool() }),
+    execution: "ISOLATED",
+    deadline: Duration.minutes(10),
+    retention: RETENTION,
+  });
+
+  const heldBody = implement(held, async (_ctx, value) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, HELD_SLEEP_MS);
+
+    return ok({ label: value.label, timedOut: false });
+  });
+
+  cachedHeld = { definitions: scenarioDefinitions({ tasks: [], workflows: [heldBody] }), held };
+
+  return cachedHeld;
+}
+
+export function heldWorker(): Worker {
+  return {
+    name: "e13p-held-worker",
+    isolated: { count: 1 },
+    workflows: {
+      wakeUpCrashLimit: 1,
+      wakeUpTimeLimit: HELD_TIME_LIMIT,
+      wakeUpTimeSlice: HELD_TIME_SLICE,
+      linger: HELD_LINGER,
+    },
+    claimLease: CLAIM_LEASE,
+    beatInterval: BEAT_INTERVAL,
+    selfStopAfter: SELF_STOP_AFTER,
+    livenessMargin: LIVENESS_MARGIN,
+    shutdownWaitLimit: SHUTDOWN_WAIT_LIMIT,
+  };
 }
 
 export function profile(): WorkerProfileOptions {

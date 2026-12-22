@@ -817,7 +817,7 @@ fn verify_replay_match(
             QuarantineDetail::journal_mismatch(
                 seq,
                 &format!(
-                    "step {seq} kind mismatch: recorded {} ({}), live {} ({})",
+                    "kind mismatch: recorded {} ({}), live {} ({})",
                     recorded.kind.label(),
                     recorded.kind.to_db_code(),
                     expected_kind.label(),
@@ -847,7 +847,7 @@ fn verify_replay_match(
                         QuarantineDetail::journal_mismatch(
                             seq,
                             &format!(
-                                "step {seq} task target mismatch: recorded {:?}, live {:?}",
+                                "task target mismatch: recorded {:?}, live {:?}",
                                 meta.target_name, task_name
                             ),
                         ),
@@ -863,10 +863,16 @@ fn verify_replay_match(
         } => {
             if let Some(meta) = &recorded.metadata {
                 if meta.target_name != *workflow_name || meta.target_version != *version {
-                    return Err(ReplayMismatch::of(seq, QuarantineDetail::journal_mismatch(seq, &format!(
-                            "step {seq} child workflow mismatch: recorded ({:?}, {:?}), live ({:?}, {:?})",
-                            meta.target_name, meta.target_version, workflow_name, version
-                        ))));
+                    return Err(ReplayMismatch::of(
+                        seq,
+                        QuarantineDetail::journal_mismatch(
+                            seq,
+                            &format!(
+                                "child workflow mismatch: recorded ({:?}, {:?}), live ({:?}, {:?})",
+                                meta.target_name, meta.target_version, workflow_name, version
+                            ),
+                        ),
+                    ));
                 }
             }
             check_input_digest(seq, *input_digest, recorded.input_digest, expected_kind)
@@ -903,7 +909,7 @@ fn verify_replay_match(
                         QuarantineDetail::journal_mismatch(
                             seq,
                             &format!(
-                                "step {seq} publish name mismatch: recorded {:?}, live {:?}",
+                                "publish name mismatch: recorded {:?}, live {:?}",
                                 meta.target_name, name
                             ),
                         ),
@@ -919,7 +925,7 @@ fn verify_replay_match(
                     QuarantineDetail::journal_mismatch(
                         seq,
                         &format!(
-                            "step {seq} stop_steps targets mismatch: recorded {:?}, live {:?}",
+                            "stop_steps targets mismatch: recorded {:?}, live {:?}",
                             recorded.wait_member_step_seqs, member_step_seqs
                         ),
                     ),
@@ -942,7 +948,7 @@ fn verify_replay_match(
                         QuarantineDetail::journal_mismatch(
                             seq,
                             &format!(
-                                "step {seq} {} target mismatch: recorded {:?}, live {:?}",
+                                "{} target mismatch: recorded {:?}, live {:?}",
                                 kind.label(),
                                 meta.target_name,
                                 target
@@ -980,7 +986,7 @@ fn check_record_identity(
             QuarantineDetail::journal_mismatch(
                 seq,
                 &format!(
-                    "step {seq} recorded-value subtype mismatch: recorded {:?}, live {:?}",
+                    "recorded-value subtype mismatch: recorded {:?}, live {:?}",
                     meta.record_subtype, expected_subtype
                 ),
             ),
@@ -992,7 +998,7 @@ fn check_record_identity(
             QuarantineDetail::journal_mismatch(
                 seq,
                 &format!(
-                    "step {seq} {:?} name mismatch: recorded {:?}, live {:?}",
+                    "{:?} name mismatch: recorded {:?}, live {:?}",
                     expected_subtype, meta.target_name, expected_name
                 ),
             ),
@@ -1013,7 +1019,7 @@ fn check_input_digest(
             QuarantineDetail::step_input_changed(
                 seq,
                 &format!(
-                    "step {seq} ({}) input digest changed: recorded {:?}, live {}",
+                    "{} input digest changed: recorded {:?}, live {}",
                     kind.label(),
                     recorded_digest,
                     live_digest

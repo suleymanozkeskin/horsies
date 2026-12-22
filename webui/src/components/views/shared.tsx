@@ -60,8 +60,9 @@ export interface KeyItem {
   color: string;
   hint: string;
   /** `outline` draws an empty box: a free place, a step that did not start.
-   * `hatched` draws stripes: a step that never runs. */
-  style?: 'solid' | 'outline' | 'hatched';
+   * `hatched` draws stripes: a step that never runs. `line` and `dashed line`
+   * draw an edge of a graph. */
+  style?: 'solid' | 'outline' | 'hatched' | 'line' | 'dashed line';
 }
 
 /** The look of a mark and of its swatch in the key: the same for both. */
@@ -75,6 +76,12 @@ export function markStyle(item: KeyItem): CSSProperties {
     case 'hatched':
       return {
         background: `repeating-linear-gradient(135deg, ${item.color} 0 2px, transparent 2px 4px)`,
+      };
+    case 'line':
+      return { background: `linear-gradient(${item.color}, ${item.color}) center / 100% 2px no-repeat` };
+    case 'dashed line':
+      return {
+        background: `repeating-linear-gradient(90deg, ${item.color} 0 4px, transparent 4px 6px) center / 100% 2px no-repeat`,
       };
   }
 }
