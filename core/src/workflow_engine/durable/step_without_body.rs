@@ -108,7 +108,7 @@ impl DurableContext {
         }
         let step_seq = match advanced? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             ReplayDecision::Replayed(row) => row.step_seq,
             ReplayDecision::NewStep { step_seq } => step_seq,
@@ -138,7 +138,7 @@ impl DurableContext {
     ) -> Result<DurableStepOutcome, DurableBodyError> {
         let end_of_test = match advanced {
             Ok(ReplayDecision::Replayed(row)) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             Ok(ReplayDecision::Replayed(row)) => self.stop_dry_replay_at(row.step_seq),
             Ok(ReplayDecision::NewStep { step_seq }) => self.stop_dry_replay_at(step_seq),

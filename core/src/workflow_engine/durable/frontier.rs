@@ -3996,23 +3996,6 @@ impl DurableContext {
         }
     }
 
-    /// The recorded outcome of the ended step `step_seq`, for a replay.
-    ///
-    /// Errors: the quarantine `RECORD_UNREADABLE` when it does not read.
-    pub(super) fn recorded_outcome(
-        &self,
-        step_seq: i32,
-    ) -> Result<DurableStepOutcome, DurableBodyError> {
-        self.cursor
-            .decode_outcome(
-                step_seq,
-                self.codec.as_ref(),
-                self.root_workflow_run_id,
-                CodecRole::Output,
-            )
-            .map_err(|mismatch| DurableBodyError::Quarantine(mismatch.detail))
-    }
-
     /// Executes an in-process durable inline step (`kind = 2`, `invocation = 2`)
     /// on first execution and replays its stored outcome verbatim on subsequent
     /// wake-ups without re-running `body`. `end_hooks` (0 to
@@ -4064,7 +4047,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             // A started step has a retry due (or a lost attempt that a
             // later wake-up recovered): its next attempt runs now, and its
@@ -4295,7 +4278,7 @@ impl DurableContext {
         };
         let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
-                return self.recorded_outcome(row.step_seq);
+                return self.recorded_step_outcome(row.step_seq);
             }
             // A started step has a retry due: its next attempt runs when due,
             // and its end closes one of the run's open steps.
@@ -4692,7 +4675,10 @@ impl DurableContext {
     /// the record too: it gets the outcome that each replay gets.
     ///
     /// Errors: a record that cannot be read quarantines the run.
-    fn recorded_step_outcome(&self, step_seq: i32) -> Result<DurableStepOutcome, DurableBodyError> {
+    pub(super) fn recorded_step_outcome(
+        &self,
+        step_seq: i32,
+    ) -> Result<DurableStepOutcome, DurableBodyError> {
         self.cursor
             .decode_outcome(
                 step_seq,
