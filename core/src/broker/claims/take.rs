@@ -49,6 +49,9 @@ use crate::db::{
 };
 use crate::workflow_engine::wake_up::release_wake_up_unhosted;
 
+#[cfg(test)]
+mod order_tests;
+
 /// The most stripes that one statement of more stripes locks.
 const MORE_STRIPES_PER_STATEMENT: usize = 64;
 
