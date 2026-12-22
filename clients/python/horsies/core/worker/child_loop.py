@@ -161,8 +161,7 @@ def place_of_thread(thread_id: int) -> str | None:
     """The innermost line of the app that the thread runs, as `file:line in function`, and the line of the library that it
     waits in, if any. `None` for a thread that has no frame. It reads the frames of another thread, so the line can be one
     step past a block that just ended."""
-    # SAFETY: the standard library documents this read for a blocked thread, under a name with an underscore, and has no other.
-    innermost = sys._current_frames().get(thread_id)  # pyright: ignore[reportPrivateUsage]
+    innermost = sys._current_frames().get(thread_id)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the standard library documents this read of another thread, and it has no public name
     if innermost is None:
         return None
     frame: FrameType | None = innermost

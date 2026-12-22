@@ -471,7 +471,7 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     assert.ok(carried.ok);
     assert.equal(new TextDecoder().decode(carried.value), text);
     // A schema of another version that the stored form does not fit, and a value that the program built itself.
-    assert.ok(!encodeSegmentInput(h.stepEndHookInput(orderWf) as never, read.value).ok);
+    assert.ok(!encodeSegmentInput<unknown>(h.stepEndHookInput(orderWf), read.value).ok);
     assert.ok(!encodeSegmentInput(schema, { ...read.value }).ok);
     assert.deepEqual(encodeSegmentInput(h.string(), "next"), encodeSchemaBytesResult(h.string(), "next"));
   });
