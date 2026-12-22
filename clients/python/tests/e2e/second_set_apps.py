@@ -2,7 +2,8 @@
 """Tasks, graphs and worker apps (`HORSIES_APP_LOCATOR` entry points) of the second-set live tests.
 
 `DATABASE_URL` is the url of the worker. `DATABASE_URL_SESSION` is set only for the app that runs behind a transaction
-pooler: it is the direct session url of the same database.
+pooler: it is the direct session url of the same database. `second_set_relay_app` also relays the outbox of the app
+database at `HORSIES_APP_DATABASE_URL`, by a LISTEN on that url, or on `HORSIES_APP_DATABASE_SESSION_URL` when it is set.
 """
 
 from __future__ import annotations
@@ -50,16 +51,28 @@ def database_of_the_worker() -> horsies.Database:
     return horsies.Database(url=environment.required_variable('DATABASE_URL'), pooler_session_url=session_url)
 
 
-def _build() -> horsies.AsyncHorsies:
+def _build(app_databases: tuple[horsies.AppDatabase, ...] = ()) -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         'ss6-worker',
         isolated=horsies.IsolatedProcesses(count=1),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
         shutdown_wait_limit=timedelta(seconds=10),
     )
-    created = horsies.AsyncHorsies.create(DEFINITIONS, database=database_of_the_worker(), worker=worker)
+    created = horsies.AsyncHorsies.create(
+        DEFINITIONS, database=database_of_the_worker(), worker=worker, app_databases=app_databases
+    )
     assert isinstance(created, horsies.Ok), created
     return created.value
+
+
+def _listening_app_database() -> horsies.AppDatabase:
+    """The app database whose relay listens: on its own url, or on the session url when one is set."""
+    session_url = environment.optional_variable('HORSIES_APP_DATABASE_SESSION_URL')
+    wake = (
+        horsies.RelayWake.listen_on_database_url() if session_url is None
+        else horsies.RelayWake.listen_on_session_url(session_url)
+    )
+    return horsies.AppDatabase('ss6_app', url=environment.required_variable('HORSIES_APP_DATABASE_URL'), relay_wake=wake)
 
 
 def _append(path_text: str, line: str) -> None:
@@ -95,5 +108,7 @@ def __getattr__(name: str) -> Any:
             return _build()
         case 'second_set_notice_app':
             return _build_with_notice_handlers()
+        case 'second_set_relay_app':
+            return _build((_listening_app_database(),))
         case _:
             raise AttributeError(name)

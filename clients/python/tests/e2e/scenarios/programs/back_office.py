@@ -12,18 +12,25 @@ One scheduler (inside the worker) fires three schedules every 2 s:
 Every task body applies one effect: `rollup`, `sync` and `quota` are keyed by the fire time of the schedule (or `hand`
 for a run that the test starts), `report` by the id of the ended `quota_check` run.
 
+The builder of `daily_rollup` also records the process that runs it, and the wake-ups of the graph are on the queue
+`sch01_rollup`, so that a pause of that queue keeps a fired graph unbuilt.
+
 `app_shared_async` is the worker app (locator `tests.e2e.scenarios.programs.back_office:app_shared_async`).
 """
 
 from __future__ import annotations
 
 import functools
+import os
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
+import psycopg
+
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.helpers_g import worker_app_with_scheduler
 from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, GATED_BODY_TIMEOUT, Mode, facts_of, mixed_worker
@@ -33,6 +40,8 @@ EVERY: Final = timedelta(seconds=2)
 SYNC_CATCH_UP: Final = 2
 QUOTA_LIMIT_NAME: Final = 'sch01_quota'
 QUOTA_HOLD_GATE: Final = 'quota_hold'
+ROLLUP_QUEUE: Final = horsies.Queue('sch01_rollup', priority=50)
+"""The queue of the `daily_rollup` wake-ups: a pause of it keeps a fired graph unbuilt."""
 WORKFLOW_DEADLINE: Final = timedelta(minutes=10)
 ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 8
@@ -87,6 +96,24 @@ class Program:
     quota_report: horsies.DurableFunction[Any, Done, Any]
 
 
+def create_rollup_builds(url: str) -> None:
+    """Make the table of the graph build records. The test calls it before the first worker starts."""
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute('CREATE TABLE e2e_rollup_builds (label text NOT NULL, pid integer NOT NULL)')
+
+
+def record_rollup_build(url: str, label: str, pid: int) -> None:
+    """Record the process id that executed the `daily_rollup` graph builder."""
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute('INSERT INTO e2e_rollup_builds (label, pid) VALUES (%s, %s)', (label, pid))
+
+
+def rollup_build_pids(url: str) -> list[tuple[str, int]]:
+    with psycopg.connect(url, autocommit=True) as conn:
+        rows = conn.execute('SELECT label, pid FROM e2e_rollup_builds ORDER BY ctid').fetchall()
+        return [(str(label), int(pid)) for label, pid in rows]
+
+
 @functools.cache
 def program(mode: Mode) -> Program:
     assert mode is Mode.SHARED_ASYNC, 'SCH-01 runs on shared_async'
@@ -126,8 +153,11 @@ def program(mode: Mode) -> Program:
     @horsies.graph(
         'sch01_daily_rollup', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(Label(label='check'),),
+        queue=ROLLUP_QUEUE,
     )
     def daily_rollup(g: horsies.GraphBuilder, value: Label) -> horsies.GraphEnd[Done]:
+        if value.label != 'check':
+            record_rollup_build(environment.required_variable(ledger.DATABASE_URL_VARIABLE), value.label, os.getpid())
         roll = g.task('roll', rollup_node, Label(label=value.label))
         return g.end(output=roll, completes_when=horsies.AllOf(roll))
 

@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -43,6 +44,11 @@ export const CHILD_EXIT_BOUND = Duration.seconds(10);
 export const CHILD_EXIT_BOUND_MS = CHILD_EXIT_BOUND.microseconds / 1000;
 /** How long the child processes of a killed or stopped worker may take to exit. */
 
+export const WORKER_MARK_VARIABLE = "HORSIES_E2E_WORKER_MARK";
+/** The environment variable that marks a worker process; its value is different for each worker. Every child process of
+ * the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
+ * core calls setsid before the exec). */
+
 export const ID_RANGE_OPEN_BOUND = Duration.seconds(60);
 export const ID_RANGE_OPEN_BOUND_MS = ID_RANGE_OPEN_BOUND.microseconds / 1000;
 /** How long a send may meet the transient ID_RANGE_NOT_OPEN on a fresh database. */
@@ -75,6 +81,9 @@ export const RECOVERY_BOUND = Duration.milliseconds(RECOVERY_BOUND_MS);
 export const LOG_TAIL_BYTES = 16_384;
 /** Bytes of a worker log printed when a scenario fails or a worker exits early. */
 
+const PS_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** The most output of `ps` with the environment of every process. A larger output fails the read. */
+
 const SERVE_ENTRY = path.resolve(import.meta.dirname, "serve_entry.ts");
 const SCENARIO_SERVE = path.resolve(import.meta.dirname, "scenario_serve.ts");
 
@@ -95,6 +104,13 @@ function workerCommand(entry: WorkerEntry, interpreterOptions: readonly string[]
     case "SERVE_ASYNC":
       return [...interpreterOptions, SCENARIO_SERVE];
   }
+}
+
+/** The program of a worker process, with its arguments and its whole environment (the harness adds the worker mark). */
+export interface WorkerCommand {
+  readonly program: string;
+  readonly arguments: readonly string[];
+  readonly environment: Readonly<NodeJS.ProcessEnv>;
 }
 
 export function durationMs(value: Duration): number {
@@ -160,6 +176,58 @@ export function parseProcessTable(listing: ProcessTableListing): Map<number, Pro
   return rows;
 }
 
+/** The processes of `pids` that run now. A process that ended and still waits for its parent (a zombie) does not run. */
+export function runningOf(pids: Iterable<number>): number[] {
+  const table = processTable();
+
+  return [...new Set(pids)]
+    .filter((pid) => {
+      const row = table.get(pid);
+
+      return row !== undefined && !row.stat.startsWith("Z");
+    })
+    .sort((left, right) => left - right);
+}
+
+/** The ids of the processes that started with `variable=value` in their environment. A process that ends during the read
+ * and a process of another user are not among them. */
+function processesStartedWith(variable: string, value: string): number[] {
+  const entry = `${variable}=${value}`;
+
+  switch (process.platform) {
+    case "linux":
+      return readdirSync("/proc")
+        .filter((name) => /^\d+$/u.test(name))
+        .map((name) => Number.parseInt(name, 10))
+        .filter((pid) => linuxEnvironment(pid).includes(entry));
+    case "darwin": {
+      const listing = spawnSync("ps", ["-axEww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: PS_OUTPUT_BYTES });
+
+      assert.equal(listing.status, 0, `ps failed: ${listing.stderr}`);
+
+      return listing.stdout
+        .split("\n")
+        .filter((line) => line.includes(entry))
+        .map((line) => Number.parseInt(line.trim(), 10));
+    }
+
+    default:
+      throw new Error(`the harness cannot read the environment of a process on ${process.platform}`);
+  }
+}
+
+function linuxEnvironment(pid: number): readonly string[] {
+  try {
+    return readFileSync(`/proc/${String(pid)}/environ`, "utf8").split("\0");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && ["ENOENT", "ESRCH", "EACCES"].includes(String(error.code))) {
+      return [];
+    }
+
+    throw error;
+  }
+}
+
 export function monotonicMs(): number {
   return performance.now();
 }
@@ -212,41 +280,27 @@ function runtimePath(runtime: WorkerRuntime): string {
   }
 }
 
+/** One live worker process, started by `Workers.startCommand`. */
 export class WorkerProcess {
   readonly name: string;
-  readonly databaseUrl: string;
   readonly logPath: string;
+  /** The value of `WORKER_MARK_VARIABLE` in the environment of this worker and of its child processes. */
+  readonly mark = randomUUID();
   readonly childrenSeen = new Set<number>();
   readonly child: ChildProcess;
   private exited = false;
   private exitCode: number | null = null;
   private readonly ended: Promise<number>;
 
-  constructor(
-    name: string,
-    databaseUrl: string,
-    logPath: string,
-    locator: string,
-    extraEnv: Readonly<Record<string, string>> = {},
-    runtime: WorkerRuntime = "THIS_RUNTIME",
-    entry: WorkerEntry = "CLI",
-    interpreterOptions: readonly string[] = [],
-  ) {
+  constructor(name: string, logPath: string, command: WorkerCommand) {
     this.name = name;
-    this.databaseUrl = databaseUrl;
     this.logPath = logPath;
     const fd = openSync(logPath, "a");
 
     try {
-      this.child = spawn(runtimePath(runtime), workerCommand(entry, interpreterOptions), {
+      this.child = spawn(command.program, command.arguments, {
         cwd: TS_ROOT,
-        env: {
-          ...process.env,
-          ...extraEnv,
-          DATABASE_URL: databaseUrl,
-          HORSIES_CLI_DB_URL: databaseUrl,
-          HORSIES_SCENARIO_APP: locator,
-        },
+        env: { ...command.environment, [WORKER_MARK_VARIABLE]: this.mark },
         stdio: ["ignore", fd, fd],
         detached: true,
       });
@@ -357,6 +411,19 @@ export class WorkerProcess {
     await this.waitForExit(WORKER_STOP_BOUND_MS);
   }
 
+  /** SIGKILL the worker process alone. Its children must stop by the parent-death watch of the product. */
+  async killParent(): Promise<void> {
+    this.descendants();
+
+    try {
+      process.kill(this.pid, "SIGKILL");
+    } catch {
+      // The process has ended already.
+    }
+
+    await this.waitForExit(WORKER_STOP_BOUND_MS);
+  }
+
   /** Send `signal` to every process of the tree (SIGSTOP, SIGCONT). */
   stopSignal(signal: NodeJS.Signals): void {
     const members = this.descendants();
@@ -397,32 +464,21 @@ export class WorkerProcess {
     return this.exitCode as number;
   }
 
-  /** Pids of child processes seen in this tree that still run after the worker ended. */
-  async leakedChildren(): Promise<number[]> {
-    const deadline = monotonicMs() + CHILD_EXIT_BOUND_MS;
-    let alive: number[] = [];
+  /** Pids of child processes of this worker that still run after the worker ended, once `boundMs` passed for their exit:
+   * the pids seen in its tree, and each process that carries its mark. A child that no read of the tree saw carries it. */
+  async leakedChildren(boundMs = CHILD_EXIT_BOUND_MS): Promise<number[]> {
+    const deadline = monotonicMs() + boundMs;
 
-    while (monotonicMs() < deadline) {
-      const table = processTable();
+    for (;;) {
+      const members = [...this.childrenSeen, ...processesStartedWith(WORKER_MARK_VARIABLE, this.mark)];
+      const alive = runningOf(members.filter((pid) => pid !== this.pid));
 
-      alive = [];
-
-      for (const pid of [...this.childrenSeen].sort((left, right) => left - right)) {
-        const row = table.get(pid);
-
-        if (row !== undefined && !row.stat.startsWith("Z")) {
-          alive.push(pid);
-        }
-      }
-
-      if (alive.length === 0) {
-        return [];
+      if (alive.length === 0 || monotonicMs() >= deadline) {
+        return alive;
       }
 
       await sleepMs(POLL_MS);
     }
-
-    return alive;
   }
 }
 
@@ -441,23 +497,33 @@ export class Workers {
     options: {
       readonly name: string;
       readonly env?: Readonly<Record<string, string>>;
+      /** The database URL of this worker, when it is not the URL of the scenario. */
+      readonly databaseUrl?: string;
       readonly runtime?: WorkerRuntime;
       readonly entry?: WorkerEntry;
       readonly interpreterOptions?: readonly string[];
     },
   ): WorkerProcess {
-    const logPath = path.join(this.logFolder, `${options.name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
+    const databaseUrl = options.databaseUrl ?? this.databaseUrl;
 
-    const worker = new WorkerProcess(
-      options.name,
-      this.databaseUrl,
-      logPath,
-      locator,
-      options.env ?? {},
-      options.runtime ?? defaultWorkerRuntime(),
-      options.entry ?? defaultWorkerEntry(),
-      options.interpreterOptions ?? [],
-    );
+    return this.startCommand(options.name, {
+      program: runtimePath(options.runtime ?? defaultWorkerRuntime()),
+      arguments: workerCommand(options.entry ?? defaultWorkerEntry(), options.interpreterOptions ?? []),
+      environment: {
+        ...process.env,
+        ...options.env,
+        DATABASE_URL: databaseUrl,
+        HORSIES_CLI_DB_URL: databaseUrl,
+        HORSIES_SCENARIO_APP: locator,
+      },
+    });
+  }
+
+  /** Start `command` as a worker process in a process group of its own, with its output in a log file. `start` is this
+   * call for the worker entries. */
+  startCommand(name: string, command: WorkerCommand): WorkerProcess {
+    const logPath = path.join(this.logFolder, `${name}-${Math.trunc(monotonicMs())}-${this.started.length}.log`);
+    const worker = new WorkerProcess(name, logPath, command);
 
     this.started.push(worker);
 

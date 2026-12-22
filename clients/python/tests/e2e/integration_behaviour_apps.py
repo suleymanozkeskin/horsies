@@ -236,6 +236,41 @@ IG_DEFS = horsies.Definitions(
 SHARED_ONLY_DEFS = horsies.Definitions(tasks=(shared_sleep,))
 """The tasks that a worker with only shared children can serve."""
 
+WITHOUT_QUICK_DEFS = horsies.Definitions(tasks=(slow,))
+"""The definitions of a build that has no body for `ig_isolated_quick`."""
+
+
+@horsies.task(
+    'ig_thread_past_its_timeout',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=1),
+    retention=horsies.Retention.days(7),
+)
+def thread_past_its_timeout(attempt: horsies.Attempt, seconds: float) -> horsies.TaskResult[int]:
+    _ = attempt
+    time.sleep(seconds)
+    return horsies.Ok(0)
+
+
+@horsies.task(
+    'ig_thread_neighbour',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=300),
+    retention=horsies.Retention.days(7),
+)
+def thread_neighbour(attempt: horsies.Attempt, seconds: float) -> horsies.TaskResult[int]:
+    _ = attempt
+    time.sleep(seconds)
+    return horsies.Ok(0)
+
+
+DRAIN_DEFS = horsies.Definitions(tasks=(thread_past_its_timeout, thread_neighbour))
+"""A thread run that stays past its timeout, and a neighbour that keeps its child process open."""
+
+DRAIN_LIMIT = timedelta(seconds=60)
+"""The `max_drain_time` of the drain app: above the about 30 s between two worker snapshots, so a snapshot is written
+while the child process drains."""
+
 
 def _build(
     name: str,
@@ -246,14 +281,15 @@ def _build(
     cluster: horsies.Cluster | None = None,
     definitions: horsies.Definitions = IG_DEFS,
     telemetry: horsies.Telemetry | None = None,
+    max_drain_time: timedelta = timedelta(seconds=5),
     **worker_kwargs: Any,
 ) -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         name,
-        shared_async=horsies.SharedAsyncProcesses(count=shared_async, seats_per_process=4, max_drain_time=timedelta(seconds=5))
+        shared_async=horsies.SharedAsyncProcesses(count=shared_async, seats_per_process=4, max_drain_time=max_drain_time)
         if shared_async
         else None,
-        shared_thread=horsies.SharedThreadProcesses(count=shared_thread, seats_per_process=2, max_drain_time=timedelta(seconds=5))
+        shared_thread=horsies.SharedThreadProcesses(count=shared_thread, seats_per_process=2, max_drain_time=max_drain_time)
         if shared_thread
         else None,
         isolated=horsies.IsolatedProcesses(count=isolated) if isolated else None,
@@ -297,6 +333,12 @@ def __getattr__(name: str) -> Any:
             return _build('ig-seats', isolated=2, shared_async=1, shared_thread=1)
         case 'ig_shared_only_app':
             return _build('ig-shared-only', isolated=0, shared_async=1, definitions=SHARED_ONLY_DEFS, **_SHORT_LEASE)
+        case 'ig_without_quick_app':
+            return _build('ig-without-quick', isolated=1, definitions=WITHOUT_QUICK_DEFS)
+        case 'ig_thread_drain_app':
+            return _build(
+                'ig-thread-drain', isolated=0, shared_thread=1, definitions=DRAIN_DEFS, max_drain_time=DRAIN_LIMIT
+            )
         case 'ig_split_app':
             return _build('ig-split', isolated=1, shared_async=2, **_SHORT_LEASE)
         case 'ig_metrics_app':

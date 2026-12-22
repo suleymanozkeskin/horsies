@@ -58,6 +58,7 @@ class Program:
     mode: Mode
     definitions: horsies.Definitions
     launch_campaign: horsies.DurableFunction[Campaign, Launched, Any]
+    race_return: horsies.DurableFunction[Campaign, Launched, Any]
     send_wave: horsies.DurableFunction[Label, Done, Any]
     audit_wave: horsies.DurableFunction[Label, Done, Any]
     wave_report: horsies.Graph[Label, Done]
@@ -65,6 +66,9 @@ class Program:
     wave_step: Any
     wave_node: Any
     announce_step: Any
+    side_step: Any
+    race_a: Any
+    race_b: Any
     record_child_end: Any
 
 
@@ -80,6 +84,9 @@ def program(mode: Mode) -> Program:
     wave_step = gated_task('cmp06_wave_step', 'wave', mode)
     wave_node = gated_task('cmp06_wave_node', 'wave', mode)
     announce_step = gated_task('cmp06_announce', 'announce', mode)
+    side_step = gated_task('cmp06_side', 'side', mode)
+    race_a = gated_task('cmp06_race_a', 'race_a', mode)
+    race_b = gated_task('cmp06_race_b', 'race_b', mode)
 
     def record_core(
         facts: ledger.AttemptFacts, value: horsies.StepEndHookInput[Label, Done, Any]
@@ -135,20 +142,29 @@ def program(mode: Mode) -> Program:
         await ctx.start_child(wave_report, Label(label='report'), when_parent_ends=keep, end_hooks=hook)
         await ctx.start_child(audit_wave, Label(label='audit'), when_parent_ends=cancel)
         await ctx.start_child(audit_report, Label(label='audit_report'), when_parent_ends=cancel)
+        await ctx.start_step(side_step, Label(label=value.campaign_id))
         match await ctx.run_step(announce_step, Label(label=value.campaign_id)):
             case horsies.Completed():
                 return horsies.Ok(Launched(campaign_id=value.campaign_id))
             case horsies.NotCompleted() as failure:
                 return failure
 
+    @horsies.durable_function('cmp06_race_return', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
+    async def race_return(ctx: horsies.AsyncWorkflowContext, value: Campaign) -> horsies.WorkflowResult[Launched]:
+        first = await ctx.start_step(race_a, Label(label=value.campaign_id))
+        second = await ctx.start_step(race_b, Label(label=value.campaign_id))
+        await ctx.wait_first(first, second, until=WORKFLOW_DEADLINE)
+        return horsies.Ok(Launched(campaign_id=value.campaign_id))
+
     definitions = horsies.Definitions(
-        tasks=(wave_step, wave_node, announce_step, record_child_end),
-        workflows=(launch_campaign, send_wave, audit_wave, wave_report, audit_report),
+        tasks=(wave_step, wave_node, announce_step, side_step, race_a, race_b, record_child_end),
+        workflows=(launch_campaign, race_return, send_wave, audit_wave, wave_report, audit_report),
     )
     return Program(
-        mode=mode, definitions=definitions, launch_campaign=launch_campaign, send_wave=send_wave, audit_wave=audit_wave,
-        wave_report=wave_report, audit_report=audit_report, wave_step=wave_step, wave_node=wave_node,
-        announce_step=announce_step, record_child_end=record_child_end,
+        mode=mode, definitions=definitions, launch_campaign=launch_campaign, race_return=race_return,
+        send_wave=send_wave, audit_wave=audit_wave, wave_report=wave_report, audit_report=audit_report,
+        wave_step=wave_step, wave_node=wave_node, announce_step=announce_step, side_step=side_step,
+        race_a=race_a, race_b=race_b, record_child_end=record_child_end,
     )
 
 

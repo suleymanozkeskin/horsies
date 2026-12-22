@@ -16,7 +16,9 @@ import {
   AllOf,
   Retry,
   defineDurableFunction,
+  Duration,
   defineGraph,
+  defineSignal,
   defineTask,
   h,
   implement,
@@ -41,6 +43,7 @@ import {
   type WorkerProfileOptions,
   scenarioDefinitions,
 } from "./common.ts";
+import { stopRequested } from "./gated.ts";
 
 export const BUILD_VARIABLE = "HORSIES_E2E_CMP05_BUILD";
 export const BUILD_WITH_BUG = "1";
@@ -51,7 +54,16 @@ export const BUG_IN_THIS_PROCESS = (process.env[BUILD_VARIABLE] ?? BUILD_FIXED) 
 export const BUGGY_SHARD_COUNT = 3;
 export const BUGGY_SKU_PREFIX = "X";
 export const SEATS_PER_SHARED_PROCESS = 8;
-export const ISOLATED_PROCESSES = 4;
+export const ISOLATED_PROCESSES = 6;
+export const EXPLODE_SHARDS = 4;
+
+/** The signal that lets `frontier` go on to its escaping exception. */
+export const FrontierSignal = defineSignal({
+  name: "cmp05_frontier_signal",
+  payload: h.object({ label: h.string() }),
+  bufferLimit: 2,
+});
+
 export const CATALOG_ID = "c1";
 export const REBUILD_ID = "r1";
 
@@ -119,6 +131,9 @@ export interface Rebuilt {
   readonly item: Normalized;
 }
 
+/** The wait of `frontier` and its child for their signal: far above the scenario. */
+const FRONTIER_WINDOW = Duration.minutes(10);
+
 export function normalizedText(sku: string): string {
   return `normalized:${sku}`;
 }
@@ -150,6 +165,10 @@ export interface Program {
   readonly shardTask: TaskDefinition<ShardTaskIn, ShardPart, never>;
   readonly collectTask: TaskDefinition<CollectIn, Sharded, never>;
   readonly reportTask: TaskDefinition<ReportIn, Report, never>;
+  readonly explodeIndex: GraphDefinition<ShardIn, Sharded>;
+  readonly frontier: DurableFunctionDefinition<Item, Normalized, never>;
+  readonly frontierKid: DurableFunctionDefinition<Item, Normalized, never>;
+  readonly frontierStep: TaskDefinition<Item, Normalized, never>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -232,6 +251,48 @@ export function program(mode: Mode): Program {
     execution,
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
+  });
+
+  const explodeIndex = defineGraph({
+    name: "cmp05_explode_index",
+    version: 1,
+    input: h.object({ label: h.string(), count: h.int() }),
+    output: h.object({ label: h.string(), parts: h.array(h.int()) }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const frontierStep = defineTask({
+    name: "cmp05_frontier_step",
+    input: h.object({ sku: h.string() }),
+    output: h.object({ sku: h.string(), text: h.string() }),
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const frontierKid = defineDurableFunction({
+    name: "cmp05_frontier_kid",
+    version: 1,
+    input: h.object({ sku: h.string() }),
+    output: h.object({ sku: h.string(), text: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [FrontierSignal],
+  });
+
+  const frontier = defineDurableFunction({
+    name: "cmp05_frontier",
+    version: 1,
+    input: h.object({ sku: h.string() }),
+    output: h.object({ sku: h.string(), text: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+    signals: [FrontierSignal],
   });
 
   const importCatalog = defineGraph({
@@ -338,17 +399,81 @@ export function program(mode: Mode): Program {
     },
   });
 
+  const explodeIndexBody = implement(explodeIndex, {
+    checkInputs: [{ label: "check", count: 2 }],
+    build(g, value) {
+      if (BUG_IN_THIS_PROCESS && value.count === EXPLODE_SHARDS) {
+        throw new Error("explode_index: the bug of build 1");
+      }
+
+      const shards = Array.from({ length: value.count }, (_, number) =>
+        g.task(`shard_${String(number)}`, shardTask, { label: value.label, number }),
+      );
+
+      const collect = g.task(
+        "collect",
+        collectTask,
+        { label: value.label, parts: valuesOf(shards) },
+        { waitsFor: AllOf(membersOf(shards)) },
+      );
+
+      return g.end({ output: collect, completesWhen: AllOf([collect]) });
+    },
+  });
+
+  // The step stands at its gate until the test opens it or asks the attempt to stop.
+  const frontierStepBody = implement(frontierStep, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+
+    await ledger.recordStart("frontier_step", value.sku, facts);
+    const closed = await ledger.waitGateOrStop(`frontier_step:${value.sku}`, () => stopRequested(attempt));
+
+    if (closed !== undefined && closed.kind === "GATE_STOPPED") {
+      return ok({ sku: value.sku, text: "stopped" });
+    }
+
+    if (closed !== undefined) {
+      throw new Error(`frontier_step ${value.sku}: gate ${closed.gate} never opened`);
+    }
+
+    await ledger.applyEffect("frontier_step", value.sku, facts);
+
+    return ok({ sku: value.sku, text: normalizedText(value.sku) });
+  });
+
+  const frontierKidBody = implement(frontierKid, async (ctx, value) => {
+    const arrived = await ctx.waitFirst([FrontierSignal.arrival({ matchKey: `kid:${value.sku}` })], {
+      until: FRONTIER_WINDOW,
+    });
+
+    if (arrived.kind !== "FIRST") {
+      throw new Error(`frontier_kid ${value.sku}: no signal`);
+    }
+
+    return ok({ sku: value.sku, text: "kid-done" });
+  });
+
+  const frontierBody = implement(frontier, async (ctx, value) => {
+    await ctx.startStep(frontierStep, value);
+    await ctx.startChild(frontierKid, value, { whenParentEnds: "CANCEL" });
+    await ctx.waitFirst([FrontierSignal.arrival({ matchKey: value.sku })], { until: FRONTIER_WINDOW });
+
+    throw new Error(`frontier ${value.sku}: escaping exception`);
+  });
+
   const importCatalogBody = implement(importCatalog, {
     checkInputs: [{ catalogId: "check", skus: ["A1"], shards: 2 }],
     build(g, value) {
       const items = value.skus.map((sku) => g.child(`n_${sku}`, normalizeItem, { sku }));
       const shards = g.child("shards", shardIndex, { label: "import", count: value.shards });
 
+      const explode = g.child("explode", explodeIndex, { label: "explode", count: EXPLODE_SHARDS });
+
       const report = g.task(
         "report",
         reportTask,
         { catalogId: value.catalogId, items: valuesOf(items), sharded: shards.value() },
-        { waitsFor: AllOf(membersOf([...items, shards])) },
+        { waitsFor: AllOf(membersOf([...items, shards, explode])) },
       );
 
       return g.end({ output: report, completesWhen: AllOf([report]) });
@@ -389,8 +514,16 @@ export function program(mode: Mode): Program {
   });
 
   const definitions = scenarioDefinitions({
-    tasks: [normalizeBody, shardBody, collectBody, reportBody],
-    workflows: [importCatalogBody, rebuildIndexBody, normalizeItemBody, shardIndexBody],
+    tasks: [normalizeBody, shardBody, collectBody, reportBody, frontierStepBody],
+    workflows: [
+      importCatalogBody,
+      rebuildIndexBody,
+      normalizeItemBody,
+      shardIndexBody,
+      explodeIndexBody,
+      frontierBody,
+      frontierKidBody,
+    ],
   });
 
   const result: Program = {
@@ -404,6 +537,10 @@ export function program(mode: Mode): Program {
     shardTask,
     collectTask,
     reportTask,
+    explodeIndex,
+    frontier,
+    frontierKid,
+    frontierStep,
   };
 
   programs.set(mode, result);

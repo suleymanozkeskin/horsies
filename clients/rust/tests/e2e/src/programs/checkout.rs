@@ -3,6 +3,7 @@
 //! The task `charge`, the graph `fulfil` (one node, the task `fulfil_node`) and the durable function `checkout` (one
 //! step, the task `checkout_step`) are sent or started with `Once` keys. Each of the three task bodies records its
 //! start and applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own.
+//! A body with `hold` set waits at the gate `lim03_hold:<ref>` before its effect.
 
 use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
@@ -13,6 +14,7 @@ use horsies::{
 use serde::{Deserialize, Serialize};
 
 use crate::flt_helpers::mixed_worker_seats;
+use crate::ledger::{self, GateAnswer};
 use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, start_only};
 use crate::selection::Mode;
 
@@ -22,6 +24,12 @@ pub const SEATS_PER_SHARED_PROCESS: u32 = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderIn {
     pub r#ref: String,
+    /// The task body waits at [`hold_gate`] before it applies its effect.
+    pub hold: bool,
+}
+
+pub fn hold_gate(reference: &str) -> String {
+    format!("lim03_hold:{reference}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +39,17 @@ pub struct Charged {
 
 pub fn effect_key(reference: &str, task_run: &horsies::TaskRunId) -> String {
     format!("{reference}:{task_run}")
+}
+
+async fn hold_at_gate(input: &OrderIn) {
+    if !input.hold {
+        return;
+    }
+    let gate = hold_gate(&input.r#ref);
+    match ledger::wait_gate(&gate).await.expect("the gate read") {
+        GateAnswer::Open => {}
+        GateAnswer::TimedOut(closed) => panic!("gate {} was never opened", closed.gate),
+    }
 }
 
 pub struct Charge;
@@ -48,6 +67,7 @@ impl Task for Charge {
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
         let key = effect_key(&input.r#ref, attempt.run());
         start_only("charge", &key, &attempt).await;
+        hold_at_gate(&input).await;
         apply("charge", &key, &attempt).await;
         Ok(Charged { r#ref: input.r#ref })
     }
@@ -68,6 +88,7 @@ impl Task for FulfilNode {
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
         let key = effect_key(&input.r#ref, attempt.run());
         start_only("fulfil", &key, &attempt).await;
+        hold_at_gate(&input).await;
         apply("fulfil", &key, &attempt).await;
         Ok(Charged { r#ref: input.r#ref })
     }
@@ -88,6 +109,7 @@ impl Task for CheckoutStep {
     async fn run(attempt: Attempt, input: OrderIn) -> Result<Charged, AttemptStop<NoError>> {
         let key = effect_key(&input.r#ref, attempt.run());
         start_only("checkout", &key, &attempt).await;
+        hold_at_gate(&input).await;
         apply("checkout", &key, &attempt).await;
         Ok(Charged { r#ref: input.r#ref })
     }
@@ -107,12 +129,13 @@ impl Graph for Fulfil {
             WORKFLOW_DEADLINE,
             OrderIn {
                 r#ref: "check".to_owned(),
+                hold: false,
             },
         )
     }
 
     fn build(g: &mut GraphBuilder, value: OrderIn) -> GraphEnd<Charged> {
-        let pay = g.task("pay", FulfilNode::call(OrderIn { r#ref: value.r#ref }));
+        let pay = g.task("pay", FulfilNode::call(value));
         g.end(&pay, AllOf::new().completed(&pay))
     }
 }
@@ -131,10 +154,7 @@ impl DurableFunction for Checkout {
     }
 
     async fn run(ctx: WorkflowContext, input: OrderIn) -> Result<Charged, RunStop<NoError>> {
-        match ctx
-            .run_step(CheckoutStep::call(OrderIn { r#ref: input.r#ref }))
-            .await
-        {
+        match ctx.run_step(CheckoutStep::call(input)).await {
             Ok(done) => Ok(done),
             Err(failure) => Err(failure.into()),
         }

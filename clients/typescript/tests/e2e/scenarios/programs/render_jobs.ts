@@ -113,9 +113,10 @@ export function nodeKey(job: string, node: number): string {
   return `${job}:n${String(node)}`;
 }
 
-/** Start a helper process that holds the stdio descriptors of this process and sleeps, write its pid marker to the
- * helper folder, then kill this process with SIGKILL. Never returns. */
-function forkHelperThenDie(): never {
+/** Start a helper process that holds the stdio descriptors of this process and sleeps, write a marker file to the
+ * helper folder, then kill this process with SIGKILL. The file is named by the helper's pid and holds the pid of this
+ * process and the database time of the kill in milliseconds, one per line. Never returns. */
+async function forkHelperThenDie(): Promise<never> {
   const folder = process.env[HELPER_FOLDER_VARIABLE];
 
   if (folder === undefined) {
@@ -130,7 +131,7 @@ function forkHelperThenDie(): never {
     throw new Error("the helper process did not start");
   }
 
-  writeFileSync(path.join(folder, String(helper.pid)), String(process.pid), { encoding: "utf8" });
+  writeFileSync(path.join(folder, String(helper.pid)), `${String(process.pid)}\n${String(await ledger.databaseTimeMillis())}`, { encoding: "utf8" });
   process.kill(process.pid, "SIGKILL");
   throw new Error("the process outlived its own SIGKILL");
 }
@@ -170,7 +171,7 @@ export function program(mode: Mode): Program {
         throw new Error(`page ${key}: the gate ${closed.gate} was never opened`);
       }
 
-      forkHelperThenDie();
+      await forkHelperThenDie();
     }
 
     const closed = await ledger.waitGate(RELEASE_GATE);

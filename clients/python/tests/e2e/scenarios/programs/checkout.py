@@ -3,7 +3,8 @@
 
 The task `charge`, the graph `fulfil` (one node, the task `fulfil_node`) and the durable function `checkout` (one step,
 the task `checkout_step`) are sent or started with `Once` keys. Each of the three task bodies records its start and
-applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own.
+applies one effect keyed `<ref>:<task run id>`, so every run that is made applies one effect of its own. A body with
+`hold` set waits at the gate `lim03_hold:<ref>` before its effect.
 
 `app_shared_async` is the worker app (locator `tests.e2e.scenarios.programs.checkout:app_shared_async`).
 """
@@ -24,9 +25,14 @@ ISOLATED_PROCESSES: Final = 2
 SEATS_PER_SHARED_PROCESS: Final = 8
 
 
+def hold_gate(ref: str) -> str:
+    return f'lim03_hold:{ref}'
+
+
 @dataclass(frozen=True)
 class OrderIn:
     ref: str
+    hold: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,10 @@ def _body(effect: str, execution: horsies.Execution, name: str) -> horsies.Task[
     async def body(attempt: horsies.AsyncAttempt, value: OrderIn) -> horsies.TaskResult[Charged]:
         key = effect_key(value.ref, attempt.run)
         await ledger.record_start_async(effect, key, facts_of(attempt))
+        if value.hold:
+            closed = await ledger.wait_gate_async(hold_gate(value.ref))
+            if closed is not None:
+                raise RuntimeError(f'{name} {value.ref}: gate {closed.gate} timed out')
         await ledger.apply_effect_async(effect, key, facts_of(attempt))
         return horsies.Ok(Charged(ref=value.ref))
 
@@ -72,12 +82,12 @@ def program(mode: Mode) -> Program:
         'lim03_fulfil', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, check_inputs=(OrderIn(ref='check'),)
     )
     def fulfil(g: horsies.GraphBuilder, value: OrderIn) -> horsies.GraphEnd[Charged]:
-        pay = g.task('pay', fulfil_node, OrderIn(ref=value.ref))
+        pay = g.task('pay', fulfil_node, value)
         return g.end(output=pay, completes_when=horsies.AllOf(pay))
 
     @horsies.durable_function('lim03_checkout', version=1, execution=execution, deadline=WORKFLOW_DEADLINE)
     async def checkout(ctx: horsies.AsyncWorkflowContext, value: OrderIn) -> horsies.WorkflowResult[Charged]:
-        match await ctx.run_step(checkout_step, OrderIn(ref=value.ref)):
+        match await ctx.run_step(checkout_step, value):
             case horsies.Completed(done):
                 return horsies.Ok(done)
             case horsies.NotCompleted() as failed:

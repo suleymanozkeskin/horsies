@@ -16,6 +16,13 @@
 //   back), attempt 2 inserts a row and completes.
 // - bad_entry: database step; inserts a row and raises: UNHANDLED_EXCEPTION, the row is rolled back, the body goes on.
 //
+// Durable function book_transfer books one transfer through the database step transfer: it inserts the debit row, waits
+// at the gate `transfer:<id>` with the transaction open, and inserts the credit row before or after the gate (`credit`).
+// A connection that breaks at the gate meets the next statement of the body, or only the write of the step's end.
+//
+// Durable function seal_entry writes the process of its wake-up to the ledger and then runs the inline step seal (retried
+// on the loss codes; waits at the gate `seal`), in each wake-up again: the rows show the process of both.
+//
 // An inline step must be declared on a shared seat kind (never isolated); the queued tasks follow the seat kind of the
 // mode.
 
@@ -38,8 +45,10 @@ import {
   type DurableFunctionDefinition,
   type DatabaseStepTaskDefinition,
   type TaskDefinition,
+  type TaskRunId,
   type Worker,
 } from "../../../../horsies/src/index.ts";
+import { taskRunIdToUuid } from "../../../../horsies/src/engine/ids.ts";
 
 import * as ledger from "../ledger.ts";
 import {
@@ -81,6 +90,22 @@ export const GATE_POST_ENTRY = "db";
 export const POST_ENTRY_OPEN = "post_entry_open";
 /** The ledger body that post_entry records when its transaction holds its writes and waits at the gate: the harness
  * reads it to kill the worker while the transaction is open. */
+
+export const GATE_SEAL = "seal";
+
+/** The ledger body that seal_entry records right before it runs seal: its pid is the process of the wake-up. (The write
+ * is the test's instrument: the durable function of an app does no I/O.) */
+export const SEAL_WAKE_UP = "seal_wake_up";
+
+/** The ledger facts of a wake-up: a durable body is not an attempt. */
+const WAKE_UP_FACTS: ledger.AttemptFacts = { operationKey: "wake-up", attempt: 0, fencingToken: 0 };
+
+/** The ledger body that transfer records when its transaction holds its first row and waits at the gate. */
+export const TRANSFER_OPEN = "transfer_open";
+
+export function transferGate(transferId: string): string {
+  return `transfer:${transferId}`;
+}
 
 export function openFacts(number: number): ledger.AttemptFacts {
   /** A database step body has no attempt object: its facts in the ledger carry the number of its start. */
@@ -144,6 +169,37 @@ export async function dbStepStarts(url: string): Promise<Readonly<Record<string,
     }
 
     return counts;
+  });
+}
+
+/** The wake-up generation that each ended attempt of a step's task run recorded, by attempt number, from the rows of the
+ * attempts: no public read gives it. */
+export async function attemptGenerations(url: string, run: TaskRunId): Promise<ReadonlyMap<number, number>> {
+  return await withRowsClient(url, async (client) => {
+    const picked = await client.query(
+      `SELECT attempt::int AS attempt, claim_generation::int AS generation
+         FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = $1
+       UNION ALL
+       SELECT final_attempt::int, claim_generation::int FROM horsies.horsies_task_run_ends WHERE task_run_id = $1`,
+      [taskRunIdToUuid(run)],
+    );
+
+    return new Map(picked.rows.map((row) => [Number(row.attempt), Number(row.generation)] as const));
+  });
+}
+
+/** The backend pid of the session whose open step transaction wrote `e2e_ledger_rows`. */
+export async function stepSession(url: string): Promise<number> {
+  return await withRowsClient(url, async (client) => {
+    const picked = await client.query(
+      `SELECT l.pid FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+       WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+         AND c.relname = 'e2e_ledger_rows' AND l.mode = 'RowExclusiveLock' AND l.granted`,
+    );
+
+    assert.equal(picked.rows.length, 1, `one open step transaction was expected: ${JSON.stringify(picked.rows)}`);
+
+    return Number((picked.rows[0] as { readonly pid: number }).pid);
   });
 }
 
@@ -221,6 +277,24 @@ export interface Reconciled {
   readonly entryId: string;
 }
 
+export interface Sealed {
+  readonly entryId: string;
+}
+
+/** When transfer writes its credit row, seen from its gate. */
+export const CREDIT_ROWS = ["before_the_gate", "after_the_gate"] as const;
+
+export type CreditRow = (typeof CREDIT_ROWS)[number];
+
+export interface TransferIn {
+  readonly transferId: string;
+  readonly credit: CreditRow;
+}
+
+export interface Transferred {
+  readonly transferId: string;
+}
+
 export interface Posted {
   /** What each step of the posting gave, as text: `COMPLETED <step name>`, the code of a declared error, or the code
    * of a built-in failure. */
@@ -288,6 +362,10 @@ export interface Program {
   readonly rejectEntry: DatabaseStepTaskDefinition<PostingRef, EntryPosted, ReturnType<typeof EntryRejected>>;
   readonly flakyEntry: DatabaseStepTaskDefinition<PostingRef, EntryFlaked, ReturnType<typeof FlakyEntry>>;
   readonly badEntry: DatabaseStepTaskDefinition<PostingRef, EntryPosted, never>;
+  readonly bookTransfer: DurableFunctionDefinition<TransferIn, Transferred, never>;
+  readonly transfer: DatabaseStepTaskDefinition<TransferIn, Transferred, never>;
+  readonly sealEntry: DurableFunctionDefinition<PostingRef, Sealed, never>;
+  readonly seal: TaskDefinition<PostingRef, Sealed, never>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -580,6 +658,98 @@ export function program(mode: Mode): Program {
     throw new Error("bad_entry raises on purpose");
   });
 
+  const seal = defineTask({
+    name: "dur02_seal",
+    input: h.object({ entryId: h.string() }),
+    output: h.object({ entryId: h.string() }),
+    execution: inlineExecution,
+    timeout: INLINE_GATED_TIMEOUT,
+    retry: stampRetry,
+    retention: RETENTION,
+  });
+
+  const sealBody = implement(seal, async (attempt, value) => {
+    await ledger.recordStart("seal", value.entryId, factsOf(attempt));
+    const closed = await ledger.waitGate(GATE_SEAL);
+
+    if (closed !== undefined) {
+      throw new Error(`seal: the gate ${closed.gate} was never opened`);
+    }
+
+    return ok({ entryId: value.entryId });
+  });
+
+  const sealEntry = defineDurableFunction({
+    name: "dur02_seal_entry",
+    version: 1,
+    input: h.object({ entryId: h.string() }),
+    output: h.object({ entryId: h.string() }),
+    execution: queuedExecution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const sealEntryBody = implement(sealEntry, async (ctx, value) => {
+    await ledger.recordStart(SEAL_WAKE_UP, value.entryId, WAKE_UP_FACTS);
+    const done = await ctx.runInlineStep(seal, value);
+
+    if (done.kind === "COMPLETED") {
+      return ok(done.value);
+    }
+
+    return done;
+  });
+
+  const transfer = defineDatabaseStepTask({
+    name: "dur02_transfer",
+    input: h.object({ transferId: h.string(), credit: h.enumOf(CREDIT_ROWS) }),
+    output: h.object({ transferId: h.string() }),
+    timeout: DB_STEP_TIMEOUT,
+  });
+
+  const transferBody = implement(transfer, async (tx, value) => {
+    const number = await recordDbStepStart("transfer", value.transferId);
+
+    await tx.connection.query(INSERT_ROW, [value.transferId, "debit", number]);
+
+    if (value.credit === "before_the_gate") {
+      await tx.connection.query(INSERT_ROW, [value.transferId, "credit", number]);
+    }
+
+    await ledger.recordStart(TRANSFER_OPEN, value.transferId, openFacts(number));
+    const closed = await ledger.waitGate(transferGate(value.transferId));
+
+    if (closed !== undefined) {
+      throw new Error(`transfer ${value.transferId}: the gate ${closed.gate} was never opened`);
+    }
+
+    if (value.credit === "after_the_gate") {
+      await tx.connection.query(INSERT_ROW, [value.transferId, "credit", number]);
+    }
+
+    return ok({ transferId: value.transferId });
+  });
+
+  const bookTransfer = defineDurableFunction({
+    name: "dur02_book_transfer",
+    version: 1,
+    input: h.object({ transferId: h.string(), credit: h.enumOf(CREDIT_ROWS) }),
+    output: h.object({ transferId: h.string() }),
+    execution: queuedExecution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const bookTransferBody = implement(bookTransfer, async (ctx, value) => {
+    const done = await ctx.runDatabaseStep(transfer, value);
+
+    if (done.kind === "COMPLETED") {
+      return ok(done.value);
+    }
+
+    return done;
+  });
+
   const postLedger = defineDurableFunction({
     name: "dur02_post_ledger",
     version: 1,
@@ -639,8 +809,10 @@ export function program(mode: Mode): Program {
       rejectEntryBody,
       flakyEntryBody,
       badEntryBody,
+      transferBody,
+      sealBody,
     ],
-    workflows: [postLedgerBody, reconcileBody],
+    workflows: [postLedgerBody, reconcileBody, bookTransferBody, sealEntryBody],
   });
 
   const result: Program = {
@@ -659,6 +831,10 @@ export function program(mode: Mode): Program {
     rejectEntry,
     flakyEntry,
     badEntry,
+    bookTransfer,
+    transfer,
+    sealEntry,
+    seal,
   };
 
   programs.set(mode, result);

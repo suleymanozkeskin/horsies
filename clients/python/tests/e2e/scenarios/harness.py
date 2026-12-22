@@ -16,11 +16,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+import uuid
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
-from typing import Final, cast
+from typing import Final, Literal, Protocol, cast
 
 import psutil
 
@@ -75,6 +76,11 @@ CHILD_EXIT_BOUND: Final = timedelta(seconds=10)
 """How long the child processes of a killed or stopped worker may take to exit (the parent-death watch of a child
 reacts within one beat; 10 s covers a loaded machine)."""
 
+WORKER_MARK_VARIABLE: Final = 'HORSIES_E2E_WORKER_MARK'
+"""The environment variable that marks a worker process; its value is different for each worker. Every child process of
+the worker inherits it. The process group does not name the children: each task child leads a session of its own (the
+core calls setsid before the exec)."""
+
 ID_RANGE_OPEN_BOUND: Final = timedelta(seconds=60)
 """How long a send may meet the transient ID_RANGE_NOT_OPEN on a fresh database: a worker opens the id range at its
 boot, late on a loaded machine."""
@@ -86,13 +92,36 @@ LOG_TAIL_BYTES: Final = 16_384
 """Bytes of a worker log printed when a scenario fails or a worker exits early."""
 
 
+def process_runs(pid: int) -> bool:
+    """True while the process `pid` runs. A process that ended and still waits for its parent (a zombie) does not run."""
+    with contextlib.suppress(psutil.NoSuchProcess):
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    return False
+
+
+class ProcessRead(Protocol):
+    """What the leak check reads of a process."""
+
+    @property
+    def pid(self) -> int: ...
+
+    def environ(self) -> dict[str, str]: ...
+
+
+def all_processes() -> Iterator[ProcessRead]:
+    """Every process of this machine now."""
+    return psutil.process_iter()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]  # SAFETY: psutil declares no types; its Process has both reads
+
+
 @dataclass
 class WorkerProcess:
-    """One live worker process, started by `Workers.start`."""
+    """One live worker process, started by `Workers.start_command`."""
 
     name: str
     process: subprocess.Popen[bytes]
     log_path: pathlib.Path
+    mark: str
+    """The value of `WORKER_MARK_VARIABLE` in the environment of this worker and of its child processes."""
     children_seen: set[int] = field(default_factory=lambda: set())
 
     @property
@@ -146,29 +175,26 @@ class WorkerProcess:
         return code
 
     def _tree_members(self) -> set[int]:
-        """The pids seen in this tree and every process that still belongs to the worker's process group."""
+        """Every process of this worker but the worker itself: the pids seen in its tree, the processes of its process
+        group, and each process that carries its mark (a child that no read of the tree saw is one of these)."""
         members = set(self.children_seen)
-        for process in psutil.process_iter():
+        for process in all_processes():
+            if process.pid == self.pid:
+                continue
             with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-                if process.pid != self.pid and os.getpgid(process.pid) == self.pid:
+                if os.getpgid(process.pid) == self.pid or process.environ().get(WORKER_MARK_VARIABLE) == self.mark:
                     members.add(process.pid)
         return members
 
-    def leaked_children(self) -> list[int]:
-        """Pids of child processes of this worker that still run after the worker ended: the pids seen while it ran
-        and the processes that still belong to its process group."""
-        deadline = time.monotonic() + CHILD_EXIT_BOUND.total_seconds()
-        alive: list[int] = []
-        while time.monotonic() < deadline:
-            alive = []
-            for pid in sorted(self._tree_members()):
-                with contextlib.suppress(psutil.NoSuchProcess, OSError):
-                    if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
-                        alive.append(pid)
-            if not alive:
-                return []
+    def leaked_children(self, *, bound: timedelta = CHILD_EXIT_BOUND) -> list[int]:
+        """Pids of child processes of this worker that still run after the worker ended, once `bound` passed for their
+        exit. It sees every child from the start of the worker (`_tree_members`)."""
+        deadline = time.monotonic() + bound.total_seconds()
+        while True:
+            alive = [pid for pid in sorted(self._tree_members()) if process_runs(pid)]
+            if not alive or time.monotonic() >= deadline:
+                return alive
             time.sleep(POLL.total_seconds())
-        return alive
 
 
 class Workers:
@@ -195,17 +221,23 @@ class Workers:
         environment['PYTHONDONTWRITEBYTECODE'] = '1'
         environment.update(self.extra_env)
         environment.update(env or {})
+        return self.start_command(entry.command(locator, interpreter_options), name=name, environment=environment)
+
+    def start_command(self, command: list[str], *, name: str, environment: dict[str, str]) -> WorkerProcess:
+        """Start `command` as a worker process in a process group of its own, with its mark in its environment and its
+        output in a log file. `start` is this call for the worker entries."""
+        mark = uuid.uuid4().hex
         handle, path = tempfile.mkstemp(prefix=f'{name}-', suffix='.log', dir=self.log_folder)
         process = subprocess.Popen(
-            entry.command(locator, interpreter_options),
+            command,
             cwd=str(PYTHON_ROOT),
-            env=environment,
+            env=environment | {WORKER_MARK_VARIABLE: mark},
             stdout=handle,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
         os.close(handle)
-        worker = WorkerProcess(name=name, process=process, log_path=pathlib.Path(path))
+        worker = WorkerProcess(name=name, process=process, log_path=pathlib.Path(path), mark=mark)
         self.started.append(worker)
         return worker
 
@@ -330,3 +362,14 @@ async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerI
         return None
 
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
+
+
+async def exit_code_of_start(worker: WorkerProcess) -> int | Literal['STILL_RUNS']:
+    """How the start of a worker that must refuse was decided: its exit code, or `STILL_RUNS` when the process runs after
+    `WORKER_BOOT_BOUND`. `ops.health()` does not decide it: a worker is listed live for a moment before it refuses."""
+    deadline = time.monotonic() + WORKER_BOOT_BOUND.total_seconds()
+    while (code := worker.process.poll()) is None:
+        if time.monotonic() >= deadline:
+            return 'STILL_RUNS'
+        await asyncio.sleep(POLL.total_seconds())
+    return code

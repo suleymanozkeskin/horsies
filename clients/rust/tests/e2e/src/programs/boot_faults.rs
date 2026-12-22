@@ -10,6 +10,7 @@
 //!   no event loop failure hook; a child that ends before its ready frame is a repeating boot failure like a failed
 //!   event loop creation);
 //!
+//! A hook that fails writes the pid of its process to the file of `hook_pid_path` first.
 //! `none` is a worker with no fault.
 
 use std::io::Write;
@@ -93,6 +94,19 @@ pub fn take_one_failure(budget_path: &str) -> bool {
     true
 }
 
+/// The file that holds the pid of the process whose start hook failed: beside the budget file.
+pub fn hook_pid_path(budget_path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = budget_path.as_os_str().to_owned();
+    name.push(".hook_pid");
+    std::path::PathBuf::from(name)
+}
+
+fn record_hook_process(budget_path: &str) {
+    let path = hook_pid_path(std::path::Path::new(budget_path));
+    std::fs::write(&path, std::process::id().to_string())
+        .unwrap_or_else(|cause| panic!("write the hook pid {}: {cause}", path.display()));
+}
+
 fn fault_from_environment() -> BootFault {
     match std::env::var(FAULT_VARIABLE) {
         Ok(text) if !text.is_empty() => BootFault::parse(&text),
@@ -108,6 +122,7 @@ fn start_hook(fault: BootFault) -> Option<ChildProcessStart> {
         BootFault::Raise => Some(ChildProcessStart::new(
             move || {
                 if take_one_failure(&budget_path) {
+                    record_hook_process(&budget_path);
                     panic!("boot fault: the start hook failed on purpose");
                 }
             },
@@ -116,6 +131,7 @@ fn start_hook(fault: BootFault) -> Option<ChildProcessStart> {
         BootFault::Hang => Some(ChildProcessStart::new(
             move || {
                 if take_one_failure(&budget_path) {
+                    record_hook_process(&budget_path);
                     std::thread::sleep(Duration::from_secs_f64(HANG_SECONDS));
                 }
             },

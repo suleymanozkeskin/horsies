@@ -301,6 +301,31 @@ pub async fn read_all(
     }
 }
 
+/// Register the reader `name` at the end of the feed; gives its position.
+pub async fn watch_feed(app: &Client, name: &str) -> FeedPosition {
+    // Far above any scenario that reads the reader.
+    let lag = Duration::from_secs(10 * 60);
+    match app
+        .feed()
+        .register(name, horsies::FeedStart::Now, lag)
+        .await
+    {
+        horsies::RegisterOutcome::ReaderRegistered { position } => position,
+        other => panic!("register reader {name}: {other:?}"),
+    }
+}
+
+/// Every event after `after`, window by window, until one read answers empty.
+pub async fn feed_since(app: &Client, name: &str, after: &FeedPosition) -> Vec<FeedEvent> {
+    // One read waits this long for an event; the sequencer moves events every 100 ms.
+    let wait = Duration::from_millis(500);
+    read_all(app, name, after, wait)
+        .await
+        .into_iter()
+        .map(|item| item.event)
+        .collect()
+}
+
 /// The events of the feed that reader `name` reads in pages of `page_size` events. The reader stops after
 /// `pages_before_stop` pages, keeps the text of its last position, and resumes from the parsed text.
 pub async fn read_in_pages(
