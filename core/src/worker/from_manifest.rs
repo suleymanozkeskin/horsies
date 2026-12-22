@@ -211,6 +211,7 @@ use crate::worker::executor::slots::{ChildrenServeFailed, ChildrenStartFailed};
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
 use crate::worker::liveness::{LivenessTimingError, SchemaStop};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
@@ -612,14 +613,33 @@ async fn run_worker_with(
     let fault = start.loop_fault;
     #[cfg(not(test))]
     let fault = supervision::LoopFault::default();
-    let booted = match Box::pin(boot::boot_worker(start, schedule, &stop)).await? {
+    // The endpoint answers the probes from the start of the boot to the end of
+    // the drain: a start can take minutes, when the database is away.
+    let endpoint = WorkerEndpoint::of_setting(&start.manifest.metrics_endpoint);
+    let endpoint_thread = endpoint.start();
+    let end = boot_and_serve(start, schedule, &stop, fault, &endpoint).await;
+    endpoint_thread.stop().await;
+    end
+}
+
+/// Boots the worker of `start` and serves it until its stop.
+///
+/// Errors: as [`run_worker`].
+async fn boot_and_serve(
+    start: WorkerStart,
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+    fault: supervision::LoopFault,
+    endpoint: &WorkerEndpoint,
+) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    let booted = match Box::pin(boot::boot_worker(start, schedule, stop, endpoint)).await? {
         boot::Booted::Serving(booted) => booted,
         boot::Booted::StoppedDuringBoot(stopped) => {
             return Ok(WorkerRunEnd::StoppedDuringBoot(*stopped));
         }
     };
     log_boot_step(BootStep::Serving);
-    Ok(Box::pin(serve::serve_until_stopped(*booted, &stop, fault)).await)
+    Ok(Box::pin(serve::serve_until_stopped(*booted, stop, fault)).await)
 }
 
 /// Logs that the boot reached `step`.

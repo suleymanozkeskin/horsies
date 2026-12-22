@@ -229,8 +229,6 @@ pub(super) async fn serve_until_stopped(
         ahead: &ahead,
         deaths: &deaths,
     };
-    let endpoint = booted.serving.telemetry.endpoint.clone();
-    let endpoint_thread = endpoint.start();
     let snapshots = snapshot_loop_of(&booted, &shared);
     open_probes(&booted.serving, &booted.beats);
     let (children, services) = run_services(&mut booted, &shared, snapshots, stop, fault).await;
@@ -253,7 +251,6 @@ pub(super) async fn serve_until_stopped(
         own_stop,
     )
     .await;
-    endpoint_thread.stop().await;
     // A settle task can panic while the worker stops.
     let death = deaths.first();
     match (schema_stop, children, death) {

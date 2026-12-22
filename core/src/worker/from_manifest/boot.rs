@@ -91,6 +91,7 @@ use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
@@ -770,6 +771,7 @@ pub(super) enum Booted {
 
 /// Runs the boot steps of `start`: the plan, the logs of the memory fit and of
 /// the stop grace, the database start by `schedule`, then [`boot_connected`].
+/// `endpoint`, the metrics endpoint of the worker, runs already.
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
 /// boot opened is closed.
@@ -777,6 +779,7 @@ pub(super) async fn boot_worker(
     start: WorkerStart,
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<Booted, WorkerStartRefused> {
     if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
@@ -808,7 +811,7 @@ pub(super) async fn boot_worker(
             )));
         }
     };
-    match boot_connected(&start, &plan, &connection, stop).await {
+    match boot_connected(&start, &plan, &connection, stop, endpoint).await {
         Ok((beats, ServingStart::Serving(serving))) => {
             Ok(Booted::Serving(Box::new(BootedWorker {
                 connection,
@@ -851,6 +854,7 @@ async fn boot_connected(
     plan: &BootPlan,
     connection: &ProcessConnection,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<(StartedBeats, ServingStart), WorkerStartRefused> {
     let log = connection.statement_log();
     let pools = connection
@@ -880,7 +884,7 @@ async fn boot_connected(
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
-    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);
+    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
         start,
         plan,
