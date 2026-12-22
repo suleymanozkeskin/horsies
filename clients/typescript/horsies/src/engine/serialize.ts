@@ -15,7 +15,8 @@ import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
 import type { ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { durableStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
+import { durableStepTargets, identifierForm, inlineStepTasks, namedStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
+import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
@@ -586,23 +587,10 @@ export function serializeDefinitions(
     }
   };
 
-  const allTaskTargets: {
-    readonly name: string;
-    readonly norm: string;
-    readonly isDbStep: boolean;
-  }[] = defs._tasks.map((t) => ({
-    name: t._definition.name,
-    norm: normalizeIdentifier(t._definition.name),
-    isDbStep: t._kind === "DATABASE_STEP",
-  }));
-
-  const allWorkflowTargets: {
-    readonly name: string;
-    readonly norm: string;
-  }[] = defs._workflows.map((w) => ({
-    name: w._definition.name,
-    norm: normalizeIdentifier(w._definition.name),
-  }));
+  const candidates: TargetCandidates = {
+    tasks: defs._tasks.map((t) => ({ name: t._definition.name, identifierForm: identifierForm(t._definition.name) })),
+    workflows: defs._workflows.map((w) => ({ name: w._definition.name, identifierForm: identifierForm(w._definition.name) })),
+  };
 
   for (const impl of defs._tasks) {
     processTaskImpl(impl);
@@ -709,15 +697,6 @@ export function serializeDefinitions(
     });
   }
 
-  interface WaitTargetDto {
-    readonly kind: "TASK" | "WORKFLOW";
-    readonly name: string;
-  }
-
-  function normalizeIdentifier(name: string): string {
-    return name.replace(/[^a-z0-9]/gi, "").toLowerCase();
-  }
-
   function dedupeTargets(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
     const seen = new Set<string>();
     const out: WaitTargetDto[] = [];
@@ -732,19 +711,6 @@ export function serializeDefinitions(
     }
 
     return out;
-  }
-
-  function extractNormalizedIdentifiers(source: string): Set<string> {
-    const ids = new Set<string>();
-    const re = /[A-Za-z_$][A-Za-z0-9_$]*/g;
-    let match: RegExpExecArray | null = re.exec(source);
-
-    while (match !== null) {
-      ids.add(normalizeIdentifier(match[0]));
-      match = re.exec(source);
-    }
-
-    return ids;
   }
 
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
@@ -827,22 +793,16 @@ export function serializeDefinitions(
         );
       }
 
-      const bodyIds = extractNormalizedIdentifiers(bodySource);
       const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
 
-      const sites =
+      const sites: SeenCallSites =
         bodyScan?.kind === "SCANNED"
           ? {
-              kind: "SCANNED" as const,
+              kind: "SCANNED",
               calls: [...bodyScan.facts.stepCalls, ...bodyScan.facts.inlineStepCalls],
               contextUse: bodyScan.facts.contextUse,
             }
-          : { kind: "NOT_SCANNED" as const };
-
-      const candidates = {
-        tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
-        workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
-      };
+          : { kind: "NOT_SCANNED" };
 
       const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
 
@@ -864,26 +824,6 @@ export function serializeDefinitions(
         candidates,
         self: durDef.name,
       });
-
-      const listedStepKeys = new Set(stepDefs.map((target) => `${target.kind}:${target.name}`));
-      const scannedStepTargets: WaitTargetDto[] = [];
-      const scannedInlineTasks: string[] = [];
-
-      for (const t of allTaskTargets) {
-        if (bodyIds.has(t.norm) && listedStepKeys.has(`TASK:${t.name}`)) {
-          scannedStepTargets.push({ kind: "TASK", name: t.name });
-
-          if (t.isDbStep) {
-            scannedInlineTasks.push(t.name);
-          }
-        }
-      }
-
-      for (const w of allWorkflowTargets) {
-        if (bodyIds.has(w.norm) && w.name !== durDef.name && listedStepKeys.has(`WORKFLOW:${w.name}`)) {
-          scannedStepTargets.push({ kind: "WORKFLOW", name: w.name });
-        }
-      }
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -910,10 +850,10 @@ export function serializeDefinitions(
         workflow_name: durDef.name,
         version: durDef.version,
         body_kind: "ASYNC",
-        step_calls: dedupeTargets(scannedStepTargets),
+        step_calls: namedStepTargets(sites, candidates),
         observed_calls: [],
         sent_calls: [],
-        inline_step_tasks: [...new Set(scannedInlineTasks)],
+        inline_step_tasks: inlineStepTasks(sites, candidates),
       });
 
       for (const target of stepDefs) {

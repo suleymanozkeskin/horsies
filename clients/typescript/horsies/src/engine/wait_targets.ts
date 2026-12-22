@@ -34,6 +34,7 @@ export type SeenCallSites =
   | { readonly kind: "NOT_SCANNED" };
 
 const TASK_METHODS: ReadonlySet<string> = new Set(["runStep", "startStep", "runInlineStep", "runDatabaseStep"]);
+const INLINE_STEP_METHOD = "runInlineStep";
 const CHILD_METHODS: ReadonlySet<string> = new Set(["runChild", "startChild"]);
 
 /** The comparison form of an identifier: letters and digits, lower case. Pure. */
@@ -87,6 +88,33 @@ function targetsOfScannedCalls(
   });
 }
 
+/** The step and child targets that the scanned call sites name, once each. Pure. */
+export function namedStepTargets(sites: SeenCallSites, candidates: TargetCandidates): WaitTargetDto[] {
+  switch (sites.kind) {
+    case "NOT_SCANNED":
+      return [];
+    case "SCANNED":
+      return dedupe(targetsOfScannedCalls(sites.calls, candidates));
+  }
+}
+
+/**
+ * The names of the tasks that the scanned call sites run as inline steps, once each, for the inline step rules of the
+ * core. A database step is not one of them: it runs in the transaction of its wake-up, and the time that the wake-up has
+ * left bounds it. Pure.
+ */
+export function inlineStepTasks(sites: SeenCallSites, candidates: TargetCandidates): readonly string[] {
+  switch (sites.kind) {
+    case "NOT_SCANNED":
+      return [];
+    case "SCANNED": {
+      const calls = sites.calls.filter((call) => call.method === INLINE_STEP_METHOD);
+
+      return dedupe(targetsOfScannedCalls(calls, candidates)).map((target) => target.name);
+    }
+  }
+}
+
 /**
  * Explains why a body has wait targets that the scan cannot name from call sites, or `undefined` when every call site
  * was named. Pure.
@@ -124,13 +152,5 @@ export function durableStepTargets(input: {
   readonly candidates: TargetCandidates;
   readonly self: string;
 }): WaitTargetDto[] {
-  switch (input.sites.kind) {
-    case "NOT_SCANNED":
-      return dedupe([...input.declared]);
-    case "SCANNED": {
-      const named = targetsOfScannedCalls(input.sites.calls, input.candidates);
-
-      return dedupe([...input.declared, ...named]);
-    }
-  }
+  return dedupe([...input.declared, ...namedStepTargets(input.sites, input.candidates)]);
 }
