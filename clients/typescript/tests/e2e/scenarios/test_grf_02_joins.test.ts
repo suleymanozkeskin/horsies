@@ -8,9 +8,11 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { ofKind } from "./helpers_o.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
+import * as siblings from "./programs/siblings.ts";
 import {
   FAN_WIDTH,
   Late,
@@ -400,3 +402,93 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
     }, 120_000);
   }
 });
+
+/** The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order. */
+async function lineOfTurns(app: H.Horsies): Promise<string[]> {
+  const line: string[] = [];
+
+  for (const role of ["HOLDS_PLACE", "WAITS_FOR_PLACE"] as const) {
+    const found = await app.limits.listRuns(siblings.TURNS_LIMIT_NAME, { role, pageSize: invariants.PAGE_SIZE });
+
+    line.push(...ofKind(found, "FOUND", `the ${role} runs of the limit`).value.items.map((row) => row.run.toText()));
+  }
+
+  return line;
+}
+
+/** The text of the id of the run that the sibling `node` made. */
+async function siblingRun(
+  app: H.Horsies,
+  prog: siblings.Program,
+  run: invariants.AnyWorkflowRunRef,
+  node: (typeof siblings.LIMITED)[number],
+): Promise<string> {
+  const made = async (): Promise<H.TaskRunId | H.WorkflowRunId | undefined> => {
+    switch (node) {
+      case "task_first":
+      case "task_last":
+        return await invariants.stepRunId(app, run, node, prog.takeTurn);
+      case "flow_first":
+      case "flow_last":
+        return await invariants.stepRunId(app, run, node, prog.turnFlow);
+      case "graph_middle":
+        return await invariants.stepRunId(app, run, node, prog.turnGraph);
+    }
+  };
+
+  return helpersH.must(await made(), `the sibling ${node} made no run`).toText();
+}
+
+// The end of one node makes every sibling ready. The line of the run limit that the tasks and the child runs share, and
+// the records of the nodes that make no task run, both have the order of the declaration.
+test("grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_dispatched_in_declaration_order", async () => {
+  await harness.withScenario("grf02_siblings", async ({ url, workers }) => {
+    const prog = siblings.program();
+    const worker = workers.start("siblings:shared_async", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.liveWorkerId(app, worker.pid);
+      const run = await helpersH.startWorkflow(app, prog.siblings, { label: "s1" });
+
+      // No sibling is ready while the body of `gate` runs; its end makes them ready together.
+      await helpers.waitBodyKeys(url, "gate", ["s1"]);
+      assert.deepEqual(await lineOfTurns(app), []);
+      await ledger.openGate(url, siblings.READY_GATE);
+      await helpers.waitBodyKeys(url, "turn", [siblings.DECLARED[0]]);
+
+      const nodeOfRun = new Map<string, string>();
+
+      for (const node of siblings.LIMITED) {
+        nodeOfRun.set(await siblingRun(app, prog, run, node), node);
+      }
+
+      const line = (await lineOfTurns(app)).map((made) => nodeOfRun.get(made));
+
+      // guarantee: G1
+      assert.deepEqual(line, [...siblings.LIMITED], `the line of the run limit: ${JSON.stringify(line)}`);
+      const nodes = new Map((await invariants.steps(app, run)).map((step) => [step.number, step.node]));
+      const records = invariants.eventsOf(await invariants.history(app, run), "STEP_RECORDED_EVENT");
+      const recorded = [...new Set(records.map((event) => nodes.get(event.step)))];
+
+      // guarantee: G1
+      assert.deepEqual(
+        recorded,
+        siblings.DECLARED.filter((node) => !node.startsWith("task_")),
+        `the records of the siblings that make no task run: ${JSON.stringify(recorded)}`,
+      );
+
+      await ledger.openGate(url, siblings.TURNS_GATE);
+      ofKind(await app.signal(run, siblings.Go, { note: "go" }), "SIGNALED", "the signal");
+      const end = await helpers.waitForEnd(app, run, { bound: STEP_BOUND });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: { node: "flow_last" } }, JSON.stringify(end));
+      await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
+      await invariants.checkEffectsOnce(url, { turn: new Set(siblings.LIMITED) });
+      await invariants.checkBodyStarts(url, [
+        { body: "gate", key: "s1", count: 1 },
+        ...siblings.LIMITED.map((key) => ({ body: "turn", key, count: 1 })),
+      ]);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 180_000);

@@ -5,18 +5,23 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies::{
-    CallAnswer, Client, DeferredSendKeyed, DurableRunRef, GraphRunRef, KeyedSendOutcome, NoError,
-    Once, RunEndKind, RunEnded, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome,
-    StartHeld, StartOutcome, TaskRunRef, TaskRunStatus, WorkflowRunEvent,
+    CallAnswer, Client, CommandOutcome, DeferredSendKeyed, DurableRunRef, GraphRunRef,
+    KeyedSendOutcome, NoError, Once, Origin, Reason, ReasonCode, RunEndKind, RunEnded, RunRef,
+    RunningSteps, SendHeld, SentOnCommit, SignalDelivery, SignalHeld, SignalOutcome, StartHeld,
+    StartOutcome, StepKind, TaskRunOpenCode, TaskRunRef, TaskRunStatus, WaitError,
+    WorkflowRunEvent,
 };
-use horsies_e2e::harness::{Scenario, producer, wait_for_workers, when_range_open};
+use horsies_e2e::flt_helpers::start_run;
+use horsies_e2e::harness::{
+    Scenario, WorkerExit, live_worker_id, producer, wait_for_workers, when_range_open,
+};
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{
-    self, BodyKey, EffectSet, SignalResolution, body_key, completed_text,
+    self, BodyKey, EffectSet, SignalResolution, body_key, completed_text, effect_set,
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
-use horsies_e2e::obs_ver_helpers::check_fresh_app_reads;
+use horsies_e2e::obs_ver_helpers::{check_fresh_app_reads, wait_suspended_in};
 use horsies_e2e::programs::intake::{self as program, Done, OrderRef};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -447,3 +452,409 @@ scenario_per_mode!(
     scenario,
     [SharedAsync => txn_01_order_intake_in_the_applications_own_transaction]
 );
+
+fn order(order_id: &str) -> OrderRef {
+    OrderRef {
+        order_id: order_id.to_owned(),
+    }
+}
+
+fn done(effect: &str, order_id: &str) -> Done {
+    Done {
+        effect: effect.to_owned(),
+        order_id: order_id.to_owned(),
+    }
+}
+
+/// A connection of the application. Its transaction may stay idle while the test calls horsies. (The scenario database
+/// ends a transaction that is idle for two seconds.)
+async fn application_connection(url: &str) -> tokio_postgres::Client {
+    let connection = ledger::connect(url)
+        .await
+        .expect("the connection of the application");
+    connection
+        .batch_execute("SET idle_in_transaction_session_timeout = 0")
+        .await
+        .expect("keep an idle transaction open");
+    connection
+}
+
+/// No read sees the run of an open caller transaction.
+async fn assert_not_committed_yet<R: RunRef>(app: &Client, run: &R, subject: &str) {
+    match app.state(run).await {
+        Ok(_) => panic!("{subject}: a run is readable before the commit"),
+        Err(reason) => assert_eq!(
+            reason.code(),
+            ReasonCode::RunNotFoundMayStillCommit,
+            "{subject}: {reason}"
+        ),
+    }
+}
+
+/// No worker process exists when the application commits, so only the application's own transaction can have made the
+/// sent run: it is readable right after the commit, while the held start of the same transaction is not applied. Before
+/// the commit neither exists. The next worker applies the start and runs both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_waits_while_no_worker_runs() {
+    let mode = Mode::SharedAsync;
+    let selection = Selection::standard(Program::Intake, mode);
+    let mut scenario = Scenario::start(WORKER, "txn01_no_worker")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let first = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the first worker starts");
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _first_id = live_worker_id(&app, scenario.workers.pid(first)).await;
+
+    // The first worker opens the id range of today; a send in a caller transaction needs an open range.
+    let probe = start_run(&app, || program::invoice_call(order("probe"))).await;
+    let probe_end = wait_for_end(&app, &probe, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the probe invoice: {failure}"));
+    assert_eq!(probe_end, done("invoice", "probe"));
+
+    // The process of the only worker ended, and none of its children is left: nothing can apply a held call.
+    let worker = scenario.workers.get(first);
+    let exit = worker.terminate().expect("the only worker stops");
+    assert_eq!(exit, WorkerExit::Code(0), "{}", worker.log_tail());
+    assert!(!worker.alive().expect("poll the only worker"));
+    assert_eq!(
+        worker.leaked_children().expect("read the process table"),
+        Vec::<u32>::new()
+    );
+
+    let mut connection = application_connection(&url).await;
+    let mut pg_tx = connection
+        .transaction()
+        .await
+        .expect("begin the order transaction");
+    let (sent, held) = {
+        let mut tx = app.transaction(&mut pg_tx);
+        let sent = tx
+            .send(program::confirm_email_call(order("o1")))
+            .await
+            .expect("the send confirm_email");
+        let held = tx
+            .start(program::invoice_call(order("o1")))
+            .await
+            .expect("the held start invoice");
+        (sent, held)
+    };
+    assert_not_committed_yet(&app, &sent.run, "o1 sent").await;
+    assert_not_committed_yet(&app, &held.run, "o1 started").await;
+    pg_tx.commit().await.expect("commit the order transaction");
+
+    let visible = app.state(&sent.run).await;
+    let pending = app.call_answer(&held.call).await;
+    // guarantee: O22p
+    assert!(
+        visible.is_ok(),
+        "the sent run is not readable at the commit: {visible:?}"
+    );
+    let read = visible.expect("the sent run");
+    assert!(
+        matches!(&read.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        "{read:?}"
+    );
+    assert_eq!(read.origin, Origin::SentByCaller, "{read:?}");
+    // guarantee: O22p
+    assert!(
+        matches!(&pending, Ok(CallAnswer::CallNotYetApplied)),
+        "the held start before any worker ran: {pending:?}"
+    );
+    assert_no_run(&app, &held.run, "o1: the held start before any worker ran").await;
+
+    let second = scenario
+        .workers
+        .start(selection, "w2", &[])
+        .expect("the second worker starts");
+    let _second_id = live_worker_id(&app, scenario.workers.pid(second)).await;
+    let what = "o1: the held start applied";
+    let started = match answer_of(
+        &app,
+        &held.call,
+        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        what,
+    )
+    .await
+    {
+        CallAnswer::Resolved(StartOutcome::Started(started)) => started,
+        other => panic!("{what}: {other:?}"),
+    };
+    assert_eq!(started.run, held.run, "{what}: {started:?}");
+    assert!(!started.already_started, "{what}: {started:?}");
+    let sent_end = wait_for_task_end(&app, &sent.run, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("o1 confirm_email: {failure}"));
+    assert_eq!(sent_end, done("confirm", "o1"));
+    let start_end = wait_for_end(&app, &started.run, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("o1 invoice: {failure}"));
+    assert_eq!(start_end, done("invoice", "o1"));
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[(sent.run.clone(), completed_text(&sent_end))],
+    )
+    .await;
+    check_fresh_app_reads(
+        program::definitions(mode),
+        &url,
+        &[(started.run.clone(), completed_text(&start_end))],
+    )
+    .await;
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[("confirm", &["o1"]), ("invoice", &["probe", "o1"])]),
+    )
+    .await;
+    let expected_starts: BTreeMap<BodyKey, usize> =
+        [("confirm", "o1"), ("invoice", "probe"), ("invoice", "o1")]
+            .into_iter()
+            .map(|(body, key)| (body_key(body, key), 1))
+            .collect();
+    invariants::check_body_starts(&url, &expected_starts).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// The advisory locks that the backend `pid` holds or waits for in a mode that stops another holder. horsies serializes
+/// the writers of one run, one key of a run limit and one root start id with such locks.
+async fn advisory_locks_not_shared(url: &str, pid: i32) -> Vec<String> {
+    let connection = ledger::connect(url)
+        .await
+        .expect("the connection that reads the locks");
+    connection
+        .query(
+            "SELECT classid || ':' || objid || ' ' || mode FROM pg_locks \
+             WHERE pid = $1 AND locktype = 'advisory' AND mode <> 'ShareLock' ORDER BY 1",
+            &[&pid],
+        )
+        .await
+        .expect("read the advisory locks")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// How many workflow runs of the database no open transaction has locked: `SKIP LOCKED` passes over the others.
+async fn lockable_workflow_runs(url: &str) -> usize {
+    ledger::connect(url)
+        .await
+        .expect("the connection that locks the rows")
+        .query(
+            "SELECT 1 FROM horsies.horsies_workflow_runs FOR UPDATE SKIP LOCKED",
+            &[],
+        )
+        .await
+        .expect("lock the rows of the workflow runs")
+        .len()
+}
+
+fn paid(order_id: &str) -> horsies::SignalCall<program::Paid, Infallible> {
+    program::PAID
+        .with(program::Paid { amount_cents: 1 })
+        .match_key(order_id)
+}
+
+/// The application's transaction signals two waiting runs, sends under a key and starts a graph, and stays open. The
+/// calls are held: the transaction has no lock that stops another writer, and a signal, a cancel and a send with the
+/// same key from another connection answer while it is open. After the commit each held call answers what the concurrent
+/// commands left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_01_an_open_application_transaction_stops_no_command_on_the_runs_and_the_key_that_it_names()
+ {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "txn01_open_tx")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(Selection::standard(Program::Intake, mode), "w1", &[])
+        .expect("the worker starts");
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+
+    let to_signal = start_run(&app, || program::fulfil_call(order("to-signal"))).await;
+    let to_cancel = start_run(&app, || program::fulfil_call(order("to-cancel"))).await;
+    for (run, order_id) in [(&to_signal, "to-signal"), (&to_cancel, "to-cancel")] {
+        let what = format!("{order_id} waits for its Paid signal");
+        wait_suspended_in(&app, run, StepKind::WaitForFirst, &what).await;
+    }
+
+    let key = Once::keep("receipt-o1", Duration::from_secs(60 * 60));
+    let mut connection = application_connection(&url).await;
+    let mut pg_tx = connection
+        .transaction()
+        .await
+        .expect("begin the order transaction");
+    let backend_pid: i32 = pg_tx
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the backend of the application")
+        .get(0);
+    let (sent, held_signals, keyed, graph) = {
+        let mut tx = app.transaction(&mut pg_tx);
+        let sent = tx
+            .send(program::confirm_email_call(order("o1")))
+            .await
+            .expect("the send confirm_email");
+        let first = tx
+            .signal(&to_signal, paid("to-signal"))
+            .await
+            .expect("the held signal to-signal");
+        let second = tx
+            .signal(&to_cancel, paid("to-cancel"))
+            .await
+            .expect("the held signal to-cancel");
+        let keyed = tx
+            .send_keyed(program::send_receipt_call(order("o1")), key.clone())
+            .await
+            .expect("the held keyed send send_receipt");
+        let graph = tx
+            .start(program::invoice_call(order("o1")))
+            .await
+            .expect("the held start invoice");
+        (sent, [first, second], keyed, graph)
+    };
+
+    // The locks of the open transaction, read from another connection.
+    let held_alone = advisory_locks_not_shared(&url, backend_pid).await;
+    // guarantee: P8-3
+    assert!(
+        held_alone.is_empty(),
+        "the open transaction holds locks that stop other writers: {held_alone:?}"
+    );
+    // The two waiting runs are the only workflow runs of the database.
+    let lockable = lockable_workflow_runs(&url).await;
+    // guarantee: P8-3
+    assert_eq!(
+        lockable, 2,
+        "the open transaction locked a row of a waiting run"
+    );
+
+    // Another caller's commands on the same runs and the same key, before the commit.
+    let signalled = app.signal(&to_signal, paid("to-signal")).await;
+    // guarantee: P8-3
+    assert!(
+        matches!(&signalled, SignalOutcome::Signaled(_)),
+        "a signal beside the open transaction: {signalled:?}"
+    );
+    let cancelled = app
+        .cancel(
+            &to_cancel,
+            RunningSteps::StopRunningSteps,
+            "beside a transaction",
+        )
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "a cancel beside the open transaction: {cancelled:?}"
+    );
+    let sent_by_other = app
+        .send_keyed(program::send_receipt_call(order("o1")), key)
+        .await;
+    // guarantee: P8-3
+    assert!(
+        matches!(&sent_by_other, KeyedSendOutcome::Sent(sent) if !sent.already_sent),
+        "a send with the key of the open transaction: {sent_by_other:?}"
+    );
+    let other = match sent_by_other {
+        KeyedSendOutcome::Sent(sent) => sent.run,
+        other => panic!("the send of the other caller: {other:?}"),
+    };
+    let fulfilled = wait_for_end(&app, &to_signal, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("to-signal: {failure}"));
+    assert_eq!(fulfilled, done("fulfil", "to-signal"));
+    match wait_for_end(&app, &to_cancel, STEP_BOUND).await {
+        Err(WaitError::NotCompleted(stopped)) => {
+            assert_eq!(stopped.reason.code(), ReasonCode::CancelledByOperator);
+        }
+        Ok(value) => panic!("to-cancel completed: {value:?}"),
+        Err(other) => panic!("to-cancel: {other}"),
+    }
+    let not_committed = app.call_answer(&keyed.call).await;
+    assert!(
+        matches!(&not_committed, Ok(CallAnswer::CallNotCommittedYet)),
+        "the held keyed send of the open transaction: {not_committed:?}"
+    );
+    pg_tx.commit().await.expect("commit the order transaction");
+
+    // After the commit: both signals meet an ended run, the keyed send names the run of the other caller.
+    for signal in &held_signals {
+        let what = "a held signal answered";
+        match answer_of(
+            &app,
+            &signal.call,
+            |answer| matches!(answer, CallAnswer::Resolved(SignalOutcome::NotSignaled(_))),
+            what,
+        )
+        .await
+        {
+            CallAnswer::Resolved(SignalOutcome::NotSignaled(reason)) => {
+                assert_eq!(
+                    reason.code(),
+                    ReasonCode::RunAlreadyEnded,
+                    "{what}: {reason:?}"
+                );
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    let what = "the held keyed send answered";
+    match answer_of(
+        &app,
+        &keyed.call,
+        |answer| matches!(answer, CallAnswer::Resolved(KeyedSendOutcome::Sent(_))),
+        what,
+    )
+    .await
+    {
+        CallAnswer::Resolved(KeyedSendOutcome::Sent(replayed)) => {
+            assert!(replayed.already_sent, "{what}: {replayed:?}");
+            assert_eq!(replayed.run, other, "{what}: {replayed:?}");
+        }
+        other => panic!("{what}: {other:?}"),
+    }
+    let what = "the held graph start applied";
+    let invoiced = match answer_of(
+        &app,
+        &graph.call,
+        |answer| matches!(answer, CallAnswer::Resolved(StartOutcome::Started(_))),
+        what,
+    )
+    .await
+    {
+        CallAnswer::Resolved(StartOutcome::Started(started)) => started.run,
+        other => panic!("{what}: {other:?}"),
+    };
+    for (run, effect) in [(&sent.run, "confirm"), (&other, "receipt")] {
+        let end = wait_for_task_end(&app, run, STEP_BOUND)
+            .await
+            .unwrap_or_else(|failure| panic!("o1 {effect}: {failure}"));
+        assert_eq!(end, done(effect, "o1"));
+    }
+    let invoice_end = wait_for_end(&app, &invoiced, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("o1 invoice: {failure}"));
+    assert_eq!(invoice_end, done("invoice", "o1"));
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[
+            ("fulfil", &["to-signal"]),
+            ("confirm", &["o1"]),
+            ("receipt", &["o1"]),
+            ("invoice", &["o1"]),
+        ]),
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

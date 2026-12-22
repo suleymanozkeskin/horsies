@@ -5,24 +5,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use horsies::{
-    CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, Reason, ReasonCode,
-    RunEndKind, SendHeld, SendOutcome, SignalOrStartHeld, SignalOrStartOutcome, StartHeld,
-    StartOutcome, TaskRunRef,
+    CallAnswer, Client, DurableRunRef, NoError, Once, OutboxInstallOutcome, PageRequest, Reason,
+    ReasonCode, RelayWake, RunEndKind, RunFilter, SendHeld, SendOutcome, SignalOrStartHeld,
+    SignalOrStartOutcome, StartHeld, StartOutcome, TaskRunRef, WorkflowRunStateCode,
 };
-use horsies_e2e::harness::{Scenario, live_worker_id, wait_until};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text};
+use horsies_e2e::harness::{
+    Scenario, WorkerExit, WorkerRef, WorkerStart, live_worker_id, wait_until, worker_start,
+};
+use horsies_e2e::helpers::{wait_effect_keys, wait_for_end};
+use horsies_e2e::invariants::{self, BodyKey, EffectSet, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::storefront::{
-    self as program, APP_DATABASE_URL_VARIABLE, CartRef, Done, GoSignal, WAKE_VARIABLE,
+    self as program, APP_DATABASE_URL_VARIABLE, CartRef, Done, GoSignal, POLL_EVERY,
+    SESSION_URL_VARIABLE, WAKE_VARIABLE,
 };
 use horsies_e2e::selection::{Mode, Program, Selection};
 use horsies_e2e::wrk_txn_helpers::{answer_of, assert_call_not_yet_applied, wait_for_task_end};
-use horsies_program_test_support::database::ScratchDatabase;
+use horsies_program_test_support::database::{ScratchDatabase, url_with_query_parameter};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 
@@ -499,4 +502,381 @@ async fn scenario(mode: Mode) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn txn_02_storefront_on_its_own_database() {
     scenario(Mode::SharedAsync).await;
+}
+
+// --- The relay wake of a worker
+
+/// Engine tuning: the time between two reads of the answer of a held call. A longer pause makes the measured times longer
+/// by as much; every time that the test compares holds for any pause.
+const ANSWER_READ_PAUSE: Duration = Duration::from_millis(20);
+
+/// The wait of a listening relay after a pass when no notice comes (`RELAY_LISTEN_SAFETY_PASS_EVERY` of
+/// core/src/worker/relay/wake.rs).
+const SAFETY_PASS_EVERY: Duration = Duration::from_secs(5);
+
+/// What one pass over one row and the reads around it may take on a loaded machine (the relay tests of the core use the
+/// same margin). The longest time from the commit of a call until it was applied, measured with the Python client, three
+/// test processes at once on 16 cores at a load of 40: 38 ms with a notice, 313 ms with a poll every 200 ms, 5,023 ms with
+/// the safety pass alone. It stays well below `SAFETY_PASS_EVERY`: a call that is committed right after a pass and applied
+/// within it did not wait for the safety pass.
+const PASS_MARGIN: Duration = Duration::from_secs(1);
+
+/// Engine tuning: the calls that the test measures for each relay wake. Each one alone decides.
+const ROUNDS: usize = 3;
+
+/// The application name of the sessions that the worker under test opens on the app database. Its relay holds one session
+/// for its passes, and one more when it listens (core/src/worker/connection_fit/app_database_relays.rs).
+const WORKER_SESSIONS: &str = "e2e_relay_worker";
+
+/// The scenario of a relay wake: the app database with its outbox, and the live workers.
+struct RelayScenario {
+    // The workers stop before the app database drops (field order): a dropped database ends their relay with an error.
+    scenario: Scenario,
+    app_url: String,
+    _app_database: ScratchDatabase,
+}
+
+impl RelayScenario {
+    /// A fresh app database with the table of the application and the outbox table. A short worker with no app database
+    /// installs the horsies schema first: the install of the outbox compares the two installations.
+    async fn start(label: &str) -> RelayScenario {
+        let app_database = ScratchDatabase::create("txn02relayapp")
+            .await
+            .expect("the app database");
+        let app_url = app_database.url().to_owned();
+        ledger::connect(&app_url)
+            .await
+            .expect("the app database connection")
+            .batch_execute("CREATE TABLE e2e_carts (cart_id text PRIMARY KEY)")
+            .await
+            .expect("create the e2e_carts table");
+        let scenario = Scenario::start(WORKER, label)
+            .await
+            .expect("the scenario starts");
+        let mut relay = RelayScenario {
+            scenario,
+            app_url,
+            _app_database: app_database,
+        };
+        let app = relay.application(poll());
+        let setup = relay
+            .scenario
+            .workers
+            .start(
+                Selection::standard(Program::Storefront, Mode::SharedAsync),
+                "setup",
+                &[(APP_DATABASE_URL_VARIABLE, ""), (WAKE_VARIABLE, "poll")],
+            )
+            .expect("the setup worker starts");
+        let _setup_id = live_worker_id(&app, relay.scenario.workers.pid(setup)).await;
+        let _setup_exit = relay
+            .scenario
+            .workers
+            .get(setup)
+            .terminate()
+            .expect("the stop of the setup worker");
+        let installed = app.ops().install_outbox(program::SALES_DATABASE).await;
+        assert!(
+            matches!(installed, OutboxInstallOutcome::OutboxInstalled),
+            "install_outbox: {installed:?}"
+        );
+        app.close().await;
+        relay
+    }
+
+    /// An application of the storefront that declares the app database with `relay_wake`.
+    fn application(&self, relay_wake: RelayWake) -> Client {
+        program::producer_with_relay_wake(
+            Mode::SharedAsync,
+            &self.scenario.url,
+            &self.app_url,
+            relay_wake,
+        )
+        .expect("the storefront application")
+    }
+
+    /// Start a worker that relays the app database with the wake that `env` names. Its sessions on the app database have
+    /// the application name `WORKER_SESSIONS`.
+    fn start_worker(&mut self, name: &str, env: &[(&str, &str)]) -> WorkerRef {
+        let app_url = url_with_query_parameter(&self.app_url, "application_name", WORKER_SESSIONS)
+            .expect("the app database URL of the worker");
+        let mut environment = vec![(APP_DATABASE_URL_VARIABLE, app_url.as_str())];
+        environment.extend_from_slice(env);
+        self.scenario
+            .workers
+            .start(
+                Selection::standard(Program::Storefront, Mode::SharedAsync),
+                name,
+                &environment,
+            )
+            .expect("the worker starts")
+    }
+
+    /// The open sessions of the worker under test on the app database.
+    async fn sessions_of_the_worker(&self) -> i64 {
+        ledger::connect(&self.app_url)
+            .await
+            .expect("the app database connection")
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND application_name = $1",
+                &[&WORKER_SESSIONS],
+            )
+            .await
+            .expect("read the sessions of the app database")
+            .get(0)
+    }
+
+    /// Every call of every cart had its effect once.
+    async fn check_carts_done(&self, app: &Client, cart_ids: &[&str]) {
+        let url = &self.scenario.url;
+        wait_effect_keys(url, "checkout", cart_ids).await;
+        wait_effect_keys(url, "email", cart_ids).await;
+        let ended = async || {
+            for open_runs in [
+                RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active),
+                RunFilter::live_task_runs(),
+            ] {
+                let listed = app
+                    .ops()
+                    .list_runs(open_runs, PageRequest::first(1))
+                    .await
+                    .expect("list the open runs");
+                if !listed.items.is_empty() {
+                    return None;
+                }
+            }
+            Some(())
+        };
+        // A body writes its effect before its run ends. A run that never ends fails here at the bound.
+        wait_until(ended, STEP_BOUND, "the ends of the runs of the carts").await;
+        invariants::check_effects_once(
+            url,
+            &effect_set(&[("checkout", cart_ids), ("email", cart_ids)]),
+        )
+        .await;
+        invariants::check_no_stuck_run(app).await;
+    }
+
+    /// Stop the workers, then drop the app database.
+    fn finish(self) {
+        self.scenario.finish().expect("the scenario finishes clean");
+    }
+}
+
+fn poll() -> RelayWake {
+    RelayWake::Poll(POLL_EVERY)
+}
+
+/// When a relay applied the held start of a cart.
+struct ApplyTimes {
+    committed_at: Instant,
+    /// The begin of the last read that did not find it applied, or the time before the commit when there is none. The
+    /// pass that applied it ended later, so a relay that hears nothing passes again `SAFETY_PASS_EVERY` later at the
+    /// earliest.
+    not_applied_at: Instant,
+    /// The end of the first read that found it applied.
+    applied_by: Instant,
+}
+
+/// Commit one cart through `app` and read the answer of its held start until a relay applied it.
+async fn apply_times(app: &Client, app_url: &str, cart_id: &str) -> ApplyTimes {
+    let mut not_applied_at = Instant::now();
+    let cart = commit_cart(app, app_url, cart_id).await;
+    let committed_at = Instant::now();
+    loop {
+        let asked_at = Instant::now();
+        let answer = app.call_answer(&cart.started.call).await;
+        let read_at = Instant::now();
+        match answer {
+            Ok(CallAnswer::Resolved(StartOutcome::Started(_))) => {
+                return ApplyTimes {
+                    committed_at,
+                    not_applied_at,
+                    applied_by: read_at,
+                };
+            }
+            Ok(CallAnswer::CallNotYetApplied) => {}
+            other => panic!("{cart_id}: {other:?}"),
+        }
+        assert!(
+            read_at - committed_at < STEP_BOUND,
+            "{cart_id}: not applied within {STEP_BOUND:?}"
+        );
+        not_applied_at = asked_at;
+        tokio::time::sleep(ANSWER_READ_PAUSE).await;
+    }
+}
+
+/// The worker declares a relay that listens. A call whose commit sends the notice is applied at the notice; a call of an
+/// application that declares a polling relay sends no notice, and waits for the safety pass of the worker: the worker
+/// does not poll between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_02_a_listening_relay_applies_a_call_at_its_notice_and_one_without_a_notice_at_the_safety_pass()
+ {
+    let mut relay = RelayScenario::start("txn02_listen").await;
+    let app_url = relay.app_url.clone();
+    let worker = relay.start_worker("listen", &[(WAKE_VARIABLE, "listen")]);
+    let app = relay.application(RelayWake::ListenOnDatabaseUrl);
+    let app_without_notices = relay.application(poll());
+    let _worker_id = live_worker_id(&app, relay.scenario.workers.pid(worker)).await;
+
+    let mut last = apply_times(&app, &app_url, "first").await;
+    // guarantee: O19p
+    assert_eq!(
+        relay.sessions_of_the_worker().await,
+        2,
+        "the relay of the worker holds no session for its LISTEN"
+    );
+    // Each later call is committed right after a pass: the next safety pass is not due yet.
+    for number in 0..ROUNDS {
+        let heard = apply_times(&app, &app_url, &format!("notice-{number}")).await;
+        let waited = heard.applied_by - heard.committed_at;
+        let since_pass = heard.applied_by - last.not_applied_at;
+        // guarantee: O21p
+        assert!(
+            waited < PASS_MARGIN && since_pass < SAFETY_PASS_EVERY,
+            "notice-{number}: applied {waited:?} after its commit, {since_pass:?} after the last pass: not at its notice"
+        );
+        last = heard;
+    }
+
+    let silent = apply_times(&app_without_notices, &app_url, "silent").await;
+    let since_pass = silent.applied_by - last.not_applied_at;
+    // guarantee: O19p
+    assert!(
+        since_pass >= SAFETY_PASS_EVERY,
+        "applied {since_pass:?} after the last pass with no notice: the relay reads the outbox more often than its safety \
+         pass"
+    );
+    let waited = silent.applied_by - silent.committed_at;
+    // guarantee: O21p
+    assert!(
+        waited < SAFETY_PASS_EVERY + PASS_MARGIN,
+        "applied {waited:?} after its commit, later than the safety pass"
+    );
+    relay
+        .check_carts_done(
+            &app,
+            &["first", "notice-0", "notice-1", "notice-2", "silent"],
+        )
+        .await;
+    app.close().await;
+    app_without_notices.close().await;
+    relay.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_02_a_polling_relay_applies_a_call_within_its_interval_and_holds_no_listen() {
+    let mut relay = RelayScenario::start("txn02_poll").await;
+    let app_url = relay.app_url.clone();
+    let worker = relay.start_worker("poll", &[(WAKE_VARIABLE, "poll")]);
+    let app = relay.application(poll());
+    let _worker_id = live_worker_id(&app, relay.scenario.workers.pid(worker)).await;
+    let _first = apply_times(&app, &app_url, "first").await;
+    // guarantee: O19p
+    assert_eq!(
+        relay.sessions_of_the_worker().await,
+        1,
+        "a relay that polls holds a session for a LISTEN"
+    );
+    for number in 0..ROUNDS {
+        let polled = apply_times(&app, &app_url, &format!("poll-{number}")).await;
+        let waited = polled.applied_by - polled.committed_at;
+        // guarantee: O21p
+        assert!(
+            waited < POLL_EVERY + PASS_MARGIN,
+            "poll-{number}: applied {waited:?} after its commit, with a poll every {POLL_EVERY:?}"
+        );
+    }
+    relay
+        .check_carts_done(&app, &["first", "poll-0", "poll-1", "poll-2"])
+        .await;
+    app.close().await;
+    relay.finish();
+}
+
+/// How a worker refuses its start when the LISTEN of its relay cannot work.
+struct ListenRefusal {
+    /// The exit code of `horsies worker` for the refusal: 3 a deployment problem, 4 a database that cannot be reached.
+    exit_code: i32,
+    line: &'static str,
+}
+
+/// There is no fallback to polling: the worker exits at its start, names the cause, and the committed calls stay in the
+/// outbox. The same worker program with a session URL of the app database relays them.
+async fn a_worker_that_cannot_listen_refuses(
+    mut relay: RelayScenario,
+    session_url: &str,
+    refusal: &ListenRefusal,
+) {
+    let app_url = relay.app_url.clone();
+    let app = relay.application(poll());
+    let cart = commit_cart(&app, &app_url, "c1").await;
+    let listen_on = |session_url: &str| {
+        [
+            (WAKE_VARIABLE, "listen_on_session_url".to_owned()),
+            (SESSION_URL_VARIABLE, session_url.to_owned()),
+        ]
+    };
+    let deaf_env = listen_on(session_url);
+    let deaf = relay.start_worker("deaf", &deaf_env.each_ref().map(|(k, v)| (*k, v.as_str())));
+    let worker = relay.scenario.workers.get(deaf);
+    let started = worker_start(worker).await;
+    // guarantee: O19p
+    assert_eq!(
+        started,
+        WorkerStart::Exited(WorkerExit::Code(refusal.exit_code)),
+        "the worker that cannot listen: {}",
+        worker.log_tail()
+    );
+    let log = worker.log_tail();
+    // guarantee: O19p
+    assert!(
+        log.lines().any(|line| line.starts_with(refusal.line)),
+        "{log}"
+    );
+    assert_eq!(
+        worker.leaked_children().expect("read the process table"),
+        Vec::<u32>::new()
+    );
+    assert_call_not_yet_applied(&app, &cart.started.call, "the held start").await;
+    assert_call_not_yet_applied(&app, &cart.sent.call, "the held send").await;
+    assert_call_not_yet_applied(&app, &cart.session.call, "the held signal or start").await;
+    assert_eq!(outbox_count(&app_url).await, 3);
+
+    let hearing_env = listen_on(&app_url);
+    let hearing = relay.start_worker(
+        "hearing",
+        &hearing_env.each_ref().map(|(k, v)| (*k, v.as_str())),
+    );
+    let _hearing_id = live_worker_id(&app, relay.scenario.workers.pid(hearing)).await;
+    relay.check_carts_done(&app, &["c1"]).await;
+    app.close().await;
+    relay.finish();
+}
+
+/// The session URL names the horsies database, which gets no notice of the app database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing_listen_on_another_database()
+ {
+    let relay = RelayScenario::start("txn02_deaf_other").await;
+    let horsies_url = relay.scenario.url.clone();
+    let refusal = ListenRefusal {
+        exit_code: 3,
+        line: "worker refused (APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED)",
+    };
+    a_worker_that_cannot_listen_refuses(relay, &horsies_url, &refusal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn txn_02_a_worker_whose_relay_cannot_listen_refuses_its_start_and_relays_nothing_nothing_answers_the_listen()
+ {
+    let relay = RelayScenario::start("txn02_deaf_none").await;
+    let refusal = ListenRefusal {
+        exit_code: 4,
+        line: "worker transient error (DATABASE_UNREACHABLE)",
+    };
+    let nobody = "postgresql://postgres@127.0.0.1:1/no_server";
+    a_worker_that_cannot_listen_refuses(relay, nobody, &refusal).await;
 }
