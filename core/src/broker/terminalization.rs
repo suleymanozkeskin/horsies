@@ -688,7 +688,7 @@ impl From<TerminalizationError> for BrokerError {
 /// The text `message` as the error message column holds it: U+FFFD in place
 /// of each U+0000, which no PostgreSQL text holds, and at most
 /// [`ERROR_MESSAGE_MAXIMUM`] bytes, cut on a character boundary. Pure.
-fn stored_error_message(message: &str) -> String {
+pub(crate) fn stored_error_message(message: &str) -> String {
     let storable = message.replace('\0', "\u{FFFD}");
     truncate_utf8_to_bytes(&storable, ERROR_MESSAGE_MAXIMUM)
 }

@@ -107,6 +107,8 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
 
+A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. The wake-up is due again at once, nobody is blamed, and `wake_up_crash_limit` does not count it. When the end of an inline step of that wake-up was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
+
 ## Stop the Worker
 
 `SIGTERM` or `SIGINT` starts a drain: the worker stops claiming, waits for the running work up to `shutdown_wait_limit`, ends the work that is still running as lost at the worker shutdown (`ATTEMPT_LOST_AT_WORKER_SHUTDOWN`, never blamed), and exits with the code 0. `app.ops.drain_worker(worker_id, reason=)` starts the same drain from another process.

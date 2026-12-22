@@ -56,8 +56,8 @@ use crate::workflow_engine::port_tests::support::{
 use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
 use crate::workflow_engine::steps::execute_graph_wake_up;
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BegunWakeUp, WakeUpCrashRecordRequest,
-    WakeUpFailureKind, WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BegunWakeUp, StepsRecorded,
+    WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// The most wake-ups of one workflow that one step of a test runs.
@@ -794,7 +794,7 @@ async fn a_cancel_that_waits_in_the_inbox_ends_a_child_that_crashes_at_the_crash
         failure: WakeUpFailureKind::BlamedCrash {
             ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },

@@ -12,7 +12,7 @@
 --      `horsies_arm_wake_up`, `horsies_begin_wake_up`,
 --      `horsies_release_wake_up`,
 --      `horsies_keep_wake_up_for_fresh_confirmation`,
---      `horsies_release_unreached_confirmation`, `horsies_release_unreached_wake_up`).
+--      `horsies_release_unreached_wake_up`).
 --   4. Single authoritative workflow-run terminalizer (`horsies_end_workflow_run`).
 --   5. State-7 delayed/transactional run-limit arrival helper for wake-up entries
 --      (`horsies_run_limit_arrive_wake_up_locked`).
@@ -372,17 +372,10 @@ BEGIN
                 -- p_route_id is the route of the run's version and placement. An entry can wait on the ISOLATED route
                 -- of a run with the declared placement: its next wake-up runs alone once, after a loss or a time limit
                 -- on a shared seat. An arm is not that wake-up, so the entry stays on an ISOLATED route. A run that
-                -- ends runs none of its code, so its entry takes p_route_id: the run is ending (4), or a cancel or a
-                -- fail (commands 3 and 5) waits in its inbox.
+                -- is about to end runs none of its code, so its entry takes p_route_id.
                 IF p_route_id <> v_entry.route_id THEN
                     EXECUTE format(
-                        'SELECT r.state = 4 OR EXISTS (
-                             SELECT 1
-                             FROM horsies_workflow_run_inbox i
-                             WHERE i.workflow_run_id = r.id
-                               AND i.kind = 4
-                               AND i.command IN (3, 5)
-                         )
+                        'SELECT horsies_workflow_run_is_ending(r.id, r.state)
                          FROM %I r WHERE r.id = $1 AND r.retention_class_id = $2',
                         horsies_workflow_fact_leaf_name(
                             'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
@@ -1885,22 +1878,32 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
--- Release of a fresh-process confirmation that never reached its child: no wake-up record
+-- Release of a wake-up that no child process took: no wake-up record
 ------------------------------------------------------------------------------------------------------------------------
 
--- A fresh-process confirmation (the wake-up after a loss in a reused child process, code 16) begins only once its
--- fresh isolated child process is ready. A confirmation that never reached that child, claimed or already begun, is
--- released with no wake-up record, no feed event and no count change. The begun generation of a begun one goes back to
--- the generation of the run's last record (the code-16 record of the loss), so that record stays the last one and the
--- next begin of the run is again a fresh-process confirmation. The entry goes back to waiting on the ISOLATED route of
--- the run's effective version, also when the claim took it from the declared route: a worker with no isolated seat
--- does not claim it again. It is due at once, with its permits returned.
+-- A wake-up that no child process took ran no code. There are two kinds:
+--   - a fresh-process confirmation (the wake-up after a loss in a reused child process, code 16), claimed or already
+--     begun, whose fresh isolated child process never took it (`p_is_confirmation`);
+--   - any other wake-up. Its worker begins it before a child process takes it, and then the pools stopped or failed, or
+--     too many occupants wait for a seat.
+-- The worker that holds the claim releases it with no wake-up record, no feed event and no count change. The begun
+-- generation of the run goes back to the generation of its last record, or to none, so no read shows that the wake-up
+-- began. The last record of a confirmation is the code-16 record of the loss, so the next begin of the run is again a
+-- fresh-process confirmation.
+-- The entry goes back to waiting, due at once, with its permits returned, on a route of the run's effective version:
+-- the workers of the old version of a run that moved can be gone. A confirmation takes the ISOLATED route, also when the
+-- claim took it from the declared route, so a worker with no isolated seat does not claim it again. Any other wake-up
+-- keeps the seat that it had. The wake-up of a run that is about to end takes the declared route: it needs no fresh
+-- child, and no worker may have an isolated one.
+-- The begun wake-ups of a dead worker are released by horsies_release_wake_up with a record (code 10): a child process
+-- can have run them.
 -- Outcomes: RELEASED, ALREADY_ENDED (the run ended: the entry is deleted), LOST_CLAIM, WAKE_UP_ABSENT, RUN_ABSENT.
-CREATE FUNCTION horsies_release_unreached_confirmation(
+CREATE FUNCTION horsies_release_unreached_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
     p_worker_id integer,
-    p_claim_generation bigint
+    p_claim_generation bigint,
+    p_is_confirmation boolean
 ) RETURNS text
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -1914,6 +1917,7 @@ DECLARE
     v_next_route integer;
     v_next_priority smallint;
     v_rowcount integer;
+    v_now timestamptz;
 BEGIN
     v_run_leaf := horsies_workflow_fact_leaf_name(
         'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
@@ -1934,145 +1938,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
-
-    SELECT * INTO v_entry
-    FROM horsies_wake_up_queue
-    WHERE workflow_run_id = p_workflow_run_id
-    FOR UPDATE;
-    IF NOT FOUND THEN
-        RETURN 'WAKE_UP_ABSENT';
-    END IF;
-
-    IF v_entry.state <> 2
-       OR v_entry.worker_id IS DISTINCT FROM p_worker_id
-       OR v_entry.claim_generation IS DISTINCT FROM p_claim_generation THEN
-        RETURN 'LOST_CLAIM';
-    END IF;
-
-    IF v_run.state BETWEEN 7 AND 10 OR v_run.ended_at IS NOT NULL THEN
-        DELETE FROM horsies_wake_up_queue
-        WHERE workflow_run_id = p_workflow_run_id
-          AND state = 2;
-
-        PERFORM horsies_return_wake_up_permits(
-            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
-        );
-
-        RETURN 'ALREADY_ENDED';
-    END IF;
-
-    IF v_run.wake_up_state = 2
-       AND v_run.wake_up_generation = p_claim_generation
-       AND v_run.wake_up_worker_id = p_worker_id THEN
-        v_wake_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
-        );
-        IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-            RAISE EXCEPTION 'horsies_release_unreached_confirmation: missing wake-up leaf for class % run %',
-                p_retention_class_id, p_workflow_run_id;
-        END IF;
-
-        EXECUTE format(
-            'SELECT max(wake_up_generation) FROM %I
-             WHERE workflow_run_id = $1 AND retention_class_id = $2',
-            v_wake_leaf
-        )
-        INTO v_last_recorded
-        USING p_workflow_run_id, p_retention_class_id;
-        IF v_last_recorded IS NULL THEN
-            RAISE EXCEPTION 'horsies_release_unreached_confirmation: run % generation % is a confirmation with no record of its loss',
-                p_workflow_run_id, p_claim_generation;
-        END IF;
-
-        EXECUTE format(
-            'UPDATE %I
-             SET wake_up_state = 1::smallint,
-                 wake_up_began_at = NULL,
-                 wake_up_worker_id = NULL,
-                 wake_up_span_id = NULL,
-                 wake_up_generation = $3
-             WHERE id = $1 AND retention_class_id = $2',
-            v_run_leaf
-        )
-        USING p_workflow_run_id, p_retention_class_id, v_last_recorded;
-    END IF;
-
-    SELECT n.next_route_id, n.next_priority
-    INTO v_next_route, v_next_priority
-    FROM horsies_next_wake_up_route(
-        coalesce(v_run.pending_version_id, v_run.workflow_version_id),
-        'ISOLATED', v_entry.route_id, v_entry.priority
-    ) n;
-
-    UPDATE horsies_wake_up_queue
-    SET state = 1::smallint,
-        worker_id = NULL,
-        claim_generation = NULL,
-        claimed_at = NULL,
-        queue_stripe = NULL,
-        cluster_stripe = NULL,
-        route_id = v_next_route,
-        priority = v_next_priority,
-        due_at = horsies_now()
-    WHERE workflow_run_id = p_workflow_run_id
-      AND state = 2;
-
-    PERFORM horsies_return_wake_up_permits(
-        v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
-    );
-
-    PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
-    RETURN 'RELEASED';
-END;
-$horsies$;
-
-------------------------------------------------------------------------------------------------------------------------
--- Release of a begun wake-up that no child process took: no wake-up record
-------------------------------------------------------------------------------------------------------------------------
-
--- A worker begins a wake-up before a child process takes it. A begun wake-up that no child process took (the pools
--- stop or failed, or too many occupants wait for a seat) ran no code. The worker that holds its claim releases it with
--- no wake-up record, no feed event and no count change: the run's begun generation goes back to the generation of its
--- last record, or to none, so no read shows that it began. The entry goes back to waiting on its route, due at once,
--- with its permits returned. The begun wake-ups of a dead worker are released by horsies_release_wake_up with a record
--- (code 10): a child process can have run them.
--- Outcomes: RELEASED, ALREADY_ENDED (the run ended: the entry is deleted), LOST_CLAIM, WAKE_UP_ABSENT, RUN_ABSENT.
-CREATE FUNCTION horsies_release_unreached_wake_up(
-    p_workflow_run_id uuid,
-    p_retention_class_id smallint,
-    p_worker_id integer,
-    p_claim_generation bigint
-) RETURNS text
-LANGUAGE plpgsql
-SET search_path = horsies, pg_temp
-AS $horsies$
-DECLARE
-    v_run_leaf text;
-    v_wake_leaf text;
-    v_run horsies_workflow_runs%ROWTYPE;
-    v_entry horsies_wake_up_queue%ROWTYPE;
-    v_last_recorded bigint;
-    v_rowcount integer;
-BEGIN
-    v_run_leaf := horsies_workflow_fact_leaf_name(
-        'horsies_workflow_runs', p_retention_class_id, p_workflow_run_id
-    );
-    IF v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL THEN
-        RETURN 'RUN_ABSENT';
-    END IF;
-
-    EXECUTE format(
-        'SELECT * FROM %I WHERE id = $1 AND retention_class_id = $2 FOR UPDATE',
-        v_run_leaf
-    )
-    INTO v_run
-    USING p_workflow_run_id, p_retention_class_id;
-    GET DIAGNOSTICS v_rowcount = ROW_COUNT;
-    IF v_rowcount = 0 THEN
-        RETURN 'RUN_ABSENT';
-    END IF;
-
-    PERFORM pg_advisory_xact_lock(1213354823, horsies_workflow_run_lock_key(p_workflow_run_id));
+    v_now := horsies_clock_timestamp();
 
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue
@@ -2118,6 +1984,10 @@ BEGIN
         )
         INTO v_last_recorded
         USING p_workflow_run_id, p_retention_class_id;
+        IF p_is_confirmation AND v_last_recorded IS NULL THEN
+            RAISE EXCEPTION 'horsies_release_unreached_wake_up: run % generation % is a confirmation with no record of its loss',
+                p_workflow_run_id, p_claim_generation;
+        END IF;
 
         EXECUTE format(
             'UPDATE %I
@@ -2132,6 +2002,19 @@ BEGIN
         USING p_workflow_run_id, p_retention_class_id, v_last_recorded;
     END IF;
 
+    SELECT n.next_route_id, n.next_priority
+    INTO v_next_route, v_next_priority
+    FROM horsies_next_wake_up_route(
+        coalesce(v_run.pending_version_id, v_run.workflow_version_id),
+        CASE
+            WHEN v_run.wake_up_placement = 2 THEN 'ISOLATED'
+            WHEN horsies_workflow_run_is_ending(p_workflow_run_id, v_run.state) THEN 'DECLARED'
+            WHEN p_is_confirmation THEN 'ISOLATED'
+            ELSE 'AS_THE_ENTRY'
+        END,
+        v_entry.route_id, v_entry.priority
+    ) n;
+
     UPDATE horsies_wake_up_queue
     SET state = 1::smallint,
         worker_id = NULL,
@@ -2139,7 +2022,9 @@ BEGIN
         claimed_at = NULL,
         queue_stripe = NULL,
         cluster_stripe = NULL,
-        due_at = horsies_now()
+        route_id = v_next_route,
+        priority = v_next_priority,
+        due_at = v_now
     WHERE workflow_run_id = p_workflow_run_id
       AND state = 2;
 
@@ -2147,7 +2032,7 @@ BEGIN
         v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
     );
 
-    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+    PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
     RETURN 'RELEASED';
 END;
 $horsies$;
@@ -2762,6 +2647,8 @@ DECLARE
     v_q_seq bigint;
     v_ended_at timestamptz;
     v_timer timestamptz;
+    v_next_route integer;
+    v_next_priority smallint;
     v_rowcount integer;
 BEGIN
     IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 16 THEN
@@ -2986,6 +2873,17 @@ BEGIN
 
     IF v_has_entry THEN
         IF v_q_state IN (3, 6) AND v_timer IS NOT NULL THEN
+            -- The entry of the timer waits on the route of the effective version: after a move, workers of the old
+            -- version can be gone when the timer passes.
+            SELECT n.next_route_id, n.next_priority
+            INTO v_next_route, v_next_priority
+            FROM horsies_next_wake_up_route(
+                coalesce(v_run.pending_version_id, v_run.workflow_version_id),
+                CASE WHEN v_run.wake_up_placement = 2 THEN 'ISOLATED' ELSE 'AS_THE_ENTRY' END,
+                v_entry.route_id,
+                v_entry.priority
+            ) n;
+
             UPDATE horsies_wake_up_queue
             SET state = 1::smallint,
                 worker_id = NULL,
@@ -2993,8 +2891,12 @@ BEGIN
                 claimed_at = NULL,
                 queue_stripe = NULL,
                 cluster_stripe = NULL,
+                route_id = v_next_route,
+                priority = v_next_priority,
                 due_at = v_timer
             WHERE workflow_run_id = p_workflow_run_id;
+
+            PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
 
             IF v_entry.state = 2 THEN
                 PERFORM horsies_return_wake_up_permits(

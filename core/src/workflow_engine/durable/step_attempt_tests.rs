@@ -53,10 +53,10 @@ const STEP_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// The seat end of a wake-up that a failed database call ended, for a cause
 /// that may clear.
-const DATABASE_FAILURE: SeatEndCode = SeatEndCode::TimeLimitInDatabaseCall;
+const DATABASE_FAILURE: SeatEndCode = SeatEndCode::DatabaseCallFailed;
 
 /// The error code of an inline attempt that such a wake-up left in flight.
-const LEFT_BY_A_DATABASE_FAILURE: BuiltInCode = BuiltInCode::InlineStepStoppedByWakeUpTimeLimit;
+const LEFT_BY_A_DATABASE_FAILURE: BuiltInCode = BuiltInCode::InlineStepStoppedByDatabaseFailure;
 
 /// The wait for a connection on the pool with one connection: far above
 /// [`STEP_TIMEOUT`], so an end that waits for a connection shows in the time
@@ -320,7 +320,7 @@ fn timed_step() -> DatabaseStepConfig {
 
 /// Asserts that `outcome` is the turn of a run whose step passed its own
 /// timeout, and that the end of the attempt is recorded so.
-async fn assert_timeout_recorded(
+pub(super) async fn assert_timeout_recorded(
     fx: &DurableFixture,
     run: Uuid,
     outcome: &Result<DurableTurnOutcome, BrokerError>,
@@ -951,14 +951,8 @@ async fn a_run_cancelled_during_an_inline_body_that_fails_ends() {
     assert_cancelled_with_no_open_step(&fx, run, &ended).await;
 }
 
-/// Gives `work.inline` a stored policy that retries an attempt that a wake-up
-/// left at a database failure, and gives that policy.
-async fn retry_attempts_left_by_a_database_failure(fx: &DurableFixture) -> StepRetry {
-    let left = LEFT_BY_A_DATABASE_FAILURE.as_str();
-    let options = String::from_utf8(flaky_retry_options(1, 60))
-        .expect("the options are text")
-        .replace("FLAKY", left)
-        .into_bytes();
+/// Makes `options` the stored options of the task `work.inline`.
+pub(super) async fn store_inline_task_options(fx: &DurableFixture, options: &[u8]) {
     let changed = fx
         .db
         .client()
@@ -969,8 +963,19 @@ async fn retry_attempts_left_by_a_database_failure(fx: &DurableFixture) -> StepR
             &[&options],
         )
         .await
-        .expect("store the policy");
+        .expect("store the options");
     assert_eq!(changed, 1);
+}
+
+/// Gives `work.inline` a stored policy that retries an attempt that a wake-up
+/// left at a database failure, and gives that policy.
+async fn retry_attempts_left_by_a_database_failure(fx: &DurableFixture) -> StepRetry {
+    let left = LEFT_BY_A_DATABASE_FAILURE.as_str();
+    let options = String::from_utf8(flaky_retry_options(1, 60))
+        .expect("the options are text")
+        .replace("FLAKY", left)
+        .into_bytes();
+    store_inline_task_options(fx, &options).await;
     StepRetry::from_stored_options(&options)
 }
 

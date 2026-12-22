@@ -703,7 +703,9 @@ enum KeyVerdict {
 /// Rule: the pre-assigned run id is the identity of a call. Two calls with
 /// the same pre-assigned run id are the same call by definition; when the
 /// key names that run and the request digest matches, the item answers the
-/// stored first answer `Started` (never `Replayed`).
+/// stored first answer `Started` (never `Replayed`). This holds in every state
+/// of the key: a call whose reply was lost comes again, and its run can have
+/// ended and its key expired in between.
 fn judge_key(
     index: usize,
     item: &PreparedWorkflowStart,
@@ -719,7 +721,9 @@ fn judge_key(
         2 => (key.end_kind, key.expires_at),
         _ => (None, None),
     };
-    match (key.still_active, key.request == item.request_digest) {
+    let same_request = key.request == item.request_digest;
+    let same_call = same_request && key.subject == item.workflow_run_id;
+    match (key.still_active || same_call, same_request) {
         (true, true) => Ok(KeyVerdict::Replay(StartWorkflowItemOutcome::Replayed {
             workflow_run_id: key.subject,
             end_kind: ReplayedRunEnd::decode_row(LOCK_CONFLICTING_KEYS.name(), end_kind)

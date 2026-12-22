@@ -890,3 +890,56 @@ async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_a
     assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
     h.teardown().await;
 }
+
+/// The key of the lost start is kept until its run ends. The run ends before
+/// the next try: the key row still names the run, and its window passed.
+#[tokio::test]
+async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_run() {
+    use crate::operations::sends::workflow_start::StartWorkflow;
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let mut item =
+        WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
+    let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
+    let run = prepared.workflow_run_id;
+    let op =
+        StartWorkflow::of_prepared(prepared, WorkflowForm::DurableFunction).expect("a start op");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(EndsARunAfterTheLostTry {
+        script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+        url: h.db.url().to_owned(),
+        run,
+        retention_class_id: h.workflow_class_id,
+    }));
+    let within = bound(10_000);
+    let bounds = within.call();
+    let called = dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &bounds);
+    let answer = crate::caught_future::caught(called).await;
+    let own_run = match &answer {
+        Ok(Ok(answered)) => match answered.answer.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => Some(workflow_run_id),
+            StartWorkflowItemOutcome::Replayed { .. } => None,
+        },
+        Ok(Err(_)) | Err(_) => None,
+    };
+    assert_eq!(
+        own_run,
+        Some(run),
+        "the lost start made {run}, and the call again gave {answer:?}"
+    );
+    h.teardown().await;
+}

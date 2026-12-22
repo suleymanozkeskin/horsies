@@ -1,5 +1,5 @@
 //! In-process durable inline step execution (`kind = 2`, `invocation = 2`) and
-//! lost-inline-attempt recovery (`ended_by = 2`, `ended_how = 22`).
+//! lost-inline-attempt recovery (`ended_by = 2`).
 //!
 //! Execution invariants:
 //! - Before running the inline body closure, a synchronous fenced commit writes
@@ -8,18 +8,22 @@
 //!   inserts `horsies_task_runs` (`origin = 4`, `invocation = 2`, `route_id = NULL`)
 //!   paired with `horsies_feed_pending` (event kind `1`), and increments
 //!   `open_steps`.
-//! - The body runs under [`WakeUpPhase::InlineStep`] bounded by
-//!   `min(attempt_timeout, remaining_wake_up_time_limit)`.
+//! - The body runs under [`WakeUpPhase::InlineStep`], bounded by the timeout
+//!   of its attempt and by the time that the wake-up has left.
 //! - Every attempt end and superseded attempt flows exclusively through
 //!   `horsies_end_task_run_batch` (`end_direct_step_task_in_tx`).
 //! - The begin and the end of an attempt are a unit of database work each,
 //!   with a deadline each: the body between them runs for any time up to its
 //!   bound.
-//! - No attempt starts beside the work of the attempt before it. A stop drops
-//!   the body and asks its work to stop. The end of a stopped attempt, and an
-//!   end that starts another attempt, are written when nothing of the attempt
-//!   runs any more ([`InlineAttemptScope::all_ended`]). Work that does not
-//!   stop makes its wake-up a stuck occupant of its seat.
+//! - A body that passes the timeout of its attempt sees the stop request, and
+//!   is dropped when the cancel grace of its task passed, as the body of a task
+//!   run is. The grace ends before the time limit of the wake-up, and a wake-up
+//!   that has no time left gives none ([`run_body_in`]).
+//! - No attempt starts beside the work of the attempt before it. The drop of a
+//!   body asks its work to stop. The end of a stopped attempt, and an end that
+//!   starts another attempt, are written when nothing of the attempt runs any
+//!   more ([`InlineAttemptScope::all_ended`]). Work that does not stop makes
+//!   its wake-up a stuck occupant of its seat.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -29,6 +33,10 @@
 //!   `ended_how IN (9, 17, 18)`), the attempt ends with code **`22`**
 //!   ([`SeatEndCode::InlineStepStoppedByWakeUpTimeLimit`] /
 //!   [`BuiltInCode::InlineStepStoppedByWakeUpTimeLimit`]).
+//! - When a later wake-up recovers a lost inline attempt whose owning wake-up
+//!   ended with `ended_how = 26` (a failed database call), the attempt ends
+//!   with code **`27`** ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
+//!   [`BuiltInCode::InlineStepStoppedByDatabaseFailure`]).
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
@@ -69,8 +77,8 @@ use crate::db::{
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
-use crate::worker::executor::child_host::{CancelCause, InlineAttemptScope};
-use crate::worker::executor::protocol::WakeUpPhase;
+use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope};
+use crate::worker::executor::protocol::{WakeUpPhase, STUCK_REPORT_DELAY};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{
     admit_retry, read_stored_options, stored_retry_of, RetryAdmission, StoredCancelGrace,
@@ -495,8 +503,12 @@ where
             stop: cancel,
         };
         let work = InlineAttemptScope::new(attempt_facts_of(req, task_run_id, attempt)?);
-        let body_outcome = if time.is_over() {
-            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody)
+        let bounds = InlineAttemptBounds {
+            timeout: req.config.attempt_timeout,
+            cancel_grace: cancel_grace_of(&stored_options),
+        };
+        let ended_body = if time.is_over() {
+            bounds.ended_with(BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody))
         } else {
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
             // On the heap: the future of a body is as large as its code makes it.
@@ -509,8 +521,12 @@ where
                 },
                 req.plain_input.clone(),
             ));
-            run_body_in(&work, running, &time, req.config.attempt_timeout).await
+            run_body_in(&work, running, &time, bounds).await
         };
+        let EndedInlineBody {
+            outcome: body_outcome,
+            grace_left,
+        } = ended_body;
 
         // 3. Commit fenced attempt end through `horsies_end_task_run_batch` + step CAS.
         // Keep `WakeUpPhase::InlineStep` when the wake-up limit fired inside the
@@ -529,7 +545,7 @@ where
         if end.follows_the_end_of_all_work() {
             // A time limit that passes in this wait passed in the step's own code.
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            work.all_ended(cancel_grace_of(&stored_options)).await;
+            work.all_ended(grace_left).await;
         }
         let begun = BegunInlineAttempt {
             req,
@@ -576,8 +592,8 @@ fn attempt_facts_of(
 }
 
 /// The cancel grace in the stored options `stored_options` of a step's task:
-/// the time that its stopped body has before the other cancel rounds. Zero
-/// for a task that stores none (a blocking body cannot be cancelled), and for
+/// the time between the stop request of its attempt and the cancel. Zero for a
+/// task that stores none (a blocking body cannot be cancelled), and for
 /// options that do not read. Pure.
 fn cancel_grace_of(stored_options: &[u8]) -> Duration {
     match std::str::from_utf8(stored_options).map(|text| read_stored_options(Some(text))) {
@@ -594,26 +610,85 @@ fn cancel_grace_of(stored_options: &[u8]) -> Duration {
     }
 }
 
+/// The bounds of an inline attempt besides the time of its wake-up.
+#[derive(Debug, Clone, Copy)]
+struct InlineAttemptBounds {
+    /// `None`: the wake-up alone bounds the attempt.
+    timeout: Option<Duration>,
+    /// The time between the stop request of a timed-out body and its cancel.
+    cancel_grace: Duration,
+}
+
+impl InlineAttemptBounds {
+    /// The end `outcome` of a body that used nothing of its cancel grace: the
+    /// work that it left has all of it. Pure.
+    fn ended_with(self, outcome: BodyRunOutcome) -> EndedInlineBody {
+        EndedInlineBody {
+            outcome,
+            grace_left: self.cancel_grace,
+        }
+    }
+
+    /// The end of a body that ended by itself, with `end`. Pure.
+    fn ended_by_itself(self, end: Result<Vec<u8>, InlineStepBodyError>) -> EndedInlineBody {
+        self.ended_with(match end {
+            Ok(output) => BodyRunOutcome::Ok(output),
+            Err(error) => BodyRunOutcome::Err(error),
+        })
+    }
+
+    /// The end of a body whose wake-up has no time left. The attempt `work`
+    /// gets the stop request, and its body no grace.
+    fn stopped_with_its_wake_up(self, work: &InlineAttemptScope) -> EndedInlineBody {
+        let _fired: Fire = work.fire(CancelCause::WakeUpTimeLimit);
+        self.ended_with(BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody))
+    }
+
+    /// The cancel grace of a body whose attempt timed out while its wake-up has
+    /// `wake_up_left`. The grace ends so long before the time limit of the
+    /// wake-up that the cancel rounds of the body end first
+    /// ([`STUCK_REPORT_DELAY`]): a body that a cancel stops does not take its
+    /// wake-up past its limit. Pure.
+    fn grace_at_the_timeout(self, wake_up_left: Duration) -> Duration {
+        self.cancel_grace
+            .min(wake_up_left.saturating_sub(STUCK_REPORT_DELAY))
+    }
+}
+
+/// The end of the run of an inline body.
+#[derive(Debug)]
+struct EndedInlineBody {
+    outcome: BodyRunOutcome,
+    /// The time that work of the attempt which is still alive has before the
+    /// other cancel rounds ([`InlineAttemptScope::all_ended`]).
+    grace_left: Duration,
+}
+
 /// Runs `body` in the scope `work` of its attempt, until it ends, the wake-up
-/// has no time left, or the attempt passed `attempt_timeout`. A stop fires the
-/// cancel signal of the attempt with its cause, and drops the body: work of
-/// the attempt can still be alive then ([`InlineAttemptScope::all_ended`]).
+/// has no time left, or the attempt passed its timeout and the grace after it.
+/// A body that did not end is dropped: work of the attempt can still be alive
+/// then ([`InlineAttemptScope::all_ended`]).
+///
+/// The timeout acts as the one of a task run. The body sees the stop request
+/// and has its cancel grace to end, and the attempt ends timed out whatever the
+/// body returns then. A body that returned before its timeout, and whose value
+/// is still encoded, keeps its result.
 async fn run_body_in<Fut>(
     work: &InlineAttemptScope,
     body: Fut,
     time: &WakeUpTimeLeft<'_>,
-    attempt_timeout: Option<Duration>,
-) -> BodyRunOutcome
+    bounds: InlineAttemptBounds,
+) -> EndedInlineBody
 where
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
     // Both clocks start before the first poll of the body.
-    let limit = tokio::time::sleep(time.left());
-    let timeout = attempt_timeout.map(tokio::time::sleep);
+    let limit_at = tokio::time::Instant::now() + time.left();
+    let timeout = bounds.timeout.map(tokio::time::sleep);
     let wake_up_stops = async {
         tokio::select! {
             () = time.stop.cancelled() => {}
-            () = limit => {}
+            () = tokio::time::sleep_until(limit_at) => {}
         }
     };
     let attempt_times_out = async {
@@ -623,20 +698,33 @@ where
         }
     };
     let running = work.run_body(body);
-    tokio::pin!(running);
-    tokio::select! {
+    tokio::pin!(wake_up_stops, running);
+    let at_the_timeout = tokio::select! {
         biased;
-        () = wake_up_stops => {
-            work.fire(CancelCause::WakeUpTimeLimit);
-            BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::InBody)
-        }
-        ended = &mut running => match ended {
-            Ok(output) => BodyRunOutcome::Ok(output),
-            Err(error) => BodyRunOutcome::Err(error),
+        () = &mut wake_up_stops => return bounds.stopped_with_its_wake_up(work),
+        end = &mut running => return bounds.ended_by_itself(end),
+        () = attempt_times_out => work.fire(CancelCause::Deadline),
+    };
+    match at_the_timeout {
+        Fire::EndPath => tokio::select! {
+            biased;
+            () = &mut wake_up_stops => bounds.stopped_with_its_wake_up(work),
+            end = &mut running => bounds.ended_by_itself(end),
         },
-        () = attempt_times_out => {
-            work.fire(CancelCause::Deadline);
-            BodyRunOutcome::StepTimedOut
+        Fire::Won | Fire::AlreadyFired => {
+            let now = tokio::time::Instant::now();
+            let grace = bounds.grace_at_the_timeout(limit_at.saturating_duration_since(now));
+            let grace_ends_at = now + grace;
+            tokio::select! {
+                biased;
+                () = &mut wake_up_stops => {}
+                _too_late = &mut running => {}
+                () = tokio::time::sleep_until(grace_ends_at) => {}
+            }
+            EndedInlineBody {
+                outcome: BodyRunOutcome::StepTimedOut,
+                grace_left: grace_ends_at.saturating_duration_since(tokio::time::Instant::now()),
+            }
         }
     }
 }
@@ -1945,10 +2033,11 @@ pub(crate) struct RunStepCounters<'a> {
 /// The lost attempt takes the seat end of the wake-up record of its
 /// generation ([`lost_inline_end`]): a record that names no end
 /// (`ended_how = 15`) signals `QuarantineReason::WakeUpEndNotRecorded`
-/// (`9`); a time limit of the wake-up records code `22`; a loss records the
-/// same code with the exit facts of the record. It retries only when the
-/// stored retry policy of its task run names its error code and attempts
-/// are left ([`lost_attempt_retries`]).
+/// (`9`); a time limit of the wake-up records code `22`; a failed database
+/// call of the wake-up records code `27`; a loss records the same code with
+/// the exit facts of the record. It retries only when the stored retry
+/// policy of its task run names its error code and attempts are left
+/// ([`lost_attempt_retries`]).
 pub(crate) async fn reconcile_lost_inline_steps_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2653,13 +2742,14 @@ enum LostInlineEnd {
 
 /// The end of an inline attempt lost in a wake-up whose record ends with
 /// `record` (design 2.3 item 5): a loss or a kill keeps the code of the
-/// record and its error code; a time limit of the wake-up is code 22. Pure.
+/// record and its error code; a time limit of the wake-up is code 22, and a
+/// failed database call of the wake-up is code 27. Pure.
 ///
 /// # Panics
 ///
 /// For a clean end of a wake-up (codes 1 to 6: a wake-up writes its end
 /// only after each inline attempt that it began wrote its row) and for an
-/// attempt code that no wake-up record holds (19, 20, 22, 23): a defect.
+/// attempt code that no wake-up record holds (19, 20, 22, 23, 27): a defect.
 fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
     let same = |code: BuiltInCode| LostInlineEnd::Recorded {
         seat_end: record,
@@ -2689,6 +2779,10 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
             seat_end: SeatEndCode::InlineStepStoppedByWakeUpTimeLimit,
             code: BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
         },
+        SeatEndCode::DatabaseCallFailed => LostInlineEnd::Recorded {
+            seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
+            code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
+        },
         SeatEndCode::EndNotRecorded => LostInlineEnd::EndNotRecorded,
         clean @ (SeatEndCode::Suspended
         | SeatEndCode::ReArmed
@@ -2702,6 +2796,7 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
         attempt_only @ (SeatEndCode::BodyEnded
         | SeatEndCode::StoppedAtStopRequest
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure
         | SeatEndCode::StoredInputUnreadable) => panic!(
             "a wake-up record holds the attempt code {attempt_only:?}, which its CHECK refuses"
         ),
@@ -2800,8 +2895,9 @@ mod lost_attempt_tests {
     const RETRIES_TWO_LOSSES: &[u8] = br#"{"retry_policy":{"max_retries":2,"intervals_micros":[1000000,1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS","NEIGHBOUR_STUCK"]}}"#;
 
     /// A loss or a kill keeps the seat end of the wake-up record and its
-    /// error code; a time limit of the wake-up is code 22; a record that
-    /// names no end quarantines the run.
+    /// error code; a time limit of the wake-up is code 22; a failed database
+    /// call of the wake-up is code 27; a record that names no end quarantines
+    /// the run.
     #[test]
     fn a_lost_inline_attempt_takes_the_seat_end_of_its_wake_up_record_by_cause() {
         let same = [
@@ -2842,6 +2938,13 @@ mod lost_attempt_tests {
                 "{record:?}"
             );
         }
+        assert_eq!(
+            lost_inline_end(SeatEndCode::DatabaseCallFailed),
+            LostInlineEnd::Recorded {
+                seat_end: SeatEndCode::InlineStepStoppedByDatabaseFailure,
+                code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
+            }
+        );
         assert_eq!(
             lost_inline_end(SeatEndCode::EndNotRecorded),
             LostInlineEnd::EndNotRecorded
@@ -2943,6 +3046,164 @@ mod cancel_grace_tests {
                 String::from_utf8_lossy(options)
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod attempt_timeout_tests {
+    use std::future::Future;
+    use std::time::{Duration, Instant};
+
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        run_body_in, BodyRunOutcome, EndedInlineBody, InlineAttemptBounds, InlineStepBodyError,
+        WakeUpTimeLeft,
+    };
+    use crate::core::task::TaskAttempt;
+    use crate::events::{AttemptNumber, MaxRetries};
+    use crate::worker::executor::child_host::{
+        enter_end_path, run_cancel_signal, EndPathEntry, InlineAttemptScope,
+    };
+    use crate::worker::executor::protocol::STUCK_REPORT_DELAY;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+    const GRACE: Duration = Duration::from_secs(5);
+    /// How long a body that does not go on for its whole grace goes on.
+    const PART_OF_THE_GRACE: Duration = Duration::from_secs(1);
+    const WAKE_UP_TIME: Duration = Duration::from_secs(60);
+    /// The most that a timer of the paused clock comes late.
+    const TIMER_STEP: Duration = Duration::from_millis(10);
+
+    /// Runs `body` in an attempt with [`TIMEOUT`] and the grace `cancel_grace`,
+    /// in a wake-up that has [`WAKE_UP_TIME`] and that `stop` stops. Gives the
+    /// end of the body, and the time to it on the paused clock.
+    async fn run_to_its_end<Fut>(
+        body: Fut,
+        cancel_grace: Duration,
+        stop: &CancellationToken,
+    ) -> (EndedInlineBody, Duration)
+    where
+        Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
+    {
+        let task_id = uuid::Uuid::new_v4();
+        let work = InlineAttemptScope::new(TaskAttempt::new(
+            task_id,
+            task_id,
+            AttemptNumber::SMALLEST,
+            MaxRetries::SMALLEST,
+        ));
+        let time = WakeUpTimeLeft {
+            limit: Instant::now() + WAKE_UP_TIME,
+            stop,
+        };
+        let bounds = InlineAttemptBounds {
+            timeout: Some(TIMEOUT),
+            cancel_grace,
+        };
+        let started = tokio::time::Instant::now();
+        let end = run_body_in(&work, body, &time, bounds).await;
+        (end, started.elapsed())
+    }
+
+    /// Asserts that `end` is a timeout that came `after`, with `grace_left` for
+    /// the work that the body left.
+    fn assert_timed_out(
+        (end, came_after): &(EndedInlineBody, Duration),
+        after: Duration,
+        grace_left: Duration,
+    ) {
+        assert!(
+            matches!(end.outcome, BodyRunOutcome::StepTimedOut),
+            "{end:?}"
+        );
+        assert!(
+            (after..after + TIMER_STEP).contains(came_after),
+            "{came_after:?} is not {after:?}"
+        );
+        assert!(
+            end.grace_left <= grace_left && end.grace_left + TIMER_STEP >= grace_left,
+            "{end:?} does not leave {grace_left:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_body_is_dropped_when_its_cancel_grace_passed() {
+        let stop = CancellationToken::new();
+        let ended = run_to_its_end(std::future::pending(), GRACE, &stop).await;
+        assert_timed_out(&ended, TIMEOUT + GRACE, Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_body_that_returns_in_its_grace_ends_then_with_the_timeout() {
+        let stop = CancellationToken::new();
+        let body = async {
+            let stop_request = run_cancel_signal().expect("the body runs in its attempt");
+            stop_request.cancelled().await;
+            tokio::time::sleep(PART_OF_THE_GRACE).await;
+            Ok::<_, InlineStepBodyError>(b"\"late\"".to_vec())
+        };
+        let ended = run_to_its_end(body, GRACE, &stop).await;
+        assert_timed_out(
+            &ended,
+            TIMEOUT + PART_OF_THE_GRACE,
+            GRACE - PART_OF_THE_GRACE,
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_of_the_wake_up_ends_the_grace_of_a_timed_out_body() {
+        let stop = CancellationToken::new();
+        let stops = async {
+            tokio::time::sleep(TIMEOUT + PART_OF_THE_GRACE).await;
+            stop.cancel();
+        };
+        let run = run_to_its_end(std::future::pending(), GRACE, &stop);
+        let (ended, ()) = tokio::join!(run, stops);
+        assert_timed_out(
+            &ended,
+            TIMEOUT + PART_OF_THE_GRACE,
+            GRACE - PART_OF_THE_GRACE,
+        );
+    }
+
+    /// The grace of the task is longer than the wake-up: the body is dropped so
+    /// early that a cancelled body stops before the time limit of the wake-up.
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_of_a_timed_out_body_ends_before_the_time_limit_of_its_wake_up() {
+        let stop = CancellationToken::new();
+        let longer_than_the_wake_up = WAKE_UP_TIME * 10;
+        let (end, came_after) =
+            run_to_its_end(std::future::pending(), longer_than_the_wake_up, &stop).await;
+        assert!(
+            matches!(end.outcome, BodyRunOutcome::StepTimedOut),
+            "{end:?}"
+        );
+        assert!(
+            came_after > WAKE_UP_TIME / 2,
+            "the body had no grace: {came_after:?}"
+        );
+        assert!(
+            came_after < WAKE_UP_TIME - STUCK_REPORT_DELAY + TIMER_STEP,
+            "the body went on up to the limit of its wake-up: {came_after:?}"
+        );
+    }
+
+    /// The value of a body is encoded in the end path of its attempt, for longer
+    /// than the timeout: the body returned in time, so its result counts.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_returned_before_its_timeout_keeps_its_result() {
+        let stop = CancellationToken::new();
+        let body = async {
+            assert_eq!(enter_end_path(), Ok(EndPathEntry::Latched));
+            tokio::time::sleep(TIMEOUT * 2).await;
+            Ok::<_, InlineStepBodyError>(b"\"in time\"".to_vec())
+        };
+        let (end, _came_after) = run_to_its_end(body, GRACE, &stop).await;
+        assert!(
+            matches!(&end.outcome, BodyRunOutcome::Ok(output) if output == b"\"in time\""),
+            "{end:?}"
+        );
     }
 }
 

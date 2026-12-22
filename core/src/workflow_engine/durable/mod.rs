@@ -46,6 +46,8 @@ pub mod inline_step;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
+#[cfg(test)]
+mod lost_inline_end_tests;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
 #[cfg(test)]

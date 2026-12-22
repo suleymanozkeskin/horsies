@@ -1782,9 +1782,14 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                     .into());
                 }
 
-                if still_active {
+                // The same call again, by its pre-assigned run id: it answers its own run in every
+                // state of the key. Its first reply can be lost, and its run can have ended and its
+                // key expired before it comes again.
+                let same_call =
+                    existing_request == item.request_digest && existing_subject == item.task_run_id;
+                if still_active || same_call {
                     if existing_request == item.request_digest {
-                        if existing_subject == item.task_run_id {
+                        if same_call {
                             let own =
                                 own_replayed_send_outcome_in_tx(tx, log, item, deadline).await?;
                             replayed_outcomes.insert(idx, own);
@@ -2659,6 +2664,44 @@ mod tests {
         .await
         .expect("check route priority pair");
         assert!(pair_exists);
+    }
+
+    /// A send whose reply was lost comes again with its own ids, after its run
+    /// ended and its key expired with it: it is the same call, so it gets its
+    /// first answer. Another call with the key starts a run of its own.
+    #[tokio::test]
+    async fn a_keyed_send_that_comes_again_after_its_run_ended_gets_its_first_answer() {
+        let fx = TaskSendFixture::new().await;
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        item.once = Some(SendOnce::new("kept-until-the-end", 0).unwrap());
+        let config = PrepareSendConfig::default();
+        let prepared = prepare_task_send(&item, &config).unwrap();
+        let drain = NoticeDrain::LeaveInOutbox;
+        let mode = SendMode::Fresh;
+        let first = send_task(&fx.core, StatementLog::Off, drain, &prepared, mode)
+            .await
+            .expect("the first copy commits");
+        fx.end_task_run_completed(prepared.task_run_id, fx.period_14d_class)
+            .await;
+
+        let again = send_task(&fx.core, StatementLog::Off, drain, &prepared, mode).await;
+        assert_eq!(
+            again.expect("the same call again has an answer").item,
+            first.item
+        );
+
+        let other = prepare_task_send(&item, &config).unwrap();
+        let of_other = send_task(&fx.core, StatementLog::Off, drain, &other, mode)
+            .await
+            .expect("another call takes the expired key");
+        assert!(
+            matches!(
+                of_other.item,
+                SendItemOutcome::Sent { task_run_id, .. } if task_run_id == other.task_run_id
+            ),
+            "{:?}",
+            of_other.item
+        );
     }
 
     #[tokio::test]

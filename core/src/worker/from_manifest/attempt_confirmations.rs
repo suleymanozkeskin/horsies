@@ -33,6 +33,7 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
 use super::serve::{log_settlement, offer_lost_span};
 use crate::broker::claims::ReleaseDue;
+use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation};
@@ -185,7 +186,7 @@ fn left_by_begin(
         Ok(AttemptConfirmationBegin::Begun(attempt)) => {
             let task = claimed_task_of(&attempt, &paths.queue_names);
             paths.dispatched.attempts.keep(DispatchedAttempt {
-                attempt,
+                attempt: *attempt,
                 task: task.clone(),
             });
             BeginLeft::Begun(Box::new(task))
@@ -198,7 +199,16 @@ fn left_by_begin(
                 "the fresh-process confirmation was stopped before its launch"
             );
             BeginLeft::Settled(match write {
-                HeldEndWrite::Written(_) => Settlement::RecordedByCancel,
+                // Nothing was written: the entry stays begun.
+                HeldEndWrite::Written(EndTaskRunItemOutcome::MissingLeaf { .. })
+                | HeldEndWrite::ReplacementWritten(EndTaskRunItemOutcome::MissingLeaf { .. }) => {
+                    Settlement::WriteFailed
+                }
+                // The entry holds a stop request, so the run ends cancelled, also by an end
+                // that took the place of the reported one.
+                HeldEndWrite::Written(_) | HeldEndWrite::ReplacementWritten(_) => {
+                    Settlement::RecordedByCancel
+                }
                 HeldEndWrite::Refused { .. }
                 | HeldEndWrite::ReachedSelfStop { .. }
                 | HeldEndWrite::BatcherClosed { .. }
@@ -342,7 +352,8 @@ async fn settlement_of_end(
 }
 
 /// Releases the claim of `confirmation`, which no child took for `cause`,
-/// with no attempt row, due again as `due` says.
+/// with no attempt row, due again as `due` says. The writer logs what came of
+/// the release.
 async fn release_unreached(
     paths: &ConfirmationPaths,
     confirmation: &AttemptConfirmation,
@@ -351,14 +362,12 @@ async fn release_unreached(
 ) -> Settlement {
     let claimed = &confirmation.read.claimed;
     confirmation.read.hold.stop_renewing();
-    let settlement = paths.writer.release_unreached(claimed, due).await;
     tracing::info!(
         task_run_id = %claimed.task_run_id,
         attempt = i64::from(claimed.attempt),
         cause,
-        settlement = ?settlement,
-        "the fresh-process confirmation ran on no child ({cause}); its claim is released with no \
-         attempt row"
+        "the fresh-process confirmation ran on no child ({cause}); the worker releases its claim \
+         with no attempt row"
     );
-    settlement
+    paths.writer.release_unreached(claimed, due).await
 }

@@ -20,18 +20,69 @@ use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::history::identity::uuid7::uuid_time_birth_at;
 use crate::core::history::reads::DecodedValue;
 use crate::test_support::partitions::covered_workflow_range;
+use crate::test_support::pass_time;
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     check_graph_inputs, mint_child_workflow_run_id, mint_step_task_run_id,
-    validate_graph_blueprint, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule,
-    GraphNodeSpec, GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
-    GraphValidationProblem,
+    validate_graph_blueprint, GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuilder,
+    GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
+    GraphTaskNodeSpec, GraphTimerTarget, GraphValidationProblem,
 };
-use crate::workflow_engine::port_tests::run_end_support::step_of;
+use crate::workflow_engine::port_tests::run_end_support::{step_of, try_begin_wake_up_of};
 use crate::workflow_engine::port_tests::support::{
     plain_stored, FnGraphBuilder, GraphTestHarness, HarnessConfig, TaskExecContext,
     TaskHandlerOutcome, WorkflowSpecConfig,
 };
+use crate::workflow_engine::steps::execute_graph_wake_up;
+
+/// A graph of one task whose builder needs more time than one unit of database
+/// work has on the pool of the harness (30 s, the default
+/// `pool_timeout_seconds`). The time passes on the client clock alone.
+struct SlowBuilder;
+
+impl GraphBuilder for SlowBuilder {
+    fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+        Box::pin(async {
+            pass_time(Duration::from_secs(35)).await;
+            Ok(GraphBlueprint {
+                nodes: vec![GraphNodeSpec::task(
+                    1,
+                    "only",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![],
+                )],
+                end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+            })
+        })
+    }
+}
+
+/// The builder of a graph is code of the app: its time is bounded by the
+/// wake-up, not by the deadline of the database work around it.
+#[tokio::test]
+async fn a_graph_whose_builder_outlasts_a_unit_of_database_work_is_built() {
+    let mut h = GraphTestHarness::default_harness().await;
+    let _builders = h.builders.register("wf.main", 1, Arc::new(SlowBuilder));
+    let run_id = h.start_graph("wf.main", 1, b"{}").await;
+    let begun = try_begin_wake_up_of(&h, "wf.main")
+        .await
+        .expect("the first wake-up is due");
+
+    let built = execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    )
+    .await;
+    assert!(built.is_ok(), "the build was not stored: {built:?}");
+    let node = step_of(&h, run_id, "only").await;
+    assert_eq!(node.state, WorkflowStepState::Started);
+    h.teardown().await;
+}
 
 /// A sleep has no longest length: one whose end is past the last time of the
 /// time type waits until that time. Its wake-up starts it as any other sleep,

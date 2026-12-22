@@ -1111,7 +1111,7 @@ mod tests {
             retention_class_id: 2,
             worker_id: 5,
             claim_generation: 3,
-            ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+            ended_how: SeatEndCode::DatabaseCallFailed,
             steps_recorded: 2,
             next_due_at: None,
             next_route_id: None,
@@ -1121,7 +1121,7 @@ mod tests {
         assert_eq!(
             last.state(),
             LastTransactionState::OwedByHost {
-                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ended_how: SeatEndCode::DatabaseCallFailed,
                 steps_recorded: 2,
             }
         );

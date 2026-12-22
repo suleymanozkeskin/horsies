@@ -712,6 +712,15 @@ deployment.
   against the wake-up deadline could move the end write into the
   database-call phase, and repeated inline overruns did not count toward
   `wake_up_crash_limit`.
+- **A failed database call is no wake-up time limit.** When a database call of
+  a wake-up fails for a cause that can clear (a lost connection, a deadlock, a
+  lock timeout, a server shutdown), the wake-up ends with the new code
+  `DATABASE_CALL_FAILED`, not with `TIME_LIMIT_IN_DATABASE_CALL`. The wake-up
+  is due again at once, and nobody is blamed. When the end of an inline step
+  of that wake-up was not written, the attempt of the step ends with the new
+  code `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`, not with
+  `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT`. The two time-limit codes stay
+  for a real time limit.
 
 ## [0.8.2] - 2026-11-30
 

@@ -9,6 +9,8 @@
 //! - An ending and `stop_steps` cancel any number of open steps, also more
 //!   than one end batch holds.
 //! - A step attempt that fails in the ending of its run gets no retry.
+//! - While the engine writes an end, the wake-up is in the phase of a database
+//!   call: a time limit that passes then is not blamed on the code of the run.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,6 +22,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -32,17 +35,46 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::core::defaults::END_BATCH_MAXIMUM;
+use crate::worker::executor::protocol::WakeUpPhase;
+use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::port_tests::run_end_support::refuse_end_writes;
 use crate::workflow_engine::port_tests::support::DurableBodyFuture;
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
+    record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest, WakeUpFailureKind,
 };
 
 /// One open step more than one end batch holds.
 const STEPS_OF_TWO_BATCHES: usize = END_BATCH_MAXIMUM + 1;
 
+/// The time limit of a wake-up whose end write never succeeds: the end of an
+/// inline attempt is written again while its wake-up has time.
+const SHORT_WAKE_UP: Duration = Duration::from_secs(2);
+
 /// Runs the due wake-up of the parent with `code`.
 async fn turn<F>(fx: &DurableFixture, code: F) -> Result<DurableWakeUpReport, BrokerError>
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
+    turn_with(fx, DurableRunOptions::for_test_url(fx.db.url()), code).await
+}
+
+/// [`turn`] in a wake-up with the time limit [`SHORT_WAKE_UP`].
+async fn short_turn<F>(fx: &DurableFixture, code: F) -> Result<DurableWakeUpReport, BrokerError>
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
+    let options = DurableRunOptions {
+        wake_up_time_limit: SHORT_WAKE_UP,
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    };
+    turn_with(fx, options, code).await
+}
+
+async fn turn_with<F>(
+    fx: &DurableFixture,
+    options: DurableRunOptions,
+    code: F,
+) -> Result<DurableWakeUpReport, BrokerError>
 where
     F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
 {
@@ -51,7 +83,7 @@ where
         Arc::clone(&fx.pool),
         StatementLog::Off,
         &begun,
-        &DurableRunOptions::for_test_url(fx.db.url()),
+        &options,
         code,
     )
     .await
@@ -163,7 +195,7 @@ async fn lose_the_worker_in_an_inline_step(fx: &DurableFixture) {
         failure: WakeUpFailureKind::UnblamedSeatEnd {
             ended_how: SeatEndCode::WorkerLost,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },
@@ -188,7 +220,7 @@ async fn a_refused_end_of_an_inline_step_that_returned_may_clear() {
     let _run = fx.start_parent(b"{}").await;
     refuse_end_writes(fx.db.client()).await;
 
-    let ended = turn(&fx, runs_an_inline_step(Ok(b"1".to_vec()))).await;
+    let ended = short_turn(&fx, runs_an_inline_step(Ok(b"1".to_vec()))).await;
 
     assert_may_clear(&ended);
 }
@@ -205,7 +237,7 @@ async fn a_refused_end_of_an_inline_step_that_failed_may_clear() {
         retryable: false,
     };
 
-    let ended = turn(&fx, runs_an_inline_step(Err(failure))).await;
+    let ended = short_turn(&fx, runs_an_inline_step(Err(failure))).await;
 
     assert_may_clear(&ended);
 }
@@ -406,5 +438,125 @@ async fn an_inline_step_that_fails_in_the_ending_of_its_run_gets_no_retry() {
         (ends, superseded),
         (1, 0),
         "the ending run plans another attempt: {ended:?}"
+    );
+}
+
+/// How long a test waits for a statement that must wait for a lock.
+const LOCK_WAIT_SEEN_WITHIN: Duration = Duration::from_secs(20);
+
+/// Waits until a statement in the database of `observer` waits for a lock.
+async fn wait_until_a_statement_waits(observer: &tokio_postgres::Client) {
+    let waits = async {
+        loop {
+            let waiting: i64 = observer
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity \
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                    &[],
+                )
+                .await
+                .expect("read the sessions of the database")
+                .get(0);
+            if waiting > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(LOCK_WAIT_SEEN_WITHIN, waits)
+        .await
+        .expect("a statement of the wake-up waits for the lock");
+}
+
+/// The phase of `turn` while one of its statements waits for the lock that
+/// `holder` has, and the end of the turn after `holder` gave the lock back.
+async fn phase_at_the_lock<T>(
+    fx: &DurableFixture,
+    holder: &tokio_postgres::Client,
+    phase: &WakeUpPhaseTracker,
+    turn: impl std::future::Future<Output = T>,
+) -> (WakeUpPhase, T) {
+    let observer = fx.db.connect().await;
+    let mut turn = Box::pin(turn);
+    let seen = tokio::select! {
+        _ended = &mut turn => panic!("the turn ended and met no lock"),
+        () = wait_until_a_statement_waits(&observer) => phase.current(),
+    };
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("give the lock back");
+    (seen, turn.await)
+}
+
+/// The options of a turn whose phase the test reads.
+fn options_with(fx: &DurableFixture, phase: &WakeUpPhaseTracker) -> DurableRunOptions {
+    DurableRunOptions {
+        phase: phase.clone(),
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    }
+}
+
+/// The code of the run returned, and the write of its end waits for the run
+/// row.
+#[tokio::test]
+async fn the_end_write_of_a_returned_run_is_in_the_phase_of_a_database_call() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let holder = Arc::new(fx.db.connect().await);
+    let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
+    let in_the_code = Arc::clone(&holder);
+
+    let returns = turn_with(&fx, options_with(&fx, &phase), move |_ctx| {
+        Box::pin(async move {
+            let hold = format!(
+                "BEGIN; SELECT 1 FROM horsies.horsies_workflow_runs WHERE id = '{run}' FOR UPDATE"
+            );
+            in_the_code
+                .batch_execute(&hold)
+                .await
+                .expect("hold the run row");
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    });
+    let (seen, ended) = phase_at_the_lock(&fx, &holder, &phase, returns).await;
+
+    assert!(seen.is_database_call_phase(), "{seen:?}");
+    assert!(
+        matches!(&ended, Ok(report) if matches!(report.outcome, DurableTurnOutcome::Completed { .. })),
+        "{ended:?}"
+    );
+}
+
+/// The run was cancelled, no code of it runs, and the cancel of its open step
+/// waits for the queue entry of the step.
+#[tokio::test]
+async fn the_drain_of_an_ending_is_in_the_phase_of_a_database_call() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let started = turn(&fx, waits_for_steps(1)).await;
+    assert!(
+        matches!(&started, Ok(report) if matches!(report.outcome, DurableTurnOutcome::Suspend { .. })),
+        "{started:?}"
+    );
+    cancel(&fx, run).await;
+    let holder = fx.db.connect().await;
+    let hold = format!(
+        "BEGIN; SELECT 1 FROM horsies.horsies_attempt_queue \
+         WHERE workflow_run_id = '{run}' FOR UPDATE"
+    );
+    holder
+        .batch_execute(&hold)
+        .await
+        .expect("hold the queue entry of the step");
+    let phase = WakeUpPhaseTracker::new(WakeUpPhase::ReplayOrUserCode);
+
+    let drains = turn_with(&fx, options_with(&fx, &phase), waits_for_steps(1));
+    let (seen, ended) = phase_at_the_lock(&fx, &holder, &phase, drains).await;
+
+    assert!(seen.is_database_call_phase(), "{seen:?}");
+    assert!(
+        matches!(&ended, Ok(report) if matches!(report.outcome, DurableTurnOutcome::Cancelled { .. })),
+        "{ended:?}"
     );
 }

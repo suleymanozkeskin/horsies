@@ -222,7 +222,8 @@ pub enum WakeUpBodyDecision {
     QuarantinedWorkflowRun { steps_recorded: i32 },
     /// Durable workflow moved to a new segment (`ended_how = 6`).
     NewSegment { steps_recorded: i32 },
-    /// Body encountered a transient database error (NEVER blamed / NEVER increments crash_count).
+    /// Body encountered a transient database error (`ended_how = 26`; NEVER blamed / NEVER
+    /// increments crash_count).
     TransientDbFailure {
         steps_recorded: i32,
         retry_due_at: Option<DateTime<Utc>>,
@@ -481,7 +482,9 @@ impl WakeUpCommitter for PostgresWakeUpCommitter {
                     | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
                     | SeatEndCode::StoredInputUnreadable
                     | SeatEndCode::SeatOccupantLeaseExpired
-                    | SeatEndCode::SeatDefect) => {
+                    | SeatEndCode::SeatDefect
+                    | SeatEndCode::DatabaseCallFailed
+                    | SeatEndCode::InlineStepStoppedByDatabaseFailure) => {
                         record_wake_up_crash_or_quarantine(
                             &self.pool,
                             self.log,

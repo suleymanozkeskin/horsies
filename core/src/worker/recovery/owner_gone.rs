@@ -164,6 +164,21 @@ static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
+/// Reads the begun or stop-requested (`state IN (3, 5)`) attempt entries of
+/// the task runs `$2` that worker `$1` holds, by their key.
+static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
+    "read_begun_attempts_of_runs",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM horsies.horsies_attempt_queue \
+     WHERE task_run_id = ANY($2) \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+     ORDER BY task_run_id",
+    &[ParameterType::Int4, ParameterType::UuidArray],
+);
+
 /// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
 /// `$1` via `horsies_wake_up_queue_claimed_by_worker` in ascending
 /// `workflow_run_id` order, after the workflow run `$3`.

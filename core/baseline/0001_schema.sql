@@ -1440,9 +1440,10 @@ CREATE TABLE horsies_task_run_ends (
     claims smallint NULL,                 -- the claims of the final attempt (more than 1: a lease expired or a
                                           -- release)
     ended_how smallint NULL,              -- how the final attempt ended on its seat: the seat end code list of the
-                                          -- wake-up record, attempt codes 7-14, 16, 19-25 (22: an inline step stopped
-                                          -- by its wake-up's time limit; 23: the stored input does not decode, code
-                                          -- 26; 24, 25: the split of code 7)
+                                          -- wake-up record, attempt codes 7-14, 16, 19-25, 27 (22: an inline step
+                                          -- stopped by its wake-up's time limit; 23: the stored input does not
+                                          -- decode; 24, 25: the split of code 7; 27: the end of an inline step was
+                                          -- not written, because a database call of its wake-up failed)
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
@@ -1483,7 +1484,7 @@ CREATE TABLE horsies_task_run_ends (
         AND (final_attempt IS NULL) = (ended_how IS NULL)
     ),
     CONSTRAINT horsies_task_run_ends_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27)
     ),
     CONSTRAINT horsies_task_run_ends_attempt_range CHECK (final_attempt BETWEEN 1 AND 32767 AND claims >= 1),
     CONSTRAINT horsies_task_run_ends_began_before_end CHECK (began_at <= ended_at AND claimed_at <= began_at),
@@ -1589,8 +1590,8 @@ CREATE TABLE horsies_task_run_superseded_attempts (
     attempt smallint NOT NULL,
     claims smallint NOT NULL,             -- the claims of this attempt
     ended_how smallint NOT NULL,          -- how this attempt ended on its seat: attempt codes 7-14, 16, 19, 21, 22,
-                                          -- 24, 25 (20 ends the task run, so it is never superseded; 23 is never
-                                          -- retried)
+                                          -- 24, 25, 27 (20 ends the task run, so it is never superseded; 23 is
+                                          -- never retried)
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
@@ -1605,7 +1606,7 @@ CREATE TABLE horsies_task_run_superseded_attempts (
     CONSTRAINT horsies_task_run_superseded_attempts_attempt_range CHECK (attempt BETWEEN 1 AND 32766 AND claims >= 1),
     CONSTRAINT horsies_task_run_superseded_attempts_ended_by_known CHECK (ended_by IN (1, 2)),
     CONSTRAINT horsies_task_run_superseded_attempts_ended_how_known CHECK (
-        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25)
+        ended_how IN (7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 21, 22, 24, 25, 27)
     ),
     CONSTRAINT horsies_task_run_superseded_attempts_times CHECK (
         claimed_at <= began_at AND began_at <= ended_at AND ended_at <= retry_due_at
@@ -2296,7 +2297,8 @@ CREATE TABLE horsies_workflow_run_published_values (
 -- crash count: a crash counts only with a certain culprit (8, 9, 13, 14: blamed). A death of a reused child process
 -- that held only this wake-up is not a certain culprit (16): the next wake-up runs alone in a fresh child process,
 -- and only a crash there counts (the fresh-process confirmation). A time limit is blamed only on a seat alone and
--- outside a horsies database call (9); else 17 or 18. A neighbour is never blamed (12, 21).
+-- outside a horsies database call (9); else 17 or 18. A horsies database call that failed is no time limit (26, not
+-- blamed). A neighbour is never blamed (12, 21).
 CREATE TABLE horsies_workflow_run_wake_ups (
     workflow_run_id uuid NOT NULL,
     wake_up_generation bigint NOT NULL,
@@ -2331,8 +2333,10 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- child process was killed at the maximum drain time (never blamed; the
                                           -- attempt code NEIGHBOUR_STUCK), 24 its child process's seat occupant lease
                                           -- expired (exit 83; not blamed), 25 a seat defect: the seat failed and the
-                                          -- worker killed its child process (not blamed). When the worker process is
-                                          -- gone, the reaper writes 10
+                                          -- worker killed its child process (not blamed), 26 a horsies database call
+                                          -- of the wake-up failed for a cause that can clear: a lost connection, a
+                                          -- deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is
+                                          -- due again at once). When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
@@ -2341,10 +2345,11 @@ CREATE TABLE horsies_workflow_run_wake_ups (
     span_id bigint NOT NULL, -- the span id of this wake-up
     CONSTRAINT horsies_workflow_run_wake_ups_pkey PRIMARY KEY (workflow_run_id, wake_up_generation, retention_class_id),
     CONSTRAINT horsies_workflow_run_wake_ups_span_id_nonzero CHECK (span_id <> 0),
-    CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25)),
-    -- Codes 19, 20, 22 and 23 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
-    -- time limit; 23: the stored input of an attempt does not decode); codes 21, 24 and 25 are for attempts and
-    -- wake-ups.
+    CONSTRAINT horsies_workflow_run_wake_ups_how_known CHECK (ended_how BETWEEN 1 AND 18 OR ended_how IN (21, 24, 25, 26)),
+    -- Codes 19, 20, 22, 23 and 27 of the seat end list are attempt codes (22: an inline step stopped by its wake-up's
+    -- time limit; 23: the stored input of an attempt does not decode; 27: the end of an inline step was not written,
+    -- because a database call of its wake-up failed); codes 21, 24 and 25 are for attempts and wake-ups; code 26 is
+    -- for wake-ups only.
     CONSTRAINT horsies_workflow_run_wake_ups_times CHECK (began_at <= ended_at AND steps_recorded >= 0),
     -- how the child process of the seat occupant ended, exactly for the seat ends that follow a child process exit (a
     -- kill whose exit the worker did not see: exit_kind 5); admitted on 9 and 17 (an occupant past its own time limit or

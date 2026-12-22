@@ -43,7 +43,7 @@ use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::AttemptLineage;
 use crate::core::value_codec::CodecRoot;
-use crate::db::CorePool;
+use crate::db::{CheckoutClass, CorePool};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::cancel_router::LiveWakeUps;
@@ -107,7 +107,6 @@ fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinato
                 ExecutionMode::Isolated,
             )]),
             wake_up_routes: Vec::new(),
-            wake_up_isolated_routes: HashMap::new(),
             registered_workflow_versions: RegisteredWorkflowVersions::default(),
             segment_limits: HashMap::new(),
             wake_up_policy: None,
@@ -422,6 +421,12 @@ async fn a_step_whose_begin_loses_its_reply_after_the_other_tasks_began_is_begun
     assert_eq!(claimed.len(), 2);
     let proxy = TaskFaultProxy::start_for_url(h.db.url()).await;
     let pool = session_core_pool_for_test_url(&proxy.proxy_url_for(h.db.url()), 1);
+    // The first checkout of a pool commits a transaction of its own.
+    let opened = pool
+        .checkout_before(CheckoutClass::Batch, pool.worker_parent_work_deadline())
+        .await
+        .expect("open the proxied connection");
+    drop(opened);
     // The begin of the plain task is in autocommit and sends no COMMIT.
     proxy.arm(WireFaultRule::ResetOnNextCommitReply);
 

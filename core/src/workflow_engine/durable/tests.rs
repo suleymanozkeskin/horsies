@@ -136,6 +136,9 @@ impl DurableFixture {
                     BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
                         .as_str()
                         .to_owned(),
+                    BuiltInCode::InlineStepStoppedByDatabaseFailure
+                        .as_str()
+                        .to_owned(),
                     BuiltInCode::ResultTooLarge.as_str().to_owned(),
                     "APP_DECLARED_ERR".to_owned(),
                 ],

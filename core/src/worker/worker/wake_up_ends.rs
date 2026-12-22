@@ -617,7 +617,9 @@ fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => NotWrittenEnd::Failure(failure(code)),
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => NotWrittenEnd::Failure(failure(code)),
     }
 }
 
@@ -668,6 +670,13 @@ mod tests {
             not_written_end(SeatEndCode::TimeLimitInDatabaseCall),
             NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ..
+            })
+        ));
+        assert!(matches!(
+            not_written_end(SeatEndCode::DatabaseCallFailed),
+            NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
+                ended_how: SeatEndCode::DatabaseCallFailed,
                 ..
             })
         ));

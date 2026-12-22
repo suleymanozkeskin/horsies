@@ -22,8 +22,8 @@ use crate::db::step_gate::{with_step_gate, SessionIndex, StepArrival, StepGate};
 use crate::db::COMMIT_STATEMENT_NAME;
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
 use crate::workflow_engine::wake_up::{
-    record_wake_up_crash_or_quarantine, BegunWakeUp, WakeUpCrashRecordRequest, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// The one gated session of a test: the wake-up.
@@ -105,7 +105,7 @@ pub(super) async fn recover_lost_wake_up(h: &GraphTestHarness, begun: &BegunWake
         failure: WakeUpFailureKind::UnblamedSeatEnd {
             ended_how: SeatEndCode::WorkerLost,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },

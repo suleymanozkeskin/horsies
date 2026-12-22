@@ -660,6 +660,56 @@ mod tests {
         fx.db.drop().await;
     }
 
+    /// A start whose reply was lost comes again with its own ids, after its run
+    /// ended and its key expired with it: it is the same call, so it gets its
+    /// first answer. Another call with the key starts a run of its own.
+    #[tokio::test]
+    async fn a_keyed_start_that_comes_again_after_its_run_ended_gets_its_first_answer() {
+        let fx = setup_workflow_fixture().await;
+        let config = PrepareWorkflowStartConfig::default();
+        let mut item =
+            WorkflowStartItem::new("wf.durable", Some(1), fx.period_class_id, b"{}".to_vec());
+        item.once = Some(SendOnce::new("kept-until-the-end", 0).unwrap());
+        let prepared = prepare_workflow_start(&item, &config).unwrap();
+        let (drain, mode) = (NoticeDrain::LeaveInOutbox, StartMode::Fresh);
+        let first = start_workflow(&fx.pool, StatementLog::Off, drain, &prepared, mode)
+            .await
+            .expect("the first copy commits");
+        let ended: String = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                &[&prepared.workflow_run_id, &fx.period_class_id],
+            )
+            .await
+            .expect("end the run")
+            .get(0);
+        assert_eq!(ended, "ENDED");
+
+        let again = start_workflow(&fx.pool, StatementLog::Off, drain, &prepared, mode).await;
+        assert_eq!(
+            again.expect("the same call again has an answer").item,
+            first.item
+        );
+
+        let other = prepare_workflow_start(&item, &config).unwrap();
+        let of_other = start_workflow(&fx.pool, StatementLog::Off, drain, &other, mode)
+            .await
+            .expect("another call takes the expired key");
+        assert!(
+            matches!(
+                of_other.item,
+                StartWorkflowItemOutcome::Started { workflow_run_id, .. }
+                    if workflow_run_id == other.workflow_run_id
+            ),
+            "{:?}",
+            of_other.item
+        );
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
     #[tokio::test]
     async fn keyed_workflow_start_once_zero_positive_forever_conflict_and_six_way_concurrent_race()
     {

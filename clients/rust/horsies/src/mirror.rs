@@ -873,6 +873,9 @@ pub(crate) fn built_in_code_to_core(value: BuiltInCode) -> horsies_core::catalog
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         }
+        BuiltInCode::InlineStepStoppedByDatabaseFailure => {
+            horsies_core::catalog::BuiltInCode::InlineStepStoppedByDatabaseFailure
+        }
         BuiltInCode::AttemptCrashedItsChildProcess => {
             horsies_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess
         }
@@ -990,6 +993,9 @@ pub(crate) fn built_in_code_of_core(value: horsies_core::catalog::BuiltInCode) -
         horsies_core::catalog::BuiltInCode::TaskStuck => BuiltInCode::TaskStuck,
         horsies_core::catalog::BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => {
             BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
+        }
+        horsies_core::catalog::BuiltInCode::InlineStepStoppedByDatabaseFailure => {
+            BuiltInCode::InlineStepStoppedByDatabaseFailure
         }
         horsies_core::catalog::BuiltInCode::AttemptCrashedItsChildProcess => {
             BuiltInCode::AttemptCrashedItsChildProcess
@@ -3173,6 +3179,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::TaskTimeout => None,
         ReasonCode::TaskStuck => None,
         ReasonCode::InlineStepStoppedByWakeUpTimeLimit => None,
+        ReasonCode::InlineStepStoppedByDatabaseFailure => None,
         ReasonCode::AttemptCrashedItsChildProcess => None,
         ReasonCode::AttemptLostWithSharedChildProcess => None,
         ReasonCode::AttemptLostWhenReusedChildProcessDied => None,

@@ -6,12 +6,17 @@
 //!   of the worker, or by a panic of the engine.
 //! - The body is dropped, and its drop confirmed, before the final commit
 //!   starts.
-//! - A body that does not stop within its cancel grace ends the turn with
-//!   the stuck frame, and nothing is committed.
-//! - A cancel of the worker ends the wake-up as a clean yield, unless the
-//!   body met a database failure at its stop: the wake-up then ends as that
-//!   failure, because the body can have left an attempt in flight. A panic
-//!   of the engine at the stop commits nothing.
+//! - A body that goes on after the time limit for longer than its cancel
+//!   grace ends the turn with the stuck frame, and nothing is committed.
+//! - A cancel of the worker asks the body to stop and makes no body stuck
+//!   sooner: the host waits for it as long as without the cancel. The worker
+//!   holds the bound of its own stop: at its drain deadline it kills the
+//!   child of a body that goes on, and the wake-up ends as lost at the
+//!   shutdown, not blamed.
+//! - A wake-up whose body stopped after a cancel of the worker ends as a
+//!   clean yield, unless the body met a database failure at its stop: the
+//!   wake-up then ends as that failure, because the body can have left an
+//!   attempt in flight. A panic of the engine at the stop commits nothing.
 //! - Effects: it starts the body through the body factory, reads the control
 //!   channel, and calls the committer once (with a reconciliation after an
 //!   unknown outcome). It writes nothing else.
@@ -37,8 +42,8 @@ use tokio_util::sync::CancellationToken;
 use super::body_task::{BodyEnd, BodyTask};
 use super::{
     commit_with_reconciliation, linger_after_suspend, linger_window_of,
-    resolve_wake_up_time_limit_code, stop_body_within_grace, BodyDropSentinel, HostedWakeUp,
-    LingerEnd, LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
+    resolve_wake_up_time_limit_code, stop_body_within, BodyDropSentinel, HostedWakeUp, LingerEnd,
+    LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
     WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError,
     WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome,
 };
@@ -85,9 +90,10 @@ enum RunEnd {
     Returns(WakeUpTurnOutcome),
 }
 
-/// Whether the body stopped within its cancel grace, and with which end.
+/// Whether the body stopped in the time that it had for it, and with which
+/// end.
 enum Stopped {
-    InGrace(BodyEnd),
+    InTime(BodyEnd),
     Stuck(WakeUpStuckFrame),
 }
 
@@ -169,7 +175,7 @@ fn ends_by_database_failure(
     body_dropped: Arc<AtomicBool>,
 ) -> RunEnd {
     ends(
-        SeatEndCode::TimeLimitInDatabaseCall,
+        SeatEndCode::DatabaseCallFailed,
         WakeUpPhase::HorsiesDbCall,
         retry_due_at,
         true,
@@ -177,8 +183,8 @@ fn ends_by_database_failure(
     )
 }
 
-/// The stuck frame of a body that did not stop in its cancel grace while
-/// the wake-up was in `phase`. Pure.
+/// The stuck frame of a body that did not stop in its time while the
+/// wake-up was in `phase`. Pure.
 fn stuck_frame(hosted: &HostedWakeUp, phase: WakeUpPhase) -> WakeUpStuckFrame {
     let name = LeftoverName::cut("wake_up_body");
     let Ok(work) = StuckWork::new(1, 0, vec![name]) else {
@@ -276,9 +282,10 @@ impl<'a> Turn<'a> {
             StepExit::Panicked(cause) => self.engine_panicked(cause),
             StepExit::TimeLimitFired(task) => {
                 let fired_in = self.phase.current();
-                match self.stop_body(task, &control).await {
+                let grace = self.hosted.policy.cancel_grace;
+                match self.stop_body(task, &control, grace).await {
                     Stopped::Stuck(frame) => RunEnd::Returns(WakeUpTurnOutcome::Stuck(frame)),
-                    Stopped::InGrace(ended) => {
+                    Stopped::InTime(ended) => {
                         self.count_steps_of(&ended);
                         let code =
                             resolve_wake_up_time_limit_code(self.hosted.seat_kind, fired_in, true);
@@ -288,9 +295,10 @@ impl<'a> Turn<'a> {
             }
             StepExit::ExternalCancel(task) => {
                 let cancelled_in = self.phase.current();
-                match self.stop_body(task, &control).await {
+                let time = self.time_to_stop_for_the_worker();
+                match self.stop_body(task, &control, time).await {
                     Stopped::Stuck(frame) => RunEnd::Returns(WakeUpTurnOutcome::Stuck(frame)),
-                    Stopped::InGrace(ended) => {
+                    Stopped::InTime(ended) => {
                         self.after_cancel(ended, cancelled_in, control.dropped)
                     }
                 }
@@ -309,9 +317,19 @@ impl<'a> Turn<'a> {
         }))
     }
 
+    /// The time that a body has to stop after a cancel of the worker: what is
+    /// left of the time limit of the wake-up, and the cancel grace. A body that
+    /// nobody cancelled has the same time, so a cancel makes no body stuck
+    /// sooner. The worker kills the child at its drain deadline when that comes
+    /// first.
+    fn time_to_stop_for_the_worker(&self) -> Duration {
+        self.time_left()
+            .saturating_add(self.hosted.policy.cancel_grace)
+    }
+
     /// The end of a wake-up that the worker cancelled in `cancelled_in`, and
-    /// whose body stopped within its grace with `ended`: a clean yield, or the
-    /// database failure that the body met at its stop.
+    /// whose body then stopped with `ended`: a clean yield, or the database
+    /// failure that the body met at its stop.
     ///
     /// # Panics
     ///
@@ -420,15 +438,13 @@ impl<'a> Turn<'a> {
         )
     }
 
-    /// Cancels the body that still runs and waits for it within the cancel
-    /// grace of the wake-up.
-    async fn stop_body(&self, task: BodyTask, control: &BodyControl) -> Stopped {
+    /// Cancels the body that still runs and waits for its end, for at most
+    /// `time`.
+    async fn stop_body(&self, task: BodyTask, control: &BodyControl, time: Duration) -> Stopped {
         let phase_when_stopped = self.phase.current();
         control.cancel.cancel();
-        let stopped =
-            stop_body_within_grace(task, &control.dropped, self.hosted.policy.cancel_grace).await;
-        match stopped {
-            StoppedBody::InGrace(ended) => Stopped::InGrace(ended),
+        match stop_body_within(task, &control.dropped, time).await {
+            StoppedBody::InTime(ended) => Stopped::InTime(ended),
             StoppedBody::Stuck => Stopped::Stuck(stuck_frame(self.hosted, phase_when_stopped)),
         }
     }

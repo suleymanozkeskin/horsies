@@ -510,7 +510,7 @@ pub struct WakeUpEndedFrame {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
     pub claim_generation: i64,
-    /// Database `SeatEndCode` value (`1..=18`, `21`, `24`, `25`).
+    /// Database `SeatEndCode` value (`1..=18`, `21`, `24..=26`).
     pub ended_how: i16,
     pub steps_recorded: i32,
     pub phase_at_end: WakeUpPhase,

@@ -104,25 +104,26 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     ],
 );
 
-static CALL_RELEASE_UNREACHED_CONFIRMATION: TypedStatement = TypedStatement::new(
-    "wake_up_call_release_unreached_confirmation",
-    "SELECT horsies.horsies_release_unreached_confirmation($1, $2, $3, $4) AS status",
+static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
+    "wake_up_call_release_unreached_wake_up",
+    "SELECT horsies.horsies_release_unreached_wake_up($1, $2, $3, $4, $5) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Int8,
+        ParameterType::Bool,
     ],
 );
 
-static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
-    "wake_up_call_release_unreached_wake_up",
-    "SELECT horsies.horsies_release_unreached_wake_up($1, $2, $3, $4) AS status",
+static READ_RECORDED_STEPS: TypedStatement = TypedStatement::new(
+    "wake_up_read_recorded_steps",
+    "SELECT steps_recorded AS steps_of_record FROM horsies.horsies_workflow_run_wake_ups \
+     WHERE workflow_run_id = $1 AND wake_up_generation = $2 AND retention_class_id = $3",
     &[
         ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
         ParameterType::Int8,
+        ParameterType::Int2,
     ],
 );
 
@@ -374,6 +375,42 @@ pub enum StepsRecorded {
 }
 
 impl StepsRecorded {
+    /// The count for the record of a wake-up that ended with `ended_how` after
+    /// the runs of its engine reported `reported` steps. An engine that ends its
+    /// wake-up reports every step. After any other end (a time limit, a failed
+    /// database call, a loss) the server counts. Pure.
+    pub(crate) const fn at_end(ended_how: SeatEndCode, reported: i32) -> Self {
+        match ended_how {
+            SeatEndCode::Suspended
+            | SeatEndCode::ReArmed
+            | SeatEndCode::Yielded
+            | SeatEndCode::WorkflowRunEnded
+            | SeatEndCode::QuarantinedWorkflowRun
+            | SeatEndCode::NewSegment => Self::Known(reported),
+            SeatEndCode::WorkerShutdownDrainBound
+            | SeatEndCode::CrashedAloneInFreshChildProcess
+            | SeatEndCode::TimeLimitAloneInOwnCode
+            | SeatEndCode::WorkerLost
+            | SeatEndCode::LostWithSharedChildProcess
+            | SeatEndCode::KilledAsNeighbourOfBlockedLoop
+            | SeatEndCode::BlockedSharedEventLoop
+            | SeatEndCode::StuckChildKilled
+            | SeatEndCode::EndNotRecorded
+            | SeatEndCode::LostInReusedChildProcess
+            | SeatEndCode::TimeLimitOnSharedSeat
+            | SeatEndCode::TimeLimitInDatabaseCall
+            | SeatEndCode::BodyEnded
+            | SeatEndCode::StoppedAtStopRequest
+            | SeatEndCode::KilledAsNeighbourOfStuckOccupant
+            | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::StoredInputUnreadable
+            | SeatEndCode::SeatOccupantLeaseExpired
+            | SeatEndCode::SeatDefect
+            | SeatEndCode::DatabaseCallFailed
+            | SeatEndCode::InlineStepStoppedByDatabaseFailure => Self::CountFromJournal,
+        }
+    }
+
     /// The parameter `p_steps_recorded` of the statements that write a wake-up
     /// record: none asks the server to count. Pure.
     fn parameter(self) -> Option<i32> {
@@ -382,6 +419,22 @@ impl StepsRecorded {
             Self::CountFromJournal => None,
         }
     }
+}
+
+/// The primary key of the record of one wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WakeUpRecordKey {
+    pub run: WorkflowRunLocation,
+    /// The claim generation under which the wake-up began.
+    pub wake_up_generation: i64,
+}
+
+/// What a read of the step count of a wake-up record found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordedSteps {
+    Counted(u64),
+    /// The wake-up has no record: it never began, or its end is not written.
+    NoRecord,
 }
 
 /// Outcome returned by `horsies_release_wake_up` wrappers.
@@ -534,7 +587,7 @@ pub enum WakeUpFailureKind {
         next_due_at: Option<DateTime<Utc>>,
         next_route_id: Option<i32>,
     },
-    /// Unblamed seat end (`7`, `10`, `11`, `12`, `17`, `18`, `21`, `24`, `25`):
+    /// Unblamed seat end (`7`, `10`, `11`, `12`, `17`, `18`, `21`, `24`, `25`, `26`):
     /// NEVER increments `wake_up_crash_count`.
     UnblamedSeatEnd {
         ended_how: SeatEndCode,
@@ -544,8 +597,9 @@ pub enum WakeUpFailureKind {
         next_route_id: Option<i32>,
     },
     /// Transient database, connection, lock, or statement-timeout failure:
-    /// recorded as unblamed `SeatEndCode::TimeLimitInDatabaseCall` (`18`) and
-    /// NEVER increments `wake_up_crash_count`.
+    /// recorded as unblamed `SeatEndCode::DatabaseCallFailed` (`26`) and
+    /// NEVER increments `wake_up_crash_count`. A time limit that fires inside
+    /// a database call is an unblamed seat end of its own (`18`).
     TransientDatabaseError {
         steps_recorded: StepsRecorded,
         retry_due_at: Option<DateTime<Utc>>,
@@ -602,6 +656,9 @@ pub struct ReconciledWorkerWakeUps {
     pub released_unhosted: usize,
     /// Unhosted claimed wake-up rows that had already changed before release.
     pub skipped: usize,
+    /// The claims of the rows in `released_unhosted`. One that had begun has a
+    /// wake-up record, whose steps the server counted.
+    pub(crate) released: Vec<WakeUpRecordKey>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,7 +1081,7 @@ pub async fn release_wake_up_unhosted(
 
 /// Releases the fresh-process confirmation `claim_generation` of
 /// `workflow_run_id`, claimed or begun, which never reached its fresh child,
-/// with no wake-up record (`horsies_release_unreached_confirmation`): the
+/// with no wake-up record (`horsies_release_unreached_wake_up`): the
 /// begun generation of the run goes back to the generation of its last record
 /// (the code-16 record of the loss), so the next begin of the run is again a
 /// fresh-process confirmation; the entry waits on the `ISOLATED` route of the
@@ -1049,15 +1106,16 @@ pub async fn release_unreached_confirmation(
         worker_id,
         claim_generation,
     };
-    release_with_no_record(pool, log, &CALL_RELEASE_UNREACHED_CONFIRMATION, &claim).await
+    release_with_no_record(pool, log, &claim, UnreachedKind::Confirmation).await
 }
 
 /// Releases the begun wake-up `claim_generation` of `workflow_run_id`, which
 /// no child process took, with no wake-up record
 /// (`horsies_release_unreached_wake_up`): none of its code ran. The begun
 /// generation of the run goes back to the generation of its last record, or
-/// to none, so no read shows that it began; the entry waits again on its
-/// route, due at once, with its permits returned.
+/// to none, so no read shows that it began; the entry waits again, due at
+/// once, with its permits returned, on the route of the seat that it had, of
+/// the run's effective version.
 ///
 /// Outcomes and errors: as [`release_unreached_confirmation`].
 pub async fn release_unreached_wake_up(
@@ -1074,7 +1132,7 @@ pub async fn release_unreached_wake_up(
         worker_id,
         claim_generation,
     };
-    release_with_no_record(pool, log, &CALL_RELEASE_UNREACHED_WAKE_UP, &claim).await
+    release_with_no_record(pool, log, &claim, UnreachedKind::AnyOther).await
 }
 
 /// The claim of a wake-up that no child process took.
@@ -1085,14 +1143,26 @@ struct UnreachedClaim {
     claim_generation: i64,
 }
 
-/// Calls `statement`, a release of `claim` that writes no wake-up record, in
-/// a transaction of its own, and reads its status.
+/// Which wake-up no child process took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnreachedKind {
+    /// The wake-up after a loss in a reused child process: only a fresh
+    /// isolated child runs it.
+    Confirmation,
+    /// The next wake-up takes the seat that this one had.
+    AnyOther,
+}
+
+/// Releases `claim`, a wake-up of `kind` that no child process took, with no
+/// wake-up record, in a transaction of its own, and reads its status.
 async fn release_with_no_record(
     pool: &CorePool,
     log: StatementLog,
-    statement: &'static TypedStatement,
     claim: &UnreachedClaim,
+    kind: UnreachedKind,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let statement = &CALL_RELEASE_UNREACHED_WAKE_UP;
+    let is_confirmation = kind == UnreachedKind::Confirmation;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, statement, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
@@ -1102,6 +1172,7 @@ async fn release_with_no_record(
         .value(&claim.retention_class_id)
         .value(&claim.worker_id)
         .value(&claim.claim_generation)
+        .value(&is_confirmation)
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, statement)?;
@@ -1267,7 +1338,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 request.retention_class_id,
                 request.worker_id,
                 request.claim_generation,
-                SeatEndCode::TimeLimitInDatabaseCall,
+                SeatEndCode::DatabaseCallFailed,
                 None,
                 *steps_recorded,
                 *retry_due_at,
@@ -1496,6 +1567,34 @@ pub async fn reconcile_lost_wake_up_reply(
     })
 }
 
+/// Reads the step count in the wake-up record `key`, by its primary key.
+///
+/// Errors: the checkout or the statement failed; a row that does not decode.
+pub(crate) async fn read_recorded_steps(
+    pool: &CorePool,
+    log: StatementLog,
+    key: WakeUpRecordKey,
+) -> Result<RecordedSteps, BrokerError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &READ_RECORDED_STEPS, deadline).await?;
+    let bound = READ_RECORDED_STEPS
+        .bind()
+        .value(&key.run.workflow_run_id)
+        .value(&key.wake_up_generation)
+        .value(&key.run.retention_class_id)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(RecordedSteps::NoRecord);
+    };
+    let steps: i32 = column(&row, &READ_RECORDED_STEPS, "steps_of_record")?;
+    let steps = u64::try_from(steps).map_err(|_negative| RowDecodeError::Shape {
+        statement: READ_RECORDED_STEPS.name(),
+        reason: format!("a wake-up record with {steps} steps breaks its CHECK"),
+    })?;
+    Ok(RecordedSteps::Counted(steps))
+}
+
 /// Scans `horsies_wake_up_queue` via `horsies_wake_up_queue_claimed_by_worker`
 /// after a worker reconnects or a wake-up claim, begin or end write errors,
 /// and releases any entries claimed by `worker_id` whose runs `locally_held`
@@ -1570,6 +1669,13 @@ pub async fn reconcile_worker_claimed_wake_ups(
             | WakeUpReleaseOutcome::Suspended
             | WakeUpReleaseOutcome::AlreadyEnded => {
                 summary.released_unhosted += 1;
+                summary.released.push(WakeUpRecordKey {
+                    run: WorkflowRunLocation {
+                        workflow_run_id,
+                        retention_class_id,
+                    },
+                    wake_up_generation: gen_id,
+                });
             }
             WakeUpReleaseOutcome::LostClaim
             | WakeUpReleaseOutcome::WakeUpAbsent
@@ -3397,6 +3503,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod database_failure_tests;
 #[cfg(test)]
 mod route_tests;
 #[cfg(test)]
