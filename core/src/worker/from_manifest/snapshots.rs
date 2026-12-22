@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use super::child_exits::Dispatched;
 use super::claimed_ahead::ClaimedAhead;
 use crate::broker::core_rows::StatementLog;
+use crate::core::config::worker_profile::is_valid_profile_name;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::history::purge::read_pinned_ranges;
 use crate::db::{CorePool, OversizedEvictions};
@@ -42,9 +43,8 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, is_valid_profile_name, write_worker_state_snapshot, ChildrenRss,
-    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
-    WorkerStateSnapshot,
+    collect_resource_metrics, write_worker_state_snapshot, ChildrenRss, ClassCounts,
+    HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState, WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.

@@ -3317,6 +3317,12 @@ SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, work
     CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END)
 $$;
 SELECT ddl_case('L', 'L12 worker snapshot: one child process', 'ACCEPT', l_snapshot());
+SELECT ddl_case('L', 'L12 worker snapshot: a worker name of 255 bytes with a space', 'ACCEPT',
+    replace(l_snapshot(), $x$'default'$x$, quote_literal('mail ' || repeat('w', 250))));
+SELECT ddl_case('L', 'L12 worker snapshot: an empty worker name', 'REFUSE horsies_worker_states_names',
+    replace(l_snapshot(), $x$'default'$x$, $x$''$x$));
+SELECT ddl_case('L', 'L12 worker snapshot: a worker name of 256 bytes', 'REFUSE horsies_worker_states_names',
+    replace(l_snapshot(), $x$'default'$x$, quote_literal(repeat('w', 256))));
 SELECT ddl_case('L', 'L12 worker snapshot: 64 child processes (MONITORING_LIST_CAP)', 'ACCEPT', l_snapshot(p_children => 64, p_child_count => 70));
 SELECT ddl_case('L', 'L12 worker snapshot: 65 child processes', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 65, p_child_count => 70));
 SELECT ddl_case('L', 'L12 worker snapshot: a list longer than its total', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 2, p_child_count => 1));

@@ -2788,7 +2788,7 @@ CREATE TABLE horsies_worker_states (
                                            -- because it registered no body for them (the health read lists their
                                            -- names), at most MONITORING_LIST_CAP
     hostname text NOT NULL,
-    profile_name text NULL,               -- the worker profile; NULL: no profile
+    profile_name text NULL,               -- the name of the worker, a free text; NULL: none
     CONSTRAINT horsies_worker_states_counts CHECK (
         attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
         AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0
@@ -2800,7 +2800,7 @@ CREATE TABLE horsies_worker_states (
     CONSTRAINT horsies_worker_states_handler_child_known CHECK (handler_child_state BETWEEN 1 AND 4),
     CONSTRAINT horsies_worker_states_names CHECK (
         octet_length(hostname) BETWEEN 1 AND 255
-        AND (profile_name IS NULL OR profile_name ~ '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$')
+        AND (profile_name IS NULL OR octet_length(profile_name) BETWEEN 1 AND 255)
     ),
     -- the lists: one dimension from 1 or empty, no NULL element, at most MONITORING_LIST_CAP elements, each list at
     -- most its total

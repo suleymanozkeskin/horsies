@@ -25,7 +25,7 @@ use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabasesManifest, RelayWakeManifest,
     APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
 };
-use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_LENGTH};
+use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment};
 use crate::telemetry::otlp::check_endpoint;
@@ -187,8 +187,8 @@ pub(crate) fn app_database_problems(
     }
 }
 
-/// `NAME_INVALID` for a worker name that is not a profile name: the worker
-/// start selects its profile by this name, and its snapshots store it.
+/// `NAME_INVALID` for a worker name that is no profile name
+/// ([`is_valid_profile_name`]): the snapshots of the worker store it.
 fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Found) {
     if is_valid_profile_name(name) {
         return;
@@ -197,8 +197,8 @@ fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Fou
         CheckProblemCode::NameInvalid,
         "worker",
         &format!(
-            "a worker name is 1 to {PROFILE_NAME_MAX_LENGTH} ASCII letters, digits, `_`, `.` or \
-             `-`, and the first is not `.` or `-`; the name is {name:?}"
+            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no character U+0000; the \
+             name is {name:?}"
         ),
         worker_site.location(),
     );

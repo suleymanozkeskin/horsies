@@ -714,7 +714,7 @@ CHECK constraints: 8.
 | `child_drain_deadline` | `timestamp with time zone[]` | no | the same children: when the worker kills it at the latest |
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
-| `profile_name` | `text` | yes | the worker profile; NULL: no profile |
+| `profile_name` | `text` | yes | the name of the worker, a free text; NULL: none |
 
 Indexes:
 

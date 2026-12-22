@@ -133,7 +133,7 @@ import { definitions } from "./tasks.ts";
 
 const created = Horsies.create(definitions, {
   database: { url: "not a url" },
-  worker: { name: "my worker", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
+  worker: { name: "", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
 });
 if (created.kind === "ERR") {
   for (const problem of created.error.problems) {
@@ -143,7 +143,7 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] NAME_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
+[PROBLEM] NAME_INVALID worker: a worker name is 1 to 255 bytes with no character U+0000; the name is ""
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 

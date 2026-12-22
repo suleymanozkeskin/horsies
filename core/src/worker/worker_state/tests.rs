@@ -100,19 +100,6 @@ fn base_snapshot(worker_id: i32) -> WorkerStateSnapshot {
 }
 
 #[test]
-fn profile_name_validation_matches_ddl_regex() {
-    assert!(is_valid_profile_name("default"));
-    assert!(is_valid_profile_name("_worker.prod-1"));
-    assert!(is_valid_profile_name(&"a".repeat(64)));
-
-    assert!(!is_valid_profile_name(""));
-    assert!(!is_valid_profile_name("-starts-with-dash"));
-    assert!(!is_valid_profile_name(".starts-with-dot"));
-    assert!(!is_valid_profile_name("has space"));
-    assert!(!is_valid_profile_name(&"a".repeat(65)));
-}
-
-#[test]
 fn validation_rejects_invalid_snapshot_fields() {
     let mut bad = base_snapshot(1);
     bad.attempts_running = -1;

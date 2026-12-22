@@ -3385,22 +3385,13 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
     );
 }
 
-/// The start of a worker takes 1 to 64 ASCII letters, digits, `_`, `.` or `-`
-/// with a first character that is not `.` or `-`. The check takes the same
-/// names and refuses each other one.
+/// A worker name is a free text that the state of the worker can store: 1 to 255
+/// bytes with no U+0000. The check refuses each other one, as the start does.
 #[test]
 fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
-    let longest = "w".repeat(64);
-    let too_long = "w".repeat(65);
-    for name in [
-        "",
-        "my worker",
-        "wörker",
-        "-orders",
-        ".orders",
-        "a\0b",
-        too_long.as_str(),
-    ] {
+    let longest = "w".repeat(255);
+    let too_long = "w".repeat(256);
+    for name in ["", "a\0b", too_long.as_str()] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         assert_eq!(
@@ -3409,7 +3400,7 @@ fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
             "{name:?}"
         );
     }
-    for name in ["orders", "_orders.eu-1", "9", longest.as_str()] {
+    for name in ["orders", "my worker", "wörker", "-orders", longest.as_str()] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         let codes = codes_of(fixture);
@@ -3424,7 +3415,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
     let site = DefinitionSite::Captured(source_location("app.py", 7, 3));
     let mut fixture = Fixture::clean();
     fixture.config_sites.worker = site.clone();
-    fixture.worker.name = "my worker".to_owned();
+    fixture.worker.name = String::new();
     fixture.worker.prefetch_buffer = 2_147_483_648;
     let Err(invalid) = fixture.checked() else {
         panic!("the check refuses the name and the prefetch buffer");
@@ -3436,7 +3427,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
     assert_eq!(name.code, CheckProblemCode::NameInvalid);
     assert_eq!(name.location, site.location());
     assert!(
-        name.detail.as_str().ends_with("the name is \"my worker\""),
+        name.detail.as_str().ends_with("the name is \"\""),
         "{}",
         name.detail.as_str()
     );
