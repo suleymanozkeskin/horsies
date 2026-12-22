@@ -4,6 +4,7 @@
 // and a hook run cancelled before any worker claims it.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
@@ -25,6 +26,12 @@ import {
 
 const CASE = "R1";
 const OPERATOR_CANCEL: H.CancelCause = "TASK_RUN_CANCELLED_BY_OPERATOR";
+
+/** The text of the WARNING record of a call that a child process made for a run that its worker no longer holds. */
+const CALL_OF_AN_UNHELD_RUN = "a relayed call for a run that the worker does not hold; nothing ran";
+
+/** The horsies calls of the abandoned body after its attempt ended: a publish, an output chunk and a send. */
+const LATE_CALLS = 3;
 
 function reasonKind(reason: unknown): string {
   return (reason as { readonly kind: string }).kind;
@@ -382,8 +389,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
       const prog = program(mode);
       const writer = helpersH.must(prog.abandonedWriter, "shared_async program lacks abandonedWriter");
       const label = "ABANDONED";
-
-      workers.start("reviews:shared_async", { name: "w1" });
+      const worker = workers.start("reviews:shared_async", { name: "w1" });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
@@ -425,6 +431,17 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         assert.deepEqual(lateSends, [], `an abandoned body started a sent task: ${JSON.stringify(lateSends)}`);
         const seenStarts = (await ledger.bodyStarts(url)).map((start) => start.body);
 
+        // Each late call reached the worker and was refused there: no call failed earlier, in the body itself.
+        await harness.waitUntil(
+          async () => {
+            const refused = readFileSync(worker.logPath, "utf8")
+              .split(/\r?\n/u)
+              .filter((line) => line.includes(CALL_OF_AN_UNHELD_RUN));
+
+            return refused.length === LATE_CALLS ? refused : undefined;
+          },
+          { bound: harness.STEP_BOUND, what: "one refusal in the worker log for each late call of the abandoned body" },
+        );
         assert.ok(
           seenStarts.includes("abandoned_send_NOT_SENT")
           || seenStarts.some((body) => body.startsWith("abandoned_send_err_")),
