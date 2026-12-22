@@ -34,7 +34,9 @@ use crate::operations::wire::context::request_members::{
     ChangeOfWire, ReadTargetWire, ReadWhatWire, TaskFactWire, WaitMemberWire, WatchedFactWire,
     WorkflowFactWire,
 };
-use crate::operations::wire::context::requests::{ReadOtherRunCall, WaitAllCall, WaitFirstCall};
+use crate::operations::wire::context::requests::{
+    ReadOtherRunCall, SendCall, StartCall, WaitAllCall, WaitFirstCall,
+};
 use crate::operations::wire::context::scalars::NoMembers;
 use crate::operations::wire::context::wait_answers::{
     RecordedCancelWire, RecordedCommandWire, RecordedEndRequestWire, RecordedReadWire,
@@ -382,6 +384,33 @@ async fn resolve_wait_all(
     })
 }
 
+async fn resolve_send(
+    context: &DurableContext,
+    call: SendCall,
+) -> Result<ContextCall, DurableBodyError> {
+    let kind = StepCallKind::Send;
+    let id =
+        resolve_task_send_retention_id(context, &call.task_name.0, call.retention, kind).await?;
+    let item = call.into_item(id, context.workflow_run_id());
+    Ok(ContextCall::Send(item))
+}
+
+async fn resolve_start(
+    context: &DurableContext,
+    call: StartCall,
+) -> Result<ContextCall, DurableBodyError> {
+    let id = resolve_workflow_start_retention_id(
+        context,
+        &call.workflow_name.0,
+        call.version.map(|version| version.0),
+        call.retention,
+        StepCallKind::Start,
+    )
+    .await?;
+    let item = call.into_item(id, context.workflow_run_id());
+    Ok(ContextCall::Start(item))
+}
+
 /// Resolves any named retention classes in `call` into internal registry ids,
 /// yielding the typed [`ContextCall`].
 pub(crate) async fn resolve_wire_call(
@@ -390,31 +419,8 @@ pub(crate) async fn resolve_wire_call(
 ) -> Result<ContextCall, DurableBodyError> {
     match call {
         WireContextCall::Direct(call) => Ok(call),
-        WireContextCall::Send(c) => {
-            let id = resolve_task_send_retention_id(
-                context,
-                &c.task_name.0,
-                c.retention,
-                StepCallKind::Send,
-            )
-            .await?;
-            Ok(ContextCall::Send(
-                c.into_item(id, context.workflow_run_id()),
-            ))
-        }
-        WireContextCall::Start(c) => {
-            let id = resolve_workflow_start_retention_id(
-                context,
-                &c.workflow_name.0,
-                c.version.map(|v| v.0),
-                c.retention,
-                StepCallKind::Start,
-            )
-            .await?;
-            Ok(ContextCall::Start(
-                c.into_item(id, context.workflow_run_id()),
-            ))
-        }
+        WireContextCall::Send(c) => resolve_send(context, c).await,
+        WireContextCall::Start(c) => resolve_start(context, c).await,
         WireContextCall::Signal(c) => {
             let target =
                 resolve_run_location(context, c.target.clone(), StepCallKind::Signal).await?;

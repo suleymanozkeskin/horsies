@@ -119,75 +119,49 @@ impl ClientCheckCode {
     /// The member of the closed catalog of check problem codes. Pure.
     pub const fn code(self) -> CheckProblemCode {
         match self {
-            ClientCheckCode::NodeValueUsedOutsideInput => {
-                CheckProblemCode::NodeValueUsedOutsideInput
-            }
-            ClientCheckCode::NodeOfAnotherBuilder => CheckProblemCode::NodeOfAnotherBuilder,
-            ClientCheckCode::GraphBuilderReadsClock => CheckProblemCode::GraphBuilderReadsClock,
-            ClientCheckCode::GraphBuilderRaisedOnCheckInput => {
+            Self::NodeValueUsedOutsideInput => CheckProblemCode::NodeValueUsedOutsideInput,
+            Self::NodeOfAnotherBuilder => CheckProblemCode::NodeOfAnotherBuilder,
+            Self::GraphBuilderReadsClock => CheckProblemCode::GraphBuilderReadsClock,
+            Self::GraphBuilderRaisedOnCheckInput => {
                 CheckProblemCode::GraphBuilderRaisedOnCheckInput
             }
-            ClientCheckCode::GraphCheckInputDoesNotEncode => {
-                CheckProblemCode::GraphCheckInputDoesNotEncode
-            }
-            ClientCheckCode::NodeInputTypeMismatch => CheckProblemCode::NodeInputTypeMismatch,
-            ClientCheckCode::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
-            ClientCheckCode::RunLimitKeyOfAnotherInput => {
-                CheckProblemCode::RunLimitKeyOfAnotherInput
-            }
-            ClientCheckCode::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
-            ClientCheckCode::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
-            ClientCheckCode::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
-            ClientCheckCode::DurableBodyReadsClock => CheckProblemCode::DurableBodyReadsClock,
-            ClientCheckCode::DurableBodyReadsRandomness => {
-                CheckProblemCode::DurableBodyReadsRandomness
-            }
-            ClientCheckCode::DurableBodyCallsNetwork => CheckProblemCode::DurableBodyCallsNetwork,
-            ClientCheckCode::DurableBodyCallsDatabase => CheckProblemCode::DurableBodyCallsDatabase,
-            ClientCheckCode::DurableBodyReadsEnvironment => {
-                CheckProblemCode::DurableBodyReadsEnvironment
-            }
-            ClientCheckCode::DurableBodyReadsFile => CheckProblemCode::DurableBodyReadsFile,
-            ClientCheckCode::DurableBodyUnorderedIteration => {
-                CheckProblemCode::DurableBodyUnorderedIteration
-            }
-            ClientCheckCode::DurableBodyConcurrencyPrimitive => {
+            Self::GraphCheckInputDoesNotEncode => CheckProblemCode::GraphCheckInputDoesNotEncode,
+            Self::NodeInputTypeMismatch => CheckProblemCode::NodeInputTypeMismatch,
+            Self::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
+            Self::RunLimitKeyOfAnotherInput => CheckProblemCode::RunLimitKeyOfAnotherInput,
+            Self::ScheduleInputDoesNotFit => CheckProblemCode::ScheduleInputDoesNotFit,
+            Self::EndHookInputTypeMismatch => CheckProblemCode::EndHookInputTypeMismatch,
+            Self::ChildNestingCannotEnd => CheckProblemCode::ChildNestingCannotEnd,
+            Self::DurableBodyReadsClock => CheckProblemCode::DurableBodyReadsClock,
+            Self::DurableBodyReadsRandomness => CheckProblemCode::DurableBodyReadsRandomness,
+            Self::DurableBodyCallsNetwork => CheckProblemCode::DurableBodyCallsNetwork,
+            Self::DurableBodyCallsDatabase => CheckProblemCode::DurableBodyCallsDatabase,
+            Self::DurableBodyReadsEnvironment => CheckProblemCode::DurableBodyReadsEnvironment,
+            Self::DurableBodyReadsFile => CheckProblemCode::DurableBodyReadsFile,
+            Self::DurableBodyUnorderedIteration => CheckProblemCode::DurableBodyUnorderedIteration,
+            Self::DurableBodyConcurrencyPrimitive => {
                 CheckProblemCode::DurableBodyConcurrencyPrimitive
             }
-            ClientCheckCode::DurableBodySwallowsSuspend => {
-                CheckProblemCode::DurableBodySwallowsSuspend
-            }
-            ClientCheckCode::BodySourceNotAvailable => CheckProblemCode::BodySourceNotAvailable,
-            ClientCheckCode::BodyScanBoundReached => CheckProblemCode::BodyScanBoundReached,
-            ClientCheckCode::RecordFunctionCallsHorsies => {
-                CheckProblemCode::RecordFunctionCallsHorsies
-            }
-            ClientCheckCode::RecordFunctionDoesIo => CheckProblemCode::RecordFunctionDoesIo,
-            ClientCheckCode::BlockingDurableBodyNeedsPanicUnwind => {
+            Self::DurableBodySwallowsSuspend => CheckProblemCode::DurableBodySwallowsSuspend,
+            Self::BodySourceNotAvailable => CheckProblemCode::BodySourceNotAvailable,
+            Self::BodyScanBoundReached => CheckProblemCode::BodyScanBoundReached,
+            Self::RecordFunctionCallsHorsies => CheckProblemCode::RecordFunctionCallsHorsies,
+            Self::RecordFunctionDoesIo => CheckProblemCode::RecordFunctionDoesIo,
+            Self::BlockingDurableBodyNeedsPanicUnwind => {
                 CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind
             }
-            ClientCheckCode::PanicStrategyIsAbort => CheckProblemCode::PanicStrategyIsAbort,
-            ClientCheckCode::PatchNotDeclared => CheckProblemCode::PatchNotDeclared,
-            ClientCheckCode::NewSegmentOfAnotherWorkflow => {
-                CheckProblemCode::NewSegmentOfAnotherWorkflow
-            }
-            ClientCheckCode::AppImportRaised => CheckProblemCode::AppImportRaised,
-            ClientCheckCode::OutcomeDiscardedWithoutIgnore => {
-                CheckProblemCode::OutcomeDiscardedWithoutIgnore
-            }
-            ClientCheckCode::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
-            ClientCheckCode::ScheduleOptionNotForTarget => {
-                CheckProblemCode::ScheduleOptionNotForTarget
-            }
-            ClientCheckCode::TextNotUtf8 => CheckProblemCode::TextNotUtf8,
-            ClientCheckCode::RecordUnionMembersOverlap => {
-                CheckProblemCode::RecordUnionMembersOverlap
-            }
-            ClientCheckCode::UnionMembersShareJsonForm => {
-                CheckProblemCode::UnionMembersShareJsonForm
-            }
-            ClientCheckCode::WaitTargetsNotDeclared => CheckProblemCode::WaitTargetsNotDeclared,
-            ClientCheckCode::ErrorDataMemberReserved => CheckProblemCode::ErrorDataMemberReserved,
+            Self::PanicStrategyIsAbort => CheckProblemCode::PanicStrategyIsAbort,
+            Self::PatchNotDeclared => CheckProblemCode::PatchNotDeclared,
+            Self::NewSegmentOfAnotherWorkflow => CheckProblemCode::NewSegmentOfAnotherWorkflow,
+            Self::AppImportRaised => CheckProblemCode::AppImportRaised,
+            Self::OutcomeDiscardedWithoutIgnore => CheckProblemCode::OutcomeDiscardedWithoutIgnore,
+            Self::DeclaredErrorIsFinal => CheckProblemCode::DeclaredErrorIsFinal,
+            Self::ScheduleOptionNotForTarget => CheckProblemCode::ScheduleOptionNotForTarget,
+            Self::TextNotUtf8 => CheckProblemCode::TextNotUtf8,
+            Self::RecordUnionMembersOverlap => CheckProblemCode::RecordUnionMembersOverlap,
+            Self::UnionMembersShareJsonForm => CheckProblemCode::UnionMembersShareJsonForm,
+            Self::WaitTargetsNotDeclared => CheckProblemCode::WaitTargetsNotDeclared,
+            Self::ErrorDataMemberReserved => CheckProblemCode::ErrorDataMemberReserved,
         }
     }
 

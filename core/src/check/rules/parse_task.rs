@@ -156,12 +156,14 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         name: task.name.clone(),
         placement,
         options,
-        published_value_names: task
-            .published_values
-            .iter()
-            .map(|value| value.name.clone())
-            .collect(),
+        published_value_names: published_value_names_of(task),
     })
+}
+
+/// The names of the values that an attempt of `task` can publish. Pure.
+fn published_value_names_of(task: &DeclaredTask) -> Vec<String> {
+    let values = task.published_values.iter();
+    values.map(|value| value.name.clone()).collect()
 }
 
 /// `ON_STOP_REQUEST_ON_SHARED_TASK` for a shared task that names a choice for
