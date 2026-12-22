@@ -342,7 +342,6 @@ fn classify_commit_broker_error(err: BrokerError) -> WakeUpCommitError {
         | BrokerError::InstallLock(_)
         | BrokerError::ListenerClosed
         | BrokerError::TerminalizationContract(_)
-        | BrokerError::HistoryReadContract(_)
         | BrokerError::ReadContract(_)
         | BrokerError::ClaimContract(_)
         | BrokerError::EndingCauseMissing { .. }

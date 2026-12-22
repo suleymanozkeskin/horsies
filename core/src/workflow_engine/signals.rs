@@ -49,6 +49,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -559,6 +560,12 @@ impl From<crate::broker::core_rows::RowDecodeError> for SignalSendError {
 impl From<StatementFailure> for SignalSendError {
     fn from(failure: StatementFailure) -> Self {
         Self::Broker(BrokerError::from(failure))
+    }
+}
+
+impl From<ContractBreach> for SignalSendError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
     }
 }
 

@@ -14,6 +14,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -157,7 +158,8 @@ pub(crate) async fn apply_signal_locked_in_tx(
             signal_name_id: name.map(|declared| declared.signal_name_id),
         });
     }
-    if let Some(refusal) = refusal_by_state(target.facts.state, target.facts.ended_at)? {
+    let run = prepared.target.workflow_run_id;
+    if let Some(refusal) = refusal_by_state(run, target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
     let Some(name) = name else {
@@ -230,13 +232,15 @@ async fn read_locked_target(
     }
 }
 
-/// The refusal of a send that the run's state gives (no dedup row was found).
+/// The refusal of a send that the state of the run `workflow_run_id` gives (no
+/// dedup row was found). Pure.
 ///
 /// Errors: an ended run that stores no end time is a broken row.
 fn refusal_by_state(
+    workflow_run_id: Uuid,
     state: WorkflowRunState,
     ended_at: Option<DateTime<Utc>>,
-) -> Result<Option<SignalRefusal>, SignalSendError> {
+) -> Result<Option<SignalRefusal>, ContractBreach> {
     let refusal = match state {
         // A paused or quarantined run accepts signals: its waits resolve after
         // a resume or an unblock.
@@ -252,9 +256,10 @@ fn refusal_by_state(
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => {
             let (Some(end), Some(ended_at)) = (state.end_kind(), ended_at) else {
-                return Err(SignalSendError::Broker(BrokerError::HistoryReadContract(
-                    format!("a workflow run in the ended state {state:?} stores no end time"),
-                )));
+                return Err(ContractBreach::fact_missing(
+                    format!("workflow run {workflow_run_id} in the ended state {state:?}"),
+                    "end time",
+                ));
             };
             Some(SignalRefusal::RunEnded { end, ended_at })
         }

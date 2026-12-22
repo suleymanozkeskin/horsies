@@ -17,13 +17,6 @@ fn owner() -> Uuid {
     Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0099)
 }
 
-fn contract_text(error: BrokerError) -> String {
-    match error {
-        BrokerError::HistoryReadContract(text) => text,
-        other => panic!("expected a read contract error, got {other}"),
-    }
-}
-
 fn shape_with(kind: GraphNodeKind) -> DecodedGraphShape {
     DecodedGraphShape {
         shape_id: 1,
@@ -58,12 +51,13 @@ fn a_child_step_takes_the_policy_of_its_shape_node() {
 #[test]
 fn a_child_step_without_a_child_node_is_a_defect_not_a_cancel() {
     let task_node = shape_with(GraphNodeKind::Task(GraphTaskNodeSpec::new("t.a")));
-    let text =
-        contract_text(child_at_parent_end_of(&task_node, owner(), 1).expect_err("a task node"));
-    assert!(text.contains("child step 1"), "{text}");
-    let missing =
-        contract_text(child_at_parent_end_of(&task_node, owner(), 2).expect_err("no node"));
-    assert!(missing.contains("child step 2"), "{missing}");
+    for (step_seq, why) in [(1, "a task node"), (2, "no node")] {
+        let refused = child_at_parent_end_of(&task_node, owner(), step_seq).expect_err(why);
+        assert_eq!(
+            refused.subject(),
+            format!("child step {step_seq} of workflow run {}", owner())
+        );
+    }
 }
 
 fn inbox(seq: i64, kind: i16, command: Option<i16>, policy: Option<i16>) -> InboxRow {
@@ -110,9 +104,9 @@ fn the_cascade_cancel_policy_is_the_widest_of_the_cancels_and_none_without_one()
 #[test]
 fn a_dependency_count_above_the_smallint_range_is_a_defect() {
     assert_eq!(dependency_count_i16(1, 2).expect("two deps"), 2);
-    let text = contract_text(
-        dependency_count_i16(7, usize::from(i16::MAX as u16) + 1).expect_err("above i16"),
-    );
+    let text = dependency_count_i16(7, usize::from(i16::MAX as u16) + 1)
+        .expect_err("above i16")
+        .to_string();
     assert!(text.contains("graph node 7"), "{text}");
     assert!(text.contains("32768"), "{text}");
 }

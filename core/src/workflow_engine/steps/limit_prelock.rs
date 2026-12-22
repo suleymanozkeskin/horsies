@@ -32,6 +32,7 @@ use super::root_dispatch::derive_whole_value_limit_keys_in;
 use super::run_steps::{SIGNAL_WAIT_STEP, STEP_PENDING, STEP_READY};
 use super::slice::{SliceContext, SliceState, RUN_ENDING};
 use super::{InboxRow, RegistryLookup};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::error::BrokerError;
 use crate::core::defaults::FRONTIER_TARGETS_MAXIMUM;
 use crate::db::Transaction;
@@ -137,11 +138,11 @@ pub(super) fn limit_key_of_node(
 /// The run limit that the target of `node` names in `reg`; `None` for a node with no
 /// target, with an unknown target or with a target that names no limit. Pure.
 ///
-/// Errors: the registry contract errors of the limit.
+/// Errors: as [`TargetRunLimit::of_columns`].
 fn limit_of_node<'a>(
     node: &ShapeNodeMeta,
     reg: &'a RegistryLookup,
-) -> Result<Option<TargetRunLimit<'a>>, BrokerError> {
+) -> Result<Option<TargetRunLimit<'a>>, ContractBreach> {
     match &node.kind {
         GraphNodeKind::Task(spec) => match reg.tasks.get(&spec.task_name) {
             Some(meta) => meta.run_limit(&spec.task_name),

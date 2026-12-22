@@ -454,7 +454,7 @@ async fn an_end_of_a_step_with_no_started_row_is_a_defect() {
     .await;
     let _ended = tx.rollback(deadline).await;
     assert!(
-        matches!(&written, Err(BrokerError::HistoryReadContract(text)) if text.contains("[7]")),
+        matches!(&written, Err(BrokerError::ReadContract(breach)) if breach.subject().contains("[7]")),
         "{written:?}"
     );
 }

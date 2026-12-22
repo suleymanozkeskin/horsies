@@ -30,6 +30,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, roll_back, StatementLog,
 };
@@ -184,6 +185,12 @@ impl From<crate::broker::core_rows::RowDecodeError> for SignalOrStartError {
 impl From<crate::db::StatementFailure> for SignalOrStartError {
     fn from(failure: crate::db::StatementFailure) -> Self {
         Self::Broker(BrokerError::from(failure))
+    }
+}
+
+impl From<ContractBreach> for SignalOrStartError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
     }
 }
 
@@ -591,10 +598,8 @@ async fn read_key_row(
         },
         (2, false) => KeyRow::EndedWindowPassed { run },
         (other, _) => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "idempotency key state {other} is not 1 or 2"
-            ))
-            .into())
+            let key = format!("the idempotency key {key_digest}");
+            return Err(ContractBreach::outside_its_set(key, "state", other).into());
         }
     })
 }
@@ -743,10 +748,11 @@ async fn start_with_signal(
         Some(StartWorkflowItemOutcome::Started { limit, .. }) => *limit,
         Some(StartWorkflowItemOutcome::Replayed { .. }) => return Ok(SignalOrStartTry::KeyMoved),
         None => {
-            return Err(BrokerError::HistoryReadContract(
-                "a single-item start produced no item outcome".to_owned(),
-            )
-            .into())
+            let start = format!(
+                "the start of workflow run {}",
+                prepared.start.workflow_run_id
+            );
+            return Err(ContractBreach::impossible(start, "it answered no item").into());
         }
     };
     let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared.signal, deadline)
@@ -772,10 +778,10 @@ async fn start_with_signal(
             },
         ))),
         SignalApplyOutcome::DedupRowFound { .. } | SignalApplyOutcome::Absent(_) => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "the new run {} met a signal row or no row in its own start transaction",
-                prepared.start.workflow_run_id
-            ))
+            Err(ContractBreach::impossible(
+                format!("the new workflow run {}", prepared.start.workflow_run_id),
+                "its first signal met a signal row or no run row in the transaction of its start",
+            )
             .into())
         }
     }

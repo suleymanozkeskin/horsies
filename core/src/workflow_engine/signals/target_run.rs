@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -159,9 +160,8 @@ pub(crate) async fn lock_runs_in_key_order_in(
     let mut mode_by_key: BTreeMap<i32, RunLockMode> = BTreeMap::new();
     for (id, mode) in runs {
         let Some(&key) = key_of.get(id) else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "workflow run lock key of run {id} was not computed"
-            )));
+            let key = format!("the lock key of workflow run {id}");
+            return Err(ContractBreach::impossible(key, "its read answered no row").into());
         };
         let entry = mode_by_key.entry(key).or_insert(*mode);
         *entry = (*entry).max(*mode);
@@ -396,16 +396,14 @@ impl TargetRunFacts {
     /// The definition that the run `workflow_run_id` is a run of, as a refusal
     /// names it. Pure.
     ///
-    /// Errors: a stored workflow name that is no registered name is a broken
-    /// contract of the history read.
+    /// Errors: the stored workflow name is no registered name.
     pub(crate) fn definition_name(
         &self,
         workflow_run_id: Uuid,
-    ) -> Result<RegisteredName, BrokerError> {
+    ) -> Result<RegisteredName, ContractBreach> {
         RegisteredName::new(self.workflow_name.clone()).map_err(|cause| {
-            BrokerError::HistoryReadContract(format!(
-                "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
-            ))
+            let name = format!("the stored workflow name of workflow run {workflow_run_id}");
+            ContractBreach::does_not_decode(name, cause)
         })
     }
 }
@@ -544,18 +542,15 @@ pub(crate) async fn arm_run_wake_in_tx(
         .value(&window_end)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
+    let run = location.workflow_run_id;
     let Some(row) = first_row(rows) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "workflow version {} of run {} has no wake-up route",
-            facts.wake_version_id, location.workflow_run_id
-        )));
+        let version = format!("version {} of workflow run {run}", facts.wake_version_id);
+        return Err(ContractBreach::fact_missing(version, "wake-up route").into());
     };
     match (due, ArmAnswer::of_row(&row)?) {
         (WakeDue::AtItsStart(_), ArmAnswer::Inserted) => {
-            Err(BrokerError::HistoryReadContract(format!(
-                "workflow run {} never began and has no wake-up entry of its start",
-                location.workflow_run_id
-            )))
+            let run = format!("workflow run {run}, which never began,");
+            Err(ContractBreach::fact_missing(run, "wake-up entry of its start").into())
         }
         (
             WakeDue::AtItsStart(_),

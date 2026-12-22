@@ -68,6 +68,7 @@ use super::{
     StepRow, WorkflowRunLeafRow, WorkflowVersionMeta, EMIT_PUBLISH_CHANGE_NOTICES,
     LOCK_WORKFLOW_RUN_EXCL,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -251,10 +252,11 @@ impl SliceFacts {
     ) -> Result<Self, BrokerError> {
         let read = load_graph_shape_in(tx, input.log, shape_id, input.deadline);
         let Some(shape) = Box::pin(read).await? else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "graph shape {shape_id} missing for workflow run {}",
+            let shape = format!(
+                "graph shape {shape_id} of workflow run {}",
                 input.begun.workflow_run_id
-            )));
+            );
+            return Err(ContractBreach::row_missing(shape, "horsies_graph_shapes").into());
         };
         let read = read_clock_and_stored_value_limit_in(tx, input.log, input.deadline);
         let (db_now, stored_value_limit) = Box::pin(read).await?;
@@ -306,10 +308,8 @@ pub(super) async fn execute_slice_in(
         LockedRun::NotHeld(action) => return Ok((action, ChildCascades::default(), false)),
     };
     let Some(shape_id) = run.shape_id else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "graph workflow run {} in build_stage=1 missing shape_id",
-            run.id
-        )));
+        let built = format!("the built graph run {}", run.id);
+        return Err(ContractBreach::fact_missing(built, "graph shape").into());
     };
     let facts = Box::pin(SliceFacts::read_in(tx, input, shape_id)).await?;
     let ctx = facts.context(input, &run);
@@ -607,10 +607,13 @@ async fn quarantine_in_slice(
         | QuarantineWrite::AlreadyEnded(_)
         | QuarantineWrite::StateKept(_)
         | QuarantineWrite::LostClaim
-        | QuarantineWrite::RunAbsent) => Err(BrokerError::HistoryReadContract(format!(
-            "the quarantine of graph run {} answered {other:?}; the slice holds its row locked, \
-             active and claimed by its wake-up",
-            begun.workflow_run_id
-        ))),
+        | QuarantineWrite::RunAbsent) => Err(ContractBreach::impossible(
+            format!("the quarantine of graph run {}", begun.workflow_run_id),
+            format!(
+                "it answered {other:?}; the slice holds the row of the run locked, active and \
+                 claimed by its wake-up"
+            ),
+        )
+        .into()),
     }
 }

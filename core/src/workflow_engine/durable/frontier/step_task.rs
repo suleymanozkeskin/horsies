@@ -118,10 +118,10 @@ impl DurableContext {
         let task_name_id: i32 = column(task, meta, "task_name_id")?;
         let task_options: Vec<u8> = column(task, meta, "task_options")?;
         let max_attempts = max_attempts_of_options(&task_options).map_err(|failure| {
-            BrokerError::HistoryReadContract(format!(
-                "task {:?} stored options do not give its attempts: {failure:?}",
-                req.task_name
-            ))
+            ContractBreach::does_not_decode(
+                format!("the stored options of task {:?}", req.task_name),
+                format_args!("they do not give its attempts: {failure:?}"),
+            )
         })?;
         require_step_listed_in(
             tx,
@@ -185,8 +185,7 @@ impl DurableContext {
             (None, _) => Err(not_registered()),
             (Some(queue_id), None) => {
                 let queue = format!("the queue {queue_id} of the task {:?}", req.task_name);
-                let breach = ContractBreach::row_missing(queue, "horsies_queues");
-                Err(BrokerError::from(breach).into())
+                Err(ContractBreach::row_missing(queue, "horsies_queues").into())
             }
         }
     }

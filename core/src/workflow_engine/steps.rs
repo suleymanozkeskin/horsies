@@ -688,8 +688,8 @@ impl TaskDispatchMeta {
     /// The run limit that the task names, read once from its registry
     /// columns. Pure.
     ///
-    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
-    fn run_limit(&self, task_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+    /// Errors: as [`TargetRunLimit::of_columns`].
+    fn run_limit(&self, task_name: &str) -> Result<Option<TargetRunLimit<'_>>, ContractBreach> {
         TargetRunLimit::of_columns(
             &format!("task {task_name:?}"),
             RegisteredLimitColumns {
@@ -710,18 +710,25 @@ struct DefaultQueue {
 }
 
 /// The default queue of a task from its two joined columns. A task with no
-/// queue has neither; a queue id without a priority breaks the foreign key.
+/// queue has neither. Pure.
+///
+/// Errors: one of the two without the other: a queue id with no priority breaks
+/// the foreign key.
 fn default_queue_of(
     task_name: &str,
     queue_id: Option<i16>,
     priority: Option<i16>,
-) -> Result<Option<DefaultQueue>, BrokerError> {
+) -> Result<Option<DefaultQueue>, ContractBreach> {
     match (queue_id, priority) {
         (Some(queue_id), Some(priority)) => Ok(Some(DefaultQueue { queue_id, priority })),
         (None, None) => Ok(None),
-        (queue_id, priority) => Err(BrokerError::HistoryReadContract(format!(
-            "task {task_name:?} has queue id {queue_id:?} and queue priority {priority:?}: a task row and its queue row come together"
-        ))),
+        (queue_id, priority) => Err(ContractBreach::impossible(
+            format!("task {task_name:?}"),
+            format!(
+                "it has the queue id {queue_id:?} and the queue priority {priority:?}, which come \
+                 together"
+            ),
+        )),
     }
 }
 
@@ -743,8 +750,8 @@ impl ChildVersionDispatchMeta {
     /// The run limit that the version names, read once from its registry
     /// columns. Pure.
     ///
-    /// Errors: the [`TargetRunLimit::of_columns`] contract errors.
-    fn run_limit(&self, workflow_name: &str) -> Result<Option<TargetRunLimit<'_>>, BrokerError> {
+    /// Errors: as [`TargetRunLimit::of_columns`].
+    fn run_limit(&self, workflow_name: &str) -> Result<Option<TargetRunLimit<'_>>, ContractBreach> {
         TargetRunLimit::of_columns(
             &format!("version {} of workflow {workflow_name:?}", self.version),
             RegisteredLimitColumns {
@@ -2069,14 +2076,13 @@ fn build_upstream_outcome_map(
 /// What the end of run `workflow_run_id` does to the child of its child step
 /// `step_seq`: the `when_parent_ends` of the step's node in `shape`. Pure.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] naming the run and the step
-/// when the shape holds no child workflow node at the step: the build writes
+/// Errors: the shape holds no child workflow node at the step: the build writes
 /// a child step only for such a node, so the step row and the shape disagree.
 fn child_at_parent_end_of(
     shape: &DecodedGraphShape,
     workflow_run_id: Uuid,
     step_seq: i32,
-) -> Result<ChildAtParentEnd, BrokerError> {
+) -> Result<ChildAtParentEnd, ContractBreach> {
     match shape.node(step_seq).map(|node| &node.kind) {
         Some(GraphNodeKind::ChildWorkflow(spec)) => Ok(spec.when_parent_ends),
         Some(
@@ -2085,10 +2091,10 @@ fn child_at_parent_end_of(
             | GraphNodeKind::SignalWait(_)
             | GraphNodeKind::Join,
         )
-        | None => Err(BrokerError::HistoryReadContract(format!(
-            "child step {step_seq} of workflow run {workflow_run_id} has no child workflow node \
-             in the run's graph shape"
-        ))),
+        | None => Err(ContractBreach::fact_missing(
+            format!("child step {step_seq} of workflow run {workflow_run_id}"),
+            "child workflow node in the graph shape of its run",
+        )),
     }
 }
 
@@ -2737,12 +2743,12 @@ fn inbox_shape_defect(workflow_run_id: Uuid, item: &InboxRow, what: &str) -> Bro
 /// The defect of an inbox item that names a step of the graph run with no
 /// step row. A step row is written at build and never removed while the run
 /// lives, so its absence breaks the history contract. Pure.
-fn inbox_step_missing(workflow_run_id: Uuid, item: &InboxRow, step_seq: i32) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "inbox item {} (kind {}) of graph workflow run {workflow_run_id} names step {step_seq}, \
-         which has no step row",
+fn inbox_step_missing(workflow_run_id: Uuid, item: &InboxRow, step_seq: i32) -> ContractBreach {
+    let step = format!(
+        "step {step_seq} of graph run {workflow_run_id}, which inbox item {} (kind {}) names,",
         item.seq, item.kind
-    ))
+    );
+    ContractBreach::row_missing(step, "the steps of the run")
 }
 
 /// The child runs of the started child steps of graph run `workflow_run_id`,
@@ -3041,7 +3047,7 @@ impl StepSignalWait {
         step_seq: i32,
         signal_name_ids: Option<&[i32]>,
         match_key_digests: Option<&[Option<Uuid>]>,
-    ) -> Result<Option<Self>, BrokerError> {
+    ) -> Result<Option<Self>, ContractBreach> {
         match (signal_name_ids, match_key_digests) {
             (None, None) => Ok(None),
             (Some(&[signal_name_id]), None) => Ok(Some(Self {
@@ -3052,24 +3058,26 @@ impl StepSignalWait {
                 signal_name_id,
                 match_key_digest,
             })),
-            (None, Some(_)) | (Some(_), None | Some(_)) => {
-                Err(BrokerError::HistoryReadContract(format!(
-                    "graph step {step_seq}: signal_name_ids {signal_name_ids:?} and \
-                     signal_match_key_digests {match_key_digests:?} hold no single signal wait"
-                )))
-            }
+            (None, Some(_)) | (Some(_), None | Some(_)) => Err(ContractBreach::impossible(
+                format!("the signal wait of graph step {step_seq}"),
+                format!(
+                    "signal_name_ids {signal_name_ids:?} and signal_match_key_digests \
+                         {match_key_digests:?} hold no single signal"
+                ),
+            )),
         }
     }
 }
 
-/// The dependency count of graph node `step_seq` as the stored smallint.
-/// Counts above `i16::MAX` are a history contract error, never clamped.
-fn dependency_count_i16(step_seq: i32, dep_count: usize) -> Result<i16, BrokerError> {
+/// The dependency count of graph node `step_seq` as the stored smallint. Pure.
+///
+/// Errors: a count above `i16::MAX`; it is never clamped.
+fn dependency_count_i16(step_seq: i32, dep_count: usize) -> Result<i16, ContractBreach> {
     i16::try_from(dep_count).map_err(|_| {
-        BrokerError::HistoryReadContract(format!(
-            "graph node {step_seq} has {dep_count} distinct dependencies, above the smallint \
-             range"
-        ))
+        ContractBreach::does_not_encode(
+            format!("the dependency count of graph node {step_seq}"),
+            format!("{dep_count} distinct dependencies do not fit a smallint"),
+        )
     })
 }
 
@@ -3094,10 +3102,10 @@ fn initial_steps(
                 GraphNodeKind::SignalWait(spec) => Some(StepSignalWait {
                     signal_name_id: *reg.signal_ids_by_name.get(&spec.signal_name).ok_or_else(
                         || {
-                            BrokerError::HistoryReadContract(format!(
-                                "signal {:?} missing after registry check",
-                                spec.signal_name
-                            ))
+                            ContractBreach::fact_missing(
+                                format!("the signal {:?}", spec.signal_name),
+                                "registered name, and the registry check of its graph passed",
+                            )
                         },
                     )?,
                     match_key_digest: spec.match_key_digest,
@@ -3357,9 +3365,10 @@ async fn load_registry_lookup_in(
                     &task_options,
                 )
                 .map_err(|failure| {
-                    BrokerError::HistoryReadContract(format!(
-                        "task {name:?} stored options do not give its attempts: {failure:?}"
-                    ))
+                    ContractBreach::does_not_decode(
+                        format!("the stored options of task {name:?}"),
+                        format_args!("they do not give its attempts: {failure:?}"),
+                    )
                 })?;
             reg.tasks.insert(
                 name,
@@ -3618,7 +3627,10 @@ async fn error_code_id_in(
 ) -> Result<i32, BrokerError> {
     match reg.error_code_ids.get(code) {
         Some(id) => Ok(*id),
-        None => lookup_error_code_id_in(tx, log, &stored_error_code_of(code)?, deadline).await,
+        None => {
+            let code = stored_error_code_of(code, "a failed step of a graph run")?;
+            lookup_error_code_id_in(tx, log, &code, deadline).await
+        }
     }
 }
 

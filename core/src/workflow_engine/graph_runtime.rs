@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
@@ -137,66 +138,66 @@ static LOAD_GRAPH_SHAPE_BY_ID: TypedStatement = TypedStatement::new(
 // Deterministic engine-minted step task & child workflow IDs
 // ---------------------------------------------------------------------------
 
+/// The birth time of the root workflow run, in milliseconds since 1970: each id
+/// that the engine makes for its tree carries it. Pure.
+///
+/// Errors: the id of the root carries no time, or one before 1970.
+fn birth_millis_of_root(root_workflow_run_id: Uuid) -> Result<i64, ContractBreach> {
+    uuid_time_birth_at(root_workflow_run_id)
+        .map(|birth| birth.timestamp_millis())
+        .filter(|birth_ms| *birth_ms >= 0)
+        .ok_or_else(|| {
+            ContractBreach::does_not_decode(
+                format!("the id of the root workflow run {root_workflow_run_id}"),
+                "it carries no birth time",
+            )
+        })
+}
+
 /// Mints the deterministic UUIDv8 for a workflow step task run (`origin = 4`)
 /// anchored to the root workflow run's birth timestamp so it lands in the exact
-/// same retention leaf partition as the root tree.
+/// same retention leaf partition as the root tree. Pure.
+///
+/// Errors: the id of the root carries no birth time.
 pub fn mint_step_task_run_id(
     root_workflow_run_id: Uuid,
     owner_workflow_run_id: Uuid,
     step_seq: i32,
-) -> Result<Uuid, BrokerError> {
-    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
-        ))
-    })?;
-    let birth_ms = birth.timestamp_millis();
-    if birth_ms < 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
-        )));
-    }
+) -> Result<Uuid, ContractBreach> {
+    let birth_ms = birth_millis_of_root(root_workflow_run_id)?;
     let seq_bytes = step_seq.to_be_bytes();
     try_mint_engine_v8_id(
         birth_ms,
         STEP_TASK_ID_DOMAIN,
         &[owner_workflow_run_id.as_bytes(), &seq_bytes],
     )
-    .map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to mint step task_run_id for {owner_workflow_run_id} step {step_seq}: {err}"
-        ))
+    .map_err(|cause| {
+        let id =
+            format!("the task run id of step {step_seq} of workflow run {owner_workflow_run_id}");
+        ContractBreach::does_not_encode(id, cause)
     })
 }
 
 /// Mints the deterministic UUIDv8 for a child workflow run (`origin = 3`)
-/// anchored to the root workflow run's birth timestamp.
+/// anchored to the root workflow run's birth timestamp. Pure.
+///
+/// Errors: the id of the root carries no birth time.
 pub fn mint_child_workflow_run_id(
     root_workflow_run_id: Uuid,
     parent_workflow_run_id: Uuid,
     step_seq: i32,
-) -> Result<Uuid, BrokerError> {
-    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
-        ))
-    })?;
-    let birth_ms = birth.timestamp_millis();
-    if birth_ms < 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
-        )));
-    }
+) -> Result<Uuid, ContractBreach> {
+    let birth_ms = birth_millis_of_root(root_workflow_run_id)?;
     let seq_bytes = step_seq.to_be_bytes();
     try_mint_engine_v8_id(
         birth_ms,
         CHILD_WORKFLOW_ID_DOMAIN,
         &[parent_workflow_run_id.as_bytes(), &seq_bytes],
     )
-    .map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to mint child workflow_run_id for {parent_workflow_run_id} step {step_seq}: {err}"
-        ))
+    .map_err(|cause| {
+        let id =
+            format!("the child run id of step {step_seq} of workflow run {parent_workflow_run_id}");
+        ContractBreach::does_not_encode(id, cause)
     })
 }
 
@@ -1584,16 +1585,19 @@ pub struct EncodedGraphShape {
 /// Encodes a validated [`GraphBlueprint`] into canonical `horsies_graph_shapes`
 /// byte columns and computes its deterministic 128-bit `shape_digest`.
 /// `node_hooks` holds the registered hook list of each node that declares end
-/// hooks, by step number.
+/// hooks, by step number. Pure.
+///
+/// Errors: the nodes are more than their count column holds, or a part does
+/// not encode as JSON.
 pub fn encode_graph_shape(
     bp: &GraphBlueprint,
     node_hooks: &BTreeMap<i32, DeclaredEndHooks>,
-) -> Result<EncodedGraphShape, BrokerError> {
+) -> Result<EncodedGraphShape, ContractBreach> {
     let node_count = i16::try_from(bp.nodes.len()).map_err(|_| {
-        BrokerError::HistoryReadContract(format!(
-            "graph node count {} exceeds smallint range",
-            bp.nodes.len()
-        ))
+        ContractBreach::does_not_encode(
+            "the node count of a graph shape",
+            format!("{} nodes do not fit a smallint", bp.nodes.len()),
+        )
     })?;
 
     let mut shape_nodes = Vec::with_capacity(bp.nodes.len());
@@ -1639,15 +1643,12 @@ pub fn encode_graph_shape(
     }
     edge_tuples.sort_by_key(|e| (e.from_step_seq, e.to_step_seq, e.allow_failure));
 
-    let nodes = serde_json::to_vec(&shape_nodes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape nodes: {err}"))
-    })?;
-    let edges = serde_json::to_vec(&edge_tuples).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape edges: {err}"))
-    })?;
-    let policy = serde_json::to_vec(&bp.end).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape policy: {err}"))
-    })?;
+    let nodes = serde_json::to_vec(&shape_nodes)
+        .map_err(|cause| ContractBreach::does_not_encode("the nodes of a graph shape", cause))?;
+    let edges = serde_json::to_vec(&edge_tuples)
+        .map_err(|cause| ContractBreach::does_not_encode("the edges of a graph shape", cause))?;
+    let policy = serde_json::to_vec(&bp.end)
+        .map_err(|cause| ContractBreach::does_not_encode("the policy of a graph shape", cause))?;
 
     let mut hasher = Sha256::new();
     hasher.update(GRAPH_SHAPE_DIGEST_DOMAIN);
@@ -1674,7 +1675,9 @@ pub fn encode_graph_shape(
     })
 }
 
-/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`].
+/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`]. Pure.
+///
+/// Errors: the nodes, the edges or the policy do not decode.
 pub fn decode_graph_shape(
     shape_id: i32,
     shape_digest: Uuid,
@@ -1682,22 +1685,16 @@ pub fn decode_graph_shape(
     nodes_bytes: &[u8],
     edges_bytes: &[u8],
     policy_bytes: &[u8],
-) -> Result<DecodedGraphShape, BrokerError> {
-    let nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(nodes_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).nodes: {err}"
-        ))
-    })?;
-    let edge_tuples: Vec<ShapeEdgeTuple> = serde_json::from_slice(edges_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).edges: {err}"
-        ))
-    })?;
-    let policy: GraphEndRule = serde_json::from_slice(policy_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).policy: {err}"
-        ))
-    })?;
+) -> Result<DecodedGraphShape, ContractBreach> {
+    let broken = |part: &str, cause: serde_json::Error| {
+        ContractBreach::does_not_decode(format!("the {part} of graph shape {shape_id}"), cause)
+    };
+    let nodes: Vec<ShapeNodeMeta> =
+        serde_json::from_slice(nodes_bytes).map_err(|cause| broken("nodes", cause))?;
+    let edge_tuples: Vec<ShapeEdgeTuple> =
+        serde_json::from_slice(edges_bytes).map_err(|cause| broken("edges", cause))?;
+    let policy: GraphEndRule =
+        serde_json::from_slice(policy_bytes).map_err(|cause| broken("policy", cause))?;
 
     let mut outgoing_edges: BTreeMap<i32, Vec<(i32, bool)>> = BTreeMap::new();
     for edge in edge_tuples {

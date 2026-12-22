@@ -41,6 +41,7 @@ use super::{
     DispatchStepResult, InboxRow, RegistryLookup, StepRow, TaskDispatchMeta, WorkflowRunLeafRow,
     CALL_RUN_LIMIT_ARRIVE_LOCKED,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
@@ -649,21 +650,19 @@ async fn load_bound_cancelled_causes_in(
                 continue;
             }
             let Some(step) = steps.get(&step_seq) else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "graph workflow run {}: binding {:?} names source step {step_seq}, which has \
-                     no step row",
+                let source = format!(
+                    "step {step_seq} of graph run {}, which the binding {:?} names,",
                     ctx.begun.workflow_run_id,
                     binding.field()
-                )));
+                );
+                return Err(ContractBreach::row_missing(source, "the steps of the run").into());
             };
             if step.state != 7 || step.ended_rank.is_none_or(|r| r >= rank_bound) {
                 continue;
             }
             let Some(kind) = DurableStepKind::from_db_code(step.kind) else {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "graph workflow run {}: step {step_seq} has kind {}, outside 1..=19",
-                    ctx.begun.workflow_run_id, step.kind
-                )));
+                let source = format!("step {step_seq} of graph run {}", ctx.begun.workflow_run_id);
+                return Err(ContractBreach::outside_its_set(source, "kind", step.kind).into());
             };
             cancelled.push(CancelledStep {
                 step_seq,
@@ -1244,11 +1243,14 @@ async fn arrive_in(
             limit_wait_seq: None,
             due_at: due_at.map_or(ctx.db_now, |held| held.max(ctx.db_now)),
         })),
-        other => Err(BrokerError::HistoryReadContract(format!(
-            "horsies_run_limit_arrive_locked answered the status {other:?} for step {step_seq} \
-             of run {}; it answers HELD, WAITING or REFUSED",
-            run.id
-        ))),
+        other => Err(ContractBreach::impossible(
+            format!(
+                "the arrival of step {step_seq} of graph run {} at run limit {}",
+                run.id, limited.limit.run_limit_id
+            ),
+            format!("it answered the status {other:?}, not HELD, WAITING or REFUSED"),
+        )
+        .into()),
     }
 }
 
@@ -1636,18 +1638,21 @@ pub(super) async fn prepare_child_root_in(
     Ok(DispatchStepResult::Started)
 }
 
-/// Checks that a write inserted the rows that it must.
+/// Checks that a write inserted the rows that it must. Pure.
+///
+/// Errors: it wrote another count.
 fn expect_rows_written(
     statement: &'static str,
     written: u64,
     expected: usize,
-) -> Result<(), BrokerError> {
+) -> Result<(), ContractBreach> {
     if usize::try_from(written).is_ok_and(|count| count == expected) {
         return Ok(());
     }
-    Err(BrokerError::HistoryReadContract(format!(
-        "{statement} wrote {written} rows; the start of the roots of a slice writes {expected}"
-    )))
+    Err(ContractBreach::impossible(
+        format!("the statement {statement}"),
+        format!("it wrote {written} rows for the start of {expected}"),
+    ))
 }
 
 /// Writes the task runs of `roots` with one feed group, and their entries.
@@ -1741,7 +1746,11 @@ async fn write_task_entries_in(
         ctx.deadline,
     )
     .await?;
-    expect_rows_written(ROOT_ATTEMPT_QUEUE_INSERT, entries, roots.len())
+    Ok(expect_rows_written(
+        ROOT_ATTEMPT_QUEUE_INSERT,
+        entries,
+        roots.len(),
+    )?)
 }
 
 /// Writes the child runs of `roots` with one feed group, and their first
@@ -1839,7 +1848,11 @@ async fn write_child_entries_in(
         ctx.deadline,
     )
     .await?;
-    expect_rows_written(ROOT_WAKE_UP_QUEUE_INSERT, entries, roots.len())
+    Ok(expect_rows_written(
+        ROOT_WAKE_UP_QUEUE_INSERT,
+        entries,
+        roots.len(),
+    )?)
 }
 
 /// Writes every pending root of the slice and empties `starts`.

@@ -158,7 +158,6 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
             | BrokerError::InstallLock(_)
             | BrokerError::ListenerClosed
             | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
             | BrokerError::ReadContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }

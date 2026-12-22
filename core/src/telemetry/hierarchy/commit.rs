@@ -16,6 +16,7 @@ use opentelemetry::KeyValue;
 use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
+use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
 use crate::telemetry::logs::{FieldForm, IdField};
@@ -249,12 +250,17 @@ pub(crate) async fn read_commit_span_rows_in(
     }
 }
 
-fn get<T>(row: &Row, name: &'static str) -> Result<T, BrokerError>
+/// The column `name` of a row that [`read_commit_span_rows_in`] read. Pure.
+///
+/// Errors: the column does not decode.
+fn get<T>(row: &Row, name: &'static str) -> Result<T, RowDecodeError>
 where
     T: for<'a> crate::db::FromSql<'a>,
 {
-    row.try_get(name).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("hierarchy span read: column {name}: {cause}"))
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: "hierarchy_commit_spans",
+        column: name,
+        cause,
     })
 }
 

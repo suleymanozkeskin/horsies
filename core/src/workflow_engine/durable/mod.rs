@@ -113,6 +113,7 @@ mod tests;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, RowDecodeError,
     StatementLog,
@@ -717,6 +718,12 @@ impl From<RowDecodeError> for DurableBodyError {
     }
 }
 
+impl From<ContractBreach> for DurableBodyError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
+    }
+}
+
 /// Why a recorded call to another run is deferred to the next wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredCallCause {
@@ -945,14 +952,18 @@ pub(crate) fn refuse_undeclarable_end_code(
     end
 }
 
-/// The error code of a stored error, or the refusal as the stored record that
-/// does not read. Pure.
-pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerError> {
+/// The error code `code` of the stored error of `holder`. Pure.
+///
+/// Errors: `code` breaks the rules of an error code.
+pub(crate) fn stored_error_code_of(
+    code: &str,
+    holder: &str,
+) -> Result<ErrorCodeText, ContractBreach> {
     ErrorCodeText::parse(code).map_err(|refusal| {
-        BrokerError::HistoryReadContract(format!(
-            "a stored error code of {} bytes is refused: {refusal}",
-            code.len()
-        ))
+        ContractBreach::does_not_decode(
+            format!("the error code of {holder}"),
+            format!("its {} bytes are refused: {refusal}", code.len()),
+        )
     })
 }
 
@@ -1428,9 +1439,11 @@ pub(crate) async fn insert_durable_workflow_event_in(
     )
     .await?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(
-            "durable workflow event insert returned no seq".to_owned(),
-        ));
+        return Err(ContractBreach::impossible(
+            format!("the event of workflow run {workflow_run_id}"),
+            "its insert answered no row",
+        )
+        .into());
     };
     row.try_get("seq").map_err(|cause| {
         BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {

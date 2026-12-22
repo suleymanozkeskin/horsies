@@ -5,6 +5,7 @@
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -54,7 +55,7 @@ pub(crate) const fn child_ended_with_its_parent(child_state: i16, parent_state: 
 ///   take the cause of their ending event as the code.
 ///
 /// Errors: [`BrokerError`] for a statement that failed;
-/// [`BrokerError::HistoryReadContract`] naming the child for a state that is
+/// [`BrokerError::ReadContract`] naming the child for a state that is
 /// no failed end (8, 9, 10), a stored error that is no error envelope or does
 /// not decode, a child whose leaves the parent's transaction cannot find
 /// (the parent read its row there), and a child failed by its own end with no
@@ -69,13 +70,11 @@ pub(crate) async fn child_run_failure_in(
     let child_id = child.run.workflow_run_id;
     let end = failed_end_of(child_id, child.state)?;
     if let Some(stored) = child.stored {
-        return stored_failure(child_id, stored);
+        return Ok(stored_failure(child_id, stored)?);
     }
     let Some(leaves) = workflow_run_leaves_in(tx, log, child.run, deadline).await? else {
-        return Err(child_contract(
-            child_id,
-            "its leaves are gone while the parent's transaction read its row",
-        ));
+        let what = "its leaves are gone while the parent's transaction read its row";
+        return Err(broken_end_of(child_id, what).into());
     };
     let event = read_run_ending_event_in(tx, log, &leaves.events, child.run, deadline).await?;
     let (code, message) = match run_end_cause(child_id, end, event)? {
@@ -85,25 +84,22 @@ pub(crate) async fn child_run_failure_in(
             (issuer.failure_cause().as_str().to_owned(), Some(reason))
         }
         ResolvedEndCause::StoredError => {
-            return Err(child_contract(
-                child_id,
-                "it failed by its own end and stores no error",
-            ))
+            let what = "it failed by its own end and stores no error";
+            return Err(broken_end_of(child_id, what).into());
         }
         // `run_end_cause` answers no cause only for a completed end.
         ResolvedEndCause::NoCause => {
-            return Err(child_contract(
-                child_id,
-                "its failed end resolves to no cause",
-            ))
+            return Err(broken_end_of(child_id, "its failed end resolves to no cause").into())
         }
     };
     let envelope = encode_step_error_envelope(&code, message.as_deref(), None);
     Ok(ChildRunFailure { code, envelope })
 }
 
-/// The end kind of a child in `state`, which must be a failed end. Pure.
-fn failed_end_of(child_id: Uuid, state: i16) -> Result<RunEndKind, BrokerError> {
+/// The end kind of a child in `state`. Pure.
+///
+/// Errors: the state is no failed end.
+fn failed_end_of(child_id: Uuid, state: i16) -> Result<RunEndKind, ContractBreach> {
     match WorkflowRunState::from_db_code(state) {
         Some(WorkflowRunState::Failed) => Ok(RunEndKind::Failed),
         Some(WorkflowRunState::Cancelled) => Ok(RunEndKind::Cancelled),
@@ -117,26 +113,26 @@ fn failed_end_of(child_id: Uuid, state: i16) -> Result<RunEndKind, BrokerError> 
             | WorkflowRunState::QuarantinedWhileEnding
             | WorkflowRunState::QuarantinedWhilePaused,
         )
-        | None => Err(child_contract(
-            child_id,
-            &format!("its state {state} is no failed end"),
-        )),
+        | None => {
+            let what = format!("its state {state} is no failed end");
+            Err(broken_end_of(child_id, &what))
+        }
     }
 }
 
 /// The failure that the child stores in `stored`. Pure.
-fn stored_failure(child_id: Uuid, stored: &[u8]) -> Result<ChildRunFailure, BrokerError> {
+///
+/// Errors: `stored` is no error envelope.
+fn stored_failure(child_id: Uuid, stored: &[u8]) -> Result<ChildRunFailure, ContractBreach> {
     if !is_step_error_envelope(stored) {
-        return Err(child_contract(
+        return Err(broken_end_of(
             child_id,
             "its stored error is no error envelope",
         ));
     }
     let decoded = decode_step_error_envelope(stored).map_err(|cause| {
-        child_contract(
-            child_id,
-            &format!("its stored error envelope does not decode: {cause}"),
-        )
+        let error = format!("the stored error of the child workflow run {child_id}");
+        ContractBreach::does_not_decode(error, cause)
     })?;
     Ok(ChildRunFailure {
         code: decoded.code,
@@ -144,12 +140,13 @@ fn stored_failure(child_id: Uuid, stored: &[u8]) -> Result<ChildRunFailure, Brok
     })
 }
 
-/// The contract error of the child `child_id`: `what` says what breaks it.
-/// Pure.
-fn child_contract(child_id: Uuid, what: &str) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "the ended child workflow run {child_id} has no failure to record: {what}"
-    ))
+/// The breach of the child `child_id`, whose end gives no failure to record for
+/// `what`. Pure.
+fn broken_end_of(child_id: Uuid, what: &str) -> ContractBreach {
+    ContractBreach::impossible(
+        format!("the end of the child workflow run {child_id}"),
+        what,
+    )
 }
 
 #[cfg(test)]
@@ -163,12 +160,14 @@ mod tests {
     #[test]
     fn a_child_state_that_is_no_failed_end_is_a_contract_error_never_a_made_up_code() {
         for state in [1, 2, 3, 4, 5, 6, 7, 11, 0, -1] {
-            assert!(
-                matches!(
-                    failed_end_of(child(), state),
-                    Err(BrokerError::HistoryReadContract(_))
-                ),
-                "state {state}"
+            let refused = failed_end_of(child(), state).expect_err("no failed end");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the end of the child workflow run {} breaks its contract: its state {state} \
+                     is no failed end",
+                    child()
+                )
             );
         }
         assert_eq!(failed_end_of(child(), 8).ok(), Some(RunEndKind::Failed));
@@ -207,9 +206,10 @@ mod tests {
 
     #[test]
     fn a_stored_value_that_is_no_error_envelope_is_a_contract_error_never_a_made_up_code() {
-        assert!(matches!(
-            stored_failure(child(), b"\x00null"),
-            Err(BrokerError::HistoryReadContract(_))
-        ));
+        let refused = stored_failure(child(), b"\x00null").expect_err("no error envelope");
+        assert!(
+            refused.to_string().contains(&child().to_string()),
+            "{refused}"
+        );
     }
 }

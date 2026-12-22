@@ -260,7 +260,6 @@ impl BrokerError {
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
-            | Self::HistoryReadContract(_)
             | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }

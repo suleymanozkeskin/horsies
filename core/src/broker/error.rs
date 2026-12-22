@@ -181,11 +181,6 @@ pub enum BrokerError {
     #[error("{0}")]
     TerminalizationContract(ContractBreach),
 
-    /// A staged task-history row or archive envelope violated its frozen
-    /// read contract.
-    #[error("task-history read contract violation: {0}")]
-    HistoryReadContract(String),
-
     /// A stored row, or an answer of the database, breaks the contract of its
     /// reader: the breach names the row and what is wrong with it. Not
     /// retryable: the same read meets it again.
@@ -271,7 +266,6 @@ impl BrokerError {
             | Self::InstallLock(_)
             | Self::ListenerClosed
             | Self::TerminalizationContract(_)
-            | Self::HistoryReadContract(_)
             | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
@@ -305,7 +299,6 @@ impl BrokerError {
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
-            | Self::HistoryReadContract(_)
             | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }

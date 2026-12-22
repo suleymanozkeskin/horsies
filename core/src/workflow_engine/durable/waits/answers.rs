@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -92,15 +93,20 @@ static DELETE_WAIT_ANSWERS_OF_STEPS: TypedStatement = TypedStatement::new(
 pub(in crate::workflow_engine::durable) struct MemberPosition(i16);
 
 impl MemberPosition {
-    /// The position of member `index`; a wait call holds at most
-    /// `WAIT_MEMBER_MAXIMUM` members, so a larger index is a defect.
-    pub(in crate::workflow_engine::durable) fn of_index(index: usize) -> Result<Self, BrokerError> {
+    /// The position of member `index`. Pure.
+    ///
+    /// Errors: `index` is not below `WAIT_MEMBER_MAXIMUM`, the most members that
+    /// a wait call holds.
+    pub(in crate::workflow_engine::durable) fn of_index(
+        index: usize,
+    ) -> Result<Self, ContractBreach> {
         let in_range = index < WAIT_MEMBER_MAXIMUM;
         match (in_range, i16::try_from(index)) {
             (true, Ok(position)) => Ok(Self(position)),
-            (true | false, Ok(_) | Err(_)) => Err(BrokerError::HistoryReadContract(format!(
-                "wait member index {index} is outside 0..{WAIT_MEMBER_MAXIMUM}"
-            ))),
+            (true | false, Ok(_) | Err(_)) => Err(ContractBreach::impossible(
+                format!("the wait member {index}"),
+                format!("a wait call holds the members 0..{WAIT_MEMBER_MAXIMUM}"),
+            )),
         }
     }
 
@@ -163,24 +169,25 @@ pub(in crate::workflow_engine::durable) struct AnsweredWait {
     pub answered_at: DateTime<Utc>,
 }
 
-fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, BrokerError> {
+fn encode_answer(answer: &StoredChangeAnswer) -> Result<Vec<u8>, ContractBreach> {
     answer.encode_member_answer().map_err(answer_did_not_encode)
 }
 
-/// The defect of an answer with no stored form: `cause` says why. Pure.
-fn answer_did_not_encode(cause: String) -> BrokerError {
-    BrokerError::HistoryReadContract(format!("a wait member answer did not encode: {cause}"))
+/// The breach of an answer with no stored form: `cause` says why. Pure.
+fn answer_did_not_encode(cause: String) -> ContractBreach {
+    ContractBreach::does_not_encode("the answer of a wait member", cause)
 }
 
 fn decode_answer(
     step_seq: i32,
     member: i16,
     bytes: &[u8],
-) -> Result<StoredChangeAnswer, BrokerError> {
+) -> Result<StoredChangeAnswer, ContractBreach> {
     StoredChangeAnswer::decode_member_answer(bytes).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored answer of member {member} of wait step {step_seq} is unreadable: {cause}"
-        ))
+        ContractBreach::does_not_decode(
+            format!("the stored answer of member {member} of wait step {step_seq}"),
+            cause,
+        )
     })
 }
 
@@ -372,13 +379,18 @@ pub(in crate::workflow_engine::durable) async fn insert_reply_answers_in_tx(
     .await?;
     match inserted.len() == replies.len() {
         true => Ok(()),
-        false => Err(BrokerError::HistoryReadContract(format!(
-            "{} of {} reply steps of workflow run {} have an outcome: a reply writes both in one \
-             transaction",
-            inserted.len(),
-            replies.len(),
-            receiver.workflow_run_id
-        ))),
+        false => Err(ContractBreach::impossible(
+            format!(
+                "the reply steps of workflow run {}",
+                receiver.workflow_run_id
+            ),
+            format!(
+                "{} of {} have an outcome, and a reply writes both in one transaction",
+                inserted.len(),
+                replies.len()
+            ),
+        )
+        .into()),
     }
 }
 

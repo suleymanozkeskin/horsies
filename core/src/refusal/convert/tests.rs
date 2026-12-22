@@ -761,10 +761,6 @@ fn broker_cases_of_contracts_and_the_process() -> Vec<BrokerCase> {
             defect_of(ContractDefect::TerminalizationContract),
         ),
         (
-            BrokerError::HistoryReadContract("x".to_owned()),
-            defect_of(ContractDefect::HistoryReadContract),
-        ),
-        (
             ContractBreach::fact_missing("task run 7", "end time").into(),
             defect_of(ContractDefect::HistoryReadContract),
         ),

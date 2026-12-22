@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     first_row, query_unnamed_in, query_unnamed_on, RowDecodeError, StatementLog,
 };
@@ -187,17 +188,14 @@ fn open_wait_of(rows: Vec<Row>) -> Result<Option<OpenWait>, BrokerError> {
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
+    let step_seq: i32 = value(&row, "step_seq")?;
     let raw: Option<Vec<u8>> = value(&row, "static_input")?;
-    let stored = raw
-        .as_deref()
-        .map(StoredMembers::decode)
-        .transpose()
-        .map_err(BrokerError::HistoryReadContract)?
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract("an open wait step has no members".to_owned())
-        })?;
+    let members = format!("the members of the open wait step {step_seq}");
+    let raw = raw.ok_or_else(|| ContractBreach::fact_missing(&members, "stored bytes"))?;
+    let stored = StoredMembers::decode(&raw)
+        .map_err(|cause| ContractBreach::does_not_decode(&members, cause))?;
     Ok(Some(OpenWait {
-        step_seq: value(&row, "step_seq")?,
+        step_seq,
         stored,
         due_at: value(&row, "due_at")?,
         remaining_members: value(&row, "remaining_members")?,

@@ -29,6 +29,7 @@ use super::{
     WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -177,11 +178,9 @@ pub enum RecordedRead {
 }
 
 fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, DurableBodyError> {
-    let encoded = stored.encode().map_err(|detail| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "recorded read did not encode: {detail}"
-        )))
-    })?;
+    let encoded = stored
+        .encode()
+        .map_err(|cause| ContractBreach::does_not_encode("the record of a read", cause))?;
     let code = match stored {
         StoredRecordedRead::WorkflowState { .. }
         | StoredRecordedRead::TaskState { .. }
@@ -215,9 +214,10 @@ fn stored_read_outcome(stored: &StoredRecordedRead) -> Result<RecordedOutcome, D
 /// the history read.
 fn another_definition(found: &str) -> Result<StoredRecordedRead, DurableBodyError> {
     let found = RegisteredName::new(found.to_owned()).map_err(|cause| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "the stored definition name of a read target is no registered name: {cause}"
-        )))
+        ContractBreach::does_not_decode(
+            format!("the stored definition name {found:?} of a read target"),
+            cause,
+        )
     })?;
     Ok(StoredRecordedRead::Refused(
         RecordedReadRefusal::RunOfAnotherDefinition { found },

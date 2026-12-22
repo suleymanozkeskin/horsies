@@ -361,11 +361,10 @@ impl OpenSteps {
             .ok_or_else(|| started_step_without_work(run_id, step, "child_workflow_run_id"))?;
         // `start_child` writes the metadata of every child step.
         let metadata = step.metadata.as_ref().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "child step {} of durable workflow run {run_id} has no metadata: its policy at \
-                 the parent's end is not known",
-                step.step_seq
-            ))
+            ContractBreach::fact_missing(
+                format!("child step {} of durable run {run_id}", step.step_seq),
+                "metadata with its policy at the end of its parent",
+            )
         })?;
         match metadata.when_parent_ends {
             ChildAtParentEnd::Cancel => self.cancelled_children.push(child),

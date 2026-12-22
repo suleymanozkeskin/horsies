@@ -75,7 +75,6 @@ impl EngineFailure {
             | BrokerError::InvalidStatus(_)
             | BrokerError::InvalidExecutionClass(_)
             | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
             | BrokerError::ReadContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }

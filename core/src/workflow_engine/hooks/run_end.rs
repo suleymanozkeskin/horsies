@@ -312,8 +312,8 @@ pub(crate) async fn end_workflow_run_with_plan_in(
 /// `horsies_error_codes` in `tx` when it is new.
 ///
 /// Errors: [`BrokerError`] for a statement that failed, and
-/// [`BrokerError::HistoryReadContract`] for a stored error that has the
-/// envelope header and does not decode.
+/// [`BrokerError::ReadContract`] for a stored error that has the envelope
+/// header and does not decode.
 async fn end_event_data_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -328,13 +328,10 @@ async fn end_event_data_in(
         (Some(bytes), true) if is_step_error_envelope(bytes) => bytes,
         _ => return Ok(None),
     };
-    let decoded = decode_step_error_envelope(envelope).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored error of the failed workflow run {} does not decode: {cause}",
-            end.run.workflow_run_id
-        ))
-    })?;
-    let code = stored_error_code_of(&decoded.code)?;
+    let run = format!("the failed workflow run {}", end.run.workflow_run_id);
+    let decoded = decode_step_error_envelope(envelope)
+        .map_err(|cause| ContractBreach::does_not_decode(format!("the error of {run}"), cause))?;
+    let code = stored_error_code_of(&decoded.code, &run)?;
     let id = lookup_error_code_id_in(tx, log, &code, deadline).await?;
     Ok(Some(id.to_be_bytes().to_vec()))
 }

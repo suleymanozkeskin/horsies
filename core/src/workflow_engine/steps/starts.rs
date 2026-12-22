@@ -31,6 +31,7 @@ use super::root_dispatch::{prepare_child_root_in, prepare_task_root_in, write_ro
 use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
 use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
 use super::{DispatchStepResult, StaticInput, StepRow};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
@@ -314,11 +315,11 @@ async fn start_node_in(
             return Box::pin(start_signal_wait_in(tx, ctx, state, step_seq, spec)).await;
         }
         Some(GraphNodeKind::Join) | None => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "graph workflow run {}: the ready step {step_seq} has no node with something to \
-                 start",
+            let step = format!(
+                "the ready step {step_seq} of graph run {}",
                 ctx.start.begun.workflow_run_id
-            )));
+            );
+            return Err(ContractBreach::fact_missing(step, "node with something to start").into());
         }
     };
     Ok(note_prepared_root(state, step_seq, prepared))

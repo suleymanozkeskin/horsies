@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -630,10 +631,14 @@ pub(super) async fn write_wait_answer_in_tx(
     )
     .await?;
     if changed.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "wait step {} of run {} was not open at its answer",
-            write.step_seq, write.run.workflow_run_id
-        )));
+        return Err(ContractBreach::impossible(
+            format!(
+                "wait step {} of workflow run {}",
+                write.step_seq, write.run.workflow_run_id
+            ),
+            "it was not open at its answer",
+        )
+        .into());
     }
     record_wait_ended_in(tx, log, leaves, write, deadline).await?;
     insert_wait_outcome(tx, log, leaves, write, deadline).await?;
@@ -763,10 +768,13 @@ async fn consume_signal(
     )
     .await?;
     let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "signal {signal_seq} of run {} was consumed before its wait took it",
-            write.run.workflow_run_id
-        ))
+        ContractBreach::impossible(
+            format!(
+                "signal {signal_seq} of workflow run {}",
+                write.run.workflow_run_id
+            ),
+            "it was consumed before its wait took it",
+        )
     })?;
     let name_id: i32 = row_value(&row, "durable_waits_consume_signal", "signal_name_id")?;
     let dedup: Uuid = row_value(&row, "durable_waits_consume_signal", "dedup_digest")?;

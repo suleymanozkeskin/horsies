@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::expiry_and_orphans::{
     run_arrival_pass, run_deadline_pass, run_grow_pass, run_lease_expiry_pass,
@@ -26,7 +27,6 @@ use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunRetry,
-    TerminalizationError,
 };
 use crate::broker::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
@@ -434,20 +434,19 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
             for chunk in entries.chunks(END_BATCH_MAXIMUM) {
                 let mut items = Vec::with_capacity(chunk.len());
                 for entry in chunk {
-                    let fence = match AttemptFence::new(
+                    let fence = AttemptFence::new(
                         entry.task_run_id,
                         entry.claim_generation,
                         worker_id,
                         entry.attempt,
-                    ) {
-                        Ok(f) => f,
-                        Err(err) => {
-                            return Err(BrokerError::HistoryReadContract(format!(
-                                "dead worker {worker_id} attempt {} has invalid fence: {err}",
-                                entry.task_run_id
-                            )));
-                        }
-                    };
+                    )
+                    .map_err(|cause| {
+                        let attempt = format!(
+                            "the attempt of task run {} on the dead worker {worker_id}",
+                            entry.task_run_id
+                        );
+                        ContractBreach::does_not_decode(attempt, cause)
+                    })?;
 
                     // State 5 (StopRequested) never retries; horsies_end_task_run overrides
                     // to Cancelled using stop_cause.
@@ -472,23 +471,7 @@ impl DeadWorkerEntryReleaser for TaskEndDeadWorkerReleaser {
                     EndBatchOptions::default(),
                     Some(&self.notice_pump),
                 )
-                .await
-                .map_err(|err| match err {
-                    TerminalizationError::Broker(broker) => broker,
-                    other @ (TerminalizationError::BatchTooLarge { .. }
-                    | TerminalizationError::DuplicateTaskRunId { .. }
-                    | TerminalizationError::MissingFence { .. }
-                    | TerminalizationError::FenceTaskRunIdMismatch { .. }
-                    | TerminalizationError::MissingSeatEnd { .. }
-                    | TerminalizationError::ExitFacts { .. }
-                    | TerminalizationError::InvalidErrorCode { .. }
-                    | TerminalizationError::RetryDelayOverflow { .. }
-                    | TerminalizationError::SuspectCountOutOfRange { .. }
-                    | TerminalizationError::ValueCodec { .. }
-                    | TerminalizationError::Decode { .. }) => {
-                        BrokerError::HistoryReadContract(other.to_string())
-                    }
-                })?;
+                .await?;
 
                 for (task_run_id, outcome) in &batch_outcome.results {
                     match outcome {

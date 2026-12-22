@@ -81,6 +81,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_on, query_unnamed_in,
     RowDecodeError, StatementLog,
@@ -1039,10 +1040,8 @@ async fn open_attempt_in(
     let req = call.req;
     let pid_rows = query_in(tx, call.log, &READ_PG_BACKEND_PID.bind().finish(), deadline).await?;
     let Some(pid_row) = pid_rows.first() else {
-        return Err(BrokerError::HistoryReadContract(
-            "SELECT pg_backend_pid() returned no row".to_owned(),
-        )
-        .into());
+        let read = format!("the statement {}", READ_PG_BACKEND_PID.name());
+        return Err(ContractBreach::impossible(read, "it answered no row").into());
     };
     let backend_pid: i32 = column(pid_row, &READ_PG_BACKEND_PID, "pid")?;
     let next_rank = match fence_run_in(tx, call, step, deadline).await? {
@@ -1172,11 +1171,8 @@ async fn attempts_before_in(
         .finish();
     let rows = query_in(tx, call.log, &bound, deadline).await?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "{} returned no row",
-            READ_ATTEMPTS_BEFORE.name()
-        ))
-        .into());
+        let read = format!("the statement {}", READ_ATTEMPTS_BEFORE.name());
+        return Err(ContractBreach::impossible(read, "it answered no row").into());
     };
     Ok(AttemptsBefore {
         attempts: column(row, &READ_ATTEMPTS_BEFORE, "attempts")?,

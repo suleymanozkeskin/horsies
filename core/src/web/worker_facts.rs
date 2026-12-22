@@ -16,6 +16,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::ops::worker_facts as ops;
 use crate::broker::BrokerError;
@@ -297,16 +298,16 @@ pub(crate) fn worker_facts_view(
 /// The row limit of the statement that lists `size` names: one more than
 /// `size`, so that the caller sees whether another page follows. Pure.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] for a size that the statement
-/// cannot count; the web bounds a page far below that, so no size is cut to
-/// the largest limit.
-fn names_statement_limit(size: usize) -> Result<i64, BrokerError> {
+/// Errors: a size that the statement cannot count; the web bounds a page far
+/// below that, so no size is cut to the largest limit.
+fn names_statement_limit(size: usize) -> Result<i64, ContractBreach> {
     size.checked_add(1)
         .and_then(|limit| i64::try_from(limit).ok())
         .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "a page of {size} run limit names does not fit the statement limit"
-            ))
+            ContractBreach::does_not_encode(
+                "the statement limit of a page of run limit names",
+                format!("{size} names and one more do not fit an int8"),
+            )
         })
 }
 
@@ -358,10 +359,7 @@ mod tests {
     fn a_page_size_that_the_statement_cannot_count_is_refused_and_never_cut() {
         assert_eq!(names_statement_limit(0).expect("a page"), 1);
         assert_eq!(names_statement_limit(100).expect("a page"), 101);
-        assert!(matches!(
-            names_statement_limit(usize::MAX),
-            Err(BrokerError::HistoryReadContract(_))
-        ));
+        assert!(names_statement_limit(usize::MAX).is_err());
     }
 
     #[test]

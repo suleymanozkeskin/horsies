@@ -23,6 +23,7 @@ use super::{
     error_code_id_in, try_consume_buffered_signal_in, StepOutcomeRow, DELETE_OPEN_WAITS,
     INSERT_OPEN_WAIT,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, execute_unnamed_in};
 use crate::broker::error::BrokerError;
 use crate::catalog::BuiltInCode;
@@ -163,10 +164,11 @@ pub(super) async fn end_due_waits_in(
     let mut signal_waits: Vec<i32> = Vec::new();
     for (step_seq, kind) in due {
         let Some(step) = state.steps.row(step_seq) else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "graph workflow run {run_id}: open wait kind {kind} names step {step_seq}, which \
-                 has no step row"
-            )));
+            let step = format!(
+                "step {step_seq} of graph run {run_id}, which an open wait of the kind {kind} \
+                 names,"
+            );
+            return Err(ContractBreach::row_missing(step, "the steps of the run").into());
         };
         if step.state != STEP_STARTED {
             continue;
@@ -181,10 +183,14 @@ pub(super) async fn end_due_waits_in(
                 StepEnd::Failed
             }
             other => {
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "graph workflow run {run_id}: the open wait of step {step_seq} has the kind \
-                     {other}; a graph step waits as a sleep (5) or as a signal wait (6)"
-                )))
+                return Err(ContractBreach::impossible(
+                    format!("the open wait of step {step_seq} of graph run {run_id}"),
+                    format!(
+                        "it has the kind {other}; a graph step waits as a sleep (5) or as a \
+                         signal wait (6)"
+                    ),
+                )
+                .into())
             }
         };
         state.steps.end(step_seq, end, db_now);

@@ -1505,9 +1505,10 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                let arr_row = arr_rows.first().ok_or_else(|| {
-                    BrokerError::HistoryReadContract("run limit arrive returned no row".to_owned())
-                })?;
+                let arrival = format!("the arrival of task run {task_run_id} at run limit {lim_id}");
+                let arr_row = arr_rows
+                    .first()
+                    .ok_or_else(|| ContractBreach::impossible(&arrival, "it answered no row"))?;
                 let status: String = column(arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
                 match status.as_str() {
                     "HELD" => {
@@ -1582,9 +1583,8 @@ impl DurableContext {
                         ));
                     }
                     other => {
-                        return Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
-                            format!("unexpected run limit status {other:?}"),
-                        )));
+                        let what = format!("it answered the status {other:?}");
+                        return Err(ContractBreach::impossible(arrival, what).into());
                     }
                 }
             }
@@ -2170,11 +2170,11 @@ impl DurableContext {
                     deadline,
                 )
                 .await?;
-                let arr_row = arr_rows.first().ok_or_else(|| {
-                    BrokerError::HistoryReadContract(
-                        "child run limit arrive returned no row".to_owned(),
-                    )
-                })?;
+                let arrival =
+                    format!("the arrival of child run {child_run_id} at run limit {lim_id}");
+                let arr_row = arr_rows
+                    .first()
+                    .ok_or_else(|| ContractBreach::impossible(&arrival, "it answered no row"))?;
                 let status: String = column(arr_row, &CALL_RUN_LIMIT_ARRIVE_LOCKED, "status")?;
                 match status.as_str() {
                     "HELD" => {
@@ -2248,9 +2248,8 @@ impl DurableContext {
                         ));
                     }
                     other => {
-                        return Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
-                            format!("unexpected child run limit status {other:?}"),
-                        )));
+                        let what = format!("it answered the status {other:?}");
+                        return Err(ContractBreach::impossible(arrival, what).into());
                     }
                 }
             }
@@ -3545,8 +3544,9 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let id = mint_task_id().map_err(|err| {
-            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
+        let id = mint_task_id().map_err(|cause| {
+            let id = format!("the new id of step {step_seq}");
+            ContractBreach::does_not_encode(id, cause)
         })?;
         let plain = encode_recorded_id(id);
         let meta = DurableStepMetadata::for_record("new_id", DurableRecordSubtype::NewId);
@@ -5927,10 +5927,9 @@ async fn settle_durable_terminal_return(
                     },
                     Some(ctx.stored_value_limit),
                 )
-                .map_err(|err| {
-                    BrokerError::HistoryReadContract(format!(
-                        "failed to encode durable workflow output: {err}"
-                    ))
+                .map_err(|cause| {
+                    let output = format!("the output of workflow run {}", begun.workflow_run_id);
+                    ContractBreach::does_not_encode(output, cause)
                 })?,
             ),
             None => None,
@@ -5956,11 +5955,9 @@ async fn settle_durable_terminal_return(
             ) {
                 Ok(encoded) => Some(encoded),
                 Err(ValueCodecError::StoredSizeExceeded { .. }) => None,
-                Err(err) => {
-                    return Err(BrokerError::HistoryReadContract(format!(
-                        "failed to encode the error data of durable workflow run {}: {err}",
-                        begun.workflow_run_id
-                    )))
+                Err(cause) => {
+                    let data = format!("the error data of workflow run {}", begun.workflow_run_id);
+                    return Err(ContractBreach::does_not_encode(data, cause).into());
                 }
             },
             None => None,
@@ -6743,13 +6740,15 @@ async fn load_active_segment_steps_in(
     for row in &rows {
         let kind_code: i16 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "kind")?;
         let state_code: i16 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "state")?;
-        let kind = DurableStepKind::from_db_code(kind_code).ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!("unknown step kind {kind_code}"))
-        })?;
-        let state = DurableStepState::from_db_code(state_code).ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!("unknown step state {state_code}"))
-        })?;
         let step_seq: i32 = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "step_seq")?;
+        let outside = |column: &'static str, code: i16| {
+            let step = format!("step {step_seq} of workflow run {workflow_run_id}");
+            ContractBreach::outside_its_set(step, column, code)
+        };
+        let kind =
+            DurableStepKind::from_db_code(kind_code).ok_or_else(|| outside("kind", kind_code))?;
+        let state = DurableStepState::from_db_code(state_code)
+            .ok_or_else(|| outside("state", state_code))?;
         // Every durable call writes its step with its segment.
         let segment: Option<i32> = get_col(row, LOAD_ACTIVE_SEGMENT_STEPS, "segment")?;
         let Some(segment) = segment else {

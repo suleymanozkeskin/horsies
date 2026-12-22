@@ -733,11 +733,8 @@ async fn apply_step_or_child_end(
             )
             .await;
         }
-        return Err(BrokerError::HistoryReadContract(format!(
-            "inbox item {} (kind {}) of durable run {} names step {sseq} of the active segment, \
-             which has no row",
-            item.seq, item.kind, cx.begun.workflow_run_id
-        )));
+        let named_by = format!("inbox item {} (kind {})", item.seq, item.kind);
+        return Err(named_step_without_row(cx, sseq, &named_by).into());
     };
     if state.steps[idx].state == DurableStepState::Released {
         // The run left the child of the step running: this is the first end of the
@@ -821,11 +818,22 @@ fn ended_child_without_row(
     cx: &Phase1Context<'_>,
     step_seq: i32,
     child_run_id: Uuid,
-) -> BrokerError {
-    BrokerError::HistoryReadContract(format!(
-        "the child run {child_run_id} of step {step_seq} of durable run {} has ended and has no row",
+) -> ContractBreach {
+    let child = format!(
+        "the child run {child_run_id} of step {step_seq} of durable run {}, which has ended,",
         cx.begun.workflow_run_id
-    ))
+    );
+    ContractBreach::row_missing(child, "horsies_workflow_runs")
+}
+
+/// The breach of the step `step_seq` that `named_by` (an inbox item or an open
+/// wait) names, and that the active segment does not hold. Pure.
+fn named_step_without_row(cx: &Phase1Context<'_>, step_seq: i32, named_by: &str) -> ContractBreach {
+    let step = format!(
+        "step {step_seq} of durable run {}, which {named_by} names,",
+        cx.begun.workflow_run_id
+    );
+    ContractBreach::row_missing(step, "the active segment")
 }
 
 /// Writes the outputs of the completed child runs of `children` (step, child run)
@@ -897,7 +905,8 @@ async fn mirror_completed_children_in(
             cx,
             get_col(row, MIRROR_COMPLETED_CHILDREN, "step_seq")?,
             get_col(row, MIRROR_COMPLETED_CHILDREN, "child_run_id")?,
-        )),
+        )
+        .into()),
     }
 }
 
@@ -917,7 +926,7 @@ async fn mirror_failed_child(
     let child =
         load_child_run_row_in(tx, cx.log, run_leaf, child_run_id, class, cx.deadline).await?;
     let Some(child) = child else {
-        return Err(ended_child_without_row(cx, step_seq, child_run_id));
+        return Err(ended_child_without_row(cx, step_seq, child_run_id).into());
     };
     let ended_in = child.state;
     insert_child_failed_outcome(tx, cx, step_seq, child).await?;
@@ -948,7 +957,7 @@ async fn insert_child_failed_outcome(
         cx.deadline,
     )
     .await?;
-    let code = stored_error_code_of(&code_str)?;
+    let code = stored_error_code_of(&code_str, &format!("child run {}", child_run.id))?;
     let err_id = lookup_error_code_id_in(tx, cx.log, &code, cx.deadline).await?;
     let ins_out_sql = format!(
         "INSERT INTO horsies.{} ( \
@@ -1442,11 +1451,7 @@ async fn complete_due_sleep(
     wseq: i32,
 ) -> Result<bool, BrokerError> {
     let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "open sleep wait {wseq} of durable run {} names a step outside the active segment, \
-             which has no row",
-            cx.begun.workflow_run_id
-        )));
+        return Err(named_step_without_row(cx, wseq, "an open sleep wait").into());
     };
     if state.steps[idx].state.is_ended() {
         return Ok(false);
@@ -1501,16 +1506,19 @@ async fn complete_due_sleep(
     Ok(true)
 }
 
+/// The stored count of the `still_open` members of the wait `step_seq`. Pure.
+///
+/// Errors: the count does not fit its column.
 fn stop_steps_remaining(
     run_id: Uuid,
     step_seq: i32,
     still_open: usize,
-) -> Result<i32, BrokerError> {
+) -> Result<i32, ContractBreach> {
     i32::try_from(still_open).map_err(|_| {
-        BrokerError::HistoryReadContract(format!(
-            "open stop_steps wait {step_seq} of durable run {run_id} has {still_open} open \
-             members, above i32::MAX"
-        ))
+        ContractBreach::does_not_encode(
+            format!("the open stop_steps wait {step_seq} of durable run {run_id}"),
+            format!("its {still_open} open members are above i32::MAX"),
+        )
     })
 }
 
@@ -1525,11 +1533,7 @@ async fn resolve_stop_steps(
     wseq: i32,
 ) -> Result<bool, BrokerError> {
     let Some(&idx) = state.step_index_by_seq.get(&wseq) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "open stop_steps wait {wseq} of durable run {} names a step outside the active \
-             segment, which has no row",
-            cx.begun.workflow_run_id
-        )));
+        return Err(named_step_without_row(cx, wseq, "an open stop_steps wait").into());
     };
     if state.steps[idx].state.is_ended() {
         return Ok(false);
@@ -1716,11 +1720,14 @@ mod tests {
             3
         );
         let above = usize::try_from(i64::from(i32::MAX) + 1).expect("a 64-bit usize");
-        let err = stop_steps_remaining(uuid::Uuid::nil(), 7, above)
+        let refused = stop_steps_remaining(uuid::Uuid::nil(), 7, above)
             .expect_err("above i32::MAX returns an error");
-        assert!(
-            matches!(err, BrokerError::HistoryReadContract(_)),
-            "{err:?}"
+        assert_eq!(
+            refused.subject(),
+            format!(
+                "the open stop_steps wait 7 of durable run {}",
+                uuid::Uuid::nil()
+            )
         );
     }
 

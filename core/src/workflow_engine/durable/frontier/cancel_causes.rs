@@ -16,7 +16,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, load_retention_classes_in, RetentionClassMeta};
+use crate::broker::claims::{
+    is_undefined_table, load_retention_classes_in, registered_class, RetentionClassMeta,
+};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -58,15 +61,15 @@ enum CauseRecord {
 impl CancelledStep {
     /// Where the cause of this step of run `run_id` is. Pure.
     ///
-    /// Errors: [`BrokerError::HistoryReadContract`] for a task step with no task
-    /// run and a child step with no child run.
-    fn cause_record(&self, run_id: Uuid) -> Result<CauseRecord, BrokerError> {
+    /// Errors: a task step with no task run, or a child step with no child run.
+    fn cause_record(&self, run_id: Uuid) -> Result<CauseRecord, ContractBreach> {
         let without = |work_column: &str| {
-            BrokerError::HistoryReadContract(format!(
-                "cancelled {} step {} of workflow run {run_id} has no {work_column}",
+            let step = format!(
+                "the cancelled {} step {} of workflow run {run_id}",
                 self.kind.label(),
-                self.step_seq,
-            ))
+                self.step_seq
+            );
+            ContractBreach::fact_missing(step, work_column)
         };
         match self.kind {
             DurableStepKind::QueuedTask
@@ -130,9 +133,9 @@ pub(super) async fn causes_of_cancelled_steps_in(
 /// that has no cancel cause is not in the answer. Each step is cancelled and
 /// belongs to `run`. Reads only; no statement when no step has work.
 ///
-/// Errors: a statement failed; [`BrokerError::HistoryReadContract`] for a task step
-/// or a child step whose ending fact is missing or names no cancel cause: never a
-/// step with no cause.
+/// Errors: a statement failed; [`BrokerError::ReadContract`] for a task step or a
+/// child step whose ending fact is missing or names no cancel cause: never a step
+/// with no cause.
 pub(crate) async fn cancel_causes_of_steps_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -162,13 +165,11 @@ pub(crate) async fn cancel_causes_of_steps_in(
     }
     let class_id = run.retention_class_id;
     let classes = load_retention_classes_in(tx, log, &[class_id], deadline).await?;
-    if !classes.contains_key(&class_id) {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the cancelled steps of workflow run {} are in retention class {class_id}, which is \
-             not registered",
-            run.workflow_run_id
-        )));
-    }
+    let _geometry = registered_class(
+        &classes,
+        class_id,
+        format_args!("workflow run {}", run.workflow_run_id),
+    )?;
     let read = CauseRead {
         log,
         run,
@@ -200,12 +201,13 @@ impl CauseRead<'_> {
         groups_by_leaf(table, ids.keys().map(|id| (*id, class_id)), self.classes)
     }
 
-    /// The defect `what` of the step `step_seq`, whose cause is not known. Pure.
-    fn defect(&self, step_seq: i32, what: &str) -> BrokerError {
-        BrokerError::HistoryReadContract(format!(
-            "cancelled step {step_seq} of workflow run {} {what}",
+    /// The breach `what` of the step `step_seq`, whose cause is not known. Pure.
+    fn defect(&self, step_seq: i32, what: &str) -> ContractBreach {
+        let step = format!(
+            "the cancelled step {step_seq} of workflow run {}",
             self.run.workflow_run_id
-        ))
+        );
+        ContractBreach::impossible(step, what)
     }
 
     /// The causes of the steps that `step_of` gives by their task run.
@@ -237,13 +239,12 @@ impl CauseRead<'_> {
             {
                 Ok(rows) => rows,
                 Err(err) if is_undefined_table(&err) => {
-                    return Err(BrokerError::HistoryReadContract(format!(
-                        "the task run ends leaf {} of the cancelled steps {:?} of workflow run {} \
-                         does not exist",
-                        group.leaf,
+                    let ends = format!(
+                        "the task run ends of the cancelled steps {:?} of workflow run {}",
                         step_of.values(),
                         self.run.workflow_run_id
-                    )));
+                    );
+                    return Err(ContractBreach::partition_missing(ends, &group.leaf).into());
                 }
                 Err(err) => return Err(BrokerError::from(err)),
             };
@@ -255,8 +256,8 @@ impl CauseRead<'_> {
         let mut causes = BTreeMap::new();
         for (task_run, step_seq) in step_of {
             let Some(code) = stoppers.get(task_run) else {
-                let what = format!("names task run {task_run}, which has no end row");
-                return Err(self.defect(*step_seq, &what));
+                let what = format!("it names task run {task_run}, which has no end row");
+                return Err(self.defect(*step_seq, &what).into());
             };
             let _one_cause_each = causes.insert(*step_seq, self.cause_of(*step_seq, *code)?);
         }
@@ -281,10 +282,10 @@ impl CauseRead<'_> {
         };
         cancel_cause_of_stopper(stopper).ok_or_else(|| {
             let what = format!(
-                "has a task run that ended by {}, which writes no cancel cause",
+                "its task run ended by {}, which writes no cancel cause",
                 stopper.as_str()
             );
-            self.defect(step_seq, &what)
+            self.defect(step_seq, &what).into()
         })
     }
 
@@ -319,8 +320,8 @@ impl CauseRead<'_> {
                 | ResolvedEndCause::FailedByCommand { .. }
                 | ResolvedEndCause::Deadline(_) => {
                     let what =
-                        format!("names child run {child}, whose cancelled end gives no cause");
-                    return Err(self.defect(*step_seq, &what));
+                        format!("it names child run {child}, whose cancelled end gives no cause");
+                    return Err(self.defect(*step_seq, &what).into());
                 }
             };
             let _one_cause_each = causes.insert(*step_seq, cause);

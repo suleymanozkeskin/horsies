@@ -370,9 +370,8 @@ fn checked_step_attempt_facts(
     max_attempts: i16,
 ) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), DurableBodyError> {
     step_attempt_facts(attempt, max_attempts).map_err(|refused| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "inline step {task_run_id} has attempt facts outside their bounds: {refused}"
-        )))
+        ContractBreach::impossible(format!("the inline step task run {task_run_id}"), refused)
+            .into()
     })
 }
 
@@ -1838,8 +1837,8 @@ impl InlineFailure {
 /// The ended rank of the step of `begun`, whose end an earlier write
 /// committed. Reads in `tx` under the lock of the run.
 ///
-/// Errors: a failed read; [`BrokerError::HistoryReadContract`] for a step with
-/// no rank: the end of an attempt writes the rank with the end of the task run.
+/// Errors: a failed read; [`BrokerError::ReadContract`] for a step with no rank:
+/// the end of an attempt writes the rank with the end of the task run.
 async fn recorded_rank_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1875,10 +1874,11 @@ async fn recorded_rank_in(
         None => None,
     };
     rank.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "step {} of workflow run {} has no ended rank, and its task run {} has an end",
+        let step = format!(
+            "step {} of workflow run {}, whose task run {} has an end,",
             begun.req.step_seq, begun.req.workflow_run_id, begun.task_run_id
-        ))
+        );
+        ContractBreach::fact_missing(step, "ended rank").into()
     })
 }
 
@@ -3462,7 +3462,7 @@ mod attempt_facts_tests {
             assert!(
                 matches!(
                     err,
-                    super::DurableBodyError::Broker(super::BrokerError::HistoryReadContract(_))
+                    super::DurableBodyError::Broker(super::BrokerError::ReadContract(_))
                 ),
                 "{err:?}"
             );

@@ -812,7 +812,8 @@ async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
         statement: "the_begin",
         cause: crate::db::NotSentCause::ConnectionClosed,
     });
-    let broken_contract = BrokerError::HistoryReadContract("a row outside its CHECK".to_owned());
+    let breach = ContractBreach::outside_its_set("task run 7", "origin", 12);
+    let broken_contract = BrokerError::from(breach);
 
     assert_eq!(BeginFailure::of(&not_sent), BeginFailure::NoReply);
     for lock_wait_ended in ["55P03", "57014", "40P01"] {

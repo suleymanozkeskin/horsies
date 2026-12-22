@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{DurableStepKind, DurableStepState};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
@@ -78,7 +79,7 @@ fn end_step_rows_sql(steps_leaf: &str) -> String {
 /// when `ends` is empty. It writes no counter of the run, starts no end hook and
 /// does not commit.
 ///
-/// Errors: a statement failed; [`BrokerError::HistoryReadContract`] when a step of
+/// Errors: a statement failed; [`BrokerError::ReadContract`] when a step of
 /// `ends` has no started row. That is a defect of the caller, which read the step
 /// as started under its claim: only the wake-up that holds the claim writes the
 /// step rows of a run. The caller rolls the transaction back after an error.
@@ -123,12 +124,17 @@ pub(super) async fn write_step_ends_in(
     .await?;
     let ended = ended_count(first_row(rows))?;
     if usize::try_from(ended).ok() != Some(ends.len()) {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the end of {} steps of durable run {} found {ended} started step rows; the steps \
-             are {step_seqs:?}",
-            ends.len(),
-            scope.workflow_run_id
-        )));
+        return Err(ContractBreach::impossible(
+            format!(
+                "the end of the steps {step_seqs:?} of durable run {}",
+                scope.workflow_run_id
+            ),
+            format!(
+                "it found {ended} started step rows for {} steps",
+                ends.len()
+            ),
+        )
+        .into());
     }
     let changes: Vec<StepStateChange> = ends
         .iter()

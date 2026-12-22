@@ -26,6 +26,7 @@ use super::{
     upsert_published_value_in, InboxRow, RunRowProbe, StepOutcomeRow, WorkflowRunLeafRow,
     DELETE_INBOX_ITEMS,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::execute_in;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -155,7 +156,7 @@ fn step_of_item(run_id: Uuid, steps: &RunSteps, item: &InboxRow) -> Result<i32, 
     };
     match steps.row(step_seq) {
         Some(_) => Ok(step_seq),
-        None => Err(inbox_step_missing(run_id, item, step_seq)),
+        None => Err(inbox_step_missing(run_id, item, step_seq).into()),
     }
 }
 
@@ -337,10 +338,14 @@ async fn read_ended_child_in(
     );
     match Box::pin(read).await? {
         RunRowProbe::Found(child) => Ok(child),
-        RunRowProbe::Absent => Err(BrokerError::HistoryReadContract(format!(
-            "the child run {child_id} of step {step_seq} of graph run {} has ended and has no row",
-            begun.workflow_run_id
-        ))),
+        RunRowProbe::Absent => Err(ContractBreach::row_missing(
+            format!(
+                "the child run {child_id} of step {step_seq} of graph run {}, which has ended,",
+                begun.workflow_run_id
+            ),
+            ctx.leaves.runs,
+        )
+        .into()),
     }
 }
 

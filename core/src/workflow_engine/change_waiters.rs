@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::RetentionClassMeta;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -894,24 +895,25 @@ async fn find_task_target_in(
             (false, true) => {}
         }
     }
-    Err(BrokerError::HistoryReadContract(format!(
-        "the entry of task run {} was replaced {MAX_TASK_ATTEMPTS} times before a change wait \
-         held it",
-        location.task_run_id
-    )))
+    Err(ContractBreach::impossible(
+        format!("the entry of task run {}", location.task_run_id),
+        format!("it was replaced {MAX_TASK_ATTEMPTS} times before a change wait held it"),
+    )
+    .into())
 }
 
 /// The target of `row`, a task run with no entry: it ended.
 ///
 /// Errors: the run has no end, a defect of the stored data
-/// ([`BrokerError::HistoryReadContract`]). Pure.
+/// ([`BrokerError::ReadContract`]). Pure.
 fn ended_target(row: Row, location: TaskRunLocation) -> Result<TaskTarget, BrokerError> {
     match value::<Option<i16>>(&row, TASK_FACT, "outcome")? {
         Some(_) => Ok(TaskTarget::Ended(row)),
-        None => Err(BrokerError::HistoryReadContract(format!(
-            "task run {} has neither an attempt entry nor an end",
-            location.task_run_id
-        ))),
+        None => Err(ContractBreach::fact_missing(
+            format!("task run {}", location.task_run_id),
+            "attempt entry and no end",
+        )
+        .into()),
     }
 }
 
