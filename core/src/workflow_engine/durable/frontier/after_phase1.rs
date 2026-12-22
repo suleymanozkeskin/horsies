@@ -160,7 +160,7 @@ async fn suspend_at_the_wait(
     suspend_or_linger(
         turn.pool,
         turn.log,
-        &turn.leaves.steps_leaf,
+        turn.leaves,
         turn.begun,
         turn.options.linger,
         suspended,
