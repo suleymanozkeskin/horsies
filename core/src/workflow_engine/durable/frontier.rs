@@ -5295,11 +5295,19 @@ where
 }
 
 /// When the end of a wake-up is written, beside the work that its body left. An
-/// end after which the same work can start again waits for that work. The end of
-/// the run does not: work that does not stop never holds back a result.
+/// end after which the same work can start again waits for that work. An end that
+/// the body gives its run does not: work that does not stop never holds back a
+/// result.
+///
+/// A command (a cancel, a fail) can move the run into its ending while the body
+/// runs. The next call of the body then stops it, and the end of such a run waits.
+/// It has no result that work could hold back. And its end starts what must not
+/// run beside the body: the end hooks, what waits for the run, and the next run in
+/// its place of a run limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EndOrder {
-    /// At once: no code of the run starts again after this end.
+    /// At once: the body gave the end of the run, and no code of the run starts
+    /// again after it.
     BeforeTheWorkEnded,
     /// When the work ended, or when it did not stop after its cancel rounds. An
     /// operator can let a quarantined run go on, so the end waits; but work that
@@ -5308,7 +5316,7 @@ enum EndOrder {
     /// work starts the next wake-up beside it.
     AfterTheRounds,
     /// When the work ended: the next wake-up of the run can start at once, on
-    /// each worker.
+    /// each worker, or the end is the one of a run that a command stopped.
     AfterTheWorkEnded,
 }
 
@@ -5321,12 +5329,7 @@ impl EndOrder {
                 | DurableBodyResult::Failed { .. }
                 | DurableBodyResult::CancelledByEndRequest(_),
             )
-            | Err(
-                DurableBodyError::WorkflowFailed { .. }
-                | DurableBodyError::RunNotActive {
-                    state: HeldRunNotActive::Ending,
-                },
-            ) => Self::BeforeTheWorkEnded,
+            | Err(DurableBodyError::WorkflowFailed { .. }) => Self::BeforeTheWorkEnded,
             Err(
                 DurableBodyError::Quarantine(_)
                 | DurableBodyError::NewSegment(_)
@@ -5339,7 +5342,7 @@ impl EndOrder {
                 | DurableBodyError::WakeUpTimeLimit { .. }
                 | DurableBodyError::LostClaim
                 | DurableBodyError::RunNotActive {
-                    state: HeldRunNotActive::Paused,
+                    state: HeldRunNotActive::Paused | HeldRunNotActive::Ending,
                 }
                 | DurableBodyError::RunAbsent
                 | DurableBodyError::CallDeferred { .. }
@@ -8074,11 +8077,12 @@ mod end_order_tests {
     use super::*;
     use crate::workflow_engine::durable::{DeferredCallCause, InvalidDurableCall};
 
-    /// The end of a run is written at once, a quarantine after the cancel rounds
-    /// of the left work, and each end after which the next wake-up can start
-    /// after that work.
+    /// The end that a body gives its run is written at once, and a quarantine
+    /// after the cancel rounds of the left work. Each end after which the next
+    /// wake-up can start waits for that work, and so does the end of a run that a
+    /// command stopped.
     #[test]
-    fn an_end_waits_for_the_left_work_when_the_same_work_can_start_again_after_it() {
+    fn an_end_waits_for_the_left_work_unless_the_body_gave_the_end_of_its_run() {
         let failed = DurableBodyError::WorkflowFailed {
             error_code: "DECLINED".to_owned(),
             error_message: None,
@@ -8102,9 +8106,11 @@ mod end_order_tests {
                 EndOrder::BeforeTheWorkEnded,
             ),
             (Err(failed), EndOrder::BeforeTheWorkEnded),
+            // A cancelled run has no result that work could hold back, and its end
+            // starts its end hooks, what waits for it, and the next run of its limit.
             (
                 not_active(HeldRunNotActive::Ending),
-                EndOrder::BeforeTheWorkEnded,
+                EndOrder::AfterTheWorkEnded,
             ),
             (
                 Err(DurableBodyError::Quarantine(quarantine)),

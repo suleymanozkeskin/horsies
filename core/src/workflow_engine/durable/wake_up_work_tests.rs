@@ -1,8 +1,9 @@
 //! Tests of the work that a durable body leaves on its host. The wake-up is
 //! over when that work ended. An end after which the same work can start again
-//! is written then; the end of the run is written at once. Code that the body
-//! left behind does not use its context any more. Each test runs the engine's
-//! production path (`run_hosted_wake_up`) on PostgreSQL.
+//! is written then, and so is the end of a run that a command stopped. The end
+//! that a body gives its run is written at once. Code that the body left behind
+//! does not use its context any more. Each test runs the engine's production path
+//! (`run_hosted_wake_up`) on PostgreSQL.
 
 #![deny(
     clippy::too_many_lines,
@@ -23,10 +24,11 @@ use super::host_contract_tests::{
     begin, echo_request, hosted_without_steps, journal, or_pend, quarantine_of,
 };
 use super::linger::{LingerWait, LingerWindow};
+use super::return_settle_tests::{operator_command, CANCEL};
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableRunOptions, DurableStepKind,
-    DurableTurnOutcome,
+    DurableTurnOutcome, HeldRunNotActive,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{ChildProcessExitKind, QuarantineReason, SeatEndCode, WorkflowRunState};
@@ -40,8 +42,9 @@ use crate::worker::executor::child_host::{current_run, run_task_attempt, HostWor
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
-    WakeUpHost, WakeUpSeatKind, WakeUpTurnOutcome,
+    WakeUpHost, WakeUpSeatKind, WakeUpTurnContext, WakeUpTurnOutcome,
 };
+use crate::workflow_engine::hooks::run_by_id_tests::hooked_harness;
 use crate::workflow_engine::wake_up::{
     record_wake_up_crash_or_quarantine, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
     WakeUpExitFacts, WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome,
@@ -68,6 +71,10 @@ const TIME_LIMIT: Duration = Duration::from_secs(2);
 /// The cancel grace of such a wake-up. The grace and the cancel rounds are over
 /// long before its time limit.
 const SHORT_GRACE: Duration = Duration::from_millis(200);
+
+/// How long a stopped body goes on: [`SHORT_GRACE`] and the cancel rounds are over
+/// long before.
+const GOES_ON_FOR: Duration = Duration::from_secs(2);
 
 /// How the body of a wake-up ends.
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +162,8 @@ struct RunNow {
     is_claimed: bool,
     /// The records of ended wake-ups.
     ended_wake_ups: i64,
+    /// The task runs of its run end hooks: the end of the run starts them.
+    hook_runs: i64,
 }
 
 impl RunNow {
@@ -164,6 +173,7 @@ impl RunNow {
             state: state.to_db_code(),
             is_claimed: false,
             ended_wake_ups: 1,
+            hook_runs: 0,
         }
     }
 
@@ -173,6 +183,7 @@ impl RunNow {
             state: WorkflowRunState::Active.to_db_code(),
             is_claimed: true,
             ended_wake_ups: 0,
+            hook_runs: 0,
         }
     }
 
@@ -184,7 +195,9 @@ impl RunNow {
                      EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
                              WHERE q.workflow_run_id = r.id AND q.state = 2), \
                      (SELECT count(*) FROM horsies.horsies_workflow_run_wake_ups w \
-                      WHERE w.workflow_run_id = r.id) \
+                      WHERE w.workflow_run_id = r.id), \
+                     (SELECT count(*) FROM horsies.horsies_task_runs t \
+                      WHERE t.workflow_run_id = r.id AND t.origin = 6) \
                  FROM horsies.horsies_workflow_runs r WHERE r.id = $1",
                 &[&run],
             )
@@ -194,6 +207,7 @@ impl RunNow {
             state: row.get(0),
             is_claimed: row.get(1),
             ended_wake_ups: row.get(2),
+            hook_runs: row.get(3),
         }
     }
 }
@@ -206,20 +220,24 @@ fn host_code() -> HostWork {
         .expect("the wake-up takes work")
 }
 
-/// Code that a body leaves behind. It runs for [`LEFT_CODE_RUNS`], also after a
-/// cancel, notes what the database says of the run, and ends.
+/// Code that a body leaves behind. It runs for `runs_for`, also after a cancel,
+/// notes what the database says of the run, and ends.
 #[derive(Clone)]
 struct LeftCode {
     url: String,
     run: Uuid,
+    runs_for: Duration,
     at_its_end: Arc<Mutex<Option<RunNow>>>,
 }
 
 impl LeftCode {
-    fn of(fx: &DurableFixture, run: Uuid) -> Self {
+    /// Code of the run `run` of the database `url` that runs for
+    /// [`LEFT_CODE_RUNS`].
+    fn of(url: &str, run: Uuid) -> Self {
         Self {
-            url: fx.db.url().to_owned(),
+            url: url.to_owned(),
             run,
+            runs_for: LEFT_CODE_RUNS,
             at_its_end: Arc::new(Mutex::new(None)),
         }
     }
@@ -229,7 +247,7 @@ impl LeftCode {
         let piece = host_code();
         let code = self.clone();
         let _runs_on = tokio::spawn(async move {
-            tokio::time::sleep(LEFT_CODE_RUNS).await;
+            tokio::time::sleep(code.runs_for).await;
             let now = RunNow::read(&code.url, code.run).await;
             *code.at_its_end.lock().expect("the note") = Some(now);
             piece.end();
@@ -287,7 +305,7 @@ async fn outcome_of(
 async fn run_when_the_left_code_ended(ends: BodyEnds) -> RunNow {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let left = LeftCode::of(&fx, run);
+    let left = LeftCode::of(fx.db.url(), run);
     let body = body_that_leaves(&left, ends);
     let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &body).await;
     assert!(ends.gives(&outcome), "{ends:?}: {outcome:?}");
@@ -295,8 +313,8 @@ async fn run_when_the_left_code_ended(ends: BodyEnds) -> RunNow {
         .unwrap_or_else(|| panic!("{ends:?}: the wake-up is over while the left code runs"))
 }
 
-/// The end of the run does not wait for the code that its body left: that code
-/// finds the run ended. The wake-up is over after it.
+/// The end that a body gives its run does not wait for the code that the body
+/// left: that code finds the run ended. The wake-up is over after it.
 #[tokio::test]
 async fn the_end_of_a_run_is_written_beside_the_code_that_its_body_left() {
     for (ends, state) in [
@@ -350,7 +368,7 @@ async fn a_lingering_wake_up_runs_its_body_again_after_the_code_that_the_first_r
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
     let begun = begin(&fx).await;
-    let left = LeftCode::of(&fx, run);
+    let left = LeftCode::of(fx.db.url(), run);
     let open = DurableRunOptions {
         linger: LingerWindow::Open,
         ..options(&fx)
@@ -369,7 +387,7 @@ async fn a_lingering_wake_up_runs_its_body_again_after_the_code_that_the_first_r
     );
     assert_eq!(left.at_its_end(), Some(RunNow::before_the_end()));
 
-    let again = LeftCode::of(&fx, run);
+    let again = LeftCode::of(fx.db.url(), run);
     let body = body_that_leaves(&again, BodyEnds::SuspendsAndStaysPending);
     let second = outcome_of(&fx, &begun, &options(&fx), &body).await;
     assert!(
@@ -559,10 +577,10 @@ async fn a_panic_in_the_drop_of_a_suspended_body_quarantines_the_run() {
 // Left code that never ends
 // ---------------------------------------------------------------------------
 
-/// The wake-up `begun` on an isolated seat, with [`TIME_LIMIT`] and
+/// The wake-up `begun` on an isolated seat, with the time limit `time_limit` and
 /// [`SHORT_GRACE`].
-fn hosted(begun: &BegunWakeUp) -> HostedWakeUp {
-    let time_slice = TIME_LIMIT / 10;
+fn hosted(begun: &BegunWakeUp, time_limit: Duration) -> HostedWakeUp {
+    let time_slice = time_limit / 10;
     HostedWakeUp {
         dispatch: None,
         workflow_run_id: begun.workflow_run_id,
@@ -572,8 +590,19 @@ fn hosted(begun: &BegunWakeUp) -> HostedWakeUp {
         seat_kind: WakeUpSeatKind::Alone,
         body_place: WakeUpBodyPlace::RuntimeTask,
         body_hosting: BodyHosting::RuntimeTasks,
-        policy: WakeUpPolicy::new(TIME_LIMIT, time_slice, Duration::ZERO, SHORT_GRACE, 3)
+        policy: WakeUpPolicy::new(time_limit, time_slice, Duration::ZERO, SHORT_GRACE, 3)
             .expect("a valid policy"),
+    }
+}
+
+/// The options of the engine in the turn `context` of its host.
+fn options_in(context: &WakeUpTurnContext, url: &str) -> DurableRunOptions {
+    DurableRunOptions {
+        wake_up_time_limit: context.remaining_wake_up_time(),
+        phase: context.phase.clone(),
+        cancel: context.cancel.clone(),
+        cancel_grace: SHORT_GRACE,
+        ..DurableRunOptions::for_test_url(url)
     }
 }
 
@@ -608,15 +637,9 @@ async fn turn_with_endless_code(
     let kept: Arc<Mutex<Vec<HostWork>>> = Arc::new(Mutex::new(Vec::new()));
     let committer = PostgresWakeUpCommitter::new(Arc::clone(&fx.pool), StatementLog::Off);
     let (_worker, mut control) = mpsc::channel(1);
-    let hosted = hosted(begun);
+    let hosted = hosted(begun, TIME_LIMIT);
     WakeUpHost::run_turn(&hosted, &committer, &mut control, |context| {
-        let options = DurableRunOptions {
-            wake_up_time_limit: context.remaining_wake_up_time(),
-            phase: context.phase.clone(),
-            cancel: context.cancel.clone(),
-            cancel_grace: SHORT_GRACE,
-            ..DurableRunOptions::for_test_url(fx.db.url())
-        };
+        let options = options_in(&context, fx.db.url());
         let (pool, kept) = (Arc::clone(&fx.pool), Arc::clone(&kept));
         engine_with_endless_code(pool, begun.clone(), options, kept, ends)
     })
@@ -648,9 +671,9 @@ async fn settle_the_killed_child(fx: &DurableFixture, begun: &BegunWakeUp) -> Wa
 }
 
 /// Code that a body left never ends: the host reports the wake-up as stuck, and
-/// the worker kills its child. Such code never holds back the end of the run or
-/// the cause of a quarantine, and the worker then finds the wake-up over and
-/// writes nothing. The end of a wake-up that suspends is not written, and the
+/// the worker kills its child. Such code never holds back the end that a body gave
+/// its run or the cause of a quarantine, and the worker then finds the wake-up over
+/// and writes nothing. The end of a wake-up that suspends is not written, and the
 /// worker writes the lost wake-up.
 #[tokio::test]
 async fn code_that_never_ends_costs_the_child_and_not_the_end_of_the_run() {
@@ -689,4 +712,150 @@ async fn code_that_never_ends_costs_the_child_and_not_the_end_of_the_run() {
         assert_eq!(found, worker_finds, "{ends:?}");
         assert_eq!(RunNow::read(url, run).await, after_the_worker, "{ends:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// A run that an operator cancels while its body runs
+// ---------------------------------------------------------------------------
+
+/// Starts the code with which a stopped body goes on.
+type GoesOn = Arc<dyn Fn() + Send + Sync>;
+
+/// A body whose run the operator cancels while it runs. Its next call stops it. The
+/// body catches that stop and goes on with `goes_on`, as the code of a host language
+/// can: the engine drops the future of the body, and that code is still code of the
+/// wake-up.
+fn body_of_a_cancelled_run(
+    pool: &Arc<CorePool>,
+    begun: &BegunWakeUp,
+    goes_on: GoesOn,
+) -> Arc<dyn DurableBody> {
+    let pool = Arc::clone(pool);
+    let (run, class) = (begun.workflow_run_id, begun.retention_class_id);
+    Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let (pool, goes_on) = (Arc::clone(&pool), Arc::clone(&goes_on));
+        Box::pin(async move {
+            operator_command(&pool, run, class, CANCEL).await;
+            let stop = ctx.new_id().await.err();
+            assert!(
+                matches!(
+                    stop,
+                    Some(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Ending,
+                    })
+                ),
+                "{stop:?}"
+            );
+            goes_on();
+            std::future::pending::<Result<DurableBodyResult, DurableBodyError>>().await
+        })
+    })
+}
+
+/// Runs `begun` in its host with the code `body` and the time limit `time_limit`.
+/// The engine must end the run as cancelled when it ends.
+async fn turn_of_a_cancelled_run(
+    pool: &Arc<CorePool>,
+    url: &str,
+    begun: &BegunWakeUp,
+    body: &Arc<dyn DurableBody>,
+    time_limit: Duration,
+) -> WakeUpTurnOutcome {
+    let committer = PostgresWakeUpCommitter::new(Arc::clone(pool), StatementLog::Off);
+    let (_worker, mut control) = mpsc::channel(1);
+    let hosted = hosted(begun, time_limit);
+    WakeUpHost::run_turn(&hosted, &committer, &mut control, |context| {
+        let options = options_in(&context, url);
+        let (pool, begun, body) = (Arc::clone(pool), begun.clone(), Arc::clone(body));
+        async move {
+            let code = hosted_without_steps();
+            let log = StatementLog::Off;
+            let report = run_hosted_wake_up(pool, log, &begun, &options, code, body.as_ref())
+                .await
+                .expect("the wake-up runs");
+            let DurableTurnOutcome::Cancelled { steps_recorded } = &report.outcome else {
+                panic!("the run is not cancelled: {report:?}");
+            };
+            WakeUpBodyDecision::WorkflowRunEnded {
+                steps_recorded: *steps_recorded,
+            }
+        }
+    })
+    .await
+    .expect("the turn has an outcome")
+}
+
+/// A run in its ending whose wake-up holds its claim and wrote no end.
+fn ending_beside_its_body() -> RunNow {
+    RunNow {
+        state: WorkflowRunState::Ending.to_db_code(),
+        ..RunNow::before_the_end()
+    }
+}
+
+/// The body of a cancelled run goes on for longer than its cancel grace. The run
+/// ends after the body, and only then its end hook starts: a hook can undo the work
+/// of the body.
+#[tokio::test]
+async fn a_cancelled_run_ends_and_starts_its_hook_after_the_body_that_goes_on() {
+    let h = hooked_harness().await;
+    let run = h.start_graph("dur.with_hooks", 1, b"{}").await;
+    let begun = h.begin_next_wake_up_of("dur.with_hooks").await;
+    let url = h.db.url();
+    let left = LeftCode {
+        runs_for: GOES_ON_FOR,
+        ..LeftCode::of(url, run)
+    };
+    let code = left.clone();
+    let body = body_of_a_cancelled_run(&h.pool, &begun, Arc::new(move || code.start()));
+    let outcome = turn_of_a_cancelled_run(&h.pool, url, &begun, &body, WAKE_UP_ENDS_WITHIN).await;
+    assert!(
+        matches!(outcome, WakeUpTurnOutcome::Ended { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(left.at_its_end(), Some(ending_beside_its_body()));
+    let ended = RunNow {
+        hook_runs: 1,
+        ..RunNow::after_the_end(WorkflowRunState::Cancelled)
+    };
+    assert_eq!(RunNow::read(url, run).await, ended);
+    h.teardown().await;
+}
+
+/// The body of a cancelled run goes on for ever. The run does not end beside it: the
+/// host reports the wake-up as stuck, and the worker kills its child. The next
+/// wake-up runs no code and ends the run.
+#[tokio::test]
+async fn a_cancelled_run_whose_body_never_ends_ends_after_the_kill_of_its_child() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = begin(&fx).await;
+    let url = fx.db.url();
+    let kept: Arc<Mutex<Vec<HostWork>>> = Arc::new(Mutex::new(Vec::new()));
+    let endless = Arc::clone(&kept);
+    let goes_on: GoesOn =
+        Arc::new(move || endless.lock().expect("the endless code").push(host_code()));
+    let body = body_of_a_cancelled_run(&fx.pool, &begun, goes_on);
+    let outcome = turn_of_a_cancelled_run(&fx.pool, url, &begun, &body, TIME_LIMIT).await;
+    let WakeUpTurnOutcome::Stuck(stuck) = &outcome else {
+        panic!("the body never ends: {outcome:?}");
+    };
+    assert_eq!(stuck.phase, WakeUpPhase::ReplayOrUserCode);
+    assert_eq!(RunNow::read(url, run).await, ending_beside_its_body());
+
+    let found = settle_the_killed_child(&fx, &begun).await;
+    assert_eq!(found, WakeUpReleaseOutcome::Released);
+    let no_code = |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        panic!("a run in its ending runs no code of its function")
+    };
+    let outcome = outcome_of(&fx, &begin(&fx).await, &options(&fx), &no_code).await;
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Cancelled { .. }),
+        "{outcome:?}"
+    );
+    let ended = RunNow {
+        ended_wake_ups: 2,
+        ..RunNow::after_the_end(WorkflowRunState::Cancelled)
+    };
+    assert_eq!(RunNow::read(url, run).await, ended);
 }
