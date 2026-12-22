@@ -45,6 +45,12 @@ impl CoreDurableContext {
 
 #[pymethods]
 impl CoreDurableContext {
+    /// The UUID of the workflow run of this wake-up, as text.
+    #[getter]
+    fn workflow_run_id(&self) -> String {
+        self.handle.workflow_run_id().to_string()
+    }
+
     #[getter]
     fn input_bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
         PyBytes::new(py, &self.handle.facts().input)

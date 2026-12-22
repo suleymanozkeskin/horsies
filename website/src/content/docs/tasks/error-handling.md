@@ -19,6 +19,8 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, a parent run, or a stop request. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
 
+The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/horsies/observability/logs/#a-body-that-raises).
+
 A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
 
 ## A Complete Example

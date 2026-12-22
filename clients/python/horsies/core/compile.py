@@ -36,6 +36,7 @@ from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint, first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.body_log import AppCode, log_raised, task_body
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
@@ -576,6 +577,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                log_raised(task_body(core_attempt), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -591,6 +593,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             res = fn(Attempt(core_attempt), decoded_in.value)
             return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(task_body(core_attempt), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -627,6 +630,7 @@ def wrap_database_step_body(
                     await work.end()
                 return _encode_task_end(res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -643,6 +647,7 @@ def wrap_database_step_body(
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -759,7 +764,11 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
                 'cause': decoded_in.error.message,
             }
         state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
-        end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        try:
+            end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(AppCode(f'the builder of the graph {wf.name!r}'), exc)
+            raise
         misfit = first_misfit_of_a_node_input(state.node_targets)
         if misfit is not None:
             raise HorsiesDefect('GraphBuilder', misfit)

@@ -122,6 +122,7 @@ from horsies.core.declared_members import encode_as_declared
 from horsies.core.retry_wire import stored_step_options
 from horsies.core.text_refusal import key_refusal, text_refusal
 from horsies.core.end_kind import run_end_kind_of
+from horsies.core.body_log import durable_body, log_raised
 from horsies.core.exception_text import exception_end_text, exception_message
 from horsies.core.codec import (
     cancelled_ordeadline_passed_end,
@@ -2725,6 +2726,7 @@ def wrap_async_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(durable_body(wf.name, core_ctx), exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
@@ -2754,6 +2756,7 @@ def wrap_blocking_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(durable_body(wf.name, core_ctx), exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
