@@ -38,17 +38,21 @@ export function docTexts(
   const checker = program.getTypeChecker();
   const source = program.getSourceFile(entry);
   const module = source === undefined ? undefined : checker.getSymbolAtLocation(source);
+
   if (source === undefined || module === undefined) {
     throw new Error(`doc texts: ${entry} does not read as a module`);
   }
+
   const texts = new Map<string, DocText>();
 
   const placeOf = (declaration: ts.Declaration | undefined): string => {
     if (declaration === undefined) {
       return "no declaration";
     }
+
     const file = declaration.getSourceFile();
     const line = file.getLineAndCharacterOfPosition(declaration.getStart()).line + 1;
+
     return `${file.fileName}:${line}`;
   };
 
@@ -56,6 +60,7 @@ export function docTexts(
   const isOwn = (symbol: ts.Symbol): boolean =>
     (symbol.declarations ?? []).some((declaration) => {
       const name = declaration.getSourceFile().fileName;
+
       return !name.includes("/node_modules/");
     });
 
@@ -77,10 +82,13 @@ export function docTexts(
   const putSymbol = (key: string, symbol: ts.Symbol): void => {
     const declarations = symbol.declarations ?? [];
     const parts = [...new Set(declarations.map(ownText).filter((text) => text !== ""))].sort();
+
     if (parts.length > 1) {
       texts.set(key, { text: parts.join(" "), place: placeOf(declarations[0]) });
+
       return;
     }
+
     put(key, symbol.getDocumentationComment(checker), declarations[0]);
   };
 
@@ -93,12 +101,15 @@ export function docTexts(
   const putMembers = (prefix: string, type: ts.Type): void => {
     for (const member of checker.getPropertiesOfType(type)) {
       const name = member.getName();
+
       // `__@...` is a unique symbol key: a brand that no user names.
       if (name.startsWith("__") || name.startsWith("_") || name === "prototype" || !isOwn(member)) {
         continue;
       }
+
       const declaration = member.declarations?.[0];
       putSymbol(`${prefix}.${name}`, member);
+
       if (declaration !== undefined) {
         putSignatures(`${prefix}.${name}`, checker.getTypeOfSymbolAtLocation(member, declaration));
       }
@@ -111,15 +122,18 @@ export function docTexts(
     const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
     putSymbol(name, symbol);
     const typeSide = compiler.SymbolFlags.Interface | compiler.SymbolFlags.Class | compiler.SymbolFlags.TypeAlias;
+
     if ((symbol.flags & typeSide) !== 0) {
       putMembers(name, checker.getDeclaredTypeOfSymbol(symbol));
     }
+
     if ((symbol.flags & compiler.SymbolFlags.Value) !== 0 && declaration !== undefined) {
       const valueType = checker.getTypeOfSymbolAtLocation(symbol, declaration);
       putMembers(`${name}#static`, valueType);
       putSignatures(name, valueType);
     }
   }
+
   return texts;
 }
 
@@ -141,21 +155,27 @@ export interface Comparison {
 export function compareDocTexts(spec: DocTexts, client: DocTexts): Comparison {
   const differences: Difference[] = [];
   let compared = 0;
+
   for (const name of new Set([...spec.keys(), ...client.keys()])) {
     const wanted = spec.get(name);
     const built = client.get(name);
+
     if (wanted === undefined || built === undefined) {
       differences.push({ name, what: wanted === undefined ? "not in the spec" : "not in the client", spec: wanted, client: built });
       continue;
     }
+
     if (wanted.text === "" && built.text === "") {
       continue;
     }
+
     compared += 1;
+
     if (wanted.text !== built.text) {
       const what = built.text === "" ? "no text" : wanted.text === "" ? "the spec has no text" : "another text";
       differences.push({ name, what, spec: wanted, client: built });
     }
   }
+
   return { compared, differences };
 }
