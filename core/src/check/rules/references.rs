@@ -80,17 +80,28 @@ fn not_listed(found: &mut Found, owner: &str, what: &str, name: &str, location: 
 /// that the definitions do not list.
 pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let listed = Listed::of(defs);
+    task_limit_listed_problems(defs, &listed, found);
+    version_listed_problems(defs, &listed, found);
+    schedule_listed_problems(defs, &listed, found);
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the run limit of each task that names one.
+fn task_limit_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for task in &defs.tasks {
         if let Some(binding) = task.run_limit() {
             limit_listed(
                 found,
                 &format!("task {}", task.name),
                 binding,
-                &listed,
+                listed,
                 task.site.location(),
             );
         }
     }
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the names that each workflow version uses.
+fn version_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
@@ -110,7 +121,7 @@ pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             );
         }
         if let Some(binding) = &version.run_limit {
-            limit_listed(found, &owner, binding, &listed, location.clone());
+            limit_listed(found, &owner, binding, listed, location.clone());
         }
         let targets = version
             .step_definitions
@@ -118,12 +129,16 @@ pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             .chain(version.observed_definitions())
             .chain(version.sent_definitions());
         for target in targets {
-            target_listed(found, &owner, target, &listed, location.clone());
+            target_listed(found, &owner, target, listed, location.clone());
         }
         for hook in &version.run_hooks {
-            hook_listed(found, &owner, hook, &listed, location.clone());
+            hook_listed(found, &owner, hook, listed, location.clone());
         }
     }
+}
+
+/// `DEFINITION_REFERENCED_NOT_LISTED` for the target of each schedule.
+fn schedule_listed_problems(defs: &DeclaredDefinitions, listed: &Listed<'_>, found: &mut Found) {
     for schedule in &defs.code_schedules {
         let owner = format!("schedule {}", schedule.name);
         let location = schedule.site.location();
@@ -132,7 +147,7 @@ pub(crate) fn listed_problems(defs: &DeclaredDefinitions, found: &mut Found) {
                 found,
                 &owner,
                 task_name,
-                (&listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
+                (listed, CheckProblemCode::ScheduleTargetNotQueuedTask),
                 location,
             ),
             DeclaredScheduleTarget::Workflow { workflow_name, .. }

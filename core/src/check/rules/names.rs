@@ -49,6 +49,16 @@ pub(super) fn name_in_bounds(
 
 /// `NAME_INVALID` for each name of the definitions that is outside its bound.
 pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    queue_name_problems(defs, found);
+    task_name_problems(defs, found);
+    workflow_definition_name_problems(defs, found);
+    version_name_problems(defs, found);
+    run_limit_name_problems(defs, found);
+    schedule_name_problems(defs, found);
+}
+
+/// `NAME_INVALID` for each queue name outside its bound.
+fn queue_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     // A queue name is judged once, on the queue that the definitions
     // declare: every queue that a task or a version names is declared.
     for queue in &defs.queues {
@@ -61,6 +71,10 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             &queue.site,
         );
     }
+}
+
+/// `NAME_INVALID` for each task name and each of its published value names.
+fn task_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for task in &defs.tasks {
         let owner = format!("task {}", task.name);
         name_in_bounds(
@@ -80,6 +94,10 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             );
         }
     }
+}
+
+/// `NAME_INVALID` for each workflow name, its signal names and its published value names.
+fn workflow_definition_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for workflow in &defs.workflows {
         let owner = format!("workflow {}", workflow.name);
         name_in_bounds(
@@ -108,6 +126,10 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             );
         }
     }
+}
+
+/// `NAME_INVALID` for each workflow version signal name and each of its listed target names.
+fn version_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
@@ -137,6 +159,10 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             );
         }
     }
+}
+
+/// `NAME_INVALID` for each run limit name and its keying field name.
+fn run_limit_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for limit in &defs.run_limits {
         let owner = format!("run limit {}", limit.name);
         name_in_bounds(
@@ -150,7 +176,6 @@ pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             name_in_bounds(found, &owner, field, REGISTRY_NAME_MAX_BYTES, &limit.site);
         }
     }
-    schedule_name_problems(defs, found);
 }
 
 fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
@@ -226,6 +251,19 @@ fn repeat_problem(
 /// once.
 pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     workflow_name_problems(defs, found);
+    task_name_repeated_problems(defs, found);
+    version_repeated_problems(defs, found);
+    // A client lists each queue and each run limit of its definitions once
+    // for each distinct declaration, so a name listed twice has two
+    // declarations with different settings.
+    queue_repeated_problems(defs, found);
+    run_limit_repeated_problems(defs, found);
+    schedule_repeated_problems(defs, found);
+    scoped_repeat_problems(defs, found);
+}
+
+/// `TASK_NAME_REPEATED` for each task name declared more than once.
+fn task_name_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.tasks.iter().map(|task| task.name.as_str())) {
         let site = defs
             .tasks
@@ -241,6 +279,10 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             site,
         );
     }
+}
+
+/// `WORKFLOW_VERSION_LISTED_TWICE` for each workflow version declared more than once.
+fn version_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let versions = repeated(
         defs.workflow_versions
             .iter()
@@ -261,9 +303,10 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             site,
         );
     }
-    // A client lists each queue and each run limit of its definitions once
-    // for each distinct declaration, so a name listed twice has two
-    // declarations with different settings.
+}
+
+/// `QUEUE_NAME_REPEATED` for each queue name declared more than once.
+fn queue_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.queues.iter().map(|queue| queue.name.as_str())) {
         let site = defs
             .queues
@@ -279,6 +322,10 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             site,
         );
     }
+}
+
+/// `RUN_LIMIT_NAME_REPEATED` for each run limit name declared more than once.
+fn run_limit_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.run_limits.iter().map(|limit| limit.name.as_str())) {
         let site = defs
             .run_limits
@@ -294,6 +341,10 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             site,
         );
     }
+}
+
+/// `SCHEDULE_NAME_REPEATED` for each schedule name declared more than once.
+fn schedule_repeated_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for name in repeated(defs.code_schedules.iter().map(|s| s.name.as_str())) {
         let site = defs
             .code_schedules
@@ -309,7 +360,6 @@ pub(crate) fn repeated_name_problems(defs: &DeclaredDefinitions, found: &mut Fou
             site,
         );
     }
-    scoped_repeat_problems(defs, found);
 }
 
 /// `WORKFLOW_NAME_REPEATED` for a workflow that two declarations list in one

@@ -27,6 +27,7 @@ from tests.e2e.history.form import (
     EffectRepeat,
     End,
     HistoryRunEnd,
+    RawRecord,
     Record,
     RunForm,
     RunStarted,
@@ -94,7 +95,7 @@ def _write_json_lines(path: Path, records: list[Record]) -> None:
 
 def _planted(
     tmp_path: Path,
-    mutate: Callable[[list[dict[str, Any]]], None],
+    mutate: Callable[[list[RawRecord]], None],
 ) -> tuple[Path, Path]:
     clean = tmp_path / 'clean-history.jsonl'
     copied = tmp_path / 'copied-history.jsonl'
@@ -109,22 +110,22 @@ def _planted(
     return clean, copied
 
 
-def _only_detail(rows: list[dict[str, Any]], type_name: str, scenario_order: int) -> dict[str, Any]:
+def _only_detail(rows: list[RawRecord], type_name: str, scenario_order: int) -> RawRecord:
     for row in rows:
         if row['detail']['type'] == type_name and row['source_order'] == scenario_order:
-            detail: dict[str, Any] = row['detail']
+            detail: RawRecord = row['detail']
             return detail
     raise AssertionError(f'{type_name} at {scenario_order} not found')
 
 
-def _history_row(rows: list[dict[str, Any]], event_type: str, scenario_order: int) -> dict[str, Any]:
+def _history_row(rows: list[RawRecord], event_type: str, scenario_order: int) -> RawRecord:
     for row in rows:
         if row['detail']['type'] == event_type and row['source_order'] == scenario_order:
             return row
     raise AssertionError(f'{event_type} at {scenario_order} not found')
 
 
-def _all_rows_have_source(rows: list[dict[str, Any]]) -> bool:
+def _all_rows_have_source(rows: list[RawRecord]) -> bool:
     return all(isinstance(row.get('source'), str) and row['source'] in {item.value for item in Source} for row in rows)
 
 
@@ -140,7 +141,7 @@ def test_the_clean_history_passes_every_predicate(tmp_path: Path, capsys: pytest
 def test_effects_once_finds_a_repeat_with_another_operation_key(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         _only_detail(rows, 'EffectRepeat', 1)['operation_key'] = 'other-op'
 
     clean, copied = _planted(tmp_path, plant)
@@ -155,7 +156,7 @@ def test_effects_once_finds_a_repeat_with_another_operation_key(
 def test_one_end_per_run_finds_a_wait_that_disagrees_with_the_end_event(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         for row in rows:
             detail = row['detail']
             if detail['type'] == 'WaitOutcome' and detail['run_kind'] == 'workflow':
@@ -172,7 +173,7 @@ def test_one_end_per_run_finds_a_wait_that_disagrees_with_the_end_event(
 def test_growing_fencing_tokens_finds_a_retry_on_the_lost_workers_worker(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         _only_detail(rows, 'AttemptFact', 2)['worker'] = 'w1'
 
     clean, copied = _planted(tmp_path, plant)
@@ -186,7 +187,7 @@ def test_growing_fencing_tokens_finds_a_retry_on_the_lost_workers_worker(
 def test_legal_end_order_finds_a_recorded_step_after_the_end(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         late = _history_row(rows, 'StepRecorded', 4).copy()
         late['source_order'] = 8
         late['detail'] = dict(late['detail'])
@@ -204,7 +205,7 @@ def test_legal_end_order_finds_a_recorded_step_after_the_end(
 def test_no_steps_after_stop_finds_a_new_step_after_the_stop(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         _history_row(rows, 'HistoryRunEnd', 6)['source_order'] = 7
         _history_row(rows, 'WakeUpEnd', 7)['source_order'] = 8
         new_step = _history_row(rows, 'StepRecorded', 4).copy()
@@ -223,7 +224,7 @@ def test_no_steps_after_stop_finds_a_new_step_after_the_stop(
 def test_bounded_wake_ups_finds_repeated_wake_up_generations(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def plant(rows: list[dict[str, Any]]) -> None:
+    def plant(rows: list[RawRecord]) -> None:
         repeated = _history_row(rows, 'WakeUpEnd', 7).copy()
         repeated['source_order'] = 8
         repeated['detail'] = {
@@ -241,7 +242,7 @@ def test_bounded_wake_ups_finds_repeated_wake_up_generations(
 
 
 def test_the_adapter_maps_ledger_and_engine_reads_to_typed_records() -> None:
-    raw: dict[str, object] = {
+    raw: RawRecord = {
         'schema': 1,
         'client': 'python',
         'scenario': SCENARIO,
@@ -289,7 +290,7 @@ def test_the_adapter_maps_ledger_and_engine_reads_to_typed_records() -> None:
     assert report.records == len(records)
     assert report.scenarios == 1
 
-def _typescript_capture() -> dict[str, object]:
+def _typescript_capture() -> RawRecord:
     return {
         'schema': 1,
         'client': 'typescript',
@@ -350,7 +351,7 @@ def test_the_typescript_adapter_finds_a_planted_repeat_with_another_operation_ke
     assert [finding.predicate for finding in findings] == ['effects_once']
 
 
-def _rust_capture() -> dict[str, object]:
+def _rust_capture() -> RawRecord:
     return {
         'schema': 1,
         'client': 'rust',

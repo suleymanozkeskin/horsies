@@ -36,6 +36,8 @@ from tests.e2e.scenarios.programs.load_point import (
     MEMBER_COUNT,
     LoadDone,
     LoadIn,
+    Member,
+    MemberIn,
     program,
 )
 
@@ -70,7 +72,7 @@ async def _check_load_end(
     app: horsies.AsyncHorsies,
     url: str,
     run: horsies.DurableRunRef[LoadIn, LoadDone, object],
-    end: object,
+    end: horsies.DurableWaitOutcome[LoadDone, object],
     *,
     expected_starts: dict[tuple[str, str], int],
     ends_together: bool,
@@ -154,10 +156,10 @@ async def _check_load_end(
     await inv.check_no_stuck_run(app)
 
 
-async def _task_refs(
-    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: Any
-) -> dict[str, horsies.TaskRunRef[object, object, object]]:
-    refs: dict[str, horsies.TaskRunRef[object, object, object]] = {}
+async def _task_refs[E](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, definition: horsies.Task[MemberIn, Member, E]
+) -> dict[str, horsies.TaskRunRef[MemberIn, Member, E]]:
+    refs: dict[str, horsies.TaskRunRef[MemberIn, Member, E]] = {}
     for step in await inv.steps(app, run):
         if step.kind is horsies.StepKind.TASK:
             made = await inv.step_run_id(app, run, step.number, definition)

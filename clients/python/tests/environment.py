@@ -61,6 +61,11 @@ def optional_variable(name: str) -> str | None:
     return os.environ.get(name)
 
 
+def history_capture_file() -> str | None:
+    """Return `HORSIES_HISTORY_CAPTURE`, the capture file of the e2e history recorder, or None when none is set."""
+    return optional_variable('HORSIES_HISTORY_CAPTURE')
+
+
 def variable_or(name: str, default: str) -> str:
     """Return the environment variable `name`, or `default` when it is not set. An empty value stays an empty text."""
     return os.environ.get(name, default)

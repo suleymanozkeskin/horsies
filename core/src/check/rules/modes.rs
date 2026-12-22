@@ -146,7 +146,7 @@ pub(super) fn mode_problems(
     ] {
         match (plan.route(mode), names.is_empty()) {
             (ClaimRoute::NotServed, false) => {
-                problem_of_mode(profile_name, mode, names, worker_site, found)
+                problem_of_mode(profile_name, mode, names, worker_site, found);
             }
             (ClaimRoute::NotServed, true) | (ClaimRoute::ServedBy(_), _) => {}
         }

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import inspect
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
+
+from horsies.core.bridge_dict import BridgeDict
 
 type SourceSite = tuple[str, int, int]
 
@@ -15,19 +18,18 @@ def normalize_file(file: str) -> str:
     `/` separators and never a URL. Pure."""
     path = Path(file)
     if path.is_absolute():
-        try:
-            path = path.relative_to(Path.cwd().resolve())
-        except ValueError:
-            pass
+        cwd = Path.cwd().resolve()
+        if path.is_relative_to(cwd):
+            path = path.relative_to(cwd)
     return path.as_posix()
 
 
 def _column_at(file: str, line: int) -> int:
     """The 1-based column of the first non-space byte of `line` in `file`, or 1 when unavailable. Pure."""
-    try:
-        text = Path(file).read_text(encoding='utf-8')
-    except OSError:
+    path = Path(file)
+    if not path.is_file():
         return 1
+    text = path.read_text(encoding='utf-8')
     lines = text.splitlines()
     if line < 1 or line > len(lines):
         return 1
@@ -41,7 +43,8 @@ def _site(file: str, line: int, column: int) -> SourceSite | None:
     return normalize_file(file), line, column
 
 
-def function_site(function: object) -> SourceSite | None:
+# SAFETY: the caller passes a Python function or builder that captured this site; the code object is read when it exists and the file text is only read when reachable.
+def function_site(function: Callable[..., object]) -> SourceSite | None:
     """The definition site of a decorated function: its code object file and first line, with the indent column.
     Pure: reads no source except for the column when the file is present."""
     code: Any = getattr(function, '__code__', None)
@@ -56,10 +59,12 @@ def function_site(function: object) -> SourceSite | None:
 
 def class_site(cls: type[object]) -> SourceSite | None:
     """The definition site of a class: its first source line and indent column; none when source is unavailable."""
+    lines: list[str] = []
+    line = 0
     try:
         lines, line = inspect.getsourcelines(cls)
     except (OSError, TypeError):
-        return None
+        lines, line = [], 0
     if not lines:
         return None
     file = inspect.getsourcefile(cls) or inspect.getfile(cls)
@@ -90,7 +95,7 @@ def caller_site(*, skip: int = 1) -> SourceSite | None:
     return _site(code.co_filename, frame.f_lineno, column)
 
 
-def site_dict(site: SourceSite | None) -> dict[str, object] | None:
+def site_dict(site: SourceSite | None) -> BridgeDict | None:
     """The bridge form of a site: `{file, line, column}` or `None` when not captured. Pure."""
     match site:
         case None:
@@ -99,6 +104,7 @@ def site_dict(site: SourceSite | None) -> dict[str, object] | None:
             return {'file': file, 'line': line, 'column': column}
 
 
+# SAFETY: value is a definition or configuration object; only a captured site has a three-item tuple `_site`, which the tuple check below narrows.
 def source_site_of(value: object) -> SourceSite | None:
     """The captured `SourceSite` stored on a definition object, or `None`. Pure."""
     site: Any = getattr(value, '_site', None)
@@ -106,10 +112,9 @@ def source_site_of(value: object) -> SourceSite | None:
         return None
     # SAFETY: a captured site is a `SourceSite`: a three-item tuple of file text, line and column.
     values = cast('tuple[object, ...]', site)
-    try:
-        file, line, column = values
-    except ValueError:
+    if len(values) != 3:
         return None
+    file, line, column = values
     if isinstance(file, str) and isinstance(line, int) and isinstance(column, int):
         return file, line, column
     return None

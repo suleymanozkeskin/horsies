@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from tests.e2e.history.adapter import adapt_scenario
-from tests.e2e.history.form import Record, write_history_file
+from tests.e2e.history.form import RawRecord, RawValue, Record, write_history_file
 
 EVENT_NAMES: Final[dict[str, str]] = {
     'WORKFLOW_RUN_STARTED_EVENT': 'WorkflowRunStartedEvent',
@@ -38,25 +38,25 @@ EVENT_NAMES: Final[dict[str, str]] = {
 }
 
 
-def _object(value: object, subject: str) -> dict[str, object]:
+def _object(value: RawValue, subject: str) -> RawRecord:
     if not isinstance(value, dict):
         raise ValueError(f'{subject}: expected object, got {type(value).__name__}')
     return value
 
 
-def _list(value: object, subject: str) -> list[object]:
+def _list(value: RawValue, subject: str) -> list[RawValue]:
     if not isinstance(value, list):
         raise ValueError(f'{subject}: expected list, got {type(value).__name__}')
     return value
 
 
-def _text(value: object, subject: str) -> str:
+def _text(value: RawValue, subject: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f'{subject}: expected text, got {value!r}')
     return value
 
 
-def _cause_text(value: object) -> str | None:
+def _cause_text(value: RawValue) -> str | None:
     if value is None or isinstance(value, str):
         return value
     if isinstance(value, dict):
@@ -69,7 +69,7 @@ def _cause_text(value: object) -> str | None:
     return None
 
 
-def _history_event(raw: dict[str, object]) -> dict[str, object]:
+def _history_event(raw: RawRecord) -> RawRecord:
     kind = _text(raw.get('kind'), 'event kind')
     activity = EVENT_NAMES.get(kind)
     if activity is None:
@@ -157,31 +157,32 @@ def _history_event(raw: dict[str, object]) -> dict[str, object]:
     raise AssertionError(kind)
 
 
-def _step(raw: dict[str, object]) -> dict[str, object]:
+def _step(raw: RawRecord) -> RawRecord:
     state = _text(raw.get('state'), 'step.state')
     run = raw.get('run')
     linked_run: str | None = None
     if isinstance(run, dict) and run.get('kind') == 'RUN' and isinstance(run.get('run'), str):
         linked_run = run['run']
-    if state == 'ENDED':
-        return {
-            'variant': 'StepEnded', 'number': raw.get('number'), 'node': raw.get('node'),
-            'kind': raw.get('kind'), 'state': None, 'end': _text(raw.get('end'), 'step.end'),
-            'linked_run': linked_run,
-        }
-    if state == 'SKIPPED':
-        variant = 'StepSkipped'
-    elif state == 'RELEASED':
-        variant = 'StepReleased'
-    else:
-        variant = 'StepOpen'
+    match state:
+        case 'ENDED':
+            return {
+                'variant': 'StepEnded', 'number': raw.get('number'), 'node': raw.get('node'),
+                'kind': raw.get('kind'), 'state': None, 'end': _text(raw.get('end'), 'step.end'),
+                'linked_run': linked_run,
+            }
+        case 'SKIPPED':
+            variant = 'StepSkipped'
+        case 'RELEASED':
+            variant = 'StepReleased'
+        case _:
+            variant = 'StepOpen'
     return {
         'variant': variant, 'number': raw.get('number'), 'node': raw.get('node'),
         'kind': raw.get('kind'), 'state': state, 'linked_run': linked_run,
     }
 
 
-def _attempt(raw: dict[str, object]) -> dict[str, object]:
+def _attempt(raw: RawRecord) -> RawRecord:
     kind = _text(raw.get('kind'), 'attempt.kind')
     number = raw.get('number')
     worker = _text(raw.get('worker'), 'attempt.worker')
@@ -219,7 +220,7 @@ def _attempt(raw: dict[str, object]) -> dict[str, object]:
             raise ValueError(f'unknown TypeScript attempt end kind: {other}')
 
 
-def _wait(raw: object) -> dict[str, object]:
+def _wait(raw: RawValue) -> RawRecord:
     entry = _object(raw, 'wait')
     return {
         'ended': entry.get('ended'), 'end': entry.get('end'),
@@ -227,16 +228,16 @@ def _wait(raw: object) -> dict[str, object]:
     }
 
 
-def _state(raw: object) -> dict[str, object] | None:
+def _state(raw: RawValue) -> RawRecord | None:
     if raw is None:
         return None
     entry = _object(raw, 'state')
     return {'ended': entry.get('ended'), 'end': entry.get('end'), 'state': entry.get('state')}
 
 
-def _ledger(raw: object) -> dict[str, object]:
+def _ledger(raw: RawValue) -> RawRecord:
     ledger = _object(raw, 'ledger')
-    starts: list[dict[str, object]] = []
+    starts: list[RawRecord] = []
     for item in _list(ledger.get('starts', []), 'ledger.starts'):
         row = _object(item, 'ledger.starts item')
         starts.append({
@@ -278,10 +279,10 @@ def _ledger(raw: object) -> dict[str, object]:
     }
 
 
-def adapt_typescript_scenario(raw: dict[str, object]) -> list[Record]:
+def adapt_typescript_scenario(raw: RawRecord) -> list[Record]:
     """The history records of one TypeScript scenario capture."""
     scenario = _text(raw.get('scenario'), 'scenario')
-    workflow_runs: dict[str, object] = {}
+    workflow_runs: RawRecord = {}
     for run_id, item in _object(raw.get('workflow_runs', {}), 'workflow_runs').items():
         run = _object(item, f'workflow_runs.{run_id}')
         workflow_runs[run_id] = {
@@ -291,7 +292,7 @@ def adapt_typescript_scenario(raw: dict[str, object]) -> list[Record]:
             'wait': _wait(run.get('wait')),
             'state': _state(run.get('state')),
         }
-    task_runs: dict[str, object] = {}
+    task_runs: RawRecord = {}
     for task_id, item in _object(raw.get('task_runs', {}), 'task_runs').items():
         run = _object(item, f'task_runs.{task_id}')
         task_runs[task_id] = {
@@ -327,10 +328,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('capture', type=Path)
     parser.add_argument('history', type=Path)
     args = parser.parse_args(argv)
+    records: list[Record] = []
+    failure: str | None = None
     try:
         records = adapt_capture(args.capture)
     except (OSError, ValueError) as error:
-        print(f'adapter_ts: {error}', file=sys.stderr)
+        failure = str(error)
+    if failure is not None:
+        print(f'adapter_ts: {failure}', file=sys.stderr)
         return 1
     write_history_file(args.history, records)
     print(f'adapter_ts: {len(records)} records -> {args.history}')

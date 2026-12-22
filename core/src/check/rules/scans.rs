@@ -75,7 +75,7 @@ pub(crate) fn scan_problems(input: &DefinitionsUnderCheck<'_>, found: &mut Found
             continue;
         };
         let list_location = input.definitions.site.location();
-        list_size_problems(found, &owner, scan, list_location.clone());
+        list_size_problems(found, &owner, scan, &list_location);
         call_problems(found, &owner, scan, version);
         if let Some(detail) = body_kind_mismatch(version.execution_mode, scan.body_kind) {
             found.add(
@@ -105,7 +105,7 @@ fn list_size_problems(
     found: &mut Found,
     owner: &str,
     scan: &DurableBodyScan,
-    location: ProblemLocation,
+    location: &ProblemLocation,
 ) {
     let lists = [
         ("step calls", scan.step_calls.len()),

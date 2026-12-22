@@ -814,8 +814,8 @@ async def check_origin(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, origin
 
 
 def check_recorded_origin(
-    recorded: str, *, origin: object, root_origin: object, subject: str
-) -> None:  # SAFETY: `origin` and `root_origin` are origins of any origin class; the function compares their text with the recorded text
+    recorded: str, *, origin: object, root_origin: object, subject: str  # SAFETY: origin and root_origin are origins of any origin class; the function compares their text with the recorded text
+) -> None:
     """lineage, for origins that a task body recorded: the recorded text ends with `origin|root_origin` of the run."""
     match recorded.rsplit(':', 1)[-1].split('|'):
         case [recorded_origin, recorded_root]:

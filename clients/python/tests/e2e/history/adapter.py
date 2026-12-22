@@ -34,6 +34,8 @@ from tests.e2e.history.form import (
     EndHookNotStarted,
     EndRequested,
     HistoryRunEnd,
+    RawRecord,
+    RawValue,
     Record,
     RunForm,
     RunQuarantined,
@@ -62,47 +64,47 @@ STEP_END_STATES: Final[dict[str, str]] = {
 }
 
 
-def _text(raw: dict[str, object], key: str) -> str:
+def _text(raw: RawRecord, key: str) -> str:
     value = raw.get(key)
     if not isinstance(value, str):
         raise ValueError(f'{key}: expected text, got {value!r}')
     return value
 
 
-def _optional_text(raw: dict[str, object], key: str) -> str | None:
+def _optional_text(raw: RawRecord, key: str) -> str | None:
     value = raw.get(key)
     if value is None or isinstance(value, str):
         return value
     raise ValueError(f'{key}: expected text or null, got {value!r}')
 
 
-def _int(raw: dict[str, object], key: str) -> int:
+def _int(raw: RawRecord, key: str) -> int:
     value = raw.get(key)
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     raise ValueError(f'{key}: expected int, got {value!r}')
 
 
-def _bool(raw: dict[str, object], key: str) -> bool:
+def _bool(raw: RawRecord, key: str) -> bool:
     value = raw.get(key)
     if isinstance(value, bool):
         return value
     raise ValueError(f'{key}: expected bool, got {value!r}')
 
 
-def _object(value: object) -> dict[str, object]:
+def _object(value: RawValue) -> RawRecord:
     if not isinstance(value, dict):
         raise ValueError(f'expected object, got {type(value).__name__}')
     return value
 
 
-def _list(value: object) -> list[object]:
+def _list(value: RawValue) -> list[RawValue]:
     if not isinstance(value, list):
         raise ValueError(f'expected list, got {type(value).__name__}')
     return value
 
 
-def _history_event(scenario: str, run_id: str, index: int, raw: dict[str, object]) -> Record:
+def _history_event(scenario: str, run_id: str, index: int, raw: RawRecord) -> Record:
     event = _text(raw, 'event')
     match event:
         case 'WorkflowRunStartedEvent':
@@ -158,7 +160,7 @@ def _history_event(scenario: str, run_id: str, index: int, raw: dict[str, object
             raise ValueError(f'unknown history event: {event}')
 
 
-def _wait_record(scenario: str, run_kind: str, run_id: str, raw: dict[str, object]) -> Answer:
+def _wait_record(scenario: str, run_kind: str, run_id: str, raw: RawRecord) -> Answer:
     return Answer(
         scenario, Source.ENGINE_WAIT, 0,
         WaitOutcome(
@@ -168,14 +170,14 @@ def _wait_record(scenario: str, run_kind: str, run_id: str, raw: dict[str, objec
     )
 
 
-def _state_record(scenario: str, run_kind: str, run_id: str, raw: dict[str, object]) -> Answer:
+def _state_record(scenario: str, run_kind: str, run_id: str, raw: RawRecord) -> Answer:
     return Answer(
         scenario, Source.ENGINE_STATE, 0,
         StateOutcome(run_kind, run_id, _bool(raw, 'ended'), _optional_text(raw, 'end'), _text(raw, 'state')),
     )
 
 
-def _attempts_records(scenario: str, run_id: str, raw_attempts: object) -> list[Record]:
+def _attempts_records(scenario: str, run_id: str, raw_attempts: RawValue) -> list[Record]:
     records: list[Record] = []
     for item in _list(raw_attempts):
         raw = _object(item)
@@ -192,7 +194,7 @@ def _attempts_records(scenario: str, run_id: str, raw_attempts: object) -> list[
     return records
 
 
-def _steps_records(scenario: str, run_id: str, raw_steps: object) -> list[Record]:
+def _steps_records(scenario: str, run_id: str, raw_steps: RawValue) -> list[Record]:
     records: list[Record] = []
     for index, item in enumerate(_list(raw_steps)):
         raw = _object(item)
@@ -211,7 +213,7 @@ def _steps_records(scenario: str, run_id: str, raw_steps: object) -> list[Record
     return records
 
 
-def _workflow_records(scenario: str, run_id: str, raw: dict[str, object]) -> list[Record]:
+def _workflow_records(scenario: str, run_id: str, raw: RawRecord) -> list[Record]:
     records: list[Record] = [
         Call(scenario, Source.ENGINE_WORKFLOW_RUN, 0, RunForm(run_id, _text(raw, 'form'))),
     ]
@@ -225,7 +227,7 @@ def _workflow_records(scenario: str, run_id: str, raw: dict[str, object]) -> lis
     return records
 
 
-def _task_records(scenario: str, run_id: str, raw: dict[str, object]) -> list[Record]:
+def _task_records(scenario: str, run_id: str, raw: RawRecord) -> list[Record]:
     records = _attempts_records(scenario, run_id, raw.get('attempts', []))
     if raw.get('wait') is not None:
         records.append(_wait_record(scenario, 'task', run_id, _object(raw['wait'])))
@@ -234,7 +236,7 @@ def _task_records(scenario: str, run_id: str, raw: dict[str, object]) -> list[Re
     return records
 
 
-def _ledger_records(scenario: str, raw: dict[str, object]) -> list[Record]:
+def _ledger_records(scenario: str, raw: RawRecord) -> list[Record]:
     records: list[Record] = []
     for item in _list(raw.get('starts', [])):
         row = _object(item)
@@ -286,7 +288,7 @@ def _ledger_records(scenario: str, raw: dict[str, object]) -> list[Record]:
     return records
 
 
-def _client_records(scenario: str, raw: dict[str, object]) -> list[Record]:
+def _client_records(scenario: str, raw: RawRecord) -> list[Record]:
     records: list[Record] = []
     for item in _list(raw.get('calls', [])):
         entry = _object(item)
@@ -317,7 +319,7 @@ def _client_records(scenario: str, raw: dict[str, object]) -> list[Record]:
     return records
 
 
-def adapt_scenario(raw: dict[str, object]) -> list[Record]:
+def adapt_scenario(raw: RawRecord) -> list[Record]:
     """The history records of one scenario capture."""
     scenario = _text(raw, 'scenario')
     records = _client_records(scenario, raw)
@@ -348,10 +350,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('capture', type=Path)
     parser.add_argument('history', type=Path)
     args = parser.parse_args(argv)
+    records: list[Record] = []
+    failure: str | None = None
     try:
         records = adapt_capture(args.capture)
     except (OSError, ValueError) as error:
-        print(f'adapter: {error}', file=sys.stderr)
+        failure = str(error)
+    if failure is not None:
+        print(f'adapter: {failure}', file=sys.stderr)
         return 1
     write_history_file(args.history, records)
     print(f'adapter: {len(records)} records -> {args.history}')

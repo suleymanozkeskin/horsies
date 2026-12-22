@@ -191,14 +191,17 @@ describe("live check report carries static findings", () => {
       { stream: "STDERR", text: "  --> no source: the client could not read the site" },
       { stream: "STDERR", text: "  = fix: Ship the source of the body with the app, so that the check can scan it." },
     ];
+
     const syncOff = [
       { stream: "STDERR", text: "  --> no source: the client could not read the site" },
       { stream: "STDERR", text: "  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover." },
     ];
+
     const idleOff = [
       { stream: "STDERR", text: "  --> no source: the client could not read the site" },
       { stream: "STDERR", text: "  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit." },
     ];
+
     const passed = renderLiveCheckReport("PASSED", "inst-1", [staticFinding], []);
 
     assert.equal(passed.exitCode, 1);

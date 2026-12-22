@@ -39,7 +39,7 @@ APPEARS: Final = timedelta(milliseconds=250)
 LOCATOR: Final = 'tests.e2e.scenarios.programs.surface_ops:app_shared_async'
 
 
-async def wait_done(app: horsies.AsyncHorsies, run: Any) -> object:
+async def wait_done(app: horsies.AsyncHorsies, run: horsies.AnyRunRef) -> object:
     return await app.wait(run, max_wait=BOUND)
 
 

@@ -7,10 +7,16 @@ own order (the event index of a history read, the ledger row id, the client call
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from enum import Enum
 from pathlib import Path
 from typing import Final
+
+# SAFETY: a raw value from a scenario capture, ledger row, or recorded client answer; each reader checks its shape before use.
+type RawValue = object
+
+# SAFETY: a raw JSON record of a scenario capture or ledger row; each adapter reads its keys and validates the values.
+type RawRecord = dict[str, RawValue]
 
 
 class Source(Enum):
@@ -357,6 +363,7 @@ type EndDetail = (
     | EndHookNotStarted
 )
 type EffectDetail = EffectApplied | EffectRepeat | EffectRefusal | EffectFence
+type Detail = CallDetail | AnswerDetail | AttemptDetail | EndDetail | EffectDetail
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,7 +417,8 @@ class FormViolation:
     detail: str
 
 
-DETAIL_TYPES: Final[dict[str, type[object]]] = {
+# SAFETY: the values are the closed set of detail dataclasses listed below; each record is rebuilt from its exact fields.
+DETAIL_TYPES: Final[dict[str, type[Detail]]] = {
     cls.__name__: cls
     for cls in (
         ClientCall, RunStarted, StepRecorded, SignalAccepted, SignalConsumed, CommandApplied, EndRequested,
@@ -421,12 +429,11 @@ DETAIL_TYPES: Final[dict[str, type[object]]] = {
     )
 }
 
-def _detail_fields(detail: object) -> dict[str, object]:
-    assert not isinstance(detail, type)
-    return {'type': type(detail).__name__, **{field.name: getattr(detail, field.name) for field in fields(detail)}}
+def _detail_fields(detail: Detail) -> RawRecord:
+    return {'type': type(detail).__name__, **asdict(detail)}
 
 
-def record_json(record: Record) -> dict[str, object]:
+def record_json(record: Record) -> RawRecord:
     """The JSON object of one record."""
     match record:
         case Call(detail=detail):
@@ -448,7 +455,7 @@ def record_json(record: Record) -> dict[str, object]:
     }
 
 
-def _build_detail(raw: object) -> object:
+def _build_detail(raw: RawValue) -> Detail:
     assert isinstance(raw, dict), raw
     name = raw.get('type')
     if not isinstance(name, str) or name not in DETAIL_TYPES:
@@ -461,7 +468,7 @@ def _build_detail(raw: object) -> object:
     return cls(**values)
 
 
-def record_from_json(raw: object) -> Record:
+def record_from_json(raw: RawValue) -> Record:
     """Read one record from its JSON object; raises ValueError on an unknown shape."""
     if not isinstance(raw, dict):
         raise ValueError('record is not an object')
