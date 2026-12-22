@@ -5,6 +5,7 @@
 import { loadAddon } from "../native/load.ts";
 import type { NativeEnvelope, NativeThrown } from "../native/call/envelope.ts";
 import { thrownFacts } from "../native/call/thrown-facts.ts";
+import type { PanicRule } from "../thrown-errors.ts";
 import { HorsiesDefect } from "./results.ts";
 
 /** The largest count that the bridge reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number
@@ -567,6 +568,7 @@ export interface BridgeAddon {
   settleCallbackReturned<T>(callId: bigint, value: T): NativeEnvelope<string>;
   settleCallbackThrew(callId: bigint, name: string, message: string): NativeEnvelope<string>;
   takeCallback(callId: bigint): NativeEnvelope<"settled" | "unknownCall">;
+  setPanicRule(rule: PanicRule): NativeEnvelope<undefined>;
   createCoreClient(
     configJson: string,
     definitionsBundleJson: string,

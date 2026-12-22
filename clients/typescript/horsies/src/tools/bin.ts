@@ -242,6 +242,22 @@ async function runLiveCheck(
   }
 }
 
+/**
+ * A panic in a background thread of the core (a defect of horsies) aborts the process of `horsies worker`, after one line on
+ * stderr, so that its supervisor starts it again. The first core call fixes the rule of the process, so the command sets it
+ * before it imports the module of the user. A program that used the core before the command (a preload) keeps its rule.
+ */
+async function abortProcessAtCorePanic(): Promise<void> {
+  const { getAddon, unwrapSync } = await import("../engine/bridge.ts");
+  const answer = getAddon().setPanicRule("ABORT_PROCESS");
+
+  if (answer.kind === "thrown" && answer.thrown.code === "PANIC_RULE_FIXED") {
+    return;
+  }
+
+  unwrapSync("setPanicRule", () => answer);
+}
+
 /** Runs the command of the arguments. Gives its exit status; the worker command gives its whole end after a stop. */
 async function run(): Promise<number | CommandEnd> {
   const args = process.argv.slice(2);
@@ -349,6 +365,10 @@ async function run(): Promise<number | CommandEnd> {
     printUsage();
 
     return exits.usageInvalid;
+  }
+
+  if (command === "worker") {
+    await abortProcessAtCorePanic();
   }
 
   let mod: Record<string, unknown>;

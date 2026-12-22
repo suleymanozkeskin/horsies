@@ -119,6 +119,8 @@ The command calls `app.serve()` on the exported `app`. The worker runs until it 
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
 
+A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+
 A refusal is one line on stderr:
 
 ```text
