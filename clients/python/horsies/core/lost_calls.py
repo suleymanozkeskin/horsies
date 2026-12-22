@@ -53,6 +53,7 @@ from horsies.core.wire_sends import (
     _decode_repeat_signal,
     decode_repeat_task_send,
     decode_repeat_workflow_start,
+    rerun_replayed,
 )
 
 if TYPE_CHECKING:
@@ -135,20 +136,25 @@ def _workflow_runs(runs: _LostRuns, subtag: str) -> _core.LostWorkflowRuns:
 
 def _encoded_task_decoder(
     task_name: str,
-) -> Callable[[object, bool], Sent[AnyTaskRunRef] | BatchSent[AnyTaskRunRef] | Rerun[AnyTaskRunRef]]:
+) -> Callable[[object], Sent[AnyTaskRunRef] | BatchSent[AnyTaskRunRef] | Rerun[AnyTaskRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the match takes the repaired answers of a lost task call and refuses any other with `HorsiesDefect`.
-    def decode(
-        raw: object, first_call_committed: bool
-    ) -> Sent[AnyTaskRunRef] | BatchSent[AnyTaskRunRef] | Rerun[AnyTaskRunRef]:
+    def decode(raw: object) -> Sent[AnyTaskRunRef] | BatchSent[AnyTaskRunRef] | Rerun[AnyTaskRunRef]:
         match raw:
             case wo.RepeatAnsRepairedSendTask() as sent:
-                return Sent(_task_ref(sent.answer.item.run, task_name), first_call_committed)
+                item = sent.answer.item
+                return Sent(_task_ref(item.run, task_name), isinstance(item, wo.RepeatAnsRepairedSendTaskAnswerItemReplayed))
             case wo.RepeatAnsRepairedSendTaskBatch() as batch:
                 return BatchSent(
-                    tuple(Sent(_task_ref(item.run, task_name), first_call_committed) for item in batch.answer.items)
+                    tuple(
+                        Sent(
+                            _task_ref(item.run, task_name),
+                            isinstance(item, wo.RepeatAnsRepairedSendTaskBatchAnswerItemsItemReplayed),
+                        )
+                        for item in batch.answer.items
+                    )
                 )
             case wo.RepeatAnsRepairedRerunTaskRun() as rerun:
-                return Rerun(_task_ref(rerun.answer.run, task_name), first_call_committed)
+                return Rerun(_task_ref(rerun.answer.run, task_name), rerun_replayed(rerun.answer))
             case _:
                 raise HorsiesDefect('repeat', f'a lost task call was repaired with {type(raw).__name__}')
 
@@ -158,33 +164,37 @@ def _encoded_task_decoder(
 def _encoded_workflow_decoder(
     runs: _core.LostWorkflowRuns,
 ) -> Callable[
-    [object, bool], Started[AnyWorkflowRunRef] | BatchStarted[AnyWorkflowRunRef] | Rerun[AnyWorkflowRunRef]
+    [object], Started[AnyWorkflowRunRef] | BatchStarted[AnyWorkflowRunRef] | Rerun[AnyWorkflowRunRef]
 ]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the match takes the repaired answers of a lost workflow call and refuses any other with `HorsiesDefect`.
-    def decode(
-        raw: object, first_call_committed: bool
-    ) -> Started[AnyWorkflowRunRef] | BatchStarted[AnyWorkflowRunRef] | Rerun[AnyWorkflowRunRef]:
+    def decode(raw: object) -> Started[AnyWorkflowRunRef] | BatchStarted[AnyWorkflowRunRef] | Rerun[AnyWorkflowRunRef]:
         match raw:
             case wo.RepeatAnsRepairedStartWorkflow() as started:
-                return Started(_workflow_ref(started.answer.answer.item.run, runs), first_call_committed)
+                item = started.answer.answer.item
+                return Started(
+                    _workflow_ref(item.run, runs), isinstance(item, wo.RepeatAnsRepairedStartWorkflowAnswerAnswerItemReplayed)
+                )
             case wo.RepeatAnsRepairedStartWorkflowBatch() as batch:
                 return BatchStarted(
                     tuple(
-                        Started(_workflow_ref(item.run, runs), first_call_committed) for item in batch.answer.answer.items
+                        Started(
+                            _workflow_ref(item.run, runs),
+                            isinstance(item, wo.RepeatAnsRepairedStartWorkflowBatchAnswerAnswerItemsItemReplayed),
+                        )
+                        for item in batch.answer.answer.items
                     )
                 )
             case wo.RepeatAnsRepairedRerunWorkflowRun() as rerun:
-                return Rerun(_workflow_ref(rerun.answer.answer.run, runs), first_call_committed)
+                return Rerun(_workflow_ref(rerun.answer.answer.run, runs), rerun_replayed(rerun.answer.answer))
             case _:
                 raise HorsiesDefect('repeat', f'a lost workflow call was repaired with {type(raw).__name__}')
 
     return decode
 
 
-def _signal_decoder(run: uuid.UUID) -> Callable[[object, bool], Signaled]:
+def _signal_decoder(run: uuid.UUID) -> Callable[[object], Signaled]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; `_decode_repeat_signal` refuses every class but the repaired answer of a lost signal.
-    def decode(raw: object, first_call_committed: bool) -> Signaled:
-        _ = first_call_committed
+    def decode(raw: object) -> Signaled:
         return _decode_repeat_signal(raw, WorkflowRunId._from_uuid(run), typing.Never)
 
     return decode
@@ -254,8 +264,8 @@ def parse_lost_send_text(task: AnyTask, text: str) -> Ok[Any] | Err[InvalidCall[
     if runs['task_name'] != task.name:
         return Err(_another_kind(f'expected a send of task {task.name!r}, the text is of task {runs["task_name"]!r}'))
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat; `decode_repeat_task_send` refuses every class but the repaired answer of a lost send.
-    def decode(raw: object, first_call_committed: bool) -> Sent[Any]:
-        return decode_repeat_task_send(raw, task, first_call_committed)
+    def decode(raw: object) -> Sent[Any]:
+        return decode_repeat_task_send(raw, task)
 
     run = task.ref(TaskRunId._from_uuid(runs['runs'][0]))
     return Ok(MaybeSent(_lost_reply(CallName.SEND), run, text, decode))
@@ -284,8 +294,8 @@ def parse_lost_start_text(workflow: AnyWorkflow, text: str) -> Ok[Any] | Err[Inv
             )
         )
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat; `decode_repeat_workflow_start` refuses every class but the repaired answer of a lost start.
-    def decode(raw: object, first_call_committed: bool) -> Started[Any]:
-        return decode_repeat_workflow_start(raw, workflow, first_call_committed)
+    def decode(raw: object) -> Started[Any]:
+        return decode_repeat_workflow_start(raw, workflow)
 
     run: Any = workflow.ref(WorkflowRunId._from_uuid(runs['runs'][0]))
     return Ok(MaybeStarted(_lost_reply(CallName.START), run, text, decode))

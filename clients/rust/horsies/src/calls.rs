@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::time::Instant;
 
 use horsies_core::client::CancellationToken;
-use horsies_core::operations::repeat::{FirstCall, Repeat, RepeatedAnswer};
+use horsies_core::operations::repeat::{Repeat, RepeatedAnswer};
 use horsies_core::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask, SendTaskBatch};
 use horsies_core::operations::sends::workflow_start::{
@@ -514,7 +514,7 @@ async fn send_batch_of<In: Value, T: Value, E: HorsiesError, N: FromAnyRefusal>(
 ) -> Result<BatchSent<TaskRunRef<In, T, E>>, BatchRefused<TaskRunRef<In, T, E>, N>> {
     let request = match wire::send_task_batch_request(specs, items) {
         Ok(request) => request,
-        Err(invalid) => return Err(BatchRefused::Reason(reason_of_invalid(invalid))),
+        Err(refused) => return Err(BatchRefused::Reason(from_any(refused.into()))),
     };
     let name = match items.first() {
         Some((first, _)) => first.task_name(),
@@ -681,7 +681,7 @@ async fn start_batch_of<S: StartCall, N: FromAnyRefusal>(
 ) -> Result<BatchStarted<S::Run>, BatchRefused<S::Run, N>> {
     let request = match wire::start_workflow_batch_request(specs, items) {
         Ok(request) => request,
-        Err(invalid) => return Err(BatchRefused::Reason(reason_of_invalid(invalid))),
+        Err(refused) => return Err(BatchRefused::Reason(from_any(refused.into()))),
     };
     let first = match items.first() {
         Some((first, _)) => *first,
@@ -1084,14 +1084,12 @@ pub(crate) fn signal_or_start_result<S: StartCall, R, K: LostReplyRepair>(
 // repeat
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The answer of a repeat, read by the call that was lost.
-pub(crate) struct Repeated {
-    pub(crate) answer: RepeatedAnswer,
-    pub(crate) first_call: FirstCall,
-}
-
-/// Runs the stored lost call `text` again through the core.
-pub(crate) async fn repeat_text(runner: &CallRunner, text: &str) -> Result<Repeated, CoreRefusal> {
+/// Runs the stored lost call `text` again through the core. The answer is the answer of the first call when it had
+/// committed, else the answer of the same call applied now.
+pub(crate) async fn repeat_text(
+    runner: &CallRunner,
+    text: &str,
+) -> Result<RepeatedAnswer, CoreRefusal> {
     let request = match wire::Args::new()
         .user_value("lost", text.as_bytes())
         .read::<RepeatRequest>(CallName::Repeat)
@@ -1102,10 +1100,10 @@ pub(crate) async fn repeat_text(runner: &CallRunner, text: &str) -> Result<Repea
             format!("the text of a lost call does not read: {invalid:?}"),
         ),
     };
-    runner.run::<Repeat>(request).await.map(|answer| Repeated {
-        answer: answer.answer,
-        first_call: answer.first_call,
-    })
+    runner
+        .run::<Repeat>(request)
+        .await
+        .map(|repaired| repaired.answer)
 }
 
 /// The text of a lost call, which a `Maybe…` of a repeatable call always holds.
@@ -1138,13 +1136,6 @@ pub(crate) fn repeat_refusal<N: FromAnyRefusal>(
             unexpected_split(call, "a key conflict or a same-call lost reply")
         }
         other => Ok(from_any(other)),
-    }
-}
-
-fn first_call_was_committed(first_call: FirstCall) -> bool {
-    match first_call {
-        FirstCall::Committed => true,
-        FirstCall::AppliedByRepeat => false,
     }
 }
 
@@ -1189,14 +1180,11 @@ pub(crate) async fn repeat_sent<R: RunRef>(
     maybe: MaybeSent<R, LostReply>,
 ) -> SendOutcome<R, RepeatSendReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated {
-            answer: RepeatedAnswer::TaskSend(sent),
-            ..
-        }) => SendOutcome::Sent(Sent {
+        Ok(RepeatedAnswer::TaskSend(sent)) => SendOutcome::Sent(Sent {
             run: maybe.run.with_run(&task_id_of_item("repeat", &sent.item)),
             already_sent: matches!(sent.item, SendItemOutcome::Replayed { .. }),
         }),
-        Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
+        Ok(answer) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<RepeatSendReason>("repeat", refusal) {
             Ok(reason) => SendOutcome::NotSent(reason),
             Err(reason) => SendOutcome::MaybeSent(MaybeSent {
@@ -1233,10 +1221,7 @@ impl<R: RunRef> RepeatOps<BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason
     {
         Box::pin(async move {
             match repeat_text(runner, lost_text_of(&self.reason)).await {
-                Ok(Repeated {
-                    answer: RepeatedAnswer::TaskSendBatch(batch),
-                    ..
-                }) => {
+                Ok(RepeatedAnswer::TaskSendBatch(batch)) => {
                     let template = template_of(&self.runs, "repeat");
                     BatchSendOutcome::BatchSent(BatchSent {
                         answers: batch
@@ -1249,7 +1234,7 @@ impl<R: RunRef> RepeatOps<BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason
                             .collect(),
                     })
                 }
-                Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
+                Ok(answer) => unexpected_repeat("repeat", &answer),
                 Err(refusal) => match repeat_refusal::<RepeatBatchSendReason>("repeat", refusal) {
                     Ok(reason) => BatchSendOutcome::NotSent(reason),
                     Err(reason) => BatchSendOutcome::MaybeBatchSent(MaybeBatchSent {
@@ -1268,10 +1253,7 @@ pub(crate) async fn repeat_started<R: RunRef>(
     maybe: MaybeStarted<R, LostReply>,
 ) -> StartOutcome<R, RepeatStartReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated {
-            answer: RepeatedAnswer::WorkflowStart(started),
-            ..
-        }) => StartOutcome::Started(Started {
+        Ok(RepeatedAnswer::WorkflowStart(started)) => StartOutcome::Started(Started {
             run: maybe
                 .run
                 .with_run(&workflow_id_of_item(&started.answer.item)),
@@ -1280,7 +1262,7 @@ pub(crate) async fn repeat_started<R: RunRef>(
                 StartWorkflowItemOutcome::Replayed { .. }
             ),
         }),
-        Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
+        Ok(answer) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<RepeatStartReason>("repeat", refusal) {
             Ok(reason) => StartOutcome::NotStarted(reason),
             Err(reason) => StartOutcome::MaybeStarted(MaybeStarted {
@@ -1317,10 +1299,7 @@ impl<R: RunRef> RepeatOps<BatchStartOutcome<R, RepeatBatchStartReason, MaybeReas
     {
         Box::pin(async move {
             match repeat_text(runner, lost_text_of(&self.reason)).await {
-                Ok(Repeated {
-                    answer: RepeatedAnswer::WorkflowStartBatch(batch),
-                    ..
-                }) => {
+                Ok(RepeatedAnswer::WorkflowStartBatch(batch)) => {
                     let template = template_of(&self.runs, "repeat");
                     BatchStartOutcome::BatchStarted(BatchStarted {
                         answers: batch
@@ -1337,7 +1316,7 @@ impl<R: RunRef> RepeatOps<BatchStartOutcome<R, RepeatBatchStartReason, MaybeReas
                             .collect(),
                     })
                 }
-                Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
+                Ok(answer) => unexpected_repeat("repeat", &answer),
                 Err(refusal) => match repeat_refusal::<RepeatBatchStartReason>("repeat", refusal) {
                     Ok(reason) => BatchStartOutcome::NotStarted(reason),
                     Err(reason) => BatchStartOutcome::MaybeBatchStarted(MaybeBatchStarted {
@@ -1356,11 +1335,8 @@ pub(crate) async fn repeat_signaled<R: Send + 'static>(
     maybe: MaybeSignaled<R, LostReply>,
 ) -> SignalOutcome<R, RepeatSignalReason, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated {
-            answer: RepeatedAnswer::Signal(sent),
-            ..
-        }) => SignalOutcome::Signaled(signaled_of(sent)),
-        Ok(Repeated { answer, .. }) => unexpected_repeat("repeat", &answer),
+        Ok(RepeatedAnswer::Signal(sent)) => SignalOutcome::Signaled(signaled_of(sent)),
+        Ok(answer) => unexpected_repeat("repeat", &answer),
         Err(refusal) => match repeat_refusal::<RepeatSignalReason>("repeat", refusal) {
             Ok(reason) => SignalOutcome::NotSignaled(reason),
             Err(reason) => SignalOutcome::MaybeSignaled(MaybeSignaled {
@@ -1456,25 +1432,34 @@ fn workflow_run(id: uuid::Uuid) -> RunId {
     ))
 }
 
-/// Runs the rerun of `source` (a task run or a workflow run) through the core.
-pub(crate) async fn run_rerun(
+/// Runs the rerun of `source` (a task run or a workflow run) through the core. The request carries what the ref of the
+/// source names: the core refuses a run of another definition (`RunOfAnotherDefinition`).
+async fn run_rerun<R: RunRef>(
     client: &Client,
-    source: &RunId,
+    source: &R,
     key: Option<&Once>,
     reason: &str,
 ) -> Result<RerunFacts, Result<InvalidCall, CoreRefusal>> {
     use horsies_core::operations::sends::task_send::RerunTaskRun;
     use horsies_core::operations::sends::workflow_start::RerunWorkflowRun;
-    match source {
+    match source.to_run_id() {
         RunId::Task(id) => {
-            let request = wire::rerun_task_request(id, key, reason, None).map_err(Ok)?;
+            let request =
+                wire::rerun_task_request(&id, key, reason, source.rerun_task_name()).map_err(Ok)?;
             match client.shared.link.run::<RerunTaskRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Task(answer)),
                 Err(refusal) => Err(Err(refusal)),
             }
         }
         RunId::Workflow(id) => {
-            let request = wire::rerun_workflow_request(id, key, reason, None, None).map_err(Ok)?;
+            let request = wire::rerun_workflow_request(
+                &id,
+                key,
+                reason,
+                source.rerun_workflow_target(),
+                source.rerun_workflow_form(),
+            )
+            .map_err(Ok)?;
             match client.shared.link.run::<RerunWorkflowRun>(request).await {
                 Ok(answer) => Ok(RerunFacts::Workflow(answer.answer)),
                 Err(refusal) => Err(Err(refusal)),
@@ -1489,7 +1474,7 @@ pub(crate) async fn rerun<R: RunRef, N: FromAnyRefusal>(
     source: &R,
     reason: &str,
 ) -> RerunOutcome<R, N> {
-    match run_rerun(client, &source.to_run_id(), None, reason).await {
+    match run_rerun(client, source, None, reason).await {
         Ok(facts) => {
             let (id, already_rerun) = rerun_run_of(&facts);
             RerunOutcome::Rerun(Rerun {
@@ -1519,7 +1504,7 @@ pub(crate) async fn rerun_keyed<R: RunRef, N: FromAnyRefusal>(
     key: Once,
     reason: &str,
 ) -> KeyedRerunOutcome<R, N> {
-    match run_rerun(client, &source.to_run_id(), Some(&key), reason).await {
+    match run_rerun(client, source, Some(&key), reason).await {
         Ok(facts) => {
             let (id, already_rerun) = rerun_run_of(&facts);
             KeyedRerunOutcome::Rerun(Rerun {
@@ -1548,16 +1533,16 @@ pub(crate) async fn repeat_rerun<R: RunRef, N: FromAnyRefusal>(
     maybe: MaybeRerun<R, LostReply>,
 ) -> RerunOutcome<R, N, MaybeReason> {
     match repeat_text(runner, lost_text_of(&maybe.reason)).await {
-        Ok(Repeated { answer, first_call }) => {
+        Ok(answer) => {
             let facts = match answer {
                 RepeatedAnswer::TaskRerun(answer) => RerunFacts::Task(answer),
                 RepeatedAnswer::WorkflowRerun(answer) => RerunFacts::Workflow(answer.answer),
                 other => unexpected_repeat("repeat", &other),
             };
-            let (id, _) = rerun_run_of(&facts);
+            let (id, already_rerun) = rerun_run_of(&facts);
             RerunOutcome::Rerun(Rerun {
                 run: maybe.run.with_run(&id),
-                already_rerun: first_call_was_committed(first_call),
+                already_rerun,
             })
         }
         Err(refusal) => match repeat_refusal::<N>("repeat", refusal) {

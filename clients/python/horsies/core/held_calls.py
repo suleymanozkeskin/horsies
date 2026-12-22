@@ -534,12 +534,13 @@ class HeldApply:
                 assert_never(refusal)
 
     def _maybe(self, write_verb: WriteVerb, unknowable: OutcomeUnknowable) -> FailedWriteOutcome[Reason]:
+        """The `Maybe...` of an apply whose record retention swept. It has no text form: nothing is there to repeat."""
         if self.verb in _RUNLESS_VERBS:
-            return maybe_written(write_verb, unknowable, runs=(), text='', lost_decoder=None, decoder=lambda r: r)
+            return maybe_written(write_verb, unknowable, runs=(), text=None, lost_decoder=None, decoder=lambda r: r)
         ids = tuple(run._uuid for run in unknowable.run_ids) or self.pre_assigned
         if not ids:
             raise HorsiesDefect('call_answer', f'a Maybe answer of {self.verb.value} names no run')
-        return maybe_written(write_verb, unknowable, runs=tuple(self.make_ref(run) for run in ids), text='', lost_decoder=None, decoder=lambda r: r)
+        return maybe_written(write_verb, unknowable, runs=tuple(self.make_ref(run) for run in ids), text=None, lost_decoder=None, decoder=lambda r: r)
 
 
 def deferred_call_of(verb: HeldVerb, text: str, apply: HeldApply) -> DeferredCall:

@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, CallName, Config, CrashPoint, Database, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, HorsiesDefect, LimitKey, NoError, Once, PageRequest, Queue,
-    QueueStateCode, Retention, Retry, RunFilter, RunLimit, RunStop, Schedule, SchedulePattern,
-    ScheduleStateCode, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer,
-    WhenFull, WorkflowContext,
+    Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
+    DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
+    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, RerunOutcome,
+    Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
+    SchedulePattern, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WaitAnswer, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 
@@ -426,6 +427,127 @@ async fn a_lost_call_read_back_from_its_text_has_the_definition_of_its_runs() {
             let refused =
                 DoubleTask::parse_lost_send(&lost_start.to_text()).expect_err("a start is no send");
             assert_eq!(refused.code, horsies::ParseLostInvalid::TextOfAnotherKind);
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+/// A run of the task and a run of the workflow that a cancel ended: sources that a rerun takes.
+async fn cancelled_runs(
+    rt: &TestRuntime,
+) -> (
+    TaskRunRef<i64, i64, NoError>,
+    DurableRunRef<i64, i64, NoError>,
+) {
+    let task = match rt.app().send(DoubleTask::call(1)).await {
+        horsies::SendOutcome::Sent(sent) => sent.run,
+        other => panic!("send: {other:?}"),
+    };
+    let workflow = match rt.app().start(SimpleWf::call(1)).await {
+        horsies::StartOutcome::Started(started) => started.run,
+        other => panic!("start: {other:?}"),
+    };
+    let reason = "a source to rerun";
+    assert_applied(
+        rt.app()
+            .cancel(&task, CancelScope::StopIfRunning, reason)
+            .await,
+    );
+    assert_applied(
+        rt.app()
+            .cancel(&workflow, RunningSteps::StopRunningSteps, reason)
+            .await,
+    );
+    rt.run_until_idle(200).await.expect("run_until_idle");
+    (task, workflow)
+}
+
+/// The first rerun committed and its reply was lost. No key named an earlier rerun, so the repeat answers that a new run
+/// was made, for the lost outcome and for its text.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_of_a_committed_rerun_answers_what_the_first_rerun_answered() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()).give_up_after(Duration::from_millis(300)),
+        async |rt| {
+            let (task, workflow) = cancelled_runs(rt).await;
+
+            rt.lose_reply_until_give_up(CallName::Rerun);
+            let lost_task = match rt.app().rerun(&task, "again").await {
+                RerunOutcome::MaybeRerun(lost) => lost,
+                other => panic!("expected a lost task rerun, got {other:?}"),
+            };
+            let read_task = match horsies::parse_lost_call(&lost_task.to_text()) {
+                Ok(horsies::LostCall::RerunTask(read)) => read,
+                other => panic!("the text of a lost task rerun: {other:?}"),
+            };
+            match rt.app().repeat(lost_task).await {
+                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                other => panic!("the repeat of the task rerun: {other:?}"),
+            }
+            match rt.app().repeat(read_task).await {
+                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                other => panic!("the repeat of the read task rerun: {other:?}"),
+            }
+
+            rt.lose_reply_until_give_up(CallName::Rerun);
+            let lost_workflow = match rt.app().rerun(&workflow, "again").await {
+                RerunOutcome::MaybeRerun(lost) => lost,
+                other => panic!("expected a lost workflow rerun, got {other:?}"),
+            };
+            match rt.app().repeat(lost_workflow).await {
+                RerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+                other => panic!("the repeat of the workflow rerun: {other:?}"),
+            }
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("scope");
+}
+
+/// Loses the reply of a keyed rerun of `source`: the outcome names the run that the lost call made, and the same call
+/// again answers that run. A call that loses one reply repairs it itself and answers a new run.
+async fn lose_a_keyed_rerun_and_call_again<R: RunRef + PartialEq>(rt: &TestRuntime, source: &R) {
+    let day = Duration::from_secs(86_400);
+    let key = Once::keep("lost-until-give-up", day);
+    let soon_gives_up = rt.app().with_give_up_after(Duration::from_millis(300));
+    rt.lose_reply_until_give_up(CallName::Rerun);
+    let lost = match soon_gives_up
+        .rerun_keyed(source, key.clone(), "again")
+        .await
+    {
+        KeyedRerunOutcome::MaybeRerun(lost) => lost,
+        other => panic!("expected a lost rerun of {source:?}, got {other:?}"),
+    };
+    match rt.app().rerun_keyed(source, key, "again").await {
+        KeyedRerunOutcome::Rerun(again) => {
+            assert_eq!(again.run, lost.run);
+            assert!(again.already_rerun, "{again:?}");
+        }
+        other => panic!("the same call again for {source:?}: {other:?}"),
+    }
+    rt.lose_next_reply(CallName::Rerun);
+    let key = Once::keep("lost-once", day);
+    match rt.app().rerun_keyed(source, key, "again").await {
+        KeyedRerunOutcome::Rerun(rerun) => assert!(!rerun.already_rerun, "{rerun:?}"),
+        other => panic!("the call that repairs its lost reply for {source:?}: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_that_run() {
+    let database = TestDatabase::create().await;
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs(),
+        TestSettings::new(database.url().to_owned()),
+        async |rt| {
+            let (task, workflow) = cancelled_runs(rt).await;
+            lose_a_keyed_rerun_and_call_again(rt, &task).await;
+            lose_a_keyed_rerun_and_call_again(rt, &workflow).await;
             Ok(())
         },
     )
