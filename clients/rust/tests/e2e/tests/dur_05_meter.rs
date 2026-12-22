@@ -2,9 +2,10 @@
 //! quarantines.
 
 use horsies::{
-    CommandOutcome, DurableRunEndReason, QuarantineReason, RunEndKind, RunningSteps,
-    SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind, WaitError,
-    WakeUpEndCode, WorkflowRunEvent, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    CommandOutcome, DurableRunEndReason, DurableRunRef, NoError, QuarantineReason, RunEndKind,
+    RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
+    WaitError, WakeUpEndCode, WorkflowRunEndFailure, WorkflowRunEvent, WorkflowRunQuarantinedCode,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
@@ -24,6 +25,10 @@ const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const CUSTOMER: &str = "c1";
 const USAGES_IN_FIRST_SEGMENT: u32 = 3;
 const REPEATED_KEYS: [u32; 2] = [2, 9];
+/// The steps left at each record of them: version 1 (12 steps per segment; a usage takes 3 of them, the record, the wait
+/// and the bill) before each of its three usages and before its checkpoint, then version 2 at its first line, which has
+/// recorded no step of the new segment (1,000: a version that names no limit).
+const EXPECTED_STEPS_LEFT: [u32; 5] = [12, 9, 6, 3, 1_000];
 
 fn cents_of_usage(number: u32) -> i64 {
     i64::from(number) * 10
@@ -31,6 +36,49 @@ fn cents_of_usage(number: u32) -> i64 {
 
 fn expected_total_cents() -> i64 {
     (1..=TOTAL_USAGES).map(cents_of_usage).sum()
+}
+
+/// Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step.
+async fn segment_full_run(
+    app: &horsies::Client,
+    mode: Mode,
+    name: &str,
+) -> DurableRunRef<GreedyIn, GreedyOut, NoError> {
+    let started = when_range_open(async || {
+        app.start(program::greedy_call(
+            mode,
+            GreedyIn {
+                name: name.to_owned(),
+            },
+        ))
+        .await
+    })
+    .await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of the greedy run {name}: {other:?}"),
+    };
+    let status = wait_until(
+        async || match app.state(&run).await {
+            Ok(state) => match state.state {
+                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
+                _ => None,
+            },
+            Err(reason) => panic!("state of the greedy run {name}: {reason}"),
+        },
+        STEP_BOUND,
+        &format!("the greedy run {name} quarantined"),
+    )
+    .await;
+    assert_eq!(status.code, WorkflowRunQuarantinedCode::Quarantined);
+    assert_eq!(status.quarantine.reason, QuarantineReason::SegmentFull);
+    let recorded = invariants::steps(app, &run)
+        .await
+        .into_iter()
+        .filter(|step| step.kind() == StepKind::RecordedValue)
+        .count();
+    assert_eq!(recorded, GREEDY_SEGMENT_STEPS as usize);
+    run
 }
 
 async fn scenario(mode: Mode) {
@@ -53,6 +101,7 @@ async fn scenario(mode: Mode) {
                 customer: CUSTOMER.to_owned(),
                 billed: 0,
                 cents: 0,
+                steps_left: Vec::new(),
             },
         ))
         .await
@@ -154,7 +203,6 @@ async fn scenario(mode: Mode) {
     let expected_billed: BTreeSet<String> = (1..=USAGES_IN_FIRST_SEGMENT)
         .map(|number| format!("u{number}"))
         .collect();
-    // guarantee: D50p
     assert_eq!(billed_before_roll, expected_billed);
     let _exit = scenario
         .workers
@@ -175,10 +223,13 @@ async fn scenario(mode: Mode) {
         customer: CUSTOMER.to_owned(),
         usages: TOTAL_USAGES,
         cents: expected_total_cents(),
+        steps_left: EXPECTED_STEPS_LEFT.to_vec(),
     };
     match end {
         Ok(actual) => {
-            // guarantee: D51p
+            // The values come from the record: the wake-up that rolled replayed all four of version 1, in a new process.
+            // guarantee: D50p
+            assert_eq!(actual.steps_left, EXPECTED_STEPS_LEFT, "{actual:?}");
             assert_eq!(actual, expected, "meter end")
         }
         Err(failure) => panic!("meter end: {failure}"),
@@ -272,68 +323,69 @@ async fn scenario(mode: Mode) {
     .await;
     invariants::check_origin(&app, &run, &horsies::Origin::SentByCaller).await;
 
-    // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.
-    let greedy = when_range_open(async || {
-        app.start(program::greedy_call(
-            mode,
-            GreedyIn {
-                name: "greedy".to_owned(),
-            },
-        ))
-        .await
-    })
-    .await;
-    let greedy_run = match greedy {
-        StartOutcome::Started(started) => started.run,
-        other => panic!("the start of greedy: {other:?}"),
-    };
-    let status = wait_until(
-        async || match app.state(&greedy_run).await {
-            Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined) => Some(quarantined),
-                _ => None,
-            },
-            Err(reason) => panic!("state of greedy: {reason}"),
-        },
-        STEP_BOUND,
-        "the greedy run quarantined",
-    )
-    .await;
-    assert_eq!(status.quarantine.reason, QuarantineReason::SegmentFull);
-    let recorded = invariants::steps(&app, &greedy_run)
-        .await
-        .into_iter()
-        .filter(|step| step.kind() == StepKind::RecordedValue)
-        .count();
-    assert_eq!(recorded, GREEDY_SEGMENT_STEPS as usize);
+    // Two greedy runs ignore their segment size: each is quarantined SEGMENT_FULL after its fifth step. The operator
+    // cancels one and fails the other.
+    let to_cancel = segment_full_run(&app, mode, "to_cancel").await;
+    let to_fail = segment_full_run(&app, mode, "to_fail").await;
     let cancelled = app
-        .cancel(&greedy_run, RunningSteps::StopRunningSteps, "scenario end")
+        .cancel(&to_cancel, RunningSteps::StopRunningSteps, "scenario end")
         .await;
     assert!(
         matches!(cancelled, CommandOutcome::Applied { .. }),
         "cancel greedy: {cancelled:?}"
     );
-    let gone = wait_for_end(&app, &greedy_run, STEP_BOUND).await;
-    match &gone {
-        Err(WaitError::NotCompleted(not_completed)) => assert!(
-            matches!(not_completed.reason, DurableRunEndReason::Cancelled(_)),
-            "greedy end: {:?}",
-            not_completed.reason
-        ),
-        other => panic!("greedy end: {other:?}"),
-    }
+    let gone = wait_for_end(&app, &to_cancel, STEP_BOUND).await;
+    let is_cancelled = |error: &WaitError<NoError, DurableRunEndReason>| {
+        matches!(
+            error,
+            WaitError::NotCompleted(not_completed)
+                if matches!(not_completed.reason, DurableRunEndReason::Cancelled(_))
+        )
+    };
+    // guarantee: D51p
+    assert!(
+        matches!(&gone, Err(error) if is_cancelled(error)),
+        "the cancelled greedy run: {gone:?}"
+    );
     let _ = invariants::check_end_reads(
         &app,
-        &greedy_run,
+        &to_cancel,
         RunEndKind::Cancelled,
-        |waited| {
-            matches!(
-                waited,
-                Err(WaitError::NotCompleted(not_completed))
-                    if matches!(not_completed.reason, DurableRunEndReason::Cancelled(_))
-            )
-        },
-        "greedy",
+        |waited| matches!(waited, Err(error) if is_cancelled(error)),
+        "the cancelled greedy run",
+    )
+    .await;
+    let failed = app
+        .fail(&to_fail, RunningSteps::StopRunningSteps, "scenario end")
+        .await;
+    // guarantee: D51p
+    assert!(
+        matches!(failed, CommandOutcome::Applied { .. }),
+        "the operator cannot fail the SEGMENT_FULL run: {failed:?}"
+    );
+    let failure = wait_for_end(&app, &to_fail, STEP_BOUND).await;
+    let is_failed_by_operator = |error: &WaitError<NoError, DurableRunEndReason>| {
+        matches!(
+            error,
+            WaitError::NotCompleted(not_completed)
+                if matches!(
+                    &not_completed.reason,
+                    DurableRunEndReason::SystemFailure(failure)
+                        if failure.code == WorkflowRunEndFailure::FailedByOperator
+                )
+        )
+    };
+    // guarantee: D51p
+    assert!(
+        matches!(&failure, Err(error) if is_failed_by_operator(error)),
+        "the failed greedy run: {failure:?}"
+    );
+    let _ = invariants::check_end_reads(
+        &app,
+        &to_fail,
+        RunEndKind::Failed,
+        |waited| matches!(waited, Err(error) if is_failed_by_operator(error)),
+        "the failed greedy run",
     )
     .await;
     invariants::check_no_stuck_run(&app).await;
