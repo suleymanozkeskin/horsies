@@ -49,11 +49,9 @@ type AppParts = tuple[
     Worker | None,
     ValueCodec | None,
     list[tuple[str, Callable[[object], None]]],
-    Literal['TEXT', 'JSON'],
     _core.CoreClient,
 ]
-"""`(definitions, worker, value_codec, notice_handlers, log_format, core_client)` of an app. `log_format` is its
-`Telemetry.logs`."""
+"""`(definitions, worker, value_codec, notice_handlers, core_client)` of an app."""
 
 
 def _sigterm_noop(_signum: int, _frame: FrameType | None) -> None:
@@ -69,7 +67,7 @@ def install_child_signal_handlers() -> None:
 
 # SAFETY: `app_obj` is the object that the locator names, of any type; the match below refuses anything but `AsyncHorsies` or `Horsies`.
 def extract_app_parts(app_obj: object) -> AppParts:
-    """Extract `(definitions, worker, value_codec, notice_handlers, log_format, core_client)` from `AsyncHorsies` or `Horsies`."""
+    """Extract `(definitions, worker, value_codec, notice_handlers, core_client)` from `AsyncHorsies` or `Horsies`."""
     from horsies._app import AsyncHorsies
     from horsies._blocking import Horsies
 
@@ -88,7 +86,6 @@ def extract_app_parts(app_obj: object) -> AppParts:
         app_obj._worker,
         app_obj._value_codec,
         list(app_obj._notice_handlers),
-        core_client.log_format(),
         core_client,
     )
 
@@ -170,7 +167,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     dispositions are installed here only on the main thread; `child_entry` installs them before it uses a thread."""
     if threading.current_thread() is threading.main_thread():
         install_child_signal_handlers()
-    definitions, worker, value_codec, notice_handlers, log_format, core_client = extract_app_parts(app_obj)
+    definitions, worker, value_codec, notice_handlers, core_client = extract_app_parts(app_obj)
     host_loop = _core.CoreHostLoop()
 
     try:
@@ -197,7 +194,6 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
                 code_dict,
                 notice_handlers,
                 host_loop,
-                log_format,
                 core_client,
             )
             result_box[0] = exit_code

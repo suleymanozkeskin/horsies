@@ -139,20 +139,6 @@ fn read_host_core_state() -> HostCoreState {
     }
 }
 
-/// The record output of the `Telemetry.logs` text of an app, as
-/// `CoreClient.log_format` gives it.
-///
-/// Errors: `ValueError` for a text other than `"TEXT"` or `"JSON"`.
-fn parse_record_output(log_format: &str) -> PyResult<RecordOutput> {
-    match log_format {
-        "TEXT" => Ok(RecordOutput::PythonLogging),
-        "JSON" => Ok(RecordOutput::JsonLines),
-        other => Err(PyValueError::new_err(format!(
-            "unknown log format {other:?}: expected \"TEXT\" or \"JSON\""
-        ))),
-    }
-}
-
 /// The log of a worker child, set before the child host starts.
 ///
 /// The log bridge of the process starts, and its subscriber becomes the
@@ -194,31 +180,26 @@ fn hold_socket(socket_fd: RawFd) -> io::Result<UnixStream> {
 }
 
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
-/// Releases the GIL while the core child host runs. `log_format` is the
-/// `Telemetry.logs` of the app (`"TEXT"` or `"JSON"`): the output of the
-/// core records of the child ([`start_child_log`]). `client` is the client of
-/// the app: a child whose app is not the app of its worker takes no work.
+/// Releases the GIL while the core child host runs. `client` is the client of
+/// the app: its `Telemetry.logs` names the output of the core records of the
+/// child ([`start_child_log`]), and a child whose app is not the app of its
+/// worker takes no work.
 ///
-/// Errors: `ValueError` for a `log_format` other than `"TEXT"` or `"JSON"`,
-/// and for arguments that do not name a child.
+/// Errors: `ValueError` for arguments that do not name a child.
 #[pyfunction]
-#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, log_format, client, hostname=None))]
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the child host takes the child arguments, the code, the handlers, the loop, the log format and the client"
-)]
+#[pyo3(signature = (socket_fd, worker_pid, code, notice_handlers, host_loop, client, hostname=None))]
 pub fn serve_child_blocking(
     socket_fd: i32,
     worker_pid: u32,
     code: &Bound<'_, PyDict>,
     notice_handlers: &Bound<'_, PyList>,
     host_loop: &Bound<'_, CoreHostLoop>,
-    log_format: &str,
     client: &Bound<'_, CoreClient>,
     hostname: Option<String>,
 ) -> PyResult<i32> {
     let py = code.py();
-    let output = parse_record_output(log_format)?;
+    let client = client.get().client();
+    let output = RecordOutput::of_format(client.log_format());
     let child_args = build_child_args(socket_fd, worker_pid)?;
     let loop_slot = EventLoopSlot::watched(host_loop.get().inner());
     let code_parts = parse_app_code(py, code, &loop_slot)?;
@@ -240,7 +221,7 @@ pub fn serve_child_blocking(
             event_loop: EventLoopWatch::Host(host_loop.get().inner()),
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
             host_core: HostCoreWatch::Host(Arc::new(read_host_core_state)),
-            served_app: client.get().client().served_app(),
+            served_app: client.served_app(),
         },
     };
     start_child_log(output);
@@ -360,19 +341,6 @@ mod tests {
     fn a_number_that_is_no_open_descriptor_gives_no_held_socket() {
         assert!(hold_socket(-1).is_err());
         assert!(hold_socket(RawFd::MAX).is_err());
-    }
-
-    #[test]
-    fn the_log_format_of_a_child_is_text_or_json() {
-        assert_eq!(
-            parse_record_output("TEXT").ok(),
-            Some(RecordOutput::PythonLogging)
-        );
-        assert_eq!(
-            parse_record_output("JSON").ok(),
-            Some(RecordOutput::JsonLines)
-        );
-        assert!(parse_record_output("json").is_err());
     }
 
     /// The environment variable that marks the TEXT child log test in its

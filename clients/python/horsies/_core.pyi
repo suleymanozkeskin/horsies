@@ -321,7 +321,6 @@ def serve_child_blocking(
     code: dict[str, object],
     notice_handlers: list[tuple[str, Callable[[object], None]]],
     host_loop: CoreHostLoop,
-    log_format: Literal['TEXT', 'JSON'],
     client: CoreClient,
     hostname: str | None = None,
 ) -> int: ...
