@@ -193,6 +193,7 @@ function relayWakeOfEnv(): RelayWake {
       return { kind: "LISTEN_ON_SESSION_URL", url };
     }
 
+    case undefined:
     default:
       return { kind: "POLL", every: POLL_EVERY };
   }

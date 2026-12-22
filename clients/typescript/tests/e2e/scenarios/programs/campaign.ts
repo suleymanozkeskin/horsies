@@ -15,6 +15,7 @@ import {
   defineGraph,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -261,7 +262,7 @@ export function program(mode: Mode): Program {
     const first = await ctx.startStep(raceA.definition, { label: value.campaignId });
     const second = await ctx.startStep(raceB.definition, { label: value.campaignId });
 
-    await ctx.waitFirst([first, second], { until: WORKFLOW_DEADLINE });
+    ignore(await ctx.waitFirst([first, second], { until: WORKFLOW_DEADLINE }));
 
     return ok({ campaignId: value.campaignId });
   });

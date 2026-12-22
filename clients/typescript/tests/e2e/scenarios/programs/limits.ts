@@ -16,6 +16,7 @@ import {
   defineSignal,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -218,7 +219,7 @@ export function program(mode: Mode): Program {
       hold: false,
     });
 
-    await ctx.waitAllList([first]);
+    ignore(await ctx.waitAllList([first]));
 
     return ok(codeOf(second));
   });

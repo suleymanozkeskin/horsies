@@ -1015,7 +1015,7 @@ async function quarantineRound(app: H.Horsies, prog: faultOnSignal.Program, labe
 
   await harness.sleepMs(WAIT_BEGINS_MS);
   assert.equal(returned, false, `${label}: waitChange returned before any change`);
-  ofKind(await app.signal(run, faultOnSignal.Fail, { note: "fail" }), "SIGNALED", label);
+  H.ignore(ofKind(await app.signal(run, faultOnSignal.Fail, { note: "fail" }), "SIGNALED", label));
   const change = await waiting;
   const returnedAt = await databaseTime();
 
@@ -1024,7 +1024,7 @@ async function quarantineRound(app: H.Horsies, prog: faultOnSignal.Program, labe
   const quarantined = (await invariants.history(app, run)).find((entry) => entry.event.kind === "WORKFLOW_RUN_QUARANTINED_EVENT");
 
   assert.equal((await app.wait(run, { maxWait: APPEARS })).kind, "STILL_OPEN");
-  ofKind(await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "surface: end" }), "APPLIED", label);
+  H.ignore(ofKind(await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "surface: end" }), "APPLIED", label));
 
   return { calledAt, quarantinedAt: helpersH.must(quarantined, `${label}: no quarantine event`).at, returnedAt };
 }

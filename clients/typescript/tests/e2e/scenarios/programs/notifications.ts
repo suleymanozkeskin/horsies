@@ -516,6 +516,7 @@ export function program(mode: Mode): Program {
       outcomeTag: outcomeTag(value.end),
       cause: outcomeCause(value.end),
     };
+
     const done = await ctx.runStep(auditStep, audit);
 
     if (done.kind === "COMPLETED") {
