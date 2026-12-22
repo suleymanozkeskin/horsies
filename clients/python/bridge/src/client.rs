@@ -521,7 +521,8 @@ pub fn check_exit_code_of_not_run(cause: &str) -> PyResult<u8> {
 }
 
 /// The exit status that the wire text `name` names (`PASSED`, `FINDINGS`,
-/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`).
+/// `PROBLEMS`, `TRANSIENT`, `APP_IMPORT_RAISED`, `USAGE_INVALID`,
+/// `CHECK_CRASHED`).
 ///
 /// Errors: `ValueError` for another text.
 #[pyfunction]

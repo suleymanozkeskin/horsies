@@ -162,6 +162,7 @@ The exit code of `horsies worker`:
 | 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
 | 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
 | 64 | `USAGE_INVALID`. The command line is wrong. |
+| 70 | `WORKER_CRASHED`. A defect ended the worker. The same command may succeed later. |
 
 The exit code of `horsies check`:
 
@@ -173,6 +174,7 @@ The exit code of `horsies check`:
 | 3 | A transient error. The same command may succeed later. |
 | 5 | Importing the app raised. |
 | 64 | The command line is wrong. |
+| 70 | An exception stopped the check. |
 
 See [CLI Reference](/horsies/cli/) for the output of each exit code.
 

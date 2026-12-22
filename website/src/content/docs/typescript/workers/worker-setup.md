@@ -248,6 +248,7 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
+| 70 | A defect ended the worker (`WORKER_CRASHED`). The same command again can succeed. |
 
 | `horsies check` exit code | Meaning |
 |---------------------------|---------|
@@ -257,6 +258,7 @@ horsies worker app.ts
 | 3 | The live check did not run for a transient cause. |
 | 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.
 

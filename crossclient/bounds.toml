@@ -1084,8 +1084,8 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/horsies/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5, 6, 64]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
+values = [2, 3, 4, 5, 6, 64, 70]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, 64 for a usage error, `EX_USAGE` of sysexits.h, and 70 for a worker that a defect ended, `EX_SOFTWARE`)."
 
 [[structural]]
 language = "python"
@@ -1455,6 +1455,13 @@ file = "clients/typescript/horsies/src/tools/bin.ts"
 scopes = ["MODULE_IMPORT_FAILED_EXIT_STATUS", "USAGE_INVALID_EXIT_STATUS"]
 values = [6, 64]
 reason = "The process exit codes of the worker command before `serve`: 6 when the import of the module raised, and 64 for a command line called wrong (`EX_USAGE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/bin.ts"
+scopes = ["COMMAND_CRASHED_EXIT_STATUS"]
+values = [70]
+reason = "The process exit code of a check and of a worker that a defect ended (`EX_SOFTWARE` of sysexits.h)."
 
 [[structural]]
 language = "typescript"

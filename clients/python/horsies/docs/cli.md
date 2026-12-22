@@ -61,6 +61,7 @@ The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself before its lease could expire, because its heartbeat failed for `self_stop_after`. |
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. `APP_IMPORT_RAISED: <cause>` is on stderr. |
 | 64 | `USAGE_INVALID` | The command line is wrong. |
+| 70 | `WORKER_CRASHED` | A defect ended the worker. The same command again can succeed. The traceback and `WORKER_CRASHED: <type>: <text>` are on stderr. |
 
 An example of exit 3:
 
@@ -134,6 +135,7 @@ check passed: 2 definitions, 0 builders
 | 3 | A transient cause stopped the live check. |
 | 5 | The import of the app failed. |
 | 64 | The arguments are wrong, the object is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
+| 70 | An exception stopped the check. The traceback and `CHECK_CRASHED: <type>: <text>` are on stderr. |
 
 The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`.
 
