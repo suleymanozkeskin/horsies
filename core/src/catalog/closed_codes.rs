@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (62 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (63 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -64,6 +64,9 @@ pub enum BuiltInCode {
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
     InlineStepStoppedByDatabaseFailure,
+    /// The body of a database step went on after a refused call or a failed
+    /// statement of its transaction, so its writes could only roll back.
+    StepTransactionAborted,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -141,7 +144,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -151,6 +154,7 @@ impl BuiltInCode {
         Self::TaskStuck,
         Self::InlineStepStoppedByWakeUpTimeLimit,
         Self::InlineStepStoppedByDatabaseFailure,
+        Self::StepTransactionAborted,
         Self::AttemptCrashedItsChildProcess,
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
@@ -217,6 +221,7 @@ impl BuiltInCode {
             Self::TaskStuck => "TASK_STUCK",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+            Self::StepTransactionAborted => "STEP_TRANSACTION_ABORTED",
             Self::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
             Self::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
             Self::AttemptLostWhenReusedChildProcessDied => {
@@ -290,6 +295,7 @@ impl BuiltInCode {
             "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
                 Some(Self::InlineStepStoppedByDatabaseFailure)
             }
+            "STEP_TRANSACTION_ABORTED" => Some(Self::StepTransactionAborted),
             "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" => Some(Self::AttemptCrashedItsChildProcess),
             "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" => {
                 Some(Self::AttemptLostWithSharedChildProcess)
@@ -3476,7 +3482,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 62);
+        assert_eq!(BuiltInCode::ALL.len(), 63);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3647,6 +3653,7 @@ mod tests {
         assert!(!BuiltInCode::SignalWaitTimedOut.is_retryable_by_policy());
         assert!(BuiltInCode::UnhandledException.is_retryable_by_policy());
         assert!(BuiltInCode::TaskTimeout.is_retryable_by_policy());
+        assert!(BuiltInCode::StepTransactionAborted.is_retryable_by_policy());
     }
 
     #[test]

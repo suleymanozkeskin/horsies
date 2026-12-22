@@ -220,6 +220,9 @@ pub enum BuiltInCode {
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of its wake-up failed.
     InlineStepStoppedByDatabaseFailure,
+    /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
+    /// could only roll back.
+    StepTransactionAborted,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,

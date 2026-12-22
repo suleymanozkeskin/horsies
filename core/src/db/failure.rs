@@ -636,6 +636,32 @@ pub enum AbortedBy {
     RefusedCall,
 }
 
+/// The SQLSTATE class `transaction_rollback`: the server rolled the transaction
+/// back for a conflict with another one (a deadlock, a serialization failure).
+const TRANSACTION_ROLLBACK_CLASS: &str = "40";
+
+impl AbortedBy {
+    /// Whether the server aborted the transaction for a conflict with another
+    /// one: the same transaction can commit when it runs again. Pure.
+    pub(crate) fn is_a_conflict(self) -> bool {
+        match self {
+            Self::Statement {
+                state: SqlStateOf::Database(code),
+                ..
+            } => code.as_str().starts_with(TRANSACTION_ROLLBACK_CLASS),
+            Self::Statement {
+                state:
+                    SqlStateOf::DatabaseCodeAbsent
+                    | SqlStateOf::DatabaseCodeMalformed
+                    | SqlStateOf::ConnectionLost
+                    | SqlStateOf::NotADatabaseError,
+                ..
+            }
+            | Self::RefusedCall => false,
+        }
+    }
+}
+
 impl fmt::Display for AbortedBy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -670,7 +696,10 @@ impl NotSentCause {
                 None => Transience::Transient,
             },
             NotSentCause::ConnectionDiscarded => Transience::Transient,
-            NotSentCause::TransactionAborted { .. } => Transience::Permanent,
+            NotSentCause::TransactionAborted { by } => match by.is_a_conflict() {
+                true => Transience::Transient,
+                false => Transience::Permanent,
+            },
         }
     }
 }

@@ -28,8 +28,11 @@
 //!      writes the failure (seat end 19, or 9 with `TASK_TIMEOUT`): the
 //!      step's end, or a superseded attempt row when the retry policy names
 //!      the code and attempts are left (the step stays started);
+//!    - it returned after a refused call or a failed statement of its
+//!      transaction: the attempt fails with `STEP_TRANSACTION_ABORTED`;
 //!    - the wake-up's time limit or its cancel stopped it, or the
-//!      transaction was lost (a lost connection, a transient abort): nothing
+//!      transaction was lost (a lost connection, or an abort of the server for a
+//!      conflict, SQLSTATE class 40, whatever the body gave after it): nothing
 //!      commits, no attempt is used, and the next wake-up runs the step
 //!      again.
 //!
@@ -85,7 +88,7 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CheckoutFailure, CorePool, CountedRows, DiscardReason, IsolationLevel, NotSentCause,
+    AbortedBy, CheckoutFailure, CorePool, CountedRows, DiscardReason, IsolationLevel, NotSentCause,
     ParameterType, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
     WorkDeadline,
 };
@@ -1268,7 +1271,7 @@ where
     let result = {
         let _phase_guard = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
         let step_tx = DatabaseStepTx {
-            tx,
+            tx: &mut *tx,
             log: call.log,
             fired: watchdog.fired.clone(),
             backend_pid: open.backend_pid,
@@ -1290,6 +1293,7 @@ where
             result,
             fired: limit_passed(watched.fired, ran, budget),
             backend_cancelled: watched.backend_cancelled,
+            aborted_by: tx.aborted_by(),
         },
         budget.bound,
         call.cancel.is_cancelled(),
@@ -1312,17 +1316,32 @@ fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> Watch
     }
 }
 
-/// The body's result with the limit that passed while it ran.
+/// The body's result with the limit that passed while it ran, and what made its
+/// transaction able only to roll back.
 struct BodyRun {
     result: Result<Vec<u8>, DatabaseStepBodyError>,
     fired: WatchdogFire,
     backend_cancelled: bool,
+    aborted_by: Option<AbortedBy>,
+}
+
+/// The loss of a transaction that the server aborted for a conflict with
+/// another one. No client tells the core that an error of its body is such an
+/// abort, so the transaction itself says it. Pure.
+fn lost_to_a_conflict(aborted_by: Option<AbortedBy>) -> Option<BrokerError> {
+    aborted_by.filter(|by| by.is_a_conflict()).map(|by| {
+        BrokerError::from(StatementFailure::NotSent {
+            statement: "durable_db_step_commit",
+            cause: NotSentCause::TransactionAborted { by },
+        })
+    })
 }
 
 /// How the body of an attempt ended. The limits come first
 /// ([`limit_passed`]): the wake-up's cancel, or its limit, stops the attempt
 /// whatever the body gave, and the step's own timeout is `TASK_TIMEOUT`
-/// whatever the body gave. Then the body's result: a statement refused at a
+/// whatever the body gave. Then an abort of the server for a conflict loses the
+/// transaction ([`lost_to_a_conflict`]). Then the body's result: a statement refused at a
 /// time bound (its SQLSTATE) is the timeout of the bound that the budget came
 /// from; a transient statement failure loses the transaction; any other
 /// error is the body's own. Pure.
@@ -1331,6 +1350,7 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
         result,
         fired,
         backend_cancelled,
+        aborted_by,
     } = run;
     match (wake_up_cancelled, fired) {
         (true, _) | (false, WatchdogFire::WakeUpLimit) => {
@@ -1340,6 +1360,9 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
             return BodyEnd::Failed(timed_out(backend_cancelled));
         }
         (false, WatchdogFire::NotFired) => {}
+    }
+    if let Some(lost) = lost_to_a_conflict(aborted_by) {
+        return BodyEnd::TransactionLost(lost);
     }
     match result {
         Ok(output) => BodyEnd::Returned(output),
@@ -1653,7 +1676,8 @@ async fn end_attempt(
 /// The body returned: its output, stored; an output above the stored value
 /// limit is the attempt's failure `RESULT_TOO_LARGE`. A body that went on
 /// after a failed statement or a refused call has no transaction to commit:
-/// the attempt fails, and its message names the cause.
+/// the attempt fails with `STEP_TRANSACTION_ABORTED`, and its message names the
+/// cause.
 async fn end_returned(
     mut tx: Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1663,10 +1687,15 @@ async fn end_returned(
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     if let Some(by) = tx.aborted_by() {
-        let failure = unhandled(
-            format!("the body returned an output, but its transaction can only roll back: {by}"),
-            false,
-        );
+        let failure = AttemptFailure {
+            seat_end: SeatEndCode::BodyEnded,
+            error_code: ErrorCodeText::engine_written(BuiltInCode::StepTransactionAborted.as_str()),
+            error_message: Some(format!(
+                "the body returned an output, but its transaction can only roll back: {by}"
+            )),
+            error_data: None,
+            backend_cancelled: false,
+        };
         return end_failed(tx, call, step, open, failure, deadline).await;
     }
     let named = RollbackLog::of_open(call, step, open);
@@ -2537,7 +2566,60 @@ mod pure_tests {
             result,
             fired,
             backend_cancelled: false,
+            aborted_by: None,
         }
+    }
+
+    /// The abort of a transaction whose statement the server refused with
+    /// `code`.
+    fn refused_with(code: &str) -> AbortedBy {
+        AbortedBy::Statement {
+            name: "work",
+            state: SqlStateOf::of_database_error_code(Some(code)),
+        }
+    }
+
+    /// The server aborted the transaction for a conflict: the step runs again
+    /// with no attempt, whatever the body gave after it, unless its limit
+    /// passed. Another abort leaves the end to the body.
+    #[test]
+    fn a_conflict_of_the_transaction_loses_it_whatever_the_body_gave() {
+        let ends = || {
+            [
+                Ok(b"1".to_vec()),
+                Err(DatabaseStepBodyError::Unhandled("raised".to_owned())),
+                Err(DatabaseStepBodyError::Declared {
+                    error_code: "FLAKY".to_owned(),
+                    error_message: None,
+                    error_data: None,
+                }),
+            ]
+        };
+        let end_of = |result, fired, code| {
+            let run = BodyRun {
+                aborted_by: Some(refused_with(code)),
+                ..run(result, fired)
+            };
+            classify_body_end(run, StepBound::StepTimeout, false)
+        };
+        for code in ["40P01", "40001"] {
+            for result in ends() {
+                let end = end_of(result, WatchdogFire::NotFired, code);
+                assert!(
+                    matches!(&end, BodyEnd::TransactionLost(lost) if lost.is_retryable()),
+                    "{code}: {end:?}"
+                );
+            }
+        }
+        for result in ends() {
+            let end = end_of(result, WatchdogFire::NotFired, "23505");
+            assert!(!matches!(end, BodyEnd::TransactionLost(_)), "{end:?}");
+        }
+        let timed = end_of(Ok(b"1".to_vec()), WatchdogFire::StepTimeout, "40P01");
+        assert_eq!(
+            failed_code(&timed),
+            Some(("TASK_TIMEOUT", SeatEndCode::TimeLimitAloneInOwnCode))
+        );
     }
 
     fn failed_code(end: &BodyEnd) -> Option<(&str, SeatEndCode)> {

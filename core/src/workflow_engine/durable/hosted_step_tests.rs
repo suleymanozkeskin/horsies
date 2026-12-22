@@ -1479,7 +1479,7 @@ async fn a_database_step_that_goes_on_after_a_refused_call_or_a_failed_statement
             );
             let code = match after {
                 AfterAbort::Declares => "APP_DECLARED_ERR",
-                AfterAbort::Returns => "UNHANDLED_EXCEPTION",
+                AfterAbort::Returns => "STEP_TRANSACTION_ABORTED",
             };
             let ends = format!(
                 "SELECT count(*) FROM horsies.horsies_workflow_run_step_outcomes o \
@@ -1508,6 +1508,68 @@ impl DatabaseStepBody for HidesARefusedStatement {
             Ok(b"\"went on\"".to_vec())
         })
     }
+}
+
+/// A body whose first run meets a conflict with another transaction and raises
+/// an error that does not say so, as the body of a client does. The next run
+/// returns.
+#[derive(Default)]
+struct MeetsAConflictOnce {
+    runs: std::sync::atomic::AtomicUsize,
+}
+
+impl DatabaseStepBody for MeetsAConflictOnce {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        _input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if run > 0 {
+                return Ok(b"\"done\"".to_vec());
+            }
+            let conflict =
+                "DO $$ BEGIN RAISE EXCEPTION 'a conflict' USING ERRCODE = '40P01'; END $$";
+            let raised = tx
+                .execute_sql("conflict", conflict, &[], &[])
+                .await
+                .expect_err("the server aborts the transaction");
+            Err(DatabaseStepBodyError::Unhandled(raised.to_string()))
+        })
+    }
+}
+
+/// A deadlock in the body of a client reaches the core as an unhandled error.
+/// The server aborted the transaction with the SQLSTATE class 40, so the step
+/// uses no attempt, and the next wake-up runs it again.
+#[tokio::test]
+async fn a_conflict_in_the_body_of_a_client_uses_no_attempt() {
+    let fx = DurableFixture::new().await;
+    let body = Arc::new(MeetsAConflictOnce::default());
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    let name = RegisteredName::new(DATABASE_TASK.to_owned()).expect("valid name");
+    steps.insert(name, Arc::clone(&body) as Arc<dyn DatabaseStepBody>);
+    let code = app_with(TaskRegistry::new(), steps);
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let run_body = db_step_run_body(b"{}".to_vec());
+    let lost = wake_up_result(&fx, &begun, &code, &run_body).await;
+    assert!(
+        matches!(&lost, Err(error) if error.is_retryable()),
+        "{lost:?}"
+    );
+    let attempts = "SELECT (SELECT count(*) FROM horsies.horsies_task_run_ends) \
+         + (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts)";
+    assert_eq!(count_rows(&fx, attempts).await, 0);
+
+    // The same wake-up runs again: the claim of the test has no other holder.
+    let again = wake_up_result(&fx, &begun, &code, &run_body).await;
+    assert!(
+        matches!(&again, Ok(report) if matches!(report.outcome, DurableTurnOutcome::Completed { .. })),
+        "{again:?}"
+    );
+    assert_eq!(count_rows(&fx, attempts).await, 1);
 }
 
 /// Nothing but the stored failure can name the cause of an error that the body

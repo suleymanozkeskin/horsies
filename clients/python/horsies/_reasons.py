@@ -285,6 +285,8 @@ class BuiltInCode(StrEnum):
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
     'The end of an inline step was not written, because a database call of its wake-up failed.'
+    STEP_TRANSACTION_ABORTED = 'STEP_TRANSACTION_ABORTED'
+    'The body of a database step went on after a refused call or a failed statement of its transaction, so its writes could only roll back.'
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS'
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED'
