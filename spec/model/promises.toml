@@ -2272,7 +2272,7 @@ promise = "A quarantined run can be cancelled."
 id = "R34p"
 area = "The shared run"
 status = "planned"
-promise = "During PAUSED, timers, signals and change waits resolve; a call that starts new work suspends without starting work; no new work starts; running steps finish."
+promise = "During PAUSED, timers, signals and change waits resolve; a call that starts new work suspends without starting work; no new work starts; running steps finish. A wake-up that begins while the run is paused records the timers, signals and steps that ended, and does not run the code of the run."
 
 [[promises]]
 id = "R35p"

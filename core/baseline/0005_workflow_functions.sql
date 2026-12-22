@@ -1447,8 +1447,9 @@ BEGIN
         v_next_route := v_entry.route_id;
     END IF;
 
+    -- An item that came while the wake-up ran makes the next one due at once, also when a timer waits.
     v_next_due := CASE
-        WHEN p_ended_how = 1 AND (v_has_inbox OR v_has_ready)
+        WHEN p_ended_how IN (1, 2) AND (v_has_inbox OR v_has_ready)
             THEN least(v_now, coalesce(p_next_due_at, v_now))
         WHEN p_ended_how IN (1, 2)
             THEN least(p_next_due_at, v_timer)
