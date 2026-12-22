@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::reads::{
-    ExpectedDefinition, ExpectedForm, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks,
-    ReadStep, ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
-    ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState, StateChangeAnswer,
-    TaskPublishedWaitAnswer, TaskWaitAnswer, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
-    WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
-    WaitWorkflowPublishedAfter, WaitWorkflowRun, WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
+    ExpectedDefinition, PublishedRead, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep,
+    ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
+    ReadWorkflowDefinition, ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState,
+    StateChangeAnswer, TaskPublishedWaitAnswer, TaskWaitAnswer, WaitChange, WaitChangeAfter,
+    WaitOutput, WaitReply, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun,
+    WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
+    WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
 use serde::de::DeserializeOwned;
 
@@ -949,26 +950,29 @@ pub(crate) fn graph_step_outcome<T: DeserializeOwned>(
     )
 }
 
-/// `Client::step`: one step with the definition that it ran.
-pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
+/// The outcome of a signal wait node: the payload of the signal that it took.
+pub(crate) fn signal_wait_outcome<P: DeserializeOwned>(
+    step: &PublicWorkflowStep,
+) -> Result<Option<Result<P, StepError<NoError, SignalWaitEndReason>>>, StepReadFailure> {
+    step_outcome_of(
+        step,
+        value_of_json::<P>,
+        <NoError as StoredError>::read_stored,
+    )
+}
+
+/// `Client::step`: one step with the definition that it runs, or one signal wait node with its signal.
+pub(crate) async fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
     shared: &ClientShared,
     run: &W,
     address: StepAddress,
-    definition: DefinitionRef<R>,
-) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
-    use horsies_core::operations::wire::families::reads::StepDefinition;
+    definition: D,
+) -> Result<StepState<D::Outcome>, W::StepReadReason> {
     let call = CallName::Step;
     let named = run.named_workflow();
     let expected = checked!(expected_for(call, named.name), W::StepReadReason);
     let step_address = checked!(step_address_of(call, address), W::StepReadReason);
-    let definition_name = checked!(
-        wire::registered_name(call, "definition", definition.name()),
-        W::StepReadReason
-    );
-    let step_definition = match definition.version().is_some() {
-        true => StepDefinition::workflow(definition_name),
-        false => StepDefinition::task(definition_name),
-    };
+    let step_definition = checked!(definition.named_definition(), W::StepReadReason);
     let request = ReadStep {
         run: run.id().to_core(),
         expected,
@@ -989,7 +993,7 @@ pub(crate) async fn step<W: WorkflowRef, R: RunRef>(
                     detail,
                 }))
             };
-            match R::step_outcome(&public_step) {
+            match D::outcome_of(&public_step) {
                 Ok(outcome) => Ok(StepState { facts, outcome }),
                 Err(StepReadFailure::Erased) => {
                     let erased =
@@ -1117,22 +1121,18 @@ pub(crate) async fn history(
 // workflow_run, run_for_key
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `Client::workflow_run`: the ref of the form that a workflow run has, from its id alone.
+/// `Client::workflow_run`: the ref of the form that a workflow run has, from its id alone. The core reads no value of
+/// the run, so the client needs no value codec.
 pub(crate) async fn workflow_run(
     runner: &CallRunner,
     id: &WorkflowRunId,
 ) -> Result<EncodedWorkflowRunRef, WorkflowRunReadReason> {
-    let request = ReadWorkflowState {
-        run: id.to_core(),
-        expected: ExpectedDefinition::Any,
-        form: ExpectedForm::Any,
-    };
-    match runner.run::<ReadWorkflowState>(request).await {
-        Ok(state) => {
-            let facts = &state.run;
-            let name = facts.workflow_name.clone();
-            let version = version_of(facts.version);
-            Ok(match facts.form {
+    let request = ReadWorkflowDefinition { run: id.to_core() };
+    match runner.run::<ReadWorkflowDefinition>(request).await {
+        Ok(found) => {
+            let name = found.workflow_name;
+            let version = version_of(found.version);
+            Ok(match found.form {
                 horsies_core::definitions::WorkflowForm::Graph => {
                     EncodedWorkflowRunRef::Graph(GraphRunRef::of_parts(id.clone(), name, version))
                 }
@@ -1163,7 +1163,7 @@ pub(crate) async fn run_for_key<R>(
     let key_text = KeyText::new(key.to_owned()).map_err(|refused| {
         reason_of_invalid::<RunForKeyReason>(wire::invalid_call(
             call,
-            InvalidCallCode::TextSizeOutOfRange,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             "key",
             refused.to_string(),
         ))

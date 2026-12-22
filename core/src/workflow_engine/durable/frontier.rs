@@ -16,7 +16,9 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
+use crate::workflow_engine::durable::invalid_call::{
+    refused_by_codec, step_input_failure, InvalidDurableCall, StepHandleArgument,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -1483,7 +1485,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        .map_err(|refusal| step_input_failure(step_seq, StepCallKind::RunStep, &refusal))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
@@ -2156,7 +2158,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        .map_err(|refusal| step_input_failure(step_seq, StepCallKind::RunChild, &refusal))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
@@ -5486,11 +5488,10 @@ impl DurableContext {
                         true,
                     ))
                 }
-                Err(err) => Err(DurableBodyError::Quarantine(
-                    QuarantineDetail::record_unreadable(
-                        UnreadableRecord::ValueToStore,
-                        &format!("failed to encode recorded value: {err}"),
-                    ),
+                Err(refusal) => Err(refused_by_codec(
+                    step_seq,
+                    StepCallKind::RecordValue,
+                    &refusal,
                 )),
             }
         }

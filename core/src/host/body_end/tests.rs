@@ -327,34 +327,6 @@ fn kept_quarantine_of(
     }
 }
 
-/// A codec can encode a value later, so its refusal ends the wake-up, as the
-/// refusal of an output does.
-#[test]
-fn a_call_whose_value_the_codec_refused_quarantines_the_run_as_a_value_that_does_not_encode() {
-    let detail = "the key service is down";
-    for (call, cause, text) in [
-        (
-            ContextCallName::RunStep,
-            InvalidDurableCall::StepInputRefusedByCodec {
-                detail: detail.to_owned(),
-            },
-            "ctx.run_step is refused: the value codec refused the step input: \
-             the key service is down (INPUT_REFUSED)",
-        ),
-        (
-            ContextCallName::Reply,
-            InvalidDurableCall::ReplyValueRefusedByCodec {
-                detail: detail.to_owned(),
-            },
-            "ctx.reply is refused: the value codec refused the reply value: \
-             the key service is down (PAYLOAD_REFUSED)",
-        ),
-    ] {
-        let expected = QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, text);
-        assert_eq!(kept_quarantine_of(call, cause), Some(expected));
-    }
-}
-
 /// The type of such a call has no outcome for a refusal, so each cause is a
 /// defect of the code. The quarantine names the call and the code of the cause.
 #[test]

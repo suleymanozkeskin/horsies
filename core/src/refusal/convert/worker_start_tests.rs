@@ -11,7 +11,7 @@ use crate::check::CheckProblemCode;
 use crate::core::config::worker_profile::ProfileSelectionRefused;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::{ContractDefect, DefectCause, RefusalKind, StoredWhat};
+use crate::refusal::{ContractDefect, DefectCause, DefectCauseCode, RefusalKind, StoredWhat};
 use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
@@ -37,8 +37,14 @@ fn kind_of(refused: WorkerStartRefused) -> RefusalKind {
     }
 }
 
+/// The cause that the step of the start gives, before the answer of `serve`
+/// puts the text of the refusal in it.
 fn defect_cause_of(refused: WorkerStartRefused) -> DefectCause {
-    match refused.failure(&serve_site()) {
+    cause_in(super::worker_start::start_failure(refused, &serve_site()))
+}
+
+fn cause_in(failure: Failure) -> DefectCause {
+    match failure {
         Failure::Defect(defect) => defect.cause,
         Failure::Refused { kind, .. } => panic!("a defect was expected, not {kind:?}"),
     }
@@ -104,6 +110,28 @@ fn a_setting_that_the_check_passes_and_the_start_refuses_is_a_defect() {
     );
 }
 
+/// The defect that `serve` raises names what refused the start. A cause of the
+/// database keeps its own name.
+#[test]
+fn the_defect_of_a_refused_start_has_the_text_of_the_refusal() {
+    let refused = WorkerStartRefused::BeatThreads(std::io::Error::other("no more threads"));
+    let cause = cause_in(refused.failure(&serve_site()));
+    assert_eq!(cause.code(), DefectCauseCode::WorkerStartRefused);
+    let text = cause.text();
+    assert!(text.starts_with("the worker did not start: "), "{text}");
+    assert!(text.contains("no more threads"), "{text}");
+    let corrupt = registry(RegistrationError::StoredCodeUnexpected {
+        column: "task kind",
+        code: 9,
+    });
+    assert_eq!(
+        cause_in(corrupt.failure(&serve_site())),
+        DefectCause::StoredValueCorrupt {
+            what: StoredWhat::RegistryCode
+        }
+    );
+}
+
 #[test]
 fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_then() {
     let capture = crate::test_support::LogCapture::new();
@@ -128,7 +156,7 @@ fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_th
     ];
     let expected: Vec<&str> = cases.iter().map(|(_, text)| *text).collect();
     for (refused, _) in cases {
-        let _defect = defect_cause_of(refused);
+        let _defect = cause_in(refused.failure(&serve_site()));
     }
     let _code = deploy_code_of(registry(RegistrationError::HostNameInvalid {
         bytes: 0,

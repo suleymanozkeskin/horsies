@@ -213,7 +213,7 @@ async fn scenario(mode: Mode) {
         other => panic!("finance facts: {other}"),
     }
     let finance_step = app
-        .step(&run, "finance", program::expense_definition())
+        .step(&run, "finance", FINANCE_APPROVAL)
         .await
         .expect("the finance node");
     // guarantee: G03p

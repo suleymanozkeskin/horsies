@@ -200,6 +200,7 @@ NAMES: dict[str, str] = {
     "held.signal:NotSignaled": "HeldSignalReason",
     "held.signal_or_start:NotSignaledOrStarted": "HeldSignalOrStartReason",
     "held.rerun:NotRerun": "HeldRerunReason",
+    "held.rerun_keyed:NotRerun": "HeldKeyedRerunReason",
 }
 # The reason set of the member without the input of a split form (model/forms-rust.toml kind = "split"), when it
 # is not the set of another call (`ChangeOf::state` has the set of `ctx.state`: RecordedReadReason).
@@ -213,6 +214,7 @@ FOUND_VALUE_NAMES: dict[str, str] = {
     "step_task": "NodeEndReason",
     "step_durable_function": "ChildStepEndReason",
     "step_graph": "GraphChildStepEndReason",
+    "step_signal": "SignalWaitEndReason",
 }
 
 

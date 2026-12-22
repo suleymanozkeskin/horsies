@@ -60,14 +60,10 @@ impl RefusalOf for FeedReadError {
             FeedReadError::ReaderNotRegistered { .. } => {
                 Failure::refused(RefusalKind::FeedReaderNotRegistered, &detail)
             }
-            FeedReadError::PositionAheadOfFeed { .. } => {
+            FeedReadError::PositionAheadOfFeed { .. }
+            | FeedReadError::PositionPastGroupEnd { .. } => {
                 Failure::refused(RefusalKind::FeedPositionAheadOfReader, &detail)
             }
-            FeedReadError::PositionPastGroupEnd { .. } => invalid_call(
-                InvalidCallCode::TextFormMalformed,
-                CallField::After,
-                &detail,
-            ),
             FeedReadError::Gap { resume_after, .. } => Failure::refused(
                 RefusalKind::FeedGap {
                     lowest_position: resume_after.to_form(),

@@ -51,6 +51,7 @@ pub use inputs::{
     BodyKind, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, WakeUpTimeLimit, BODY_SCAN_DEPTH_MAXIMUM,
     BODY_SCAN_SOURCE_MAXIMUM_BYTES, CHECK_INPUT_LIST_MAXIMUM, CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+    DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
 };
 pub use merge::merge_problems;
 pub use origin::CheckOrigin;

@@ -145,9 +145,9 @@ DEADLINE = {
     "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED": "A workflow run: the deadline passed while its queue was paused.",
 }
 QUARANTINE = {
-    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception.",
-    "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order.",
-    "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input.",
+    "WORKFLOW_CODE_RAISED": "The durable body or the graph builder raised an exception, or a `ctx` call was refused for a cause that a deploy can clear (for example, a step input above the stored value limit). The detail names the code of the refusal.",
+    "JOURNAL_MISMATCH": "A replay met a call that differs from the record: another kind, name or order. The detail has both calls.",
+    "STEP_INPUT_CHANGED": "A replay met a step whose input differs from the recorded input. The detail names the changed fields.",
     "WAKE_UP_CRASH_LIMIT_REACHED": "The wake-ups of the run crashed `wake_up_crash_limit` times.",
     "STEP_NOT_IN_DEFINITIONS": "The run has a step whose task is not in the definitions of the worker.",
     "SENT_RUN_NOT_IN_DEFINITIONS": "A recorded send or start names a definition that the worker does not have.",
@@ -159,7 +159,7 @@ QUARANTINE = {
     "END_HOOK_TARGET_NOT_IN_DEFINITIONS": "An end hook names a target that the worker does not have.",
     "NEW_SEGMENT_VERSION_NOT_REGISTERED": "`ctx.new_segment` names a version that is not registered.",
     "DURABLE_SUSPEND_SWALLOWED": "A durable body went on after its suspend began (for example, a call on the context after an `except` that caught the suspend).",
-    "STEP_START_DEPLOYMENT_PROBLEM": "A step start met a deployment cause. No step was written.",
+    "STEP_START_DEPLOYMENT_PROBLEM": "A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. `VALUE_CODEC_REFUSED`: the value codec refused the input or the output of a step, a recorded value, a published value, a reply, or the input of a send, a start or a signal. Repair the cause, then unblock the run.",
 }
 
 

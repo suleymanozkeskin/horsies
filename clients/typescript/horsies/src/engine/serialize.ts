@@ -16,7 +16,7 @@ import { scanBody } from "../check/body_scan.ts";
 import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
-import { durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, unresolvedTargetReason } from "./wait_targets.ts";
+import { dedupe, durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, unresolvedTargets } from "./wait_targets.ts";
 import type { SeenCallSites, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
@@ -887,27 +887,39 @@ export function serializeDefinitions(
             }
           : { kind: "NOT_SCANNED" };
 
-      const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
-
-      if (unresolvedReason !== undefined && explicitWaits.length === 0) {
-        hostProblemsDto.push(
-          ...toHostProblemDtos([
-            {
-              code: "WAIT_TARGETS_NOT_DECLARED",
-              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
-              detail: unresolvedReason,
-              site: impl._site,
-            },
-          ]),
-        );
-      }
-
       const stepDefs = durableStepTargets({
         declared: explicitWaits,
         sites,
         candidates,
         self: durDef.name,
       });
+
+      // `waitsOn` answers for a target that the scan cannot resolve. The core refuses a call in the scan whose target is
+      // not a step definition of the version (`STEP_CALL_NOT_IN_DEFINITIONS`), so a name that no listed definition has
+      // goes to the core as a call.
+      const unresolved = bodyScan !== undefined && explicitWaits.length === 0 ? unresolvedTargets(sites, candidates) : [];
+
+      const isStepDefinition = (target: WaitTargetDto): boolean =>
+        stepDefs.some((listed) => listed.kind === target.kind && listed.name === target.name);
+
+      const unlistedCalls = dedupe(
+        unresolved.flatMap((entry) => (entry.kind === "NOT_LISTED" && !isStepDefinition(entry.target) ? [entry.target] : [])),
+      );
+
+      const unnamed = unresolved.find((entry) => entry.kind === "NOT_NAMED" || isStepDefinition(entry.target));
+
+      if (unnamed !== undefined) {
+        hostProblemsDto.push(
+          ...toHostProblemDtos([
+            {
+              code: "WAIT_TARGETS_NOT_DECLARED",
+              subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
+              detail: unnamed.reason,
+              site: impl._site,
+            },
+          ]),
+        );
+      }
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -930,7 +942,7 @@ export function serializeDefinitions(
         site: siteDto(durDef._site),
       });
 
-      const stepCalls = namedStepTargets(sites, candidates);
+      const stepCalls = [...namedStepTargets(sites, candidates), ...unlistedCalls];
       const inlineTasks = inlineStepTasks(sites, candidates);
 
       bodyScansDto.push({
@@ -1027,12 +1039,18 @@ export function serializeDefinitions(
               };
 
               for (const node of parsedBp.nodes ?? []) {
-                if (typeof node.body?.TASK?.task_name === "string") {
-                  graphStepTargets.push({ kind: "TASK", name: node.body.TASK.task_name });
+                // A node whose target is not listed is no step target: the core refuses it at the place of the node
+                // (`NODE_DEFINITION_NOT_IN_DEFINITIONS`).
+                const taskName = node.body?.TASK?.task_name;
+
+                if (taskName !== undefined && candidates.tasks.some((listed) => listed.name === taskName)) {
+                  graphStepTargets.push({ kind: "TASK", name: taskName });
                 }
 
-                if (typeof node.body?.CHILD_WORKFLOW?.workflow_name === "string") {
-                  graphStepTargets.push({ kind: "WORKFLOW", name: node.body.CHILD_WORKFLOW.workflow_name });
+                const workflowName = node.body?.CHILD_WORKFLOW?.workflow_name;
+
+                if (workflowName !== undefined && candidates.workflows.some((listed) => listed.name === workflowName)) {
+                  graphStepTargets.push({ kind: "WORKFLOW", name: workflowName });
                 }
               }
             } catch {
@@ -1079,7 +1097,7 @@ export function serializeDefinitions(
         run_limit: serializeRunLimitBinding(graphDef._runLimit),
         retention: graphDef._retention !== undefined ? serializeRetention(graphDef._retention) : null,
         run_deadline_us: graphDef._deadline !== null ? declaredMicros(graphDef._deadline, "deadline") : null,
-        body: { kind: "GRAPH" },
+        body: { kind: "GRAPH", check_input_count: impl._graphBody?.checkInputs.length ?? 0 },
         run_hooks: graphDef._endHooks.map(serializeHookTarget),
         step_definitions: dedupeTargets(graphStepTargets),
         signals: graphDef._signals.map((s) => s.name),

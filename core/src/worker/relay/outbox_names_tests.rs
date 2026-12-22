@@ -987,7 +987,7 @@ async fn an_outbox_start_or_batch_whose_input_decode_is_erased_answers_value_era
 }
 
 #[tokio::test]
-async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit() {
+async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found() {
     if !in_own_process() {
         return;
     }
@@ -1025,18 +1025,14 @@ async fn an_outbox_task_rerun_of_an_open_absent_source_answers_run_not_found_may
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(
         (refusal["class"].as_str(), refusal["code"].as_str()),
-        (
-            Some("RunNotFoundMayStillCommit"),
-            Some("RUN_NOT_FOUND_MAY_STILL_COMMIT")
-        ),
+        (Some("RunNotFound"), Some("RUN_NOT_FOUND")),
         "{refusal}"
     );
     app.close().await;
 }
 
 #[tokio::test]
-async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found_may_still_commit()
-{
+async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found() {
     if !in_own_process() {
         return;
     }
@@ -1076,10 +1072,7 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
     let refusal = wire_answer_refusal(&answer_client, &record).await;
     assert_eq!(
         (refusal["class"].as_str(), refusal["code"].as_str()),
-        (
-            Some("RunNotFoundMayStillCommit"),
-            Some("RUN_NOT_FOUND_MAY_STILL_COMMIT")
-        ),
+        (Some("RunNotFound"), Some("RUN_NOT_FOUND")),
         "{refusal}"
     );
     app.close().await;
@@ -1307,7 +1300,7 @@ async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its
 }
 
 #[tokio::test]
-async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
+async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_is_not_found() {
     if !in_own_process() {
         return;
     }
@@ -1376,9 +1369,7 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_stil
         )
         .await
         .expect("call_answer absent id-only task rerun"),
-        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFoundMayStillCommit {
-            target_id: absent,
-        })
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFound { target_id: absent })
     );
     app.close().await;
 }
@@ -1430,7 +1421,7 @@ async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task()
 }
 
 #[tokio::test]
-async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
+async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_is_not_found() {
     if !in_own_process() {
         return;
     }
@@ -1541,9 +1532,7 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
         )
         .await
         .expect("call_answer absent id-only workflow rerun"),
-        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFoundMayStillCommit {
-            target_id: absent,
-        })
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunNotFound { target_id: absent })
     );
     app.close().await;
     h.teardown().await;

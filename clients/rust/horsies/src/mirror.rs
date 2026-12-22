@@ -373,6 +373,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
             horsies_core::catalog::DeployCode::WakeUpRouteNotRegistered
         }
         DeployCode::TaskNotQueued => horsies_core::catalog::DeployCode::TaskNotQueued,
+        DeployCode::DatabaseConnectionVariableRefused => {
+            horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused
+        }
     }
 }
 
@@ -560,6 +563,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
             DeployCode::WakeUpRouteNotRegistered
         }
         horsies_core::catalog::DeployCode::TaskNotQueued => DeployCode::TaskNotQueued,
+        horsies_core::catalog::DeployCode::DatabaseConnectionVariableRefused => {
+            DeployCode::DatabaseConnectionVariableRefused
+        }
     }
 }
 
@@ -696,6 +702,7 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::IdGenerationFailed => {
             horsies_core::catalog::InvalidCallCode::IdGenerationFailed
         }
+        InvalidCallCode::TextHasNul => horsies_core::catalog::InvalidCallCode::TextHasNul,
     }
 }
 
@@ -832,6 +839,7 @@ pub(crate) fn invalid_call_code_of_core(
         horsies_core::catalog::InvalidCallCode::IdGenerationFailed => {
             InvalidCallCode::IdGenerationFailed
         }
+        horsies_core::catalog::InvalidCallCode::TextHasNul => InvalidCallCode::TextHasNul,
     }
 }
 
@@ -1739,15 +1747,11 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::GraphTooManyNodes => {
             horsies_core::check::CheckProblemCode::GraphTooManyNodes
         }
-        CheckProblemCode::GraphTooLarge => horsies_core::check::CheckProblemCode::GraphTooLarge,
         CheckProblemCode::GraphJoinTreeTooDeep => {
             horsies_core::check::CheckProblemCode::GraphJoinTreeTooDeep
         }
         CheckProblemCode::GraphJoinTreeTooLarge => {
             horsies_core::check::CheckProblemCode::GraphJoinTreeTooLarge
-        }
-        CheckProblemCode::GraphBuilderReadsClock => {
-            horsies_core::check::CheckProblemCode::GraphBuilderReadsClock
         }
         CheckProblemCode::GraphBuilderRaisedOnCheckInput => {
             horsies_core::check::CheckProblemCode::GraphBuilderRaisedOnCheckInput
@@ -1776,14 +1780,8 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ErrorCodeTextInvalid => {
             horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid
         }
-        CheckProblemCode::ErrorCodeRepeated => {
-            horsies_core::check::CheckProblemCode::ErrorCodeRepeated
-        }
         CheckProblemCode::ErrorCodeReserved => {
             horsies_core::check::CheckProblemCode::ErrorCodeReserved
-        }
-        CheckProblemCode::TypeCannotCrossWire => {
-            horsies_core::check::CheckProblemCode::TypeCannotCrossWire
         }
         CheckProblemCode::RetryCodeNotDeclaredByTask => {
             horsies_core::check::CheckProblemCode::RetryCodeNotDeclaredByTask
@@ -1804,9 +1802,6 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::EndHookTargetNotQueuedTask => {
             horsies_core::check::CheckProblemCode::EndHookTargetNotQueuedTask
-        }
-        CheckProblemCode::ScheduleTargetNotQueuedTask => {
-            horsies_core::check::CheckProblemCode::ScheduleTargetNotQueuedTask
         }
         CheckProblemCode::DefinitionListAboveMaximum => {
             horsies_core::check::CheckProblemCode::DefinitionListAboveMaximum
@@ -1859,29 +1854,11 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ScheduleNameRepeated => {
             horsies_core::check::CheckProblemCode::ScheduleNameRepeated
         }
-        CheckProblemCode::WorkflowNameRepeated => {
-            horsies_core::check::CheckProblemCode::WorkflowNameRepeated
-        }
         CheckProblemCode::WorkflowFormMismatch => {
             horsies_core::check::CheckProblemCode::WorkflowFormMismatch
         }
         CheckProblemCode::ScheduleInputDoesNotFit => {
             horsies_core::check::CheckProblemCode::ScheduleInputDoesNotFit
-        }
-        CheckProblemCode::DurableBodyReadsClock => {
-            horsies_core::check::CheckProblemCode::DurableBodyReadsClock
-        }
-        CheckProblemCode::DurableBodyReadsRandomness => {
-            horsies_core::check::CheckProblemCode::DurableBodyReadsRandomness
-        }
-        CheckProblemCode::DurableBodyCallsNetwork => {
-            horsies_core::check::CheckProblemCode::DurableBodyCallsNetwork
-        }
-        CheckProblemCode::DurableBodyCallsDatabase => {
-            horsies_core::check::CheckProblemCode::DurableBodyCallsDatabase
-        }
-        CheckProblemCode::EndHookInputTypeMismatch => {
-            horsies_core::check::CheckProblemCode::EndHookInputTypeMismatch
         }
         CheckProblemCode::EndHookCountAboveMaximum => {
             horsies_core::check::CheckProblemCode::EndHookCountAboveMaximum
@@ -1895,9 +1872,6 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::SleepLongerThanDeadline => {
             horsies_core::check::CheckProblemCode::SleepLongerThanDeadline
         }
-        CheckProblemCode::ExecutionModeNotSupportedByClient => {
-            horsies_core::check::CheckProblemCode::ExecutionModeNotSupportedByClient
-        }
         CheckProblemCode::NodeDefinitionNotInDefinitions => {
             horsies_core::check::CheckProblemCode::NodeDefinitionNotInDefinitions
         }
@@ -1906,9 +1880,6 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::ChildNestingCannotEnd => {
             horsies_core::check::CheckProblemCode::ChildNestingCannotEnd
-        }
-        CheckProblemCode::RunLimitScopeInvalid => {
-            horsies_core::check::CheckProblemCode::RunLimitScopeInvalid
         }
         CheckProblemCode::RunLimitKeyIsNodeReference => {
             horsies_core::check::CheckProblemCode::RunLimitKeyIsNodeReference
@@ -1919,20 +1890,11 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::DurationNotAboveZero => {
             horsies_core::check::CheckProblemCode::DurationNotAboveZero
         }
-        CheckProblemCode::ExecutionModeBodyKindMismatch => {
-            horsies_core::check::CheckProblemCode::ExecutionModeBodyKindMismatch
-        }
         CheckProblemCode::CertainCrashRetryWithoutLossCodes => {
             horsies_core::check::CheckProblemCode::CertainCrashRetryWithoutLossCodes
         }
         CheckProblemCode::RetryPolicyHasNoCodes => {
             horsies_core::check::CheckProblemCode::RetryPolicyHasNoCodes
-        }
-        CheckProblemCode::DefinitionNotListed => {
-            horsies_core::check::CheckProblemCode::DefinitionNotListed
-        }
-        CheckProblemCode::ImplementationNotListed => {
-            horsies_core::check::CheckProblemCode::ImplementationNotListed
         }
         CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind => {
             horsies_core::check::CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind
@@ -1946,29 +1908,11 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::InlineStepOfLimitedTask => {
             horsies_core::check::CheckProblemCode::InlineStepOfLimitedTask
         }
-        CheckProblemCode::DurableBodyReadsEnvironment => {
-            horsies_core::check::CheckProblemCode::DurableBodyReadsEnvironment
-        }
-        CheckProblemCode::DurableBodyReadsFile => {
-            horsies_core::check::CheckProblemCode::DurableBodyReadsFile
-        }
-        CheckProblemCode::DurableBodyUnorderedIteration => {
-            horsies_core::check::CheckProblemCode::DurableBodyUnorderedIteration
-        }
-        CheckProblemCode::DurableBodyConcurrencyPrimitive => {
-            horsies_core::check::CheckProblemCode::DurableBodyConcurrencyPrimitive
-        }
-        CheckProblemCode::DurableBodySwallowsSuspend => {
-            horsies_core::check::CheckProblemCode::DurableBodySwallowsSuspend
-        }
         CheckProblemCode::StepCallNotInDefinitions => {
             horsies_core::check::CheckProblemCode::StepCallNotInDefinitions
         }
         CheckProblemCode::InlineStepIsolationRefused => {
             horsies_core::check::CheckProblemCode::InlineStepIsolationRefused
-        }
-        CheckProblemCode::ObservedRunNotInDefinitions => {
-            horsies_core::check::CheckProblemCode::ObservedRunNotInDefinitions
         }
         CheckProblemCode::SentRunNotInDefinitions => {
             horsies_core::check::CheckProblemCode::SentRunNotInDefinitions
@@ -1980,22 +1924,12 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::RunLimitKeyOnEndHookTarget => {
             horsies_core::check::CheckProblemCode::RunLimitKeyOnEndHookTarget
         }
-        CheckProblemCode::RecordFunctionCallsHorsies => {
-            horsies_core::check::CheckProblemCode::RecordFunctionCallsHorsies
-        }
-        CheckProblemCode::RecordFunctionDoesIo => {
-            horsies_core::check::CheckProblemCode::RecordFunctionDoesIo
-        }
         CheckProblemCode::PatchNotDeclared => {
             horsies_core::check::CheckProblemCode::PatchNotDeclared
-        }
-        CheckProblemCode::NewSegmentOfAnotherWorkflow => {
-            horsies_core::check::CheckProblemCode::NewSegmentOfAnotherWorkflow
         }
         CheckProblemCode::InlineStepTaskPublishesValue => {
             horsies_core::check::CheckProblemCode::InlineStepTaskPublishesValue
         }
-        CheckProblemCode::AppImportRaised => horsies_core::check::CheckProblemCode::AppImportRaised,
         CheckProblemCode::ScheduleInputTooLarge => {
             horsies_core::check::CheckProblemCode::ScheduleInputTooLarge
         }
@@ -2101,7 +2035,6 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode
         }
-        CheckProblemCode::TimeZoneUnknown => horsies_core::check::CheckProblemCode::TimeZoneUnknown,
         CheckProblemCode::CronExpressionMalformed => {
             horsies_core::check::CheckProblemCode::CronExpressionMalformed
         }
@@ -2120,16 +2053,12 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::NodeValueOfNodeWithoutValue => {
             horsies_core::check::CheckProblemCode::NodeValueOfNodeWithoutValue
         }
-        CheckProblemCode::RetryWaitCountMismatch => {
-            horsies_core::check::CheckProblemCode::RetryWaitCountMismatch
-        }
         CheckProblemCode::DurationNotWholeDays => {
             horsies_core::check::CheckProblemCode::DurationNotWholeDays
         }
         CheckProblemCode::ScheduleOptionNotForTarget => {
             horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget
         }
-        CheckProblemCode::TextNotUtf8 => horsies_core::check::CheckProblemCode::TextNotUtf8,
         CheckProblemCode::AppDatabaseNameRepeated => {
             horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated
         }
@@ -2141,6 +2070,10 @@ pub(crate) fn check_problem_code_to_core(
         }
         CheckProblemCode::WaitTargetsNotDeclared => {
             horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared
+        }
+        CheckProblemCode::NameTextInvalid => horsies_core::check::CheckProblemCode::NameTextInvalid,
+        CheckProblemCode::OnStopRequestOnSharedTask => {
+            horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask
         }
     }
 }
@@ -2178,18 +2111,14 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::GraphTooManyNodes => {
             Some(CheckProblemCode::GraphTooManyNodes)
         }
-        horsies_core::check::CheckProblemCode::GraphTooLarge => {
-            Some(CheckProblemCode::GraphTooLarge)
-        }
+        horsies_core::check::CheckProblemCode::GraphTooLarge => None,
         horsies_core::check::CheckProblemCode::GraphJoinTreeTooDeep => {
             Some(CheckProblemCode::GraphJoinTreeTooDeep)
         }
         horsies_core::check::CheckProblemCode::GraphJoinTreeTooLarge => {
             Some(CheckProblemCode::GraphJoinTreeTooLarge)
         }
-        horsies_core::check::CheckProblemCode::GraphBuilderReadsClock => {
-            Some(CheckProblemCode::GraphBuilderReadsClock)
-        }
+        horsies_core::check::CheckProblemCode::GraphBuilderReadsClock => None,
         horsies_core::check::CheckProblemCode::GraphBuilderRaisedOnCheckInput => {
             Some(CheckProblemCode::GraphBuilderRaisedOnCheckInput)
         }
@@ -2220,15 +2149,11 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ErrorCodeTextInvalid => {
             Some(CheckProblemCode::ErrorCodeTextInvalid)
         }
-        horsies_core::check::CheckProblemCode::ErrorCodeRepeated => {
-            Some(CheckProblemCode::ErrorCodeRepeated)
-        }
+        horsies_core::check::CheckProblemCode::ErrorCodeRepeated => None,
         horsies_core::check::CheckProblemCode::ErrorCodeReserved => {
             Some(CheckProblemCode::ErrorCodeReserved)
         }
-        horsies_core::check::CheckProblemCode::TypeCannotCrossWire => {
-            Some(CheckProblemCode::TypeCannotCrossWire)
-        }
+        horsies_core::check::CheckProblemCode::TypeCannotCrossWire => None,
         horsies_core::check::CheckProblemCode::RetryCodeNotDeclaredByTask => {
             Some(CheckProblemCode::RetryCodeNotDeclaredByTask)
         }
@@ -2251,9 +2176,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::EndHookTargetNotQueuedTask => {
             Some(CheckProblemCode::EndHookTargetNotQueuedTask)
         }
-        horsies_core::check::CheckProblemCode::ScheduleTargetNotQueuedTask => {
-            Some(CheckProblemCode::ScheduleTargetNotQueuedTask)
-        }
+        horsies_core::check::CheckProblemCode::ScheduleTargetNotQueuedTask => None,
         horsies_core::check::CheckProblemCode::DefinitionListAboveMaximum => {
             Some(CheckProblemCode::DefinitionListAboveMaximum)
         }
@@ -2305,30 +2228,18 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ScheduleNameRepeated => {
             Some(CheckProblemCode::ScheduleNameRepeated)
         }
-        horsies_core::check::CheckProblemCode::WorkflowNameRepeated => {
-            Some(CheckProblemCode::WorkflowNameRepeated)
-        }
+        horsies_core::check::CheckProblemCode::WorkflowNameRepeated => None,
         horsies_core::check::CheckProblemCode::WorkflowFormMismatch => {
             Some(CheckProblemCode::WorkflowFormMismatch)
         }
         horsies_core::check::CheckProblemCode::ScheduleInputDoesNotFit => {
             Some(CheckProblemCode::ScheduleInputDoesNotFit)
         }
-        horsies_core::check::CheckProblemCode::DurableBodyReadsClock => {
-            Some(CheckProblemCode::DurableBodyReadsClock)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyReadsRandomness => {
-            Some(CheckProblemCode::DurableBodyReadsRandomness)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyCallsNetwork => {
-            Some(CheckProblemCode::DurableBodyCallsNetwork)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyCallsDatabase => {
-            Some(CheckProblemCode::DurableBodyCallsDatabase)
-        }
-        horsies_core::check::CheckProblemCode::EndHookInputTypeMismatch => {
-            Some(CheckProblemCode::EndHookInputTypeMismatch)
-        }
+        horsies_core::check::CheckProblemCode::DurableBodyReadsClock => None,
+        horsies_core::check::CheckProblemCode::DurableBodyReadsRandomness => None,
+        horsies_core::check::CheckProblemCode::DurableBodyCallsNetwork => None,
+        horsies_core::check::CheckProblemCode::DurableBodyCallsDatabase => None,
+        horsies_core::check::CheckProblemCode::EndHookInputTypeMismatch => None,
         horsies_core::check::CheckProblemCode::EndHookCountAboveMaximum => {
             Some(CheckProblemCode::EndHookCountAboveMaximum)
         }
@@ -2341,9 +2252,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::SleepLongerThanDeadline => {
             Some(CheckProblemCode::SleepLongerThanDeadline)
         }
-        horsies_core::check::CheckProblemCode::ExecutionModeNotSupportedByClient => {
-            Some(CheckProblemCode::ExecutionModeNotSupportedByClient)
-        }
+        horsies_core::check::CheckProblemCode::ExecutionModeNotSupportedByClient => None,
         horsies_core::check::CheckProblemCode::NodeDefinitionNotInDefinitions => {
             Some(CheckProblemCode::NodeDefinitionNotInDefinitions)
         }
@@ -2353,9 +2262,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::ChildNestingCannotEnd => {
             Some(CheckProblemCode::ChildNestingCannotEnd)
         }
-        horsies_core::check::CheckProblemCode::RunLimitScopeInvalid => {
-            Some(CheckProblemCode::RunLimitScopeInvalid)
-        }
+        horsies_core::check::CheckProblemCode::RunLimitScopeInvalid => None,
         horsies_core::check::CheckProblemCode::RunLimitKeyIsNodeReference => {
             Some(CheckProblemCode::RunLimitKeyIsNodeReference)
         }
@@ -2365,21 +2272,15 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::DurationNotAboveZero => {
             Some(CheckProblemCode::DurationNotAboveZero)
         }
-        horsies_core::check::CheckProblemCode::ExecutionModeBodyKindMismatch => {
-            Some(CheckProblemCode::ExecutionModeBodyKindMismatch)
-        }
+        horsies_core::check::CheckProblemCode::ExecutionModeBodyKindMismatch => None,
         horsies_core::check::CheckProblemCode::CertainCrashRetryWithoutLossCodes => {
             Some(CheckProblemCode::CertainCrashRetryWithoutLossCodes)
         }
         horsies_core::check::CheckProblemCode::RetryPolicyHasNoCodes => {
             Some(CheckProblemCode::RetryPolicyHasNoCodes)
         }
-        horsies_core::check::CheckProblemCode::DefinitionNotListed => {
-            Some(CheckProblemCode::DefinitionNotListed)
-        }
-        horsies_core::check::CheckProblemCode::ImplementationNotListed => {
-            Some(CheckProblemCode::ImplementationNotListed)
-        }
+        horsies_core::check::CheckProblemCode::DefinitionNotListed => None,
+        horsies_core::check::CheckProblemCode::ImplementationNotListed => None,
         horsies_core::check::CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind => {
             Some(CheckProblemCode::BlockingDurableBodyNeedsPanicUnwind)
         }
@@ -2392,34 +2293,22 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::InlineStepOfLimitedTask => {
             Some(CheckProblemCode::InlineStepOfLimitedTask)
         }
-        horsies_core::check::CheckProblemCode::DurableBodyReadsEnvironment => {
-            Some(CheckProblemCode::DurableBodyReadsEnvironment)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyReadsFile => {
-            Some(CheckProblemCode::DurableBodyReadsFile)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyUnorderedIteration => {
-            Some(CheckProblemCode::DurableBodyUnorderedIteration)
-        }
-        horsies_core::check::CheckProblemCode::DurableBodyConcurrencyPrimitive => {
-            Some(CheckProblemCode::DurableBodyConcurrencyPrimitive)
-        }
+        horsies_core::check::CheckProblemCode::DurableBodyReadsEnvironment => None,
+        horsies_core::check::CheckProblemCode::DurableBodyReadsFile => None,
+        horsies_core::check::CheckProblemCode::DurableBodyUnorderedIteration => None,
+        horsies_core::check::CheckProblemCode::DurableBodyConcurrencyPrimitive => None,
         horsies_core::check::CheckProblemCode::BodySourceNotAvailable => None,
         horsies_core::check::CheckProblemCode::BodyScanBoundReached => {
             Some(CheckProblemCode::BodyScanBoundReached)
         }
-        horsies_core::check::CheckProblemCode::DurableBodySwallowsSuspend => {
-            Some(CheckProblemCode::DurableBodySwallowsSuspend)
-        }
+        horsies_core::check::CheckProblemCode::DurableBodySwallowsSuspend => None,
         horsies_core::check::CheckProblemCode::StepCallNotInDefinitions => {
             Some(CheckProblemCode::StepCallNotInDefinitions)
         }
         horsies_core::check::CheckProblemCode::InlineStepIsolationRefused => {
             Some(CheckProblemCode::InlineStepIsolationRefused)
         }
-        horsies_core::check::CheckProblemCode::ObservedRunNotInDefinitions => {
-            Some(CheckProblemCode::ObservedRunNotInDefinitions)
-        }
+        horsies_core::check::CheckProblemCode::ObservedRunNotInDefinitions => None,
         horsies_core::check::CheckProblemCode::SentRunNotInDefinitions => {
             Some(CheckProblemCode::SentRunNotInDefinitions)
         }
@@ -2430,24 +2319,16 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::RunLimitKeyOnEndHookTarget => {
             Some(CheckProblemCode::RunLimitKeyOnEndHookTarget)
         }
-        horsies_core::check::CheckProblemCode::RecordFunctionCallsHorsies => {
-            Some(CheckProblemCode::RecordFunctionCallsHorsies)
-        }
-        horsies_core::check::CheckProblemCode::RecordFunctionDoesIo => {
-            Some(CheckProblemCode::RecordFunctionDoesIo)
-        }
+        horsies_core::check::CheckProblemCode::RecordFunctionCallsHorsies => None,
+        horsies_core::check::CheckProblemCode::RecordFunctionDoesIo => None,
         horsies_core::check::CheckProblemCode::PatchNotDeclared => {
             Some(CheckProblemCode::PatchNotDeclared)
         }
-        horsies_core::check::CheckProblemCode::NewSegmentOfAnotherWorkflow => {
-            Some(CheckProblemCode::NewSegmentOfAnotherWorkflow)
-        }
+        horsies_core::check::CheckProblemCode::NewSegmentOfAnotherWorkflow => None,
         horsies_core::check::CheckProblemCode::InlineStepTaskPublishesValue => {
             Some(CheckProblemCode::InlineStepTaskPublishesValue)
         }
-        horsies_core::check::CheckProblemCode::AppImportRaised => {
-            Some(CheckProblemCode::AppImportRaised)
-        }
+        horsies_core::check::CheckProblemCode::AppImportRaised => None,
         horsies_core::check::CheckProblemCode::ScheduleInputTooLarge => {
             Some(CheckProblemCode::ScheduleInputTooLarge)
         }
@@ -2549,9 +2430,7 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::WorkerHasNoSeatForTaskMode => {
             Some(CheckProblemCode::WorkerHasNoSeatForTaskMode)
         }
-        horsies_core::check::CheckProblemCode::TimeZoneUnknown => {
-            Some(CheckProblemCode::TimeZoneUnknown)
-        }
+        horsies_core::check::CheckProblemCode::TimeZoneUnknown => None,
         horsies_core::check::CheckProblemCode::CronExpressionMalformed => {
             Some(CheckProblemCode::CronExpressionMalformed)
         }
@@ -2570,16 +2449,14 @@ pub(crate) fn check_problem_code_of_core(
         horsies_core::check::CheckProblemCode::NodeValueOfNodeWithoutValue => {
             Some(CheckProblemCode::NodeValueOfNodeWithoutValue)
         }
-        horsies_core::check::CheckProblemCode::RetryWaitCountMismatch => {
-            Some(CheckProblemCode::RetryWaitCountMismatch)
-        }
+        horsies_core::check::CheckProblemCode::RetryWaitCountMismatch => None,
         horsies_core::check::CheckProblemCode::DurationNotWholeDays => {
             Some(CheckProblemCode::DurationNotWholeDays)
         }
         horsies_core::check::CheckProblemCode::ScheduleOptionNotForTarget => {
             Some(CheckProblemCode::ScheduleOptionNotForTarget)
         }
-        horsies_core::check::CheckProblemCode::TextNotUtf8 => Some(CheckProblemCode::TextNotUtf8),
+        horsies_core::check::CheckProblemCode::TextNotUtf8 => None,
         horsies_core::check::CheckProblemCode::AppDatabaseNameRepeated => {
             Some(CheckProblemCode::AppDatabaseNameRepeated)
         }
@@ -2592,6 +2469,12 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared => {
             Some(CheckProblemCode::WaitTargetsNotDeclared)
+        }
+        horsies_core::check::CheckProblemCode::NameTextInvalid => {
+            Some(CheckProblemCode::NameTextInvalid)
+        }
+        horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask => {
+            Some(CheckProblemCode::OnStopRequestOnSharedTask)
         }
         horsies_core::check::CheckProblemCode::ErrorDataMemberReserved => None,
     }
@@ -3008,6 +2891,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::WakeUpRouteNotRegistered)
         }
         ReasonCode::TaskNotQueued => Some(horsies_core::refusal::RefusalCode::TaskNotQueued),
+        ReasonCode::DatabaseConnectionVariableRefused => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3133,6 +3019,7 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         ReasonCode::IdGenerationFailed => {
             Some(horsies_core::refusal::RefusalCode::IdGenerationFailed)
         }
+        ReasonCode::TextHasNul => Some(horsies_core::refusal::RefusalCode::TextHasNul),
         ReasonCode::UnhandledException => None,
         ReasonCode::ReturnTypeMismatch => None,
         ReasonCode::ReturnNotATaskResult => None,
@@ -3513,6 +3400,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
             Some(ReasonCode::WakeUpRouteNotRegistered)
         }
         horsies_core::refusal::RefusalCode::TaskNotQueued => Some(ReasonCode::TaskNotQueued),
+        horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused => {
+            Some(ReasonCode::DatabaseConnectionVariableRefused)
+        }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
         horsies_core::refusal::RefusalCode::ValueTooLarge => Some(ReasonCode::ValueTooLarge),
@@ -3638,6 +3528,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::IdGenerationFailed => {
             Some(ReasonCode::IdGenerationFailed)
         }
+        horsies_core::refusal::RefusalCode::TextHasNul => Some(ReasonCode::TextHasNul),
         horsies_core::refusal::RefusalCode::KeyConflict => None,
         horsies_core::refusal::RefusalCode::RunLimitFull => Some(ReasonCode::RunLimitFull),
         horsies_core::refusal::RefusalCode::RunOfAnotherDefinition => {

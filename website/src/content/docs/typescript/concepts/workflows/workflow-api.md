@@ -400,7 +400,7 @@ A node that ends with a declared error, a failure, a cancel or a deadline does n
 
 ## Reading a Run
 
-`app.steps(run, { pageSize })` lists the nodes of a graph run with their states: `ENDED`, `SKIPPED`, an open state, or `RELEASED`. The `gate` example prints it for the run with two failing checks. `app.step(run, "node_id", task)` reads one node by its id, typed by its definition. A read before the first wake-up built the graph gives `NOT_READ` with `GRAPH_NOT_BUILT_YET`.
+`app.steps(run, { pageSize })` lists the nodes of a graph run with their states: `ENDED`, `SKIPPED`, an open state, or `RELEASED`. The `gate` example prints it for the run with two failing checks. `app.step(run, "node_id", task)` reads one node by its id, typed by its definition. `app.step(run, "node_id", signal)` reads a signal wait node: its outcome is `COMPLETED` with the payload, or `NOT_COMPLETED` with `SYSTEM_FAILURE` (`SIGNAL_WAIT_TIMED_OUT`), `CANCELLED` when the run ended first, or `NODE_SKIPPED`. A node of another definition, or of none (a sleep, a join), gives `NOT_READ` with the code `STEP_OF_ANOTHER_DEFINITION`. A read before the first wake-up built the graph gives `NOT_READ` with `GRAPH_NOT_BUILT_YET`.
 
 ## Next Steps
 

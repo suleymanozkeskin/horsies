@@ -32,7 +32,8 @@ use crate::operations::commands::{
     RequestWorkflowEnd, ResumeWorkflowRun, UnblockWorkflowRun,
 };
 use crate::operations::reads::{
-    ReadTaskPublished, ReadTaskState, ReadWorkflowPublished, ReadWorkflowState,
+    ReadTaskPublished, ReadTaskState, ReadWorkflowDefinition, ReadWorkflowPublished,
+    ReadWorkflowState,
 };
 use crate::operations::repeat::Repeat;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
@@ -68,6 +69,7 @@ attempt_app_operations!(
     SignalOrStartWorkflow,
     ReadTaskState,
     ReadWorkflowState,
+    ReadWorkflowDefinition,
     ReadTaskPublished,
     ReadWorkflowPublished,
     CancelTaskRun,

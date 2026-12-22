@@ -2810,7 +2810,13 @@ export type TransactionRerunTaskReason =
   | TxRerunTransactionFailure
   | TxRerunFaults;
 export type TransactionRerunWorkflowReason = TransactionRerunTaskReason | RerunSourceIsChild;
-export type TransactionRerunKeyedReason = TxRerunKeyedTransactionFailure | TxRerunKeyedFaults;
+export type TransactionRerunKeyedReason =
+  | RerunRefusedSourceCompleted
+  | RerunRefusedSourceNotEnded
+  | RerunSourceIsChild
+  | TargetNotReadable
+  | TxRerunKeyedTransactionFailure
+  | TxRerunKeyedFaults;
 export type OutboxRerunReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldRerunReason =
   | RerunRefusedSourceCompleted

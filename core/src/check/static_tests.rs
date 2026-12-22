@@ -1115,12 +1115,68 @@ rule_case!(an_empty_task_name_is_name_invalid, NameInvalid, |f| {
 });
 
 rule_case!(
+    a_queue_name_with_a_nul_character_is_name_text_invalid,
+    NameTextInvalid,
+    |f| {
+        f.defs.queues = vec![queue_of("a\0b", 5, None)];
+    }
+);
+
+rule_case!(
     a_hook_on_an_unlisted_task_is_definition_referenced_not_listed,
     DefinitionReferencedNotListed,
     |f| {
         f.defs.workflow_versions[0].run_hooks = vec![hook("t.missing")];
     }
 );
+
+/// The problems with the number of check inputs of the clean graph, whose
+/// builder answers are those of the fixture.
+fn problems_of_check_inputs(check_input_count: usize) -> Vec<CheckProblemCode> {
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new(move |declared| {
+        declared.workflow_versions[0].body = DeclaredVersionBody::Graph { check_input_count };
+    }));
+    codes_of(fixture)
+}
+
+#[test]
+fn a_graph_has_1_to_100_check_inputs() {
+    assert_eq!(problems_of_check_inputs(1), Vec::new());
+    assert_eq!(
+        problems_of_check_inputs(GRAPH_CHECK_INPUT_MAXIMUM),
+        Vec::new()
+    );
+    assert_eq!(
+        problems_of_check_inputs(0),
+        vec![CheckProblemCode::ValueOutOfBound]
+    );
+    assert_eq!(
+        problems_of_check_inputs(GRAPH_CHECK_INPUT_MAXIMUM + 1),
+        vec![CheckProblemCode::DefinitionListAboveMaximum]
+    );
+}
+
+#[test]
+fn a_list_of_definitions_above_its_maximum_is_one_problem_that_names_the_list() {
+    let mut fixture = Fixture::clean();
+    let listed = fixture.defs.tasks.len();
+    fixture.defs.tasks.extend(
+        (listed..=DEFINITION_LIST_MAXIMUM)
+            .map(|index| task(&format!("t.more_{index}"), ExecutionMode::SharedAsync)),
+    );
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses {} tasks", DEFINITION_LIST_MAXIMUM + 1);
+    };
+    let [problem] = invalid.problems.problems() else {
+        panic!("one problem: {:?}", invalid.problems.problems().len());
+    };
+    assert_eq!(problem.code, CheckProblemCode::DefinitionListAboveMaximum);
+    assert_eq!(
+        problem.detail.as_str(),
+        "`tasks` has 10001 entries; the maximum is 10000"
+    );
+}
 
 rule_case!(
     a_step_list_above_the_maximum_is_definition_list_above_maximum,
@@ -1319,21 +1375,46 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
     }
 }
 
-/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
-/// expression have a stored form of 282 bytes, above the bound of the column.
-#[test]
-fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+/// The problems of definitions with one schedule of the pattern `text`.
+fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
     f.defs.code_schedules = vec![schedule("s", Vec::new())];
-    f.declared_edits.push(Box::new(|declared| {
+    f.declared_edits.push(Box::new(move |declared| {
         for schedule in &mut declared.code_schedules {
-            schedule.pattern_text = "0 9 1,15 * 1-5".to_owned();
+            schedule.pattern_text = text.clone();
         }
     }));
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
-    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
+    f.problems()
+}
+
+/// The registration stores the JSON form of a pattern: 282 bytes for the 14
+/// bytes of this expression. The bound of the expression is not the bound of its
+/// stored form.
+#[test]
+fn a_cron_expression_whose_stored_form_is_longer_than_the_bound_of_an_expression_passes() {
+    assert_eq!(
+        problems_of_a_pattern("0 9 1,15 * 1-5".to_owned()),
+        Vec::new()
+    );
+}
+
+/// The declared JSON text leaves out the step of each range, and the stored form
+/// names it: a text below the bound has a stored form above it.
+#[test]
+fn a_pattern_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+    let ranges = [r#"{"kind":"range","start":1,"end":5}"#; 200].join(",");
+    let every = r#"[{"kind":"every"}]"#;
+    let text = format!(
+        r#"{{"kind":"cron","minute":[{ranges}],"hour":{every},"month":{every},"day":{{"kind":"every_day"}}}}"#
+    );
+    assert!(text.len() < crate::worker::scheduler::calculator::STORED_PATTERN_MAX_BYTES);
+    assert_eq!(
+        problems_of_a_pattern(text),
+        vec![CheckProblemCode::ValueOutOfBound]
+    );
 }
 
 #[test]
@@ -1870,6 +1951,40 @@ rule_case!(
             deadline: EndHookDeadline::AfterEnd(Duration::ZERO),
         };
         set_node_hooks(&mut f, vec![zero]);
+    }
+);
+
+/// The graph of one task node whose first attempt starts within `duration`.
+fn set_node_deadline(f: &mut Fixture, duration: Duration) {
+    let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
+        spec.deadline = Some(crate::core::history::enqueue::TaskSendDeadline::AfterDue {
+            duration,
+            scope: crate::core::task::DeadlineScope::BeforeFirstAttempt,
+        });
+    }
+    set_blueprint(
+        f,
+        bp(
+            vec![only],
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+rule_case!(
+    a_node_deadline_of_zero_is_duration_not_above_zero,
+    DurationNotAboveZero,
+    |f| {
+        set_node_deadline(&mut f, Duration::ZERO);
+    }
+);
+
+rule_case!(
+    a_node_deadline_past_the_time_range_is_value_out_of_bound,
+    ValueOutOfBound,
+    |f| {
+        set_node_deadline(&mut f, Duration::MAX);
     }
 );
 
@@ -2934,6 +3049,43 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
     );
 }
 
+/// Only an isolated task has the choice of its stop request: a shared task that
+/// names one of the two is a problem, and a task that names none is not.
+#[test]
+fn a_stop_request_choice_on_a_shared_task_is_a_problem() {
+    use crate::check::declared::DeclaredOnStopRequest;
+    let problems_of = |mode: ExecutionMode, on_stop: DeclaredOnStopRequest| {
+        let mut fixture = Fixture::clean();
+        fixture.defs.tasks[0] = task("t.a", mode);
+        fixture.declared_edits.push(Box::new(move |declared| {
+            if let DeclaredTaskPlacement::Queued {
+                on_stop_request, ..
+            } = &mut declared.tasks[0].placement
+            {
+                *on_stop_request = on_stop;
+            }
+        }));
+        codes_of(fixture)
+    };
+    let choices = [
+        DeclaredOnStopRequest::KillAfterGrace,
+        DeclaredOnStopRequest::LeaveToBody,
+    ];
+    for mode in [ExecutionMode::SharedAsync, ExecutionMode::SharedThread] {
+        for choice in choices {
+            assert_eq!(
+                problems_of(mode, choice),
+                vec![CheckProblemCode::OnStopRequestOnSharedTask],
+                "{mode:?} {choice:?}"
+            );
+        }
+        assert_eq!(problems_of(mode, DeclaredOnStopRequest::NotSet), Vec::new());
+    }
+    for choice in choices {
+        assert_eq!(problems_of(ExecutionMode::Isolated, choice), Vec::new());
+    }
+}
+
 /// A durable function whose segment limit is outside its bound is one
 /// `VALUE_OUT_OF_BOUND`: a client registers no body under a limit that the
 /// code registry cannot hold, and the check does not report the missing body
@@ -3388,20 +3540,20 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
 fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
     let longest = "w".repeat(64);
     let too_long = "w".repeat(65);
-    for name in [
-        "",
-        "my worker",
-        "wörker",
-        "-orders",
-        ".orders",
-        "a\0b",
-        too_long.as_str(),
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("my worker", CheckProblemCode::NameTextInvalid),
+        ("wörker", CheckProblemCode::NameTextInvalid),
+        ("-orders", CheckProblemCode::NameTextInvalid),
+        (".orders", CheckProblemCode::NameTextInvalid),
+        ("a\0b", CheckProblemCode::NameTextInvalid),
     ] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         assert_eq!(
             codes_and_subjects(fixture),
-            vec![(CheckProblemCode::NameInvalid, "worker".to_owned())],
+            vec![(code, "worker".to_owned())],
             "{name:?}"
         );
     }
@@ -3429,7 +3581,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
         panic!("two problems: {:?}", invalid.problems);
     };
     assert_eq!(buffer.code, CheckProblemCode::ValueOutOfBound);
-    assert_eq!(name.code, CheckProblemCode::NameInvalid);
+    assert_eq!(name.code, CheckProblemCode::NameTextInvalid);
     assert_eq!(name.location, site.location());
     assert!(
         name.detail.as_str().ends_with("the name is \"my worker\""),
@@ -3504,13 +3656,13 @@ fn an_app_database_url_that_no_relay_can_read_is_a_problem_of_its_entry() {
 #[test]
 fn an_app_database_name_outside_its_rule_is_a_problem_of_its_entry() {
     let too_long = "a".repeat(64);
-    for name in [
-        "",
-        "Reports",
-        "9reports",
-        "re-ports",
-        "über",
-        too_long.as_str(),
+    for (name, code) in [
+        ("", CheckProblemCode::NameInvalid),
+        (too_long.as_str(), CheckProblemCode::NameInvalid),
+        ("Reports", CheckProblemCode::NameTextInvalid),
+        ("9reports", CheckProblemCode::NameTextInvalid),
+        ("re-ports", CheckProblemCode::NameTextInvalid),
+        ("über", CheckProblemCode::NameTextInvalid),
     ] {
         let mut fixture = Fixture::clean();
         fixture.app_databases = BTreeMap::from([(
@@ -3519,10 +3671,7 @@ fn an_app_database_name_outside_its_rule_is_a_problem_of_its_entry() {
         )]);
         assert_eq!(
             codes_and_subjects(fixture),
-            vec![(
-                CheckProblemCode::NameInvalid,
-                format!("app database {name}")
-            )],
+            vec![(code, format!("app database {name}"))],
             "{name:?}"
         );
     }

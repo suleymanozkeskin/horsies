@@ -150,6 +150,8 @@ pub async fn run_attempt_wire(
         }
         None => run_app_operation(op, args, area, handle).await,
     };
+    #[cfg(test)]
+    crate::operations::code_set_pins::refusal_must_be_in_the_model(op, &result);
     reply_of(result, family)
 }
 

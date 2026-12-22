@@ -31,8 +31,7 @@ DEFINITIONS = Definitions(tasks=(ping,), default_retention=Retention.days(7))
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
 - A definition that another definition uses must be listed. The refusals by case: `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waits_on`),
-  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
-  `DEFINITION_NOT_LISTED` is a decorated body that has no definition.
+  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `SENT_RUN_NOT_IN_DEFINITIONS` (a `ctx.send` or a `ctx.start`), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
 - Two versions of one workflow are two entries with the same name and different `version`.
 
 ## Create the app
@@ -204,7 +203,7 @@ async def run_check_example(url: str) -> None:
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject` and `detail`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
-  `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
+  `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE` is a finding: `check` exits 1 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: connection budget, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckFoundProblems`.

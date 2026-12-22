@@ -572,7 +572,7 @@ impl<R> HeldCall for DeferredRerun<R> {
 
 /// A held keyed rerun.
 impl<R> HeldCall for DeferredRerunKeyed<R> {
-    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
 /// A workflow run ref of either form, with its values left encoded: the answer of `app.workflow_run(&id)`, and the

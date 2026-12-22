@@ -14,7 +14,8 @@ a child with `WorkflowContext::run_child` or `ctx.start_child`; a graph makes a 
 ## Define a Child
 
 A child is an ordinary definition with its own `NAME`, `VERSION` and associated types. List it in `Definitions`
-along with its parent. A parent whose child is not listed fails the check (`DEFINITION_REFERENCED_NOT_LISTED`).
+along with its parent. A parent whose child is not listed fails the check (`STEP_CALL_NOT_IN_DEFINITIONS`, or
+`NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node).
 
 <!-- rust-check: skip partial -- CountItems and CountInput are illustrative definitions -->
 ```rust

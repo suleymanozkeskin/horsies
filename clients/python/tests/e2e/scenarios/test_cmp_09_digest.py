@@ -18,6 +18,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import RECOVERY_BOUND, check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_e import STEP_BOUND, child_run, wait_body_keys, wait_effect_keys
+from tests.e2e.scenarios.helpers_f import sent_ref
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.digest import (
     DIGEST_GATE,
@@ -81,7 +82,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         await wait_effect_keys(scenario.url, 'archive', {DAY})
         await wait_effect_keys(scenario.url, 'cleanup', {DAY})
         await wait_body_keys(scenario.url, 'mark_sent', {DAY})
-        rollup = await child_run(app, root, ROLLUP_STEP, prog.rollup, what='the run of the keyed rollup')
+        rollup = await sent_ref(app, root, ROLLUP_STEP, prog.rollup)
 
         async def rollup_ended() -> object | None:
             waited = await app.wait(rollup, max_wait=timedelta(0))
@@ -115,7 +116,7 @@ async def test_cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_
         emails: dict[int, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         reads: list[tuple[Any, object]] = [(root, end)]
         for number in SEND_STEPS:
-            email = child_run_ref(await inv.step_run_id(app, root, number, prog.send_email), prog.send_email)
+            email = prog.send_email.ref(inv.task_run_id_of_step(steps[number - 1]))
             emails[number] = email
             done = await app.wait(email, max_wait=timedelta(0))
             assert done == horsies.Completed(Emailed(day=DAY, number=number)), f'email {number}: {done}'
@@ -257,7 +258,7 @@ async def test_cmp_09_a_sent_run_is_untouched_when_the_sender_returns(scenario: 
         assert end == horsies.Completed(Digested(day=day)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
 
-        email3 = child_run_ref(await inv.step_run_id(app, root, EMAILS, prog.send_email), prog.send_email)
+        email3 = await sent_ref(app, root, EMAILS, prog.send_email)
         email3_state = await app.state(email3)
         # guarantee: D16p
         assert (

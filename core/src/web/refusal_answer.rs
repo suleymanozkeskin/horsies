@@ -225,6 +225,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::DatabaseConfigurationLimitReached
             | DeployCode::DatabaseDropped
             | DeployCode::DatabaseConnectionSettingsUnreadable
+            | DeployCode::DatabaseConnectionVariableRefused
             | DeployCode::SessionUrlKeepsNoSessionState
             | DeployCode::AppDatabaseRelayListenNotDelivered
             | DeployCode::DatabaseDataCorrupted

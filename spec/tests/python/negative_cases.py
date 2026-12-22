@@ -633,5 +633,17 @@ def read_failure_is_not_read(outcome: NotRead) -> NotSent:
     return outcome  # pyright: ignore[reportReturnType]  # NEG P51: a failed read is NotRead, never NotSent
 
 
+async def signal_wait_read_on_a_durable_run(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    ignore(await app.step(run, 1, Ping))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P53: only a graph has signal wait nodes
+
+
+async def signal_wait_read_gives_the_payload(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> str | None:
+    match await app.step(run, "ping", Ping):
+        case horsies.Found(horsies.StepState(outcome=Completed(ping))):
+            return ping.note
+        case horsies.Found() | NotRead():
+            return None
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)

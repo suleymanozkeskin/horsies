@@ -39,7 +39,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
 - `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
-- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call after it, or in flight, is a defect, also on a client made from this one.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
@@ -83,7 +83,7 @@ pub fn definitions() -> Definitions {
 ```
 
 - Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+- A definition that another definition uses must be listed. `check` and `create` refuse it otherwise: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waits_on`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
 - The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
@@ -134,7 +134,7 @@ pub fn full_worker() -> Worker {
 
 `Definitions` is passed to `Client::create`; there is no second registration step in the client. Each send and start
 names its task or workflow by type (`ChargeCard::call(input)`, `FulfilOrder::call(input)`). An app that does not list
-a definition that another definition uses gives `InvalidConfig` at `create` (`DEFINITION_REFERENCED_NOT_LISTED`). A send
+a definition that another definition uses gives `InvalidConfig` at `create`. A send
 of a task that is not listed compiles and passes `create` and `check`. The core refuses it at send time with the
 `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. Each process builds its own client, and every worker child runs `main` again to
 build it.
@@ -239,8 +239,8 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 `horsies::check(&definitions)` is pure and checks definitions, retry policies, end hooks, run-limit keys, graphs of
 check inputs and the facts that `#[horsies::workflow]` wrote. It gives `Result<CheckPassed, InvalidConfig>`. Static
 problem codes include `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`,
-`RETRY_POLICY_HAS_NO_CODES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`,
-`DEFINITION_NOT_LISTED`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH` and `PANIC_STRATEGY_IS_ABORT`.
+`RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED` and
+`PANIC_STRATEGY_IS_ABORT`. A clock read in a durable body or a graph builder is a compile error, not a check problem.
 `PANIC_STRATEGY_IS_ABORT` and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` follow the panic strategy of the build that runs the check. A test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
 
 `app.ops().check_live().await` reads the database for the live checks and gives `LiveCheckAnswer::LiveCheckPassed` or

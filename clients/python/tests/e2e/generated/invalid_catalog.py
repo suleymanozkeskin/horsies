@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all 149 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all 143 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
@@ -128,29 +128,21 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'QUEUE_NAME_REPEATED',
             'INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT',
             'APP_DATABASE_NAME_REPEATED',
+            'NAME_TEXT_INVALID',
             'DURATION_NOT_WHOLE_DAYS',
         )
     },
-    'RETRY_WAIT_COUNT_MISMATCH': PYTHON_CANNOT + '`Retry.fixed` takes one `delay`, so no Python retry policy lists another count of waits',
-    'RUN_LIMIT_SCOPE_INVALID': PYTHON_CANNOT + 'each binding sends its own declaration (the scope and key field that `per_key` or `per_creating_run` gives), so a binding fits its declaration; one limit bound in two scopes is two declarations of one name (`RUN_LIMIT_NAME_REPEATED`, met by `one_limit_with_two_scopes`)',
-    'IMPLEMENTATION_NOT_LISTED': PYTHON_CANNOT + 'the client registers the body of every workflow version it declares; a workflow name under two forms is one `WORKFLOW_FORM_MISMATCH` (`workflow_listed_under_two_forms`)',
     'DEFINITION_LIST_ABOVE_MAXIMUM': NOT_BUILT + '; a workflow that lists more step definitions than the list maximum',
-    'DEFINITION_NOT_LISTED': PYTHON_CANNOT + 'the client lists every object it reads, and an object that is not listed gives `DEFINITION_REFERENCED_NOT_LISTED` or `STEP_CALL_NOT_IN_DEFINITIONS`',
-    'DURATION_NOT_WHOLE_MICROSECONDS': PYTHON_CANNOT + 'a `timedelta` is a whole number of microseconds',
     'END_HOOK_CYCLE': PYTHON_CANNOT + 'a task takes no end hooks (`task()` has no `end_hooks` argument), and hook targets are tasks, so no hook chain can close',
-    'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes with one code (the Python client gives the code since it sends each class)',
-    'EXECUTION_MODE_BODY_KIND_MISMATCH': PYTHON_CANNOT + 'the client derives the seat kind from the body form (a `def` body on shared seats is a thread seat), so the execution word and the body cannot disagree',
-    'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT': PYTHON_CANNOT + 'the Python client supports every execution mode',
+    'ERROR_CODE_REPEATED': NOT_BUILT + '; two declared error classes of one definition with one code (the Python client gives the code since it sends each class)',
     'GRAPH_JOIN_TREE_TOO_DEEP': GRAMMAR_HAS_NONE + 'a join inside a join',
     'GRAPH_JOIN_TREE_TOO_LARGE': GRAMMAR_HAS_NONE + 'a join of 16,384 items (a graph has at most 10,000 nodes and a join names each once)',
     'GRAPH_SIGNAL_WAIT_OF_END_REQUEST': GRAMMAR_HAS_NONE + 'the signal `horsies.end_request`',
     'GRAPH_TOO_LARGE': 'a blueprint text above 64 MiB; `NODE_INPUT_TOO_LARGE` and `GRAPH_TOO_MANY_NODES` are given first by every graph the grammar can make that large',
-    'OBSERVED_RUN_NOT_IN_DEFINITIONS': 'tried: the unlisted run of a child (`start_child`, `run_child`) gives `STEP_CALL_NOT_IN_DEFINITIONS`; the observed-run code needs a read of another run that the client scan does not name',
     'RUN_LIMIT_KEY_IS_NODE_REFERENCE': GRAMMAR_HAS_NONE + 'a graph task keyed by an input field (the palette has no field-keyed limit)',
     'RUN_LIMIT_WAIT_CYCLE': NOT_BUILT + '; limits that wait for each other through runs',
     'SCHEDULE_LIMIT_KEY_INVALID': GRAMMAR_HAS_NONE + 'a schedule of a task keyed by an input field (the palette has no field-keyed run limit)',
     'SCHEDULE_INPUT_TOO_LARGE': NOT_BUILT + '; a schedule input above the stored value limit',
-    'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
     'APP_IMPORT_RAISED': 'raised by `horsies check <locator>` when the import of the app module raises; it needs a module file, not a definitions object',
     'BODY_SCAN_BOUND_REACHED': NOT_BUILT + '; a body above the scan bounds of the client',
     'CHILD_NESTING_CANNOT_END': NOT_BUILT + '; a chain of graph child nodes that names itself without a `waits_for` (the palette builds finite graphs)',
@@ -159,6 +151,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
         code: NOT_BUILT + '; a schedule pattern that the core cannot read (the palette schedules are daily patterns in UTC)'
         for code in ('CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'TIME_ZONE_UNKNOWN')
     },
+    'ON_STOP_REQUEST_ON_SHARED_TASK': NOT_BUILT + '; a shared task that names `on_stop_request` (the types refuse it, the core gives the code)',
     'NEW_SEGMENT_OF_ANOTHER_WORKFLOW': GRAMMAR_HAS_NONE + '`new_segment` (a later grammar extension adds it)',
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
@@ -168,7 +161,16 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'UNION_MEMBERS_SHARE_JSON_FORM': NOT_BUILT + '; a union of two value types with one JSON form (the palette types hold no such union)',
     'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
 }
-RUST_ONLY_CODES: Final[dict[str, str]] = {
+CODES_THE_CLIENT_DOES_NOT_LIST: Final[dict[str, str]] = {
+    'WORKFLOW_NAME_REPEATED': PYTHON_CANNOT + 'the client merges the versions of one name into one declaration; a name under two forms gives `WORKFLOW_FORM_MISMATCH`',
+    'RUN_LIMIT_SCOPE_INVALID': PYTHON_CANNOT + 'each binding sends its own declaration (the scope and key field that `per_key` or `per_creating_run` gives), so a binding fits its declaration; one limit bound in two scopes is two declarations of one name (`RUN_LIMIT_NAME_REPEATED`, met by `one_limit_with_two_scopes`)',
+    'DEFINITION_NOT_LISTED': PYTHON_CANNOT + 'the client lists every object it reads, and an object that is not listed gives `DEFINITION_REFERENCED_NOT_LISTED` or `STEP_CALL_NOT_IN_DEFINITIONS`',
+    'IMPLEMENTATION_NOT_LISTED': PYTHON_CANNOT + 'the client registers the body of every workflow version it declares; a workflow name under two forms is one `WORKFLOW_FORM_MISMATCH` (`workflow_listed_under_two_forms`)',
+    'RETRY_WAIT_COUNT_MISMATCH': PYTHON_CANNOT + '`Retry.fixed` takes one `delay`, so no Python retry policy lists another count of waits',
+    'OBSERVED_RUN_NOT_IN_DEFINITIONS': PYTHON_CANNOT + 'the client scan does not name the read of another run',
+    'DURATION_NOT_WHOLE_MICROSECONDS': PYTHON_CANNOT + 'a `timedelta` is a whole number of microseconds',
+    'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT': PYTHON_CANNOT + 'the Python client supports every execution mode',
+    'EXECUTION_MODE_BODY_KIND_MISMATCH': PYTHON_CANNOT + 'the client derives the seat kind from the body form (a `def` body on shared seats is a thread seat), so the execution word and the body cannot disagree',
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
     'PANIC_STRATEGY_IS_ABORT': RUST_ONLY,
     'SCHEDULE_OPTION_NOT_FOR_TARGET': RUST_ONLY,

@@ -51,6 +51,8 @@ if TYPE_CHECKING:
         NodeEndDeadline,
         NodeEndFailure,
         ParseInvalid,
+        SignalWaitEndCancel,
+        SignalWaitEndFailure,
     )
     from horsies._reasons import ValueErased
 
@@ -1203,6 +1205,10 @@ type DurableFunctionStepReadEnd = (
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
 """The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
+type SignalWaitStepReadEnd = (
+    NotCompleted[SystemFailure[SignalWaitEndFailure]] | NotCompleted[Cancelled[SignalWaitEndCancel]] | NotCompleted[NodeSkipped]
+)
+"""The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`)."""
 
 
 @final

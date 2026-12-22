@@ -5,12 +5,12 @@ use serde_json::{json, Value};
 
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
-use super::request_members::StepDatumWire;
+use super::request_members::{StepDatumWire, TraceWire};
 use super::requests::{ChildCall, PublishCall, SendCall, SignalOrStartCall, TaskStepCall};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
-use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::core::defaults::{TRACE_CARRIER_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
 use crate::operations::wire::shape::{WireType, WireVariant};
 use crate::operations::wire::write::WireOut;
@@ -894,6 +894,31 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
         let item = call.into_item(1, recording_run);
         assert_eq!(item.declared_run_limit, Some(expected));
     }
+}
+
+/// The trace member of a recorded send whose carrier has `bytes` bytes, as the
+/// core reads it.
+fn trace_of_a_recorded_send(bytes: usize) -> Option<TraceWire> {
+    let (mut members, out) = recorded_send(|_| Value::Null);
+    members["trace"] = json!({
+        "trace_id": uuid::Uuid::from_u128(7).to_string(),
+        "trace_carrier": "x".repeat(bytes),
+    });
+    let values = out.into_values();
+    let root = Reader::root(&members, ValueArea::new(&values));
+    SendCall::read_arguments(&root)
+        .expect("a trace refuses no send")
+        .trace
+        .0
+}
+
+/// A refused member of a recorded call that the body did not write ends the
+/// run in quarantine, so a carrier above its bound is left out.
+#[test]
+fn a_recorded_send_with_a_trace_carrier_above_its_bound_is_read_with_no_trace() {
+    let kept = trace_of_a_recorded_send(TRACE_CARRIER_MAXIMUM).expect("a carrier at the bound");
+    assert_eq!(kept.trace_carrier.as_str().len(), TRACE_CARRIER_MAXIMUM);
+    assert_eq!(trace_of_a_recorded_send(TRACE_CARRIER_MAXIMUM + 1), None);
 }
 
 #[test]

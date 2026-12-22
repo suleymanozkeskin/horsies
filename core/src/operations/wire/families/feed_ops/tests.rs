@@ -144,16 +144,26 @@ async fn a_wire_unregister_removes_the_reader_once_and_then_finds_it_absent() {
 }
 
 #[tokio::test]
-async fn a_wire_unregister_of_a_name_above_its_bound_is_refused_on_name() {
+async fn a_wire_feed_call_with_an_empty_or_too_long_reader_name_is_refused_on_name() {
     let fixture = WireFixture::new().await;
-    let reply = fixture
-        .call(
-            "unregister_feed_reader",
-            json!({"name": "n".repeat(256)}),
-            &[],
-        )
-        .await;
-    assert_value_refusal(&refused(reply), "TEXT_SIZE_OUT_OF_RANGE", "name");
+    let after = position_text(FeedPositionText::end_of_group(0));
+    for name in [String::new(), "n".repeat(256)] {
+        let calls = [
+            (
+                "register_feed_reader",
+                register_args(&name, ONE_MINUTE_MICROS),
+            ),
+            ("unregister_feed_reader", json!({ "name": name })),
+            (
+                "read_feed",
+                json!({"name": name, "after": after, "max_wait": 0}),
+            ),
+        ];
+        for (operation, args) in calls {
+            let reply = fixture.call(operation, args, &[]).await;
+            assert_value_refusal(&refused(reply), "NAME_INVALID", "name");
+        }
+    }
 }
 
 #[tokio::test]

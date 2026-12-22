@@ -449,7 +449,7 @@ fn a_batch_names_the_item_that_met_a_key_or_a_limit_and_a_single_call_does_not()
         );
         assert!(!set.contains(&RefusalCode::RunLimitFull), "{verb:?}");
         assert_eq!(
-            set.contains(&RefusalCode::BatchItemRefused),
+            set.contains(&RefusalCode::BatchItemKeyConflict),
             keyed,
             "{verb:?}"
         );
@@ -461,7 +461,10 @@ fn a_batch_names_the_item_that_met_a_key_or_a_limit_and_a_single_call_does_not()
                 !set.contains(&RefusalCode::BatchItemRunLimitFull),
                 "{verb:?}"
             );
-            assert!(!set.contains(&RefusalCode::BatchItemRefused), "{verb:?}");
+            assert!(
+                !set.contains(&RefusalCode::BatchItemKeyConflict),
+                "{verb:?}"
+            );
         }
     }
 }

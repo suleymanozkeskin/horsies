@@ -62,7 +62,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{refused_by_codec, step_input_failure};
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
 use std::collections::BTreeSet;
@@ -120,7 +120,7 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::quarantine::StepCallKind;
 
 mod run_stop_end;
 use run_stop_end::end_attempt_stopped_by_its_run_tx;
@@ -458,7 +458,7 @@ where
         },
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+    .map_err(|refusal| step_input_failure(req.step_seq, StepCallKind::RunInlineStep, &refusal))?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -1029,11 +1029,10 @@ fn end_of_returned_body(
                 AfterFailure::EndStep,
             )))
         }
-        Err(refused) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode inline step output: {refused}"),
-            ),
+        Err(refusal) => Err(refused_by_codec(
+            req.step_seq,
+            StepCallKind::RunInlineStep,
+            &refusal,
         )),
     }
 }

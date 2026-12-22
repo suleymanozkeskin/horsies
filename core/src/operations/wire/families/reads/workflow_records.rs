@@ -27,7 +27,9 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepKind, WorkflowStepState};
+use crate::broker::workflow_reads::{
+    StepFailureCode, WorkflowRunDefinition, WorkflowStepKind, WorkflowStepState,
+};
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
@@ -195,6 +197,16 @@ wire_answer_rw!(PublicWorkflowRunFacts {
     wake_up_worker_id: wake_up_worker_id.map(int_of),
     wake_up_crash_count: small_of(wake_up_crash_count),
     wake_up_suspect_count: small_of(wake_up_suspect_count),
+});
+
+wire_answer_rw!(WorkflowRunDefinition {
+    workflow_name: DefinitionNameText = |found| text(&found.workflow_name),
+    version: StoredSmallint = |found| smallint(found.version),
+    form: Code<WorkflowForm> = |found| Code(found.form),
+} reads WorkflowRunDefinition {
+    workflow_name: workflow_name.0,
+    version: small_of(version),
+    form: form.0,
 });
 
 wire_answer_rw!(PublicQuarantine {

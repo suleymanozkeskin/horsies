@@ -107,6 +107,7 @@ members = [
   "DATABASE_SERVER_VERSION_UNSUPPORTED",
   "WAKE_UP_ROUTE_NOT_REGISTERED",
   "TASK_NOT_QUEUED",
+  "DATABASE_CONNECTION_VARIABLE_REFUSED",
 ]
 
 [catalog.CallerTransactionCode]
@@ -168,6 +169,7 @@ members = [
   "CALL_STORAGE_MISMATCH",
   "INPUT_NOT_JSON",
   "ID_GENERATION_FAILED",
+  "TEXT_HAS_NUL",
 ]
 
 [catalog.ReasonCode]

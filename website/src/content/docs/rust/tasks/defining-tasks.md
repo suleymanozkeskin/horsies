@@ -81,7 +81,7 @@ Rules of a definition:
 - A run ref is a value too: a field can have the type `TaskRunRef<..>`, `DurableRunRef<..>` or `GraphRunRef<..>`, `EncodedWorkflowRunRef` for a workflow run of either form, or `AnyRunRef` for a run of any kind. A task run ref is stored as `{"id":"tr_...","task_name":"pay"}`, a workflow run ref as `{"id":"wr_...","form":"DURABLE_FUNCTION","workflow_name":"order","workflow_version":3}`, with `"form":"GRAPH"` for a graph run. A fact that a ref made with `of_id` does not know is `null`. A field of one kind refuses the ref of another kind.
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
 
-List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed: `check` refuses it otherwise.
 
 ## Execution modes, timeout and cancel grace
 
@@ -95,7 +95,7 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 
 The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
-`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. At its timeout an isolated task gets no stop request: the worker kills its child process at once, with both settings. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. At its timeout an isolated task gets no stop request: the worker kills its child process at once, with both settings. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A task with `Execution::Shared` takes no `on_stop_request`: `check` refuses it (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
 ```rust
 use std::time::Duration;

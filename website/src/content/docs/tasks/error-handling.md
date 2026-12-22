@@ -241,7 +241,7 @@ until_stopped: cancelled with TASK_RUN_CANCELLED_BY_OPERATOR
 
 ## Declared Errors
 
-A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass.
+A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass. Two errors of one definition have two codes (`ERROR_CODE_REPEATED`); two definitions can each have an error with the same code.
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.

@@ -71,12 +71,21 @@ _IN_SPEC_NOT_IN_CORE: dict[str, set[str]] = {
 }
 """Names that the v10 public enum has and the generated core catalog has not yet. The test fails when the core catalog adds one."""
 _IN_CORE_NOT_IN_SPEC: dict[str, set[str]] = {
-    # Codes of the Rust client only (a panic strategy; an option that a typed schedule target does not take). The
-    # worker seat check is on this surface.
+    # Codes of other clients (a panic strategy; an option that a typed schedule target does not take; a part of a
+    # microsecond, an execution word that does not fit a body), and the guards of the core that no client can meet.
     'CheckProblemCode': {
         'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND',
         'PANIC_STRATEGY_IS_ABORT',
         'SCHEDULE_OPTION_NOT_FOR_TARGET',
+        'DURATION_NOT_WHOLE_MICROSECONDS',
+        'EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT',
+        'EXECUTION_MODE_BODY_KIND_MISMATCH',
+        'WORKFLOW_NAME_REPEATED',
+        'RUN_LIMIT_SCOPE_INVALID',
+        'DEFINITION_NOT_LISTED',
+        'IMPLEMENTATION_NOT_LISTED',
+        'RETRY_WAIT_COUNT_MISMATCH',
+        'OBSERVED_RUN_NOT_IN_DEFINITIONS',
     },
 }
 """Names that the generated core catalog has and the v10 public enum has not. The test fails when the core catalog removes one."""

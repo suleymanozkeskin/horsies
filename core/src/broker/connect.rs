@@ -207,11 +207,6 @@ pub enum ConnectionSettingsSource {
         role: PoolRole,
         cause: ConnectPlanError,
     },
-    /// A set libpq variable would change the connections of the pool `role`,
-    /// and the core does not apply it. The cause names the variable and what
-    /// to do.
-    #[error("the {role} pool does not open: {cause}")]
-    LibpqVariable { role: PoolRole, cause: UrlError },
 }
 
 /// Why a process did not connect: one variant per step and cause. The pools
@@ -220,11 +215,16 @@ pub enum ConnectionSettingsSource {
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessConnectError {
     /// A file or a variable that the settings name could not be read when the
-    /// pools were built, or a set libpq variable is refused. The check of the
-    /// settings reads no file and no variable, so only the connect finds this.
-    /// Not retryable: the same files and variables are read again.
+    /// pools were built. The check of the settings reads no file and no
+    /// variable, so only the connect finds this. Not retryable: the same files
+    /// and variables are read again.
     #[error("the connection settings are unreadable: {source}")]
     ConnectionSettingsUnreadable { source: ConnectionSettingsSource },
+    /// A set libpq variable would change the connections of the pool `role`,
+    /// and the core does not apply it. The cause names the variable and what
+    /// to do. Not retryable: the environment of the process stays the same.
+    #[error("the {role} pool does not open: {cause}")]
+    ConnectionVariableRefused { role: PoolRole, cause: UrlError },
     /// The pools were refused for a URL or a size that the check of the
     /// settings passed. A defect of the check, not a refusal of the caller.
     #[error("the check passed settings that the pools refuse: {0}")]
@@ -327,6 +327,7 @@ impl ProcessConnectError {
     pub(crate) fn is_retryable(&self) -> bool {
         match self {
             Self::ConnectionSettingsUnreadable { .. }
+            | Self::ConnectionVariableRefused { .. }
             | Self::SettingsRefusedAfterCheck(_)
             | Self::FamilyRefused(_)
             | Self::NoClientFamily
@@ -355,9 +356,9 @@ const fn is_transient(transience: Transience) -> bool {
 }
 
 /// The connect error of a pool settings refusal. A refusal of a URL or a size
-/// is a defect of the check; an unreadable file or variable, and a set libpq
-/// variable that the core does not apply, is the refusal of the caller's
-/// environment. Pure.
+/// is a defect of the check; an unreadable file or variable, or a set libpq
+/// variable that the core does not apply, is a refusal of the environment of
+/// the process. Pure.
 fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
     match error {
         PoolSettingsError::Environment(cause) => {
@@ -371,9 +372,7 @@ fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
             }
         }
         PoolSettingsError::LibpqVariable { role, cause } => {
-            ProcessConnectError::ConnectionSettingsUnreadable {
-                source: ConnectionSettingsSource::LibpqVariable { role, cause },
-            }
+            ProcessConnectError::ConnectionVariableRefused { role, cause }
         }
         refused @ (PoolSettingsError::Url { .. } | PoolSettingsError::Sizing { .. }) => {
             ProcessConnectError::SettingsRefusedAfterCheck(refused)

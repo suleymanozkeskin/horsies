@@ -79,6 +79,20 @@ async function nodeFacts(app: H.Horsies, run: invariants.AnyWorkflowRunRef, node
   return only;
 }
 
+/** The signal wait `node` failed because no signal came in its time. */
+async function checkWaitTimedOut<N extends string, P>(
+  app: H.Horsies,
+  run: H.GraphRunRef<unknown, unknown>,
+  node: string,
+  signal: H.SignalDefinition<N, P, never>,
+): Promise<void> {
+  const read = await app.step(run, node, signal);
+
+  assert.ok(read.kind === "FOUND" && read.value.outcome?.kind === "NOT_COMPLETED", `${node}: ${JSON.stringify(read)}`);
+  assert.ok(read.value.outcome.reason.kind === "SYSTEM_FAILURE", `${node}: ${JSON.stringify(read)}`);
+  assert.equal(read.value.outcome.reason.code, "SIGNAL_WAIT_TIMED_OUT", `${node}: ${JSON.stringify(read)}`);
+}
+
 describe("SIG-03 signal wait nodes take buffered signals by match key and time out", () => {
   for (const mode of MODES) {
     test(`sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_time_out [${mode}]`, async () => {
@@ -199,20 +213,12 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
             financeFacts.state === "ENDED" && financeFacts.end === "FAILED",
             JSON.stringify(financeFacts),
           );
-          const financeStep = await app.step(run, "finance", prog.expenseApproval);
+          await checkWaitTimedOut(app, run, "finance", FinanceApproval);
 
-          assert.equal(financeStep.kind, "FOUND", JSON.stringify(financeStep));
+          const manager = await app.step(run, "manager", ManagerApproval);
 
-          if (financeStep.kind === "FOUND") {
-            const financeOutcome = financeStep.value.outcome as {
-              readonly kind?: string;
-              readonly reason?: { readonly kind?: string; readonly code?: string };
-            };
-
-            assert.equal(financeOutcome.kind, "NOT_COMPLETED", JSON.stringify(financeOutcome));
-            assert.equal(financeOutcome.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(financeOutcome));
-            assert.equal(financeOutcome.reason?.code, "SIGNAL_WAIT_TIMED_OUT", `code of the timed out signal wait: ${JSON.stringify(financeOutcome)}`);
-          }
+          assert.ok(manager.kind === "FOUND", JSON.stringify(manager));
+          assert.deepEqual(manager.value.outcome, { kind: "COMPLETED", value: { approver: "manager-a" } });
 
           const book = await nodeFacts(app, run, "book");
 
@@ -499,19 +505,8 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
               assert.ok(facts.state === "ENDED" && facts.end === "FAILED", `${label}: ${JSON.stringify(facts)}`);
               // guarantee: G04p
               assert.deepEqual(consumed, [], `${label}: ${JSON.stringify(events)}`);
-              const read = await app.step(targetRun, "wait", prog.signalRace);
-
-              assert.equal(read.kind, "FOUND", `${label}: ${JSON.stringify(read)}`);
-
-              const outcome = read.kind === "FOUND" ? read.value.outcome as {
-                readonly kind?: string;
-                readonly reason?: { readonly kind?: string; readonly code?: string };
-              } : undefined;
-
-              assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
-              assert.equal(outcome?.reason?.kind, "SYSTEM_FAILURE", `${label}: ${JSON.stringify(outcome)}`);
               // guarantee: G04p
-              assert.equal(outcome?.reason?.code, "SIGNAL_WAIT_TIMED_OUT", `${label}: ${JSON.stringify(outcome)}`);
+              await checkWaitTimedOut(app, targetRun, "wait", RaceSignal);
 
               if (targetAnswer.kind === "SIGNALED") {
                 assert.equal(accepted.length, 1, `${label}: ${JSON.stringify(accepted)}`);
@@ -580,18 +575,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           const facts = await nodeFacts(app, equal, "wait");
 
           assert.ok(facts.state === "ENDED" && facts.end === "FAILED", JSON.stringify(facts));
-          const read = await app.step(equal, "wait", prog.signalRace);
-
-          assert.equal(read.kind, "FOUND", JSON.stringify(read));
-
-          const outcome = read.kind === "FOUND" ? read.value.outcome as {
-            readonly kind?: string;
-            readonly reason?: { readonly kind?: string; readonly code?: string };
-          } : undefined;
-
-          assert.equal(outcome?.kind, "NOT_COMPLETED", JSON.stringify(outcome));
-          assert.equal(outcome?.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(outcome));
-          assert.equal(outcome?.reason?.code, "SIGNAL_WAIT_TIMED_OUT", JSON.stringify(outcome));
+          await checkWaitTimedOut(app, equal, "wait", RaceSignal);
           await invariants.checkSignalsOnce(app, equal, [["BUFFERED", "NOT_CONSUMED_AT_END"]]);
           await invariants.checkEffectsOnce(url, {
             race_observe: new Set([...labels, EQUAL_LABEL]),

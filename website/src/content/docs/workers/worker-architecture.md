@@ -24,7 +24,7 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
-The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. The app refuses another name when it is created (`NAME_INVALID`).
+The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. The app refuses another length (`NAME_INVALID`) or another character (`NAME_TEXT_INVALID`) when it is created.
 
 A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
 

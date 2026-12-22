@@ -13,6 +13,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec, WorkflowForm};
@@ -27,11 +28,16 @@ use crate::operations::wire::context::members::{
     EndingTaskPolicyWire, HandleWire, LongText, MatchKeyWire, NameText, RunLocationWire,
     SentSignalWire, TaskLocationWire, TimerWire,
 };
-use crate::operations::wire::context::scalars::{FloatText, HostText, Int32, Small, TextSlot};
+use crate::operations::wire::context::scalars::{
+    read_plain_member, FloatText, HostText, Int32, Small, TextSlot,
+};
 use crate::operations::wire::context::CONTEXT_SLOT_BYTES_MAXIMUM;
 pub use crate::operations::wire::families::reads::arguments::ChangeTokenWire;
+use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Span, Text, UserJson};
-use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
+use crate::operations::wire::shape::{Presence, WireShape, WireType, JSON_INTEGER_MAXIMUM};
+use crate::operations::wire::write::{WireOut, WriteWire};
+use crate::telemetry::trace_carrier::log_carrier_above_bound;
 use crate::workflow_engine::change_waiters::SeenToken;
 use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
 use crate::workflow_engine::durable::waits::{AfterOfMember, SignalArrival, WaitUntil};
@@ -327,6 +333,60 @@ context_record! {
     pub struct TraceWire {
         trace_id: Uuid,
         trace_carrier: Text<TRACE_CARRIER_MAXIMUM>,
+    }
+}
+
+impl TraceWire {
+    /// The trace `trace_id` with the carrier text `carrier`; `None` when a
+    /// row cannot store the carrier, which has more than
+    /// [`TRACE_CARRIER_MAXIMUM`] bytes. A trace never refuses a call, so the
+    /// call goes on with no trace. The process logs its first such carrier as
+    /// one warning.
+    pub fn storable(trace_id: Uuid, carrier: String) -> Option<Self> {
+        match carrier.len() > TRACE_CARRIER_MAXIMUM {
+            true => {
+                log_carrier_above_bound(carrier.len());
+                None
+            }
+            false => Some(Self {
+                trace_id,
+                trace_carrier: Text(carrier),
+            }),
+        }
+    }
+}
+
+/// The trace member of a recorded send or start: a [`TraceWire`], or null for
+/// a caller with no span. The reader gives no trace for a carrier that a row
+/// cannot store ([`TraceWire::storable`]), so a trace never refuses a recorded
+/// call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallerTrace(pub Option<TraceWire>);
+
+impl WireShape for CallerTrace {
+    const SHAPE: WireType = <Option<TraceWire>>::SHAPE;
+    const PRESENCE: Presence = <Option<TraceWire>>::PRESENCE;
+}
+
+impl ReadWire for CallerTrace {
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        if from.is_null() {
+            return Ok(Self(None));
+        }
+        from.only_members(TraceWire::NAMES)?;
+        let trace_id: Uuid = read_plain_member(from, "trace_id")?;
+        let carrier = from.member("trace_carrier")?.text()?.to_owned();
+        Ok(Self(TraceWire::storable(trace_id, carrier)))
+    }
+
+    fn read_absent() -> Option<Self> {
+        Some(Self(None))
+    }
+}
+
+impl WriteWire for CallerTrace {
+    fn write(&self, out: &mut WireOut) -> Value {
+        self.0.write(out)
     }
 }
 

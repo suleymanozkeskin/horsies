@@ -47,7 +47,8 @@ async def describe(app: AsyncHorsies, run: TaskRunRef[Job, int, Rejected]) -> st
 | `app.input(run)` | `Found(input)`, typed from the ref. |
 | `app.attempts(task_run)` | `Found(tuple[AttemptFacts])`: `AttemptOpen`, `AttemptReleasedAtDrain` or `AttemptEnded` (`end`, `ended_how`, exit facts). |
 | `app.steps(workflow_run, page_size=n)` | `Found(Page)` of step facts: `StepOpen`, `StepEnded`, `StepSkipped`, `StepReleased`. |
-| `app.step(durable_run, 1, task)` / `app.step(graph_run, 'node_id', task)` | One step of a durable function by number, or one node of a graph by id. The third argument is the definition of the step or node. |
+| `app.step(durable_run, 1, task)` / `app.step(graph_run, 'node_id', task)` | One step of a durable function by number, or one node of a graph by id. The third argument is the definition of the step or node. A step of another definition, or of none (a recorded value, a sleep), gives `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
+| `app.step(graph_run, 'node_id', SignalClass)` | One signal wait node of a graph: `Completed(payload)`, or the failure `SIGNAL_WAIT_TIMED_OUT`. |
 | `app.history(workflow_run, page_size=n)` | The events of a workflow run with UTC times, in order. It takes no task run. |
 | `app.end_hooks(workflow_run)` | The runs that the end hooks started. |
 | `app.published(run, value_decl)` | `Published(value)` or `NotPublishedYet`. |

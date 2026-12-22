@@ -41,6 +41,7 @@ import {
   decodeReadTaskStateAnswer,
   decodeReadWorkflowInputAnswer,
   decodeReadWorkflowPublishedAnswer,
+  decodeReadWorkflowDefinitionAnswer,
   decodeReadWorkflowStateAnswer,
   decodeRepeatAnswer,
   decodeRequestWorkflowEndAnswer,
@@ -83,6 +84,7 @@ import {
   encodeReadTaskState,
   encodeReadWorkflowInput,
   encodeReadWorkflowPublished,
+  encodeReadWorkflowDefinition,
   encodeReadWorkflowState,
   encodeRepeat,
   encodeRequestWorkflowEnd,
@@ -116,6 +118,7 @@ import type {
   RerunWorkflowRunAnsAnswer,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAnsOutcome,
+  ReadStepReqDefinition,
   ReadTaskPublishedAns,
   ReadTaskStateAns,
   ReadWorkflowPublishedAns,
@@ -2239,6 +2242,47 @@ function stepCompleted(decoded: SchemaResult<unknown>): StepOutcomeDecoded {
     : { erased: false, unreadable: true, failure: decoded.error };
 }
 
+
+/** What `app.step` names: the definition that the step runs, or the signal that a signal wait node of a graph waits for. */
+type StepReadDefinition =
+  | TaskDefinition<unknown, unknown, unknown>
+  | DatabaseStepTaskDefinition<unknown, unknown, unknown>
+  | WorkflowDefinition<unknown, unknown, unknown>
+  | SignalDefinition<string, unknown, never>;
+
+/** The definition of a step read as the core compares it with the step, and how the value and the declared errors of the
+ * step decode. */
+interface StepRead {
+  readonly definition: ReadStepReqDefinition;
+  readonly output: Schema<unknown>;
+  readonly errors: readonly AnyErrorDefinition[];
+}
+
+function stepReadOf(definition: StepReadDefinition): StepRead {
+  // A signal is the one definition with no `kind`. The value of its wait is its payload, and the wait declares no error.
+  if (!("kind" in definition)) {
+    // SAFETY: `defineSignal` of this package made the signal with its internal metadata.
+    const signal = definition as unknown as SignalDefinitionInternal<string, unknown, never>;
+
+    return { definition: { kind: "signal", name: signal.name }, output: signal._payloadSchema, errors: [] };
+  }
+
+  // SAFETY: the definition was made by this package with its internal metadata.
+  const { _signature: signature } = definition as unknown as
+    | TaskDefinitionInternal<unknown, unknown, unknown>
+    | DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>
+    | DurableFunctionDefinitionInternal<unknown, unknown, unknown>
+    | GraphDefinitionInternal<unknown, unknown>;
+
+  return {
+    definition: {
+      kind: definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH" ? "workflow" : "task",
+      name: definition.name,
+    },
+    output: signature.output,
+    errors: signature.errors ?? [],
+  };
+}
 
 function decodeStepOutcome(
   out: ReadStepAnsOutcome | null,
@@ -4528,7 +4572,7 @@ export function createHorsiesApp(
     },
 
     async workflowRun(id: WorkflowRunId): Promise<never> {
-      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null, form: "ANY" });
+      const call = encodeReadWorkflowDefinition({ run: workflowRunIdToUuid(id) });
       const reply = await unwrapAsync("app.workflowRun", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4536,13 +4580,13 @@ export function createHorsiesApp(
         return notReadOfRefusal(reply.meta, "app.workflowRun", ledger) as never;
       }
 
-      const ans = decodeReadWorkflowStateAnswer(reply.meta, reply.values);
+      const found = decodeReadWorkflowDefinitionAnswer(reply.meta, reply.values);
 
       const ref = makeWorkflowRunRef<EncodedValue, EncodedValue, EncodedError>(
         id,
-        { name: ans.run.workflowName, version: ans.run.version },
+        { name: found.workflowName, version: found.version },
         true,
-        ans.run.form,
+        found.form,
       );
 
       // SAFETY: the answer is `FOUND` of the call.
@@ -4722,28 +4766,18 @@ export function createHorsiesApp(
       definition:
         | TaskDefinition<I, O, E>
         | DatabaseStepTaskDefinition<I, O, E>
-        | WorkflowDefinition<I, O, E>,
+        | WorkflowDefinition<I, O, E>
+        | SignalDefinition<string, O, never>,
     ): Promise<never> {
       const meta = getWorkflowRefMeta(run);
-
-      const isWorkflow = definition.kind === "DURABLE_FUNCTION" || definition.kind === "GRAPH";
-
-      // SAFETY: the definition was made by this package with its internal metadata.
-      const defInternal = definition as unknown as
-        | TaskDefinitionInternal<I, O, E>
-        | DatabaseStepTaskDefinitionInternal<I, O, E>
-        | DurableFunctionDefinitionInternal<I, O, E>
-        | GraphDefinitionInternal<I, O>;
+      const read = stepReadOf(definition);
 
       const encode = () => encodeReadStep({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
         form: run.form,
         step: typeof stepId === "string" ? { kind: "node", node: stepId } : { kind: "number", number: stepId },
-        definition: {
-          kind: isWorkflow ? "workflow" : "task",
-          name: definition.name,
-        },
+        definition: read.definition,
       });
 
       const reply = await replyTo("app.step", "STEP", { texts: { step: typeof stepId === "string" ? stepId : undefined } }, encode);
@@ -4760,8 +4794,8 @@ export function createHorsiesApp(
         ans.outcome,
         ans.endedAt === null ? null : microsToDate(ans.endedAt),
         ans.stepSeq,
-        defInternal._signature.output,
-        defInternal._signature.errors ?? [],
+        read.output,
+        read.errors,
         "STEP",
       );
 

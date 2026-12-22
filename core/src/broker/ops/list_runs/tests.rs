@@ -529,6 +529,23 @@ async fn a_page_size_out_of_range_a_bad_name_and_a_cursor_of_another_list_are_re
 }
 
 #[test]
+fn a_cursor_of_a_newer_version_is_not_a_malformed_cursor() {
+    use crate::broker::repeat::PageCursorText;
+    use crate::catalog::InvalidCallCode;
+
+    let code_of = |version: u8| {
+        let text = PageCursorText(vec![version, 1, 0, 0])
+            .to_text()
+            .expect("text");
+        RunListCursor::parse(&text)
+            .expect_err("no cursor of this version")
+            .invalid_call_code()
+    };
+    assert_eq!(code_of(0), InvalidCallCode::TextFormMalformed);
+    assert_eq!(code_of(2), InvalidCallCode::TextFromNewerFormat);
+}
+
+#[test]
 fn every_cursor_round_trips_through_its_text_form() {
     let run_id = Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
     for cursor in [

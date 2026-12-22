@@ -84,7 +84,7 @@ Rules of a definition:
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
 
-List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`STEP_CALL_NOT_IN_DEFINITIONS`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` or `DEFINITION_REFERENCED_NOT_LISTED`).
 A task that is only sent: a send gives `NotSent` with `TASK_NOT_REGISTERED` when no worker registered it.
 
 ## Execution modes
@@ -148,7 +148,7 @@ impl Task for RenderReport {
   Put blocking work in a `BlockingTask`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`.
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `IsolatedProcesses` group.
   With the default `Retry::none()` the run ends failed.

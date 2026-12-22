@@ -238,7 +238,8 @@ with `app.end_hooks(&run)`. A step or a node whose start is refused (a full run 
 ## Register and Start
 
 List every definition in `Definitions` with `.graph::<D>()`, `.durable_function::<D>()`, `.task::<T>()` and
-`.blocking_task::<T>()`. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+`.blocking_task::<T>()`. A definition that another definition uses must be listed: `check` refuses a step or child call of an unlisted
+definition with `STEP_CALL_NOT_IN_DEFINITIONS`, and a graph node with `NODE_DEFINITION_NOT_IN_DEFINITIONS`.
 
 ```rust
 use horsies::{Client, Reason, StartOutcome, WaitAnswer};
@@ -277,7 +278,7 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 }
 ```
 
-- Reads: `app.state(&run)` gives `Ok(TaskRunState)` for a task or a workflow run state for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
+- Reads: `app.state(&run)` gives `Ok(TaskRunState)` for a task or a workflow run state for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
 - Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen` or `NoNewValueYet`), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
 - Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).

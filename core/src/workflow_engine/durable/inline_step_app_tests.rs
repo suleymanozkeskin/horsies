@@ -669,7 +669,7 @@ async fn every_operation(attempt: AttemptHandle, targets: Targets) -> Replies {
 
 /// The reads of a workflow run and the commands on workflow runs, with their
 /// arguments.
-fn calls_on(targets: &Targets) -> [(&'static str, Value); 9] {
+fn calls_on(targets: &Targets) -> [(&'static str, Value); 10] {
     const REASON: &str = "a call of a step";
     let on = |run: Uuid| json!({ "run": run.to_string(), "reason": REASON });
     let ending = |run: Uuid| {
@@ -690,6 +690,10 @@ fn calls_on(targets: &Targets) -> [(&'static str, Value); 9] {
     unblock["quarantine"] = json!(targets.quarantine.to_string());
     [
         ("read_workflow_state", read),
+        (
+            "read_workflow_definition",
+            json!({ "run": targets.signalled.to_string() }),
+        ),
         ("read_workflow_published", value),
         ("pause_workflow_run", on(targets.paused)),
         ("resume_workflow_run", on(targets.paused)),

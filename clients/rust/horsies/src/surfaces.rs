@@ -280,6 +280,10 @@ pub(crate) async fn schedule_fire(
     reason: &str,
 ) -> FireOutcome {
     let call = CallName::FireSchedule;
+    let fire_time = match wire::wire_instant(call, "fire_time", fire_time) {
+        Ok(fire_time) => fire_time,
+        Err(invalid) => return FireOutcome::NotFired(reason_of_invalid(invalid)),
+    };
     let request = match Args::new()
         .plain("name", json!(name))
         .typed("fire_time", &fire_time)
@@ -425,11 +429,12 @@ pub(crate) async fn schedule_fires(
     if let Some(after) = page.after_cursor() {
         args = args.plain("after", json!(after.as_text()));
     }
-    if let Some(from_at) = from {
-        args = args.typed("from_at", &from_at);
-    }
-    if let Some(to_at) = to {
-        args = args.typed("to_at", &to_at);
+    for (field, time) in [("from_at", from), ("to_at", to)] {
+        if let Some(time) = time {
+            let time = wire::wire_instant(call, field, time)
+                .map_err(reason_of_invalid::<ScheduleFiresReadReason>)?;
+            args = args.typed(field, &time);
+        }
     }
     let request = args
         .read::<FiresArgs>(call)
@@ -587,6 +592,26 @@ fn forbid(filter: &RunFilter, task_state: bool, workflow_state: bool, end: bool,
 }
 
 /// The filter of the core for `filter`.
+/// Checks the name and the time bound of a filter.
+///
+/// Errors: `InvalidCall` for a name that is empty, above its bound or has a NUL character, and for a time that the wire
+/// does not hold ([`wire::wire_instant`]). Pure.
+fn check_filter(filter: &RunFilter) -> Result<(), InvalidCall> {
+    let call = CallName::ListRuns;
+    let name = match (&filter.name, &filter.definition) {
+        (Some(name), _) => Some(name.as_str()),
+        (None, Some((name, _))) => Some(*name),
+        (None, None) => None,
+    };
+    if let Some(name) = name {
+        wire::registered_name(call, "filter", name)?;
+    }
+    if let Some(before) = filter.before {
+        wire::wire_instant(call, "filter", before)?;
+    }
+    Ok(())
+}
+
 fn core_filter_of(filter: &RunFilter) -> CoreRunFilter {
     let before = filter
         .before
@@ -823,7 +848,7 @@ pub(crate) async fn list_runs(
             Err(error) => {
                 return Err(reason_of_invalid(wire::invalid_call(
                     CallName::ListRuns,
-                    InvalidCallCode::CursorOfAnotherList,
+                    crate::link::invalid_call_code_of_core(error.invalid_call_code()),
                     "after",
                     error.to_string(),
                 )));
@@ -834,6 +859,7 @@ pub(crate) async fn list_runs(
         Ok(size) => size,
         Err(refused) => return Err(reason_of_invalid(refused)),
     };
+    check_filter(&filter).map_err(reason_of_invalid::<ListRunsReason>)?;
     let request = ListRunsRequest {
         filter: core_filter_of(&filter),
         page_size,
@@ -957,7 +983,7 @@ fn feed_reader_name(
     horsies_core::operations::feed::FeedReaderName::parse(name).map_err(|error| {
         wire::invalid_call(
             call,
-            InvalidCallCode::NameInvalid,
+            crate::link::invalid_call_code_of_core(error.invalid_call()),
             "name",
             error.to_string(),
         )

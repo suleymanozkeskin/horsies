@@ -280,7 +280,7 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - `context.role` is the role of the value. `context.root` is the root of its run tree.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
-- A `ctx` call of a durable body whose value the codec refuses quarantines the run, and records nothing. Repair the codec, then unblock the run: the next wake-up makes the call again.
+- A `ctx` call of a durable body whose value the codec refuses quarantines the run with `STEP_START_DEPLOYMENT_PROBLEM`, and records nothing. The detail names the number of the step and `VALUE_CODEC_REFUSED`; one warning of the worker has the text of the refusal. Repair the codec, then unblock the run: the next wake-up makes the call again.
 - A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
 - The codec does not see the text of an error. So the text about a refused value holds no part of the value: it names the place by declared names and by positions, as `prices[entry 2]`, what the type wants, and the kind that was found. The words of your own validator, reader or exception are stored as you write them.
 - Every process of a deployment must configure the same codec.

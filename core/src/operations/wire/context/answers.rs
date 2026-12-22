@@ -23,12 +23,12 @@ use crate::host::step_statements::{
     STEP_STATEMENT_ROWS_MAXIMUM,
 };
 use crate::operations::wire::context::members::{
-    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, MessageText,
-    NameText, RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
+    name_text_of, AbsenceWire, KnownRunLocationWire, KnownSentSignalWire, LongText, NameText,
+    RunEndKindWire, SignalDeliveryWire, StepOutcomeWire,
 };
 use crate::operations::wire::context::request_members::StepDatumWire;
 use crate::operations::wire::context::scalars::{
-    Count, EpochMicros, Int32, SlotNumber, Unsigned32,
+    Count, EpochMicros, Int32, MessageText, SlotNumber, Unsigned32,
 };
 use crate::operations::wire::context::{
     POSTGRES_NAME_BYTES_MAXIMUM, SQLSTATE_TEXT_BYTES, STEP_ROW_COLUMNS_MAXIMUM,
@@ -77,13 +77,13 @@ impl From<StepStatementFailure> for StatementFailureWire {
         match failure {
             StepStatementFailure::ServerRefused { sqlstate, message } => Self::ServerRefused {
                 sqlstate: Text(sqlstate),
-                message: Text(message),
+                message: MessageText(message),
             },
             StepStatementFailure::NotSent { message } => Self::NotSent {
-                message: Text(message),
+                message: MessageText(message),
             },
             StepStatementFailure::OutcomeUnknown { message } => Self::OutcomeUnknown {
-                message: Text(message),
+                message: MessageText(message),
             },
         }
     }

@@ -298,14 +298,11 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           const feedSteps = steps.filter((step) => step.kind === "SEND");
 
           assert.equal(feedSteps.length, 1, JSON.stringify(feedSteps));
-          const feedNumber = feedSteps[0]?.number;
+          const feedStep = feedSteps[0];
 
-          assert.ok(feedNumber !== undefined, "no send step");
-          const sendStep = await app.step(run, feedNumber, prog.quoteFeed);
-
-          assert.equal(sendStep.kind, "FOUND", JSON.stringify(sendStep));
-          const feedRunId = endedStepRun(sendStep, "quote_feed step");
-          const feed = prog.quoteFeed.ref(feedRunId as H.TaskRunId);
+          assert.ok(feedStep !== undefined, "no send step");
+          const feedNumber = feedStep.number;
+          const feed = prog.quoteFeed.ref(invariants.taskRunIdOfStep(feedStep));
           const feedEnd = await app.wait(feed, { maxWait: H.Duration.microseconds(0) });
 
           assert.deepEqual(feedEnd, { kind: "COMPLETED", value: { sku: SKU } }, JSON.stringify(feedEnd));

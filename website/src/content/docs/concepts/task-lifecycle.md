@@ -202,7 +202,7 @@ state: ENDED FAILED
 
 - `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
 - A `Deadline` is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
-- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds. A blocking SHARED task takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). An ISOLATED task is killed after the grace unless it sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`.
+- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds. A blocking SHARED task takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). An ISOLATED task is killed after the grace unless it sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`. Only an ISOLATED task takes `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
 ## Workflow Runs
 

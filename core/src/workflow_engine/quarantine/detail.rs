@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{DeployCode, QuarantineReason};
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
+use crate::core::value_codec::ValueCodecError;
 
 /// The most bytes of the stored form of one text of a detail (8 KiB).
 pub const QUARANTINE_DETAIL_TEXT_MAXIMUM: usize = 8 * 1024;
@@ -136,8 +137,8 @@ pub enum StepDefinitionMiss {
     NotListed,
 }
 
-/// The record that did not read, or the value that did not encode for storage
-/// (reason 7).
+/// The record that did not read, or the value whose stored form is above the
+/// bound of its column (reason 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UnreadableRecord {
@@ -154,9 +155,9 @@ pub enum UnreadableRecord {
     RecordedCall,
     /// The stored answer of a wait step.
     WaitAnswer,
-    /// A value of the run (a step input or output, a published value, a
-    /// recorded value, a signal payload, a reply) that the codec did not encode
-    /// for storage.
+    /// A value of a graph run (the static input of a node, the output) whose
+    /// stored form is above the bound of its column. A value that the codec
+    /// refuses is [`QuarantineDetail::value_refused_by_codec`].
     ValueToStore,
 }
 
@@ -245,6 +246,9 @@ pub enum StepCallKind {
     ReadOtherRun,
     WaitFirst,
     WaitAll,
+    RecordValue,
+    Publish,
+    Reply,
 }
 
 /// The recorded call that sends or starts a run outside the run (reason 16).
@@ -331,7 +335,8 @@ pub enum QuarantineDetail {
     },
     /// 13: a step's end hook names a target that is not registered.
     EndHookTargetNotInDefinitions { step_seq: i32, target: DetailTarget },
-    /// 14: a step start met a deployment cause; no step was written.
+    /// 14: a step met a deployment cause, for example a value that the codec
+    /// refuses; the call wrote nothing.
     StepStartDeploymentProblem {
         step_seq: i32,
         call: StepCallKind,
@@ -414,6 +419,27 @@ impl QuarantineDetail {
         Self::RecordUnreadable {
             record,
             cause: DetailText::cut(cause),
+        }
+    }
+
+    /// The detail of a value of the step `step_seq` that the codec refused
+    /// with `refusal` (reason 14): the codec can encode the value later, so an
+    /// unblock runs the call again. The stored detail holds the code only;
+    /// one warning gives the text of the refusal. Pure but for the log.
+    pub(crate) fn value_refused_by_codec(
+        step_seq: i32,
+        call: StepCallKind,
+        refusal: &ValueCodecError,
+    ) -> Self {
+        tracing::warn!(
+            step_seq,
+            call = call_words(call),
+            "the value codec refused a value of the step: {refusal}"
+        );
+        Self::StepStartDeploymentProblem {
+            step_seq,
+            call,
+            deploy_code: DeployCode::ValueCodecRefused,
         }
     }
 
@@ -614,6 +640,9 @@ pub const fn call_code(call: StepCallKind) -> u8 {
         StepCallKind::ReadOtherRun => 13,
         StepCallKind::WaitFirst => 14,
         StepCallKind::WaitAll => 15,
+        StepCallKind::RecordValue => 16,
+        StepCallKind::Publish => 17,
+        StepCallKind::Reply => 18,
     }
 }
 
@@ -776,6 +805,9 @@ const fn call_words(call: StepCallKind) -> &'static str {
         StepCallKind::ReadOtherRun => "read_other_run",
         StepCallKind::WaitFirst => "wait_first",
         StepCallKind::WaitAll => "wait_all",
+        StepCallKind::RecordValue => "record",
+        StepCallKind::Publish => "publish",
+        StepCallKind::Reply => "reply",
     }
 }
 
@@ -865,6 +897,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseServerVersionUnsupported => 68,
         DeployCode::WakeUpRouteNotRegistered => 69,
         DeployCode::TaskNotQueued => 70,
+        DeployCode::DatabaseConnectionVariableRefused => 71,
     }
 }
 

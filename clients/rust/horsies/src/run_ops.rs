@@ -2,15 +2,18 @@
 //! [`RunRef`](crate::RunRef) and [`Repeatable`](crate::Repeatable): they live in a private module, so no program names
 //! them, and a generic call of the client (`wait<R: RunRef>`) reaches the code of its kind through them.
 
+use std::convert::Infallible;
 use std::time::Duration;
 
 use horsies_core::operations::reads::ExpectedForm;
+use horsies_core::operations::reads::public_state::PublicWorkflowStep;
 use horsies_core::operations::wire::context::request_members::RefFormWire;
+use horsies_core::operations::wire::families::reads::StepDefinition;
 
 use crate::calls::BoxedCall;
 use crate::client::ClientShared;
 use crate::code_sets::*;
-use crate::definitions::{HorsiesError, NoError, PublishedValue, Value};
+use crate::definitions::{DefinitionRef, HorsiesError, NoError, PublishedValue, Signal, Value};
 use crate::json_values::value_of_json;
 use crate::link::CallRunner;
 use crate::outcomes::{
@@ -20,7 +23,7 @@ use crate::outcomes::{
 use crate::reasons::*;
 use crate::refusal_map::FromAnyRefusal;
 use crate::runs::*;
-use crate::{commands, reads};
+use crate::{commands, reads, wire};
 
 /// A stored error, read from its code and its data text. A declared error type reads its data (the code is inside the
 /// stored form of the enum); [`EncodedError`] keeps both as they are.
@@ -216,9 +219,47 @@ pub trait RunOps: Sized {
         read: horsies_core::host::RecordedRead,
     ) -> Result<Self::OpsState, horsies_core::host::RecordedRead>;
     /// The outcome that a step of this kind of run has in a step read. `None`: the step has no outcome yet.
-    fn step_outcome(
-        step: &horsies_core::operations::reads::public_state::PublicWorkflowStep,
-    ) -> Result<Option<Self::OpsStep>, StepReadFailure>;
+    fn step_outcome(step: &PublicWorkflowStep) -> Result<Option<Self::OpsStep>, StepReadFailure>;
+}
+
+/// What a step read does with the definition that it names. A supertrait of the public sealed trait
+/// [`StepReadDefinition`](crate::StepReadDefinition). `O`: how a step of the definition ends.
+pub trait StepReadOps<O> {
+    /// The definition, as the core compares it with the step.
+    ///
+    /// Errors: `NameInvalid` for a name that is empty or above its bound.
+    fn named_definition(&self) -> Result<StepDefinition, InvalidCall>;
+    /// How `step` ended, read as a step of this definition. `None`: it has not ended.
+    fn outcome_of(step: &PublicWorkflowStep) -> Result<Option<O>, StepReadFailure>;
+}
+
+impl<R: RunRef> StepReadOps<R::StepOutcome> for DefinitionRef<R> {
+    fn named_definition(&self) -> Result<StepDefinition, InvalidCall> {
+        let name = wire::registered_name(CallName::Step, "definition", self.name())?;
+        Ok(match self.version() {
+            // Only a workflow has a version.
+            Some(_) => StepDefinition::Workflow(name),
+            None => StepDefinition::Task(name),
+        })
+    }
+
+    fn outcome_of(step: &PublicWorkflowStep) -> Result<Option<R::StepOutcome>, StepReadFailure> {
+        R::step_outcome(step)
+    }
+}
+
+impl<P: Value> StepReadOps<Result<P, StepError<NoError, SignalWaitEndReason>>>
+    for Signal<P, Infallible>
+{
+    fn named_definition(&self) -> Result<StepDefinition, InvalidCall> {
+        wire::registered_name(CallName::Step, "definition", self.name()).map(StepDefinition::Signal)
+    }
+
+    fn outcome_of(
+        step: &PublicWorkflowStep,
+    ) -> Result<Option<Result<P, StepError<NoError, SignalWaitEndReason>>>, StepReadFailure> {
+        reads::signal_wait_outcome(step)
+    }
 }
 
 /// `Client::repeat` of a lost call: `O` is the outcome of the repeat.
@@ -313,7 +354,7 @@ macro_rules! run_ops_impl {
                 -> Result<$state, horsies_core::host::RecordedRead> {
                 $recorded_state(read)
             }
-            fn step_outcome(step: &horsies_core::operations::reads::public_state::PublicWorkflowStep)
+            fn step_outcome(step: &PublicWorkflowStep)
                 -> Result<Option<$step>, StepReadFailure> {
                 $step_outcome(step)
             }
@@ -372,7 +413,7 @@ run_ops_impl!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horsies_core::operations::reads::public_state::{PublicStepOutcome, PublicWorkflowStep};
+    use horsies_core::operations::reads::public_state::PublicStepOutcome;
     use horsies_core::operations::reads::{DecodedValue, WorkflowStepKind, WorkflowStepState};
 
     fn succeeded_step(value: &str) -> PublicWorkflowStep {

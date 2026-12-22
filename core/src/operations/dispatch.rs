@@ -284,7 +284,7 @@ pub(crate) async fn dispatch<O: CoreOperation>(
         mode,
         &repair,
     );
-    settle(
+    let answered = settle(
         applied,
         O::CALL,
         subject,
@@ -293,5 +293,8 @@ pub(crate) async fn dispatch<O: CoreOperation>(
         faults,
         O::PROGRESS_WRITE_ANSWER,
     )
-    .await
+    .await;
+    #[cfg(test)]
+    crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<O, _>(&answered);
+    answered
 }

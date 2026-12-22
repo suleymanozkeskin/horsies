@@ -27,15 +27,16 @@ use crate::core::workflow::definition::{
 };
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
 use crate::operations::wire::families::sends::values::{
-    DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire, TraceWire,
-    WorkflowDeadlineWire,
+    CallerTrace, DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire,
+    TraceWire, WorkflowDeadlineWire,
 };
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader};
 use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+    CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, TextHasNul,
+    WorkflowRunId,
 };
 use crate::wire_request;
 use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
@@ -69,6 +70,40 @@ wire_request!(TaskTarget {
     name: RegisteredName => CallField::Task,
 });
 
+/// The queue that a send names. No deployment registers a name above
+/// [`QUEUE_NAME_MAX_BYTES`] bytes, so the reader takes such a text, and the read
+/// of the registry refuses it with `QUEUE_NOT_REGISTERED`, as every other name
+/// that is not registered. A call for an app outbox reads no registry: its
+/// prepare step refuses the text with `QUEUE_NAME_INVALID`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueOption(pub String);
+
+impl WireShape for QueueOption {
+    const SHAPE: WireType = <Text<QUEUE_NAME_MAX_BYTES> as WireShape>::SHAPE;
+}
+
+impl ReadWire for QueueOption {
+    /// Errors: `TEXT_HAS_NUL` for a NUL character.
+    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
+        let text = from.text()?;
+        TextHasNul::check(text)
+            .map(|()| Self(text.to_owned()))
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
+    }
+}
+
+impl WriteWire for QueueOption {
+    fn write(&self, _out: &mut WireOut) -> Value {
+        Value::String(self.0.clone())
+    }
+}
+
+impl From<QueueOption> for String {
+    fn from(queue: QueueOption) -> Self {
+        queue.0
+    }
+}
+
 /// One task run to send: the v9 `input`, `key`, `deadline`, `delay`,
 /// `priority` (none: the priority of the queue that the run goes to), `queue`
 /// (none: the queue of the task) and `retention` (the task's retention when
@@ -80,7 +115,7 @@ wire_request!(TaskTarget {
 pub struct TaskItem {
     pub input: UserJson,
     pub priority: Option<TaskPriority>,
-    pub queue: Option<Text<QUEUE_NAME_MAX_BYTES>>,
+    pub queue: Option<QueueOption>,
     pub retention: Option<RetentionWire>,
     pub due: DueWire,
     pub deadline: Option<TaskDeadlineWire>,
@@ -93,7 +128,7 @@ pub struct TaskItem {
 wire_request!(TaskItem {
     input: UserJson => CallField::Input,
     priority: Option<TaskPriority> => CallField::Priority,
-    queue: Option<Text<QUEUE_NAME_MAX_BYTES>> => CallField::Task,
+    queue: Option<QueueOption> => CallField::Task,
     retention: Option<RetentionWire> => CallField::Retention,
     due: DueWire => CallField::Delay,
     deadline: Option<TaskDeadlineWire> => CallField::Deadline,
@@ -113,7 +148,7 @@ pub struct SendTaskRequest {
 
 wire_request!(SendTaskRequest {
     task: TaskTarget => CallField::Task,
-    trace: Option<TraceWire> => CallField::Input,
+    trace: CallerTrace => CallField::Input,
     item: TaskItem => CallField::Input,
 });
 
@@ -128,7 +163,7 @@ pub struct SendTaskBatchRequest {
 
 wire_request!(SendTaskBatchRequest {
     task: TaskTarget => CallField::Task,
-    trace: Option<TraceWire> => CallField::Input,
+    trace: CallerTrace => CallField::Input,
     items: Items<TaskItem, BATCH_ITEM_MAXIMUM> => CallField::Items,
 });
 
@@ -199,7 +234,7 @@ pub struct StartWorkflowRequest {
 
 wire_request!(StartWorkflowRequest {
     workflow: WorkflowTarget => CallField::Workflow,
-    trace: Option<TraceWire> => CallField::Input,
+    trace: CallerTrace => CallField::Input,
     item: WorkflowItem => CallField::Input,
 });
 
@@ -213,7 +248,7 @@ pub struct StartWorkflowBatchRequest {
 
 wire_request!(StartWorkflowBatchRequest {
     workflow: WorkflowTarget => CallField::Workflow,
-    trace: Option<TraceWire> => CallField::Input,
+    trace: CallerTrace => CallField::Input,
     items: Items<WorkflowItem, BATCH_ITEM_MAXIMUM> => CallField::Items,
 });
 
@@ -239,7 +274,7 @@ wire_request!(RerunTaskRunRequest {
     source: TaskRunId => CallField::Source,
     reason: ReasonText => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
-    trace: Option<TraceWire> => CallField::Reason,
+    trace: CallerTrace => CallField::Reason,
     run: Option<TaskRunId> => CallField::Run,
     task: Option<RegisteredName> => CallField::Task,
 });
@@ -269,7 +304,7 @@ wire_request!(RerunWorkflowRunRequest {
     source: WorkflowRunId => CallField::Source,
     reason: ReasonText => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
-    trace: Option<TraceWire> => CallField::Reason,
+    trace: CallerTrace => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,
     workflow: Option<WorkflowTarget> => CallField::Workflow,
     form: Option<WorkflowForm> => CallField::Workflow,
@@ -323,7 +358,7 @@ pub struct SignalOrStartWorkflowRequest {
 
 wire_request!(SignalOrStartWorkflowRequest {
     workflow: WorkflowTarget => CallField::Workflow,
-    trace: Option<TraceWire> => CallField::Input,
+    trace: CallerTrace => CallField::Input,
     item: WorkflowItem => CallField::Input,
     signal: SignalWire => CallField::Payload,
 });
@@ -336,12 +371,8 @@ impl WireShape for KeyText {
 
 impl ReadWire for KeyText {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        KeyText::new(from.text()?.to_owned()).map_err(|refused| {
-            from.refuse(
-                crate::catalog::InvalidCallCode::TextSizeOutOfRange,
-                refused.to_string(),
-            )
-        })
+        KeyText::new(from.text()?.to_owned())
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

@@ -1,6 +1,6 @@
-//! The reads and the waits on the wire (v9 `state`, `input`, `published`,
-//! `attempts`, `steps`, `step`, `end_hooks`, `history`, `wait`, `wait_change`,
-//! `wait_published`, `wait_reply` and `wait_output`).
+//! The reads and the waits on the wire (v9 `state`, `workflow_run`, `input`,
+//! `published`, `attempts`, `steps`, `step`, `end_hooks`, `history`, `wait`,
+//! `wait_change`, `wait_published`, `wait_reply` and `wait_output`).
 //!
 //! The request of each operation is the operation itself: its members read
 //! into the final typed value here, so `build` has nothing to resolve. A wait
@@ -41,9 +41,9 @@ mod tests;
 use crate::operations::reads::{
     ExpectedDefinition, ExpectedForm, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep,
     ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
-    ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState, WaitChange, WaitChangeAfter,
-    WaitOutput, WaitReply, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun,
-    WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
+    ReadWorkflowDefinition, ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState,
+    WaitChange, WaitChangeAfter, WaitOutput, WaitReply, WaitTaskPublished, WaitTaskPublishedAfter,
+    WaitTaskRun, WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
 };
 use crate::operations::wire::operation::{ReachedFrom, WireCallKind, WireOperation};
 use crate::operations::NoWaitOperation;
@@ -129,6 +129,15 @@ wire_request!(ReadWorkflowState {
 wire_read!(
     ReadWorkflowState,
     "read_workflow_state",
+    ReachedFrom::AppAndAttempt
+);
+
+wire_request!(ReadWorkflowDefinition {
+    run: WorkflowRunId => CallField::Run,
+});
+wire_read!(
+    ReadWorkflowDefinition,
+    "read_workflow_definition",
     ReachedFrom::AppAndAttempt
 );
 
@@ -331,6 +340,7 @@ const fn no_wait_reached_from_attempt<O: NoWaitOperation + WireOperation>() -> b
 const _: () = assert!(
     no_wait_reached_from_attempt::<ReadTaskState>()
         && no_wait_reached_from_attempt::<ReadWorkflowState>()
+        && no_wait_reached_from_attempt::<ReadWorkflowDefinition>()
         && no_wait_reached_from_attempt::<ReadTaskPublished>()
         && no_wait_reached_from_attempt::<ReadWorkflowPublished>(),
     "each read that waits for nothing is reached from the body of an attempt"
@@ -361,6 +371,7 @@ const _: () = assert!(
 crate::wire_family!(
     ReadTaskState,
     ReadWorkflowState,
+    ReadWorkflowDefinition,
     ReadTaskInput,
     ReadWorkflowInput,
     ReadTaskPublished,

@@ -120,6 +120,42 @@ fn batch_started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     }
 }
 
+/// The core stores this expression as JSON text of 282 bytes, above the bound of an expression.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires() {
+    let database = TestDatabase::create().await;
+    let schedule = Schedule::new(
+        "days_and_weekdays",
+        DoubleTask::call(10),
+        SchedulePattern::cron("0 9 1,15 * 1-5"),
+        Tz::UTC,
+        1,
+    );
+    let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
+        defs().schedule(schedule),
+        TestSettings::new(database.url().to_owned()),
+        async |rt| {
+            // Seven days hold a weekday, so the schedule is due at least one time.
+            let _now = rt
+                .clock()
+                .advance(Duration::from_secs(7 * 24 * 3600))
+                .await
+                .expect("the time moves");
+            let _steps = rt.run_until_idle(100).await.expect("the engine is idle");
+            let fires = rt
+                .app()
+                .schedules()
+                .fires("days_and_weekdays", None, None, PageRequest::first(10))
+                .await
+                .expect("read fires");
+            assert!(!fires.items.is_empty());
+            Ok(())
+        },
+    )
+    .await;
+    scope.expect("the test runtime opens and closes");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_limits_schedules_batches_and_list_runs_work_e2e() {
     let database = TestDatabase::create().await;

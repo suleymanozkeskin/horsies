@@ -31,10 +31,10 @@ use crate::operations::wire::context::members::{
     ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
-    ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros,
-    ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire, ReadWhatWire,
-    RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText, StartDeadlineWire,
-    StepDatumWire, TaskDeadlineWire, TraceWire, WaitMemberWire, WaitUntilWire,
+    CallerTrace, ChildDeadlineWire, CommandActionWire, ComputedWire, DedupWire, DueWire,
+    DurationMicros, ExpectedWorkflowWire, HookTargetWire, OnceWire, PlainTextSlot, ReadTargetWire,
+    ReadWhatWire, RefDefinitionWire, RetryWire, SignalArrivalWire, SignalNameText,
+    StartDeadlineWire, StepDatumWire, TaskDeadlineWire, WaitMemberWire, WaitUntilWire,
 };
 use crate::operations::wire::context::scalars::{
     Count, EngineList, SlotNumber, Small, StepPriority,
@@ -304,7 +304,7 @@ context_record! {
         /// form of a send: the core makes its key, with the recording run as
         /// the creating run.
         run_limit: Option<RunLimitWire>,
-        trace: Option<TraceWire>,
+        trace: CallerTrace,
         sent_at: Option<DateTime<Utc>>,
     }
 }
@@ -328,7 +328,7 @@ impl SendCall {
             declared_run_limit: self
                 .run_limit
                 .map(|limit| limit.declared(Some(recording_run))),
-            trace: self.trace.map(Into::into),
+            trace: self.trace.0.map(Into::into),
             sent_at: self.sent_at,
         }
     }
@@ -350,7 +350,7 @@ context_record! {
         /// form of a send: the core makes its key, with the recording run as
         /// the creating run.
         run_limit: Option<RunLimitWire>,
-        trace: Option<TraceWire>,
+        trace: CallerTrace,
         started_at: Option<DateTime<Utc>>,
     }
 }
@@ -373,7 +373,7 @@ impl StartCall {
             declared_run_limit: self
                 .run_limit
                 .map(|limit| limit.declared(Some(recording_run))),
-            trace: self.trace.map(Into::into),
+            trace: self.trace.0.map(Into::into),
             started_at: self.started_at,
         }
     }

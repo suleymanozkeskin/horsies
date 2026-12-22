@@ -12,7 +12,7 @@ processes and the workflow policy. `app.serve().await` runs the worker of a clie
 worker only sends, reads and commands.
 
 The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`.
-`Client::create` refuses another name with `NAME_INVALID`.
+`Client::create` refuses another length with `NAME_INVALID` and another character with `NAME_TEXT_INVALID`.
 
 ## Build a Worker
 

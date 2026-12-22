@@ -40,7 +40,7 @@ from tests.e2e.generated.invalid import (
 from tests.e2e.generated.invalid_catalog import (
     NOT_MET_CHECK_CODES,
     NOT_MET_GRAPH_VARIANTS,
-    RUST_ONLY_CODES,
+    CODES_THE_CLIENT_DOES_NOT_LIST,
     LIVE_CHECK,
     all_check_codes,
     check_code_origins,
@@ -290,8 +290,8 @@ def test_every_check_problem_code_is_met_by_a_mutation_or_listed_with_a_reason()
     met = check_codes_met()
     live = frozenset(code for code in codes if origins[code] == 'Live')
     listed = frozenset(NOT_MET_CHECK_CODES)
-    assert len(codes) == 149, 'the Python list of codes changed: update the reasons'
-    assert set(origins) - codes == set(RUST_ONLY_CODES), 'the codes of the core that the Python enum lacks'
+    assert len(codes) == 143, 'the Python list of codes changed: update the reasons'
+    assert set(origins) - codes == set(CODES_THE_CLIENT_DOES_NOT_LIST), 'the codes of the core that the Python enum lacks'
     assert codes <= set(origins), f'a code with no origin: {sorted(codes - set(origins))}'
     assert met & listed == frozenset(), f'met and listed: {sorted(met & listed)}'
     assert met & live == frozenset(), f'a live check code met by a static mutation: {sorted(met & live)}'

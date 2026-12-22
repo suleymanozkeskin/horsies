@@ -1417,9 +1417,9 @@ class AsyncOps:
 
     async def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
-        meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
-        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-        return decode_list_runs_reply(answered, ans_meta, ans_values)
+        return await _run(
+            self._core, build_list_runs_call(filter, page_size=page_size, after=after), NotRead, decode_list_runs_reply
+        )
 
     async def health(self) -> HealthOutcome:
         meta, values = wo.encode_read_health(wo.ReadHealthReq())
@@ -1881,6 +1881,9 @@ class AsyncHorsies(AsyncNoWaitApp):
 
     @overload
     async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
+
+    @overload
+    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]: ...
 
     async def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
         meta, values = build_step_call(run, step, definition)

@@ -877,6 +877,14 @@ def _definition_words(definition: str) -> set[str]:
     return {word for word in re.split(r"\s+or\s+|,\s*", definition) if word}
 
 
+def _definition_names(resolver: Resolver, annotation: ast.expr | None) -> set[str]:
+    """The definition type names of the `definition` parameter of an overload (none: no such parameter). A signal is
+    declared as a class, so its annotation is `type[S]`."""
+    if annotation is None:
+        return set()
+    return {"Signal" if use.name == "type" else use.name for use in resolver.flatten(annotation)}
+
+
 def check_found_values(model: model_module.Model, package: PyPackage, resolver: Resolver, report: Report) -> None:
     """The end reasons inside the Found value of `app.step`: for each overload by its definition kind, the reasons of the
     `NotCompleted` ends of the `StepState` and the exact codes of each coded reason."""
@@ -890,7 +898,7 @@ def check_found_values(model: model_module.Model, package: PyPackage, resolver: 
             seen = 0
             for func in package.method(class_name, "step"):
                 definition = {name: note for name, note, _ in _params(func)}.get("definition")
-                if definition is None or {use.name for use in resolver.flatten(definition)} != _definition_words(value.definition):
+                if _definition_names(resolver, definition) != _definition_words(value.definition):
                     continue
                 seen += 1
                 subject = f"{class_name}.step({value.definition})"

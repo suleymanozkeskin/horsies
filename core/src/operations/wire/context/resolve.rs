@@ -129,7 +129,10 @@ fn unregistered_workflow_start_quarantine(
         | StepCallKind::CancelTaskRun
         | StepCallKind::ReadOtherRun
         | StepCallKind::WaitFirst
-        | StepCallKind::WaitAll => None,
+        | StepCallKind::WaitAll
+        | StepCallKind::RecordValue
+        | StepCallKind::Publish
+        | StepCallKind::Reply => None,
     };
     if let Some(sent_call) = sent_call {
         let target = match version {

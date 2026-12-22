@@ -122,6 +122,26 @@ async fn assert_step_failed<D>(
     );
 }
 
+/// Asserts that `app.step` refuses step `number` of `run`: it runs no task and no workflow. The refusal names `code`, the
+/// failure of the step.
+async fn assert_failed_with_no_definition(
+    app: &Client,
+    run: &DurableRunRef<Label, Done, NoError>,
+    number: u32,
+    code: ReasonCode,
+    what: &str,
+) {
+    let read = app.step(run, number, program::Echo::definition()).await;
+    let refused = match read {
+        Ok(step) => panic!("{what} step {number} runs no definition: {:?}", step.facts),
+        Err(reason) => format!("{reason:?}"),
+    };
+    assert!(
+        refused.contains("StepOfAnotherDefinition") && refused.contains(code.text()),
+        "{what} step {number} is not {code:?}: {refused}"
+    );
+}
+
 async fn wait_body_started(url: &str, body: &str, key: &str, what: &str) {
     wait_until(
         async || {
@@ -157,7 +177,7 @@ async fn surface_codes_step_refusals_and_oversized_values() {
     assert!(matches!(&end, Ok(done) if done.label == "send"), "{end:?}");
     let steps = steps_of_kind(&app, &run, StepKind::Send).await;
     assert_eq!(steps.len(), 1, "{steps:?}");
-    assert_step_failed::<program::Echo>(
+    assert_failed_with_no_definition(
         &app,
         &run,
         steps[0],
@@ -174,7 +194,7 @@ async fn surface_codes_step_refusals_and_oversized_values() {
     );
     let steps = steps_of_kind(&app, &run, StepKind::RecordedValue).await;
     assert_eq!(steps.len(), 1, "{steps:?}");
-    assert_step_failed::<program::Echo>(
+    assert_failed_with_no_definition(
         &app,
         &run,
         steps[0],

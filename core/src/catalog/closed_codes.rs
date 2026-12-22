@@ -928,7 +928,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (70 variants)
+// 7. DeployCode (71 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -1005,10 +1005,11 @@ pub enum DeployCode {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1079,6 +1080,7 @@ impl DeployCode {
         Self::DatabaseServerVersionUnsupported,
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
+        Self::DatabaseConnectionVariableRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1159,6 +1161,7 @@ impl DeployCode {
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
+            Self::DatabaseConnectionVariableRefused => "DATABASE_CONNECTION_VARIABLE_REFUSED",
         }
     }
 
@@ -1244,6 +1247,7 @@ impl DeployCode {
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
+            "DATABASE_CONNECTION_VARIABLE_REFUSED" => Some(Self::DatabaseConnectionVariableRefused),
             _ => None,
         }
     }
@@ -1252,7 +1256,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (45 variants)
+// 8. InvalidCallCode (50 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1308,10 +1312,11 @@ pub enum InvalidCallCode {
     CallStorageMismatch,
     InputNotJson,
     IdGenerationFailed,
+    TextHasNul,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1361,6 +1366,7 @@ impl InvalidCallCode {
         Self::CallStorageMismatch,
         Self::InputNotJson,
         Self::IdGenerationFailed,
+        Self::TextHasNul,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1414,6 +1420,7 @@ impl InvalidCallCode {
             Self::CallStorageMismatch => "CALL_STORAGE_MISMATCH",
             Self::InputNotJson => "INPUT_NOT_JSON",
             Self::IdGenerationFailed => "ID_GENERATION_FAILED",
+            Self::TextHasNul => "TEXT_HAS_NUL",
         }
     }
 
@@ -1468,6 +1475,7 @@ impl InvalidCallCode {
             "CALL_STORAGE_MISMATCH" => Some(Self::CallStorageMismatch),
             "INPUT_NOT_JSON" => Some(Self::InputNotJson),
             "ID_GENERATION_FAILED" => Some(Self::IdGenerationFailed),
+            "TEXT_HAS_NUL" => Some(Self::TextHasNul),
             _ => None,
         }
     }
@@ -3489,8 +3497,8 @@ mod tests {
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 15);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 70);
-        assert_eq!(InvalidCallCode::ALL.len(), 49);
+        assert_eq!(DeployCode::ALL.len(), 71);
+        assert_eq!(InvalidCallCode::ALL.len(), 50);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

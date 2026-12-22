@@ -610,7 +610,7 @@ CREATE TABLE horsies_schedule_definitions (
     owner smallint NOT NULL,              -- 1 the code, 2 data
     target_kind smallint NOT NULL,        -- 1 a task, 2 a workflow
     input bytea NOT NULL,                 -- the encoded input of the target (the constant input)
-    pattern text NOT NULL,                -- the cron pattern, canonical text
+    pattern text NOT NULL,                -- the pattern, canonical JSON text; each cron expression of 255 bytes fits
     time_zone text NOT NULL,              -- an IANA zone name
     CONSTRAINT horsies_schedule_definitions_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_definitions_shape CHECK (
@@ -621,7 +621,7 @@ CREATE TABLE horsies_schedule_definitions (
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
         AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval '0'))
         AND catch_up >= 1
-        AND octet_length(pattern) BETWEEN 1 AND 255 AND octet_length(time_zone) BETWEEN 1 AND 64
+        AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64
         AND octet_length(input) <= 268435456
     )
 ) WITH (fillfactor = 100);

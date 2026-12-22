@@ -51,7 +51,7 @@ use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyT
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError,
+    ValueCodecError, ValueCodecRefusalClass,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -790,7 +790,8 @@ async fn root_input_in(
     }
 }
 
-/// The output of a run whose output node waited for the signal `signal_seq`:
+/// The output of a run whose output node, the step `output_step_seq`, waited
+/// for the signal `signal_seq`:
 /// the payload of the signal, encoded for the `Output` role, under which every
 /// reader of a result decodes it. `None` when the row of the signal is gone.
 ///
@@ -800,6 +801,7 @@ async fn root_input_in(
 pub(super) async fn signal_output_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
+    output_step_seq: i32,
     signal_seq: i64,
 ) -> Result<Result<Option<Vec<u8>>, QuarantineDetail>, BrokerError> {
     let payload = load_signal_payload_in(
@@ -816,7 +818,7 @@ pub(super) async fn signal_output_in(
         return Ok(Ok(None));
     };
     let tree_root = CodecRoot::workflow_run(ctx.root_workflow_run_id);
-    Ok(output_of_payload(ctx.codec, &payload, tree_root).map(Some))
+    Ok(output_of_payload(ctx.codec, output_step_seq, &payload, tree_root).map(Some))
 }
 
 /// The stored signal payload `payload` of the tree `tree_root` as a stored
@@ -830,6 +832,7 @@ pub(super) async fn signal_output_in(
 /// that the codec does not encode for storage. Pure but for the codec.
 fn output_of_payload(
     codec: Option<&dyn ValueCodec>,
+    output_step_seq: i32,
     payload: &[u8],
     tree_root: CodecRoot,
 ) -> Result<Vec<u8>, QuarantineDetail> {
@@ -853,10 +856,21 @@ fn output_of_payload(
     };
     let as_output = CodecContext::new(CodecRole::Output, tree_root);
     encode_stored_bytes(codec, &plain, &as_output, None).map_err(|cause| {
-        QuarantineDetail::record_unreadable(
-            UnreadableRecord::ValueToStore,
-            &format!("the signal payload as the output of the run: {cause}"),
-        )
+        match cause.refusal_class() {
+            ValueCodecRefusalClass::Deploy(DeployCode::ValueCodecRefused) => {
+                QuarantineDetail::value_refused_by_codec(
+                    output_step_seq,
+                    StepCallKind::GraphNode,
+                    &cause,
+                )
+            }
+            ValueCodecRefusalClass::Deploy(_)
+            | ValueCodecRefusalClass::Erased
+            | ValueCodecRefusalClass::BoundExceeded => QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &format!("the signal payload as the output of the run: {cause}"),
+            ),
+        }
     })
 }
 
@@ -1998,7 +2012,7 @@ mod tests {
 
     fn output_of(payload: &[u8]) -> Result<Vec<u8>, QuarantineDetail> {
         let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
-        output_of_payload(Some(&RoleCodec), payload, tree_root)
+        output_of_payload(Some(&RoleCodec), 2, payload, tree_root)
     }
 
     #[test]
@@ -2011,22 +2025,27 @@ mod tests {
         assert_eq!(output_of(&erased), Ok(erased.clone()));
         let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
         assert_eq!(
-            output_of_payload(None, b"\x001", tree_root),
+            output_of_payload(None, 2, b"\x001", tree_root),
             Ok(b"\x001".to_vec()),
             "with no codec the bytes are the same"
         );
     }
 
     #[test]
-    fn a_payload_that_does_not_read_and_an_output_that_does_not_encode_are_their_own_records() {
-        let record_of = |payload: &str| match output_of(&stored(payload)) {
-            Err(QuarantineDetail::RecordUnreadable { record, .. }) => record,
+    fn a_payload_that_does_not_read_and_an_output_that_the_codec_refuses_are_two_reasons() {
+        match output_of(&stored("OUTPUT:1")) {
+            Err(QuarantineDetail::RecordUnreadable { record, .. }) => {
+                assert_eq!(record, UnreadableRecord::StepOutcome);
+            }
             other => panic!("expected an unreadable record, got {other:?}"),
-        };
-        assert_eq!(record_of("OUTPUT:1"), UnreadableRecord::StepOutcome);
+        }
         assert_eq!(
-            record_of("SIGNAL_PAYLOAD:\"refused\""),
-            UnreadableRecord::ValueToStore
+            output_of(&stored("SIGNAL_PAYLOAD:\"refused\"")),
+            Err(QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: 2,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::ValueCodecRefused,
+            })
         );
     }
 }

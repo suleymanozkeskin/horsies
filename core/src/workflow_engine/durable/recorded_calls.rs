@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{reply_value_failure, InvalidDurableCall};
 use std::cmp::Ordering;
 use std::time::Duration;
 
@@ -1044,7 +1044,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))?;
+        .map_err(|refusal| reply_value_failure(step_seq, &refusal))?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;

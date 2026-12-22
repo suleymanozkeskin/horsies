@@ -143,7 +143,7 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] NAME_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
+[PROBLEM] NAME_TEXT_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
@@ -161,7 +161,7 @@ The check reads the source files that declare the definitions, and no database. 
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` writes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. |
 
-horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
+horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_VARIABLE_REFUSED`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
