@@ -84,7 +84,7 @@ Rules of a definition:
 - Change a stored type with care: add a field with a default. Stored data is read strictly.
 - Rust does not send record unions to the check. A `#[serde(untagged)]` enum of structs must keep the required fields of its variants disjoint, or add a required literal tag field with a different value for each variant. The core check refuses a union whose members a decoder cannot tell apart (`RECORD_UNION_MEMBERS_OVERLAP`), but only for the clients that send their unions.
 
-List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every task in `Definitions` (see `configs.md`). A task that another definition uses and that is not listed is refused at `check` and `create` (`STEP_CALL_NOT_IN_DEFINITIONS`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` or `DEFINITION_REFERENCED_NOT_LISTED`).
 A task that is only sent: a send gives `NotSent` with `TASK_NOT_REGISTERED` when no worker registered it.
 
 ## Execution modes

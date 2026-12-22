@@ -595,18 +595,34 @@ fn push_unique_wait_target(targets: &mut Vec<WaitTarget>, target: WaitTarget) {
     }
 }
 
-/// The step targets of a durable function: the tasks and children that its body names at a call site
-/// (`#[horsies::workflow]` writes them) and its `waits_on`. An unnameable call never expands to every definition in
-/// the build; `wait_targets_not_declared_problem` refuses it when `waits_on` is empty.
-fn durable_step_targets(entry: &WorkflowEntry) -> Vec<WaitTarget> {
+/// Whether the definitions list `target`. Pure.
+fn is_listed(registry: &Registry, target: &WaitTarget) -> bool {
+    match target {
+        WaitTarget::Task(name) => {
+            registry.tasks.iter().any(|task| task.name == name)
+                || registry.database_steps.iter().any(|step| step.name == name)
+        }
+        WaitTarget::Workflow(name) => registry
+            .workflows
+            .iter()
+            .any(|workflow| workflow.name == name),
+    }
+}
+
+/// The step targets of a durable function: the listed tasks and children that its body names at a call site
+/// (`#[horsies::workflow]` writes them) and its `waits_on`. A named target that the definitions do not list is left
+/// out: the scan of the body holds its call, and the core refuses it there (`STEP_CALL_NOT_IN_DEFINITIONS`). An
+/// unnameable call never expands to every definition in the build; `wait_targets_not_declared_problem` refuses it when
+/// `waits_on` is empty.
+fn durable_step_targets(entry: &WorkflowEntry, registry: &Registry) -> Vec<WaitTarget> {
     let mut targets: Vec<WaitTarget> = Vec::new();
-    for target in entry
+    let named = entry
         .body_targets()
         .iter()
-        .chain(entry.waits_on())
         .copied()
         .map(wait_target_of)
-    {
+        .filter(|target| is_listed(registry, target));
+    for target in named.chain(entry.waits_on().iter().copied().map(wait_target_of)) {
         push_unique_wait_target(&mut targets, target);
     }
     targets
@@ -673,9 +689,8 @@ fn patch_not_declared_problems(
         .collect()
 }
 
-/// The scan of the body of a durable function version, for the core's rules of inline steps. Its lists of the other
-/// calls are empty: `durable_step_targets` puts every step target of the scan into the step definitions of the version,
-/// so the core's rules that compare the two have nothing to find.
+/// The scan of the body of a durable function version, for the rules of the core about the calls of a body: each step
+/// and child call that the body names, and the ones of these that run inline.
 fn body_scan_of(
     entry: &WorkflowEntry,
     spec: &DurableFunctionSpecData,
@@ -688,11 +703,19 @@ fn body_scan_of(
             inline_step_tasks.push(call);
         }
     }
+    let step_calls = entry
+        .body_targets()
+        .iter()
+        .copied()
+        .map(wait_target_of)
+        .filter(|target| !inline_step_tasks.iter().any(|call| &call.target == target))
+        .map(|target| ScannedCall::new(target, entry.site.clone()))
+        .collect();
     DurableBodyScan {
         workflow_name: entry.name.to_owned(),
         version: declared_version(entry.version),
         body_kind,
-        step_calls: Vec::new(),
+        step_calls,
         observed_calls: Vec::new(),
         sent_calls: Vec::new(),
         inline_step_tasks,
@@ -816,23 +839,25 @@ fn merge_workflow(
     }
 }
 
-/// The task and workflow targets of the nodes of `blueprint`, added to `targets` once each.
+/// The listed task and workflow targets of the nodes of `blueprint`, added to `targets` once each. A target that the
+/// definitions do not list is left out: the core refuses it at its node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`).
 fn push_node_targets(
     targets: &mut Vec<WaitTarget>,
     blueprint: &horsies_core::host::GraphBlueprint,
+    registry: &Registry,
 ) {
     for node in &blueprint.nodes {
-        match &node.kind {
-            GraphNodeKind::Task(task_node) => {
-                push_unique_wait_target(targets, WaitTarget::Task(task_node.task_name.clone()));
-            }
+        let target = match &node.kind {
+            GraphNodeKind::Task(task_node) => WaitTarget::Task(task_node.task_name.clone()),
             GraphNodeKind::ChildWorkflow(child_node) => {
-                push_unique_wait_target(
-                    targets,
-                    WaitTarget::Workflow(child_node.workflow_name.clone()),
-                );
+                WaitTarget::Workflow(child_node.workflow_name.clone())
             }
-            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {}
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
+                continue;
+            }
+        };
+        if is_listed(registry, &target) {
+            push_unique_wait_target(targets, target);
         }
     }
 }
@@ -960,7 +985,7 @@ fn build_check_inputs(
             Ok(built) => {
                 let node_sites = built.node_sites();
                 let blueprint = built.blueprint;
-                push_node_targets(&mut step_targets, &blueprint);
+                push_node_targets(&mut step_targets, &blueprint, out.registry);
                 let nesting = nesting_problem(entry, position, version, plain, &blueprint, out);
                 out.client_problems.extend(nesting);
                 out.blueprints.push(BuiltBlueprint {
@@ -1043,7 +1068,7 @@ fn version_body(
             out.client_problems
                 .extend(patch_not_declared_problems(entry, spec));
             out.body_scans.push(body_scan_of(entry, spec, body_kind));
-            let step_definitions = durable_step_targets(entry);
+            let step_definitions = durable_step_targets(entry, out.registry);
             if let Some(key) = &key {
                 for target in &step_definitions {
                     let WaitTarget::Task(step) = target else {

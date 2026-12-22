@@ -83,7 +83,7 @@ pub fn definitions() -> Definitions {
 ```
 
 - Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`. A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+- A definition that another definition uses must be listed. `check` and `create` refuse it otherwise: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waits_on`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
 - The core resolves a run's retention. A send or start that calls no `.retention(..)` carries none; the core takes the registered definition's class (`retention` or `default_retention`). A call that calls `.retention(..)` uses that class for the run. A registration or call that names a class with no registered worker returns `RETENTION_CLASS_NOT_REGISTERED`. A schedule with no retention uses the class of its target. A worker that registers an existing workflow name and version with another declared retention updates that version's class for new runs; open runs keep the class they started with.
@@ -134,7 +134,7 @@ pub fn full_worker() -> Worker {
 
 `Definitions` is passed to `Client::create`; there is no second registration step in the client. Each send and start
 names its task or workflow by type (`ChargeCard::call(input)`, `FulfilOrder::call(input)`). An app that does not list
-a definition that another definition uses gives `InvalidConfig` at `create` (`DEFINITION_REFERENCED_NOT_LISTED`). A send
+a definition that another definition uses gives `InvalidConfig` at `create`. A send
 of a task that is not listed compiles and passes `create` and `check`. The core refuses it at send time with the
 `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. Each process builds its own client, and every worker child runs `main` again to
 build it.

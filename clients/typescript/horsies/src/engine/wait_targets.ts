@@ -4,7 +4,8 @@
 // the cycle check of the run limits reads the listed targets. The list is strictly what the definition declares in
 // `waitsOn` plus the targets that the body scan can name at call sites. An unnameable call, an unreadable body, or a
 // context passed on never expands to every definition in the build; `check` and `create` refuse it with
-// `WAIT_TARGETS_NOT_DECLARED` unless `waitsOn` declares the possible targets.
+// `WAIT_TARGETS_NOT_DECLARED` unless `waitsOn` declares the possible targets. A call that writes a name under which no
+// definition is listed is `STEP_CALL_NOT_IN_DEFINITIONS`.
 
 import { TARGET_METHODS, type TargetMethod } from "../check/body_rules.ts";
 import type { ContextTargetCall } from "../check/body_scan.ts";
@@ -73,7 +74,7 @@ export function matchCall(
   }
 }
 
-function dedupe(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
+export function dedupe(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
   const seen = new Set<string>();
 
   return targets.filter((target) => {
@@ -145,30 +146,60 @@ function unnamedTargetReason(call: ContextTargetCall, of: WaitTargetDto["kind"])
   }
 }
 
+/** Why a body has a step or child target that is not in its step definitions. */
+export type UnresolvedTarget =
+  /** The call writes a name, and no listed definition has it. `target` holds the name as the body writes it. */
+  | { readonly kind: "NOT_LISTED"; readonly target: WaitTargetDto; readonly reason: string }
+  /** The scan cannot tell which definition the body calls. */
+  | { readonly kind: "NOT_NAMED"; readonly reason: string };
+
+/** Each step or child target of the body that no listed definition answers, in the order of the calls. Pure. */
+export function unresolvedTargets(sites: SeenCallSites, candidates: TargetCandidates): readonly UnresolvedTarget[] {
+  switch (sites.kind) {
+    case "NOT_SCANNED":
+      return [
+        {
+          kind: "NOT_NAMED",
+          reason: "the body could not be scanned, so its step and child targets cannot be named; declare the possible targets in waitsOn",
+        },
+      ];
+    case "SCANNED": {
+      if (sites.contextUse === "PASSED_ON") {
+        return [
+          {
+            kind: "NOT_NAMED",
+            reason: "the body passes its context on, so its step and child targets cannot be named; declare the possible targets in waitsOn",
+          },
+        ];
+      }
+
+      return sites.calls.flatMap((call): UnresolvedTarget[] => {
+        const kind = TARGET_METHODS[call.method].target;
+
+        if (matchCall(candidatesOf(kind, candidates), call).length > 0) {
+          return [];
+        }
+
+        const reason = unnamedTargetReason(call, kind);
+
+        switch (call.target.kind) {
+          case "PATH":
+            return [{ kind: "NOT_LISTED", target: { kind, name: call.target.path }, reason }];
+          case "EXPRESSION":
+          case "SET_IN_BODY":
+            return [{ kind: "NOT_NAMED", reason }];
+        }
+      });
+    }
+  }
+}
+
 /**
  * Explains why a body has wait targets that the scan cannot name from call sites, or `undefined` when every call site
  * was named. Pure.
  */
 export function unresolvedTargetReason(sites: SeenCallSites, candidates: TargetCandidates): string | undefined {
-  switch (sites.kind) {
-    case "NOT_SCANNED":
-      return "the body could not be scanned, so its step and child targets cannot be named; declare the possible targets in waitsOn";
-    case "SCANNED": {
-      if (sites.contextUse === "PASSED_ON") {
-        return "the body passes its context on, so its step and child targets cannot be named; declare the possible targets in waitsOn";
-      }
-
-      for (const call of sites.calls) {
-        const kind = TARGET_METHODS[call.method].target;
-
-        if (matchCall(candidatesOf(kind, candidates), call).length === 0) {
-          return unnamedTargetReason(call, kind);
-        }
-      }
-
-      return undefined;
-    }
-  }
+  return unresolvedTargets(sites, candidates)[0]?.reason;
 }
 
 /**

@@ -305,9 +305,7 @@ pub enum CheckProblemCode {
     )]
     ExecutionModeNotSupportedByClient,
     /// The check problem `NODE_DEFINITION_NOT_IN_DEFINITIONS`.
-    #[code_catalog(
-        remedy = "Add the task or workflow of the node to the step definitions of the version and to the definitions of the app."
-    )]
+    #[code_catalog(remedy = "List the task or workflow of the node in `Definitions`.")]
     NodeDefinitionNotInDefinitions,
     /// The check problem `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`.
     #[code_catalog(
@@ -408,9 +406,7 @@ pub enum CheckProblemCode {
     )]
     DurableBodySwallowsSuspend,
     /// The check problem `STEP_CALL_NOT_IN_DEFINITIONS`.
-    #[code_catalog(
-        remedy = "Add the called task or workflow to the step definitions of the version."
-    )]
+    #[code_catalog(remedy = "List the called task or workflow in `Definitions`.")]
     StepCallNotInDefinitions,
     /// The check problem `INLINE_STEP_ISOLATION_REFUSED`.
     #[code_catalog(
@@ -418,12 +414,10 @@ pub enum CheckProblemCode {
     )]
     InlineStepIsolationRefused,
     /// The check problem `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-    #[code_catalog(
-        remedy = "Add the observed definition to the observed definitions of the version."
-    )]
+    #[code_catalog(remedy = "List the observed task or workflow in `Definitions`.")]
     ObservedRunNotInDefinitions,
     /// The check problem `SENT_RUN_NOT_IN_DEFINITIONS`.
-    #[code_catalog(remedy = "Add the sent definition to the sent definitions of the version.")]
+    #[code_catalog(remedy = "List the sent task or the started workflow in `Definitions`.")]
     SentRunNotInDefinitions,
     /// The check problem `END_HOOK_CYCLE`.
     #[code_catalog(

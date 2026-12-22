@@ -238,7 +238,8 @@ with `app.end_hooks(&run)`.
 ## Register and Start
 
 List every definition in `Definitions` with `.graph::<D>()`, `.durable_function::<D>()`, `.task::<T>()` and
-`.blocking_task::<T>()`. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+`.blocking_task::<T>()`. A definition that another definition uses must be listed: `check` refuses a step or child call of an unlisted
+definition with `STEP_CALL_NOT_IN_DEFINITIONS`, and a graph node with `NODE_DEFINITION_NOT_IN_DEFINITIONS`.
 
 ```rust
 use horsies::{Client, Reason, StartOutcome, WaitAnswer};

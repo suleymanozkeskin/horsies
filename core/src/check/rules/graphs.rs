@@ -495,7 +495,7 @@ fn step_listed(
         found.add(
             CheckProblemCode::NodeDefinitionNotInDefinitions,
             owner,
-            &format!("`{name}` is not in the step definitions of the version"),
+            &format!("the node runs `{name}`, and the definitions do not list it"),
             location,
         );
     }

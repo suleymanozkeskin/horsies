@@ -2947,6 +2947,51 @@ fn a_relay_poll_interval_with_a_part_below_a_microsecond_is_duration_not_whole_m
     );
 }
 
+/// A durable function that runs a task as a step.
+struct RunsHighQueueTask;
+#[horsies::workflow]
+impl DurableFunction for RunsHighQueueTask {
+    const NAME: &'static str = "runs_high_queue_task";
+    const VERSION: u16 = 1;
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, _input: ()) -> Result<(), RunStop<NoError>> {
+        ctx.run_step(HighQueueTask::call(())).await?;
+        Ok(())
+    }
+}
+
+/// The codes of the problems that name `text` in their detail.
+fn codes_that_name(err: &InvalidConfig, text: &str) -> Vec<CheckProblemCode> {
+    err.problems
+        .iter()
+        .filter(|problem| problem.detail.contains(text))
+        .map(|problem| problem.code)
+        .collect()
+}
+
+#[test]
+fn a_step_call_and_a_graph_node_of_an_unlisted_task_have_their_own_codes() {
+    let of_a_call = horsies::check(&Definitions::new().durable_function::<RunsHighQueueTask>())
+        .expect_err("the task of the step is not listed");
+    assert_eq!(
+        codes_that_name(&of_a_call, "high_queue_task"),
+        vec![CheckProblemCode::StepCallNotInDefinitions],
+        "{of_a_call:?}"
+    );
+    let of_a_node = horsies::check(&Definitions::new().graph::<LimitedGraphOk>())
+        .expect_err("the task of the node is not listed");
+    assert_eq!(
+        codes_that_name(&of_a_node, "high_queue_task"),
+        vec![CheckProblemCode::NodeDefinitionNotInDefinitions],
+        "{of_a_node:?}"
+    );
+}
+
 #[test]
 fn a_schedule_of_an_unlisted_target_reports_its_code_and_its_other_problems() {
     let bad_pattern = horsies::check(&Definitions::new().schedule(Schedule::new(
