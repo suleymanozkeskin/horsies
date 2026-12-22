@@ -197,6 +197,8 @@ const FLOOR: &[FloorEntry] = &[
     call(FloorList::File, &["File", "create"]),
     call(FloorList::File, &["OpenOptions", "new"]),
     call(FloorList::Concurrency, &["tokio", "spawn"]),
+    call(FloorList::Concurrency, &["task", "spawn"]),
+    call(FloorList::Concurrency, &["spawn_local"]),
     call(FloorList::Concurrency, &["spawn_blocking"]),
     call(FloorList::Concurrency, &["thread", "spawn"]),
     call(FloorList::Concurrency, &["thread", "scope"]),
@@ -1119,6 +1121,35 @@ mod tests {
                 "DURABLE_BODY_CONCURRENCY_PRIMITIVE",
             ]
         );
+    }
+
+    #[test]
+    fn a_task_or_a_thread_that_the_body_starts_is_found_under_each_path_of_its_function() {
+        for start in [
+            "tokio::spawn(work)",
+            "tokio::task::spawn(work)",
+            "task::spawn(work)",
+            "tokio::task::spawn_local(work)",
+            "task::spawn_local(work)",
+            "tokio::task::spawn_blocking(work)",
+            "task::spawn_blocking(work)",
+            "std::thread::spawn(work)",
+            "thread::spawn(work)",
+        ] {
+            for kind in [ImplKind::DurableFunction, ImplKind::BlockingDurableFunction] {
+                let found = scan(kind, &format!("{{ let started = {start}; }}"));
+                assert_eq!(
+                    codes(&found),
+                    ["DURABLE_BODY_CONCURRENCY_PRIMITIVE"],
+                    "{start}"
+                );
+            }
+        }
+        let own = scan(
+            ImplKind::DurableFunction,
+            "{ let a = tasks::spawn(work); let b = pool.spawn(work); }",
+        );
+        assert!(own.findings.is_empty(), "{:?}", own.findings);
     }
 
     #[test]
