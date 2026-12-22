@@ -1239,7 +1239,7 @@ type TxTaskRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[CallerTr
 
 type TxWorkflowRerunOutcome[R] = RerunOnCommit[R] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxRerunCallerCause]] | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]]
 
-type TxRerunKeyedOutcome[R] = RerunHeld[R, DeferredRerunKeyed[R]] | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]] | NotRerun[DeployError[TxRerunKeyedDeploy]]
+type TxRerunKeyedOutcome[R] = RerunHeld[R, DeferredRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild] | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]] | NotRerun[DeployError[TxRerunKeyedDeploy]]
 
 type OutboxSendOutcome[R] = SendHeld[R, DeferredSend[R]] | NotSent[CallerTransactionFailed[OutboxCallCallerCause]] | NotSent[InvalidCall[OutboxCallInvalid]] | NotSent[DeployError[OutboxCallDeploy]]
 

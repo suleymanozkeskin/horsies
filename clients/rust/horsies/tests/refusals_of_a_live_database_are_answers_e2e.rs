@@ -399,9 +399,7 @@ async fn a_repeat_of_a_batch_that_did_not_commit_names_the_item_whose_deadline_p
 // A keyed rerun in a caller transaction
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "Rerun: the core answered RerunRefusedSourceCompleted")]
 async fn a_keyed_rerun_in_a_caller_transaction_of_a_run_that_completed_is_refused() {
     with_runtime(
         definitions(),

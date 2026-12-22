@@ -398,15 +398,15 @@ describe("calls on a run that retention dropped and on a graph run", () => {
 
       try {
         const refusedInTransaction = await rt.app.inTransaction(pg, async (tx) => ({
-          task: await tx.rerun(task, { reason: "again" }),
-          workflow: await tx.rerun(workflow, { reason: "again" }),
+          task: [await tx.rerun(task, { reason: "again" }), await tx.rerunKeyed(task, keyed)],
+          workflow: [await tx.rerun(workflow, { reason: "again" }), await tx.rerunKeyed(workflow, keyed)],
         }));
 
         // A refused call rolls the transaction back; `value` is what the body returned.
         const reruns = assertKind(refusedInTransaction, "ROLLED_BACK").value;
 
-        ofTask.push(reruns.task);
-        ofWorkflow.push(reruns.workflow);
+        ofTask.push(...reruns.task);
+        ofWorkflow.push(...reruns.workflow);
       } finally {
         await pg.end();
       }

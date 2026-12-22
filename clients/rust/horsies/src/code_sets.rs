@@ -13458,12 +13458,26 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
 /// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TransactionKeyedRerunReason {
+    RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
+    RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
+    RerunSourceIsChild(RerunSourceIsChild),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunKeyedCallerCause>),
     InvalidCall(InvalidCall<TxRerunKeyedInvalid>),
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
 reason_set!(TransactionKeyedRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
     CallerTransactionFailed,
     InvalidCall,
     DeployError
@@ -13472,6 +13486,25 @@ reason_set!(TransactionKeyedRerunReason {
 impl FromAnyRefusal for TransactionKeyedRerunReason {
     fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
         match any {
+            AnyRefusal::RerunRefusedSourceCompleted(found) => Ok(
+                TransactionKeyedRerunReason::RerunRefusedSourceCompleted(found),
+            ),
+            AnyRefusal::RerunRefusedSourceNotEnded(found) => Ok(
+                TransactionKeyedRerunReason::RerunRefusedSourceNotEnded(found),
+            ),
+            AnyRefusal::RerunSourceIsChild(found) => {
+                Ok(TransactionKeyedRerunReason::RerunSourceIsChild(found))
+            }
+            AnyRefusal::RunNotFound(found) => Ok(TransactionKeyedRerunReason::RunNotFound(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(TransactionKeyedRerunReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => Ok(
+                TransactionKeyedRerunReason::RunNotFoundMayStillCommit(found),
+            ),
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(TransactionKeyedRerunReason::RunOfAnotherDefinition(found))
+            }
             AnyRefusal::CallerTransactionFailed(found) => found
                 .narrow()
                 .map(TransactionKeyedRerunReason::CallerTransactionFailed)
@@ -13490,11 +13523,9 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::LostReplyRepeatable { .. }
             | AnyRefusal::LostReplySameCall(_)
             | AnyRefusal::CoreOnly(_)
-            | AnyRefusal::RunOfAnotherDefinition(_)
             | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
             | AnyRefusal::SignalDedupKeyConflict(_)
             | AnyRefusal::StepLimitReached(_)
-            | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
@@ -13507,15 +13538,12 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::ScheduleOwnedByCode(_)
             | AnyRefusal::BatchItemRefused(_)
             | AnyRefusal::BatchItemKeyConflict(_)
-            | AnyRefusal::RunNotFound(_)
-            | AnyRefusal::RunDroppedByRetention(_)
             | AnyRefusal::RunAlreadyEnded(_)
             | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
             | AnyRefusal::ScheduleWasRemoved(_)
             | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
             | AnyRefusal::NotQuarantined(_)
             | AnyRefusal::QuarantineNotCurrent(_)
-            | AnyRefusal::RerunRefusedSourceCompleted(_)
             | AnyRefusal::StepNotInGraph(_)
             | AnyRefusal::FeedGap(_)
             | AnyRefusal::IdRangeClosed(_)
@@ -13523,12 +13551,10 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::WorkerAlreadyDeclaredDead(_)
             | AnyRefusal::ValueErased(_)
             | AnyRefusal::RunLimitFull(_)
-            | AnyRefusal::RunNotFoundMayStillCommit(_)
             | AnyRefusal::CommandNotAllowedInState(_)
             | AnyRefusal::CancelRefusedTaskRunning(_)
             | AnyRefusal::SignalBufferFull(_)
             | AnyRefusal::BatchItemRunLimitFull(_)
-            | AnyRefusal::RerunRefusedSourceNotEnded(_)
             | AnyRefusal::KeyRunEnding(_)
             | AnyRefusal::KeyRunEndedInsideWindow(_)
             | AnyRefusal::KeyRunEndedKeyKeptForever(_)

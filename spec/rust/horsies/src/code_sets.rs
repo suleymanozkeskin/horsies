@@ -9792,12 +9792,26 @@ reason_set!(TransactionWorkflowRerunReason {
 /// The reasons of `caller_transaction.rerun_keyed:NotRerun`.
 #[derive(Debug, Clone)]
 pub enum TransactionKeyedRerunReason {
+    RerunRefusedSourceCompleted(RerunRefusedSourceCompleted),
+    RerunRefusedSourceNotEnded(RerunRefusedSourceNotEnded),
+    RerunSourceIsChild(RerunSourceIsChild),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
     CallerTransactionFailed(CallerTransactionFailed<TxRerunKeyedCallerCause>),
     InvalidCall(InvalidCall<TxRerunKeyedInvalid>),
     DeployError(DeployError<TxRerunKeyedDeploy>),
 }
 
 reason_set!(TransactionKeyedRerunReason {
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
     CallerTransactionFailed,
     InvalidCall,
     DeployError

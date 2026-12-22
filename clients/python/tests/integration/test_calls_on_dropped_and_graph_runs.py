@@ -351,7 +351,9 @@ async def test_a_rerun_by_a_ref_of_another_definition_answers_the_definition_of_
             async with connection.transaction():
                 transaction = rt.app.transaction(connection)
                 of_task.append(await transaction.rerun(task, reason='again'))
+                of_task.append(await transaction.rerun_keyed(task, reason='again', key=key))
                 of_workflow.append(await transaction.rerun(workflow, reason='again'))
+                of_workflow.append(await transaction.rerun_keyed(workflow, reason='again', key=key))
         same_task = await rt.app.rerun(_echo.ref(task_run), reason='again')
         same_workflow = await rt.app.rerun(_receiver.ref(workflow_run), reason='again')
     for outcomes, found in [(of_task, ECHO_NAME), (of_workflow, RECEIVER_NAME)]:

@@ -1260,8 +1260,9 @@ type TxWorkflowRerunOutcome[R] = (
     | NotRerun[InvalidCall[TxRerunInvalid]] | NotRerun[DeployError[TxRerunDeploy]]
 )
 type TxRerunKeyedOutcome[R] = (
-    RerunHeld[R, DeferredRerunKeyed[R]] | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]]
-    | NotRerun[InvalidCall[TxRerunKeyedInvalid]] | NotRerun[DeployError[TxRerunKeyedDeploy]]
+    RerunHeld[R, DeferredRerunKeyed[R]] | _RerunSource | NotRerun[RerunSourceIsChild]
+    | NotRerun[CallerTransactionFailed[TxRerunKeyedCallerCause]] | NotRerun[InvalidCall[TxRerunKeyedInvalid]]
+    | NotRerun[DeployError[TxRerunKeyedDeploy]]
 )
 
 # The caller transaction on a separate app database: every call is held

@@ -219,7 +219,7 @@ family = "write"
 targets = ["task", "durable", "graph"]
 blocking = true
 inputs = [{ name = "source", type = "a run ref" }, { name = "reason", type = "text" }, { name = "key", type = "Once" }]
-outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
+outcomes = ["RerunHeld", { name = "NotRerun", reasons = ["RerunRefusedSourceCompleted", "RerunRefusedSourceNotEnded", "RerunSourceIsChild", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "rerun_keyed"
 codes = ["tx_rerun_keyed"]
 

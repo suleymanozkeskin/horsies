@@ -275,6 +275,12 @@ const CODES_GIVEN_BEFORE_THE_CORE: [&str; 3] = [
 /// of the operation has a list of its own (`NO_WAIT_REFUSALS`).
 const REASON_OF_THE_ATTEMPT_FORM: &str = "COMMAND_ON_OWN_RUN";
 
+/// A keyed rerun in a caller's transaction has one set for a task run and for a
+/// workflow run. Only a workflow run is a child, so the operation of a task run
+/// does not have this reason.
+const REASON_OF_A_WORKFLOW_RUN_ONLY: (&str, &str) =
+    ("rerun_task_run_in_caller", "RERUN_SOURCE_IS_CHILD");
+
 /// The list of an operation in a caller's transaction has the transient codes
 /// for the connect to the horsies database only. The refusal of that connect
 /// becomes the cause of `CallerTransactionFailed` before the caller sees it
@@ -574,6 +580,10 @@ fn the_refusal_list_of_every_operation_names_the_reasons_of_its_calls() {
         let mut core = answer_names(schema.refusals);
         let mut model = refusals_among(listed(schema.name, &ANSWERS));
         let _ = model.remove(REASON_OF_THE_ATTEMPT_FORM);
+        let (operation, reason) = REASON_OF_A_WORKFLOW_RUN_ONLY;
+        if schema.name == operation {
+            let _ = model.remove(reason);
+        }
         if schema.entry == WireEntry::CallerTransaction {
             let _ = core.remove(REASON_OF_A_CONNECT_BEFORE_ITS_LIFT);
         }
