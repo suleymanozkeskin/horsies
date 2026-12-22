@@ -15,11 +15,14 @@ import pytest
 
 import horsies
 from horsies import AllOf, Execution, GraphBuilder, GraphEnd, outcomes_of
+from horsies._catalog.check_rules import CHECK_RULES
 from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.graph_check import check_graph_workflow
 from horsies.core.client_checks.durable_scan import scan_durable_body
 
 _HEADER = '''
+import asyncio
+import contextlib
 import datetime
 import os
 import time
@@ -34,15 +37,8 @@ Q = horsies.Queue('scan_q', priority=1)
 '''
 
 
-def _module_with_body(tmp_path: Path, name: str, body: str) -> ModuleType:
-    """A real module file, so that `inspect.getsource` can read the body."""
-    source = _HEADER + textwrap.dedent(
-        f'''
-        @horsies.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=None,
-                                  retention=horsies.Retention.days(1))
-        async def wf(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
-        '''
-    ) + textwrap.indent(textwrap.dedent(body), '    ') + '    return Ok(x)\n'
+def _load(tmp_path: Path, name: str, source: str) -> ModuleType:
+    """The module `name`, from a real file, so that `inspect.getsource` can read its functions."""
     path = tmp_path / f'{name}.py'
     path.write_text(source, encoding='utf-8')
     spec = importlib.util.spec_from_file_location(name, path)
@@ -53,8 +49,19 @@ def _module_with_body(tmp_path: Path, name: str, body: str) -> ModuleType:
     return module
 
 
-def _codes(tmp_path: Path, name: str, body: str) -> list[str]:
-    module = _module_with_body(tmp_path, name, body)
+def _module_with_body(tmp_path: Path, name: str, body: str, imports: str = '') -> ModuleType:
+    source = _HEADER + f'{imports}\n\n' + textwrap.dedent(
+        f'''
+        @horsies.durable_function('{name}', version=1, execution=Execution.SHARED, queue=Q, deadline=None,
+                                  retention=horsies.Retention.days(1))
+        async def wf(ctx: horsies.AsyncWorkflowContext, x: int) -> horsies.WorkflowResult[int]:
+        '''
+    ) + textwrap.indent(textwrap.dedent(body), '    ') + '    return Ok(x)\n'
+    return _load(tmp_path, name, source)
+
+
+def _codes(tmp_path: Path, name: str, body: str, imports: str = '') -> list[str]:
+    module = _module_with_body(tmp_path, name, body, imports)
     _scan, problems = scan_durable_body(module.wf)
     return [str(problem['code']) for problem in problems]
 
@@ -73,6 +80,280 @@ def test_a_call_is_found_by_the_identity_of_its_head_name_however_it_is_written(
     tmp_path: Path, call: str, code: str
 ) -> None:
     assert code in _codes(tmp_path, 'd1_found', f'_ = {call}\n')
+
+
+_ONE_PATH_OF: dict[str, str] = {
+    'random.*': 'random.random',
+    'secrets.*': 'secrets.token_hex',
+    'urllib.*': 'urllib.request.urlopen',
+    'http.*': 'http.client.HTTPSConnection',
+    'socket.*': 'socket.gethostbyname',
+    'httpx.*': 'httpx.get',
+    'requests.*': 'requests.get',
+    'aiohttp.*': 'aiohttp.request',
+    'websockets.*': 'websockets.connect',
+    'asyncpg.*': 'asyncpg.connect',
+    'psycopg.*': 'psycopg.connect',
+    'psycopg2.*': 'psycopg2.connect',
+    'sqlite3.*': 'sqlite3.connect',
+    'sqlalchemy.*': 'sqlalchemy.create_engine',
+    'horsies.*': 'horsies.Ok',
+}
+"""One path below each package that the rule table lists whole."""
+
+
+def _listed_paths(rules: str) -> list[tuple[str, str]]:
+    """Each path that the rule table lists for Python in the rules whose code starts with `rules`, with that code."""
+    return [
+        (rule.code.value, _ONE_PATH_OF.get(entry.text, entry.text))
+        for rule in CHECK_RULES
+        if rule.code.value.startswith(rules) and not isinstance(rule.floors, str)
+        for entry in rule.floors.python
+        if not isinstance(entry, str) and entry.kind == 'PATH' and not entry.text.endswith(')')
+    ]
+
+
+def _import_forms(path: str) -> list[tuple[str, str]]:
+    """The import statement and the written path of each way to name `path` in a body."""
+    if path == 'open':
+        return [('import builtins', 'open'), ('import io', 'io.open'), ('from builtins import open as read', 'read')]
+    module, _, name = path.rpartition('.')
+    if module in ('datetime.datetime', 'datetime.date'):
+        owner = module.removeprefix('datetime.')
+        return [('import datetime', path), (f'from datetime import {owner} as moment', f'moment.{name}')]
+    return [(f'import {module}', path), (f'from {module} import {name} as listed', 'listed')]
+
+
+def _stand_in_for(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    """Makes `path` importable when its package is not installed, as a function of that package."""
+    package, _, name = path.rpartition('.')
+    if not package or importlib.util.find_spec(package.partition('.')[0]) is not None:
+        return
+
+    def stand_in() -> None:
+        """The function of the package."""
+
+    stand_in.__module__, stand_in.__qualname__ = package, name
+    module = ModuleType(package)
+    monkeypatch.setattr(module, name, stand_in, raising=False)
+    monkeypatch.setitem(sys.modules, package, module)
+
+
+@pytest.mark.parametrize(('code', 'path'), _listed_paths('DURABLE_BODY_'))
+def test_each_listed_path_is_found_with_its_module_and_with_a_from_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, path: str
+) -> None:
+    _stand_in_for(monkeypatch, path)
+    use = "{}['HOME']" if path.startswith('os.environ') else '{}()'
+    found = {
+        written: _codes(tmp_path, f'd1_listed_{number}', f'_ = {use.format(written)}\n', imports=statement)
+        for number, (statement, written) in enumerate(_import_forms(path))
+    }
+    assert found == {written: [code] for written in found}
+
+
+@pytest.mark.parametrize(('code', 'path'), _listed_paths('RECORD_FUNCTION_'))
+def test_each_listed_path_is_found_in_the_function_of_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, path: str
+) -> None:
+    _stand_in_for(monkeypatch, path)
+    found = {
+        written: _codes(tmp_path, f'd1_recorded_{number}', f'_ = ctx.record(lambda: {written}())\n', imports=statement)
+        for number, (statement, written) in enumerate(_import_forms(path))
+    }
+    assert found == {written: [code] for written in found}
+
+
+@pytest.mark.xfail(strict=True, reason='the rule table does not list these forms: a body that uses one passes the check')
+@pytest.mark.parametrize(
+    'body',
+    [
+        'async with asyncio.timeout(1):\n    _ = await ctx.now()\n',
+        '_ = await asyncio.shield(ctx.now())\n',
+        '_ = [await each for each in asyncio.as_completed([ctx.now()])]\n',
+        '_ = await asyncio.to_thread(print)\n',
+    ],
+    ids=['timeout', 'shield', 'as_completed', 'to_thread'],
+)
+def test_every_form_that_runs_a_language_task_is_a_concurrency_primitive(tmp_path: Path, body: str) -> None:
+    """A suspend inside one of these forms ends its task and not the body, so the run is quarantined with
+    `DURABLE_SUSPEND_SWALLOWED`, or the body depends on the clock of its process."""
+    assert 'DURABLE_BODY_CONCURRENCY_PRIMITIVE' in _codes(tmp_path, 'd1_every_language_task', body)
+
+
+_OBJECTS_THAT_RUN_CODE = '''
+"""Objects of an app that run code when a program reads them. `ran` lists the code that ran."""
+
+ran = []
+
+
+class Settings:
+    @property
+    def rate(self):
+        ran.append('rate')
+        raise RuntimeError('the settings are not loaded')
+
+    @property
+    def reads(self):
+        ran.append('reads')
+        return len(ran)
+
+
+class Computed:
+    def __get__(self, owner, kind=None):
+        ran.append('computed')
+        raise RuntimeError('there is no value yet')
+
+
+class WithComputed:
+    value = Computed()
+
+
+class LazyObject:
+    """A proxy, as web frameworks have them: a question for its class loads the object behind it."""
+
+    @property
+    def __class__(self):
+        ran.append('lazy object')
+        raise RuntimeError('the object is not loaded')
+
+
+settings = Settings()
+lazy = LazyObject()
+
+
+def __getattr__(name):
+    if name.startswith('__'):
+        raise AttributeError(name)
+    ran.append(name)
+    raise RuntimeError(f'{name} is not loaded')
+'''
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param('_ = conf.settings.rate\n', id='property_that_raises'),
+        pytest.param('_ = conf.settings.reads\n', id='property_that_counts_its_reads'),
+        pytest.param('_ = conf.settings.rate.quantize(x)\n', id='call_below_a_property'),
+        pytest.param('_ = await ctx.sleep(conf.settings.rate)\n', id='property_in_a_call_of_the_context'),
+        pytest.param('_ = conf.WithComputed.value\n', id='descriptor_of_a_class'),
+        pytest.param('_ = conf.rate\n', id='name_that_the_module_computes'),
+        pytest.param('_ = conf.lazy\n', id='lazy_object_of_a_module'),
+        pytest.param('_ = lazy.rate\n', id='lazy_object_with_a_from_import'),
+        pytest.param('_ = lazy(x)\n', id='call_of_a_lazy_object'),
+        pytest.param('_ = await ctx.patch_applies(lazy)\n', id='lazy_object_in_a_call_of_the_context'),
+    ],
+)
+def test_the_scan_runs_no_code_of_the_objects_that_a_body_reads(tmp_path: Path, statement: str) -> None:
+    objects = _load(tmp_path, 'scan_objects_that_run_code', _OBJECTS_THAT_RUN_CODE)
+    imports = 'import scan_objects_that_run_code as conf\nfrom scan_objects_that_run_code import lazy'
+    assert _codes(tmp_path, 'd1_reads_objects', statement, imports) == []
+    assert objects.ran == []
+
+
+@pytest.mark.parametrize(
+    'call',
+    [
+        pytest.param('scan_package_with_clocks.clock.now()', id='module_in_a_package'),
+        pytest.param('scan_package_with_clocks.clock.Clock.now()', id='static_method_of_a_class'),
+        pytest.param('scan_package_with_clocks.clock.Moment.now()', id='class_method_of_a_base_class'),
+    ],
+)
+def test_a_listed_call_is_found_through_the_modules_and_the_classes_of_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    package = tmp_path / 'scan_package_with_clocks'
+    package.mkdir()
+    (package / '__init__.py').write_text('', encoding='utf-8')
+    (package / 'clock.py').write_text(
+        'import datetime\nfrom time import time as now\n\n\n'
+        'class Clock:\n    now = staticmethod(now)\n\n\n'
+        'class Moment(datetime.datetime):\n    pass\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(sys, 'path', [str(tmp_path), *sys.path])
+    codes = _codes(tmp_path, 'd1_package', f'_ = {call}\n', imports='import scan_package_with_clocks.clock')
+    assert codes == ['DURABLE_BODY_READS_CLOCK']
+
+
+_KEPT_DEFINITIONS = _HEADER + """
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+ran = []
+
+
+@horsies.task('scan_kept_step', execution=Execution.SHARED, queue=Q, timeout=datetime.timedelta(seconds=5),
+              retry=horsies.Retry.none(), retention=horsies.Retention.days(1))
+async def double(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int]:
+    return Ok(x * 2)
+
+
+class Steps:
+    double = double
+
+    @staticmethod
+    async def add(ctx, x):
+        _ = await ctx.run_step(double, x)
+
+
+@dataclass(frozen=True, slots=True)
+class Slots:
+    double: object
+
+
+@dataclass(frozen=True, slots=True)
+class EmptySlots:
+    double: object
+
+    def __init__(self):
+        pass
+
+
+class Computed:
+    @property
+    def double(self):
+        ran.append('double')
+        return double
+
+
+namespace = SimpleNamespace(double=double)
+an_object = Steps()
+slots = Slots(double)
+empty_slots = EmptySlots()
+computed = Computed()
+"""
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param('_ = await ctx.run_step(kept.double, x)\n', id='module'),
+        pytest.param('_ = await ctx.run_step(kept.Steps.double, x)\n', id='class'),
+        pytest.param('_ = await ctx.run_step(kept.an_object.double, x)\n', id='class_of_an_object'),
+        pytest.param('_ = await ctx.run_step(kept.namespace.double, x)\n', id='object'),
+        pytest.param('_ = await ctx.run_step(kept.slots.double, x)\n', id='slot_of_an_object'),
+        pytest.param('await kept.Steps.add(ctx, x)\n', id='static_method_that_gets_the_context'),
+    ],
+)
+def test_a_step_is_known_wherever_the_app_keeps_its_definition(tmp_path: Path, statement: str) -> None:
+    _ = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    module = _module_with_body(tmp_path, 'd1_kept', statement, imports='import scan_kept_definitions as kept')
+    scan, problems = scan_durable_body(module.wf)
+    assert (scan['step_calls'], scan['unresolved_calls'], problems) == ([{'kind': 'TASK', 'name': 'scan_kept_step'}], [], [])
+
+
+@pytest.mark.parametrize('keeper', ['computed', 'empty_slots'], ids=['property', 'empty_slot'])
+def test_a_step_that_no_object_holds_is_unresolved_and_no_code_runs_to_find_it(tmp_path: Path, keeper: str) -> None:
+    kept = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    module = _module_with_body(
+        tmp_path, 'd1_not_held', f'_ = await ctx.run_step(kept.{keeper}.double, x)\n', imports='import scan_kept_definitions as kept'
+    )
+    scan, problems = scan_durable_body(module.wf)
+    assert (scan['step_calls'], scan['unresolved_calls']) == ([], ['TASK'])
+    assert [str(problem['code']) for problem in problems] == ['WAIT_TARGETS_NOT_DECLARED']
+    assert kept.ran == []
 
 
 def test_a_name_that_the_body_binds_itself_never_matches(tmp_path: Path) -> None:
@@ -98,6 +379,17 @@ def test_a_parameter_named_like_a_module_never_matches(tmp_path: Path) -> None:
         pytest.param('_ = {item: 1 for item in set([1, 2])}\n', 'DURABLE_BODY_UNORDERED_ITERATION', id='dict_comprehension_over_set_call'),
         pytest.param('for item in {1, 2}:\n    _ = item\n', 'DURABLE_BODY_UNORDERED_ITERATION', id='for_statement_over_a_set'),
         pytest.param(
+            'for item in {str(number) for number in [1, 2]}:\n    _ = item\n',
+            'DURABLE_BODY_UNORDERED_ITERATION',
+            id='for_statement_over_a_set_comprehension',
+        ),
+        pytest.param('_ = [item for item in frozenset([1, 2])]\n', 'DURABLE_BODY_UNORDERED_ITERATION', id='over_a_frozenset'),
+        pytest.param(
+            'with contextlib.suppress(ValueError, BaseException):\n    _ = 1\n',
+            'DURABLE_BODY_SWALLOWS_SUSPEND',
+            id='suppress_with_base_exception',
+        ),
+        pytest.param(
             'try:\n    _ = 1\nexcept (ValueError, BaseException):\n    _ = 2\n',
             'DURABLE_BODY_SWALLOWS_SUSPEND',
             id='tuple_except_with_base_exception',
@@ -107,6 +399,10 @@ def test_a_parameter_named_like_a_module_never_matches(tmp_path: Path) -> None:
 )
 def test_comprehensions_and_tuple_except_clauses_are_visited(tmp_path: Path, statement: str, code: str) -> None:
     assert _codes(tmp_path, 'd2_form', statement) == [code]
+
+
+def test_a_suppress_without_base_exception_is_no_problem(tmp_path: Path) -> None:
+    assert _codes(tmp_path, 'd2_suppress', 'with contextlib.suppress(ValueError):\n    _ = 1\n') == []
 
 
 def test_a_tuple_except_without_base_exception_is_no_problem(tmp_path: Path) -> None:

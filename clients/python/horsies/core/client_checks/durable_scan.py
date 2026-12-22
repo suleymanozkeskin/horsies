@@ -1,8 +1,8 @@
 """The body scan of a durable function: forbidden forms, and the steps, children and sends that the body names.
 
 The scan reads the syntax tree of the body with an explicit stack (no recursion on the depth of the tree) and finds a
-call or a member by the identity of its head name (`names.canonical_path`). The lists of forms are floors: a form that
-is on a list is found, written how it may.
+call or a member by the object that its path names (`names.names_of_path`). The lists of forms are floors (`listed_paths`
+reads them from the rule table): a form that is on a list is found, written how it may.
 """
 # pyright: reportPrivateUsage=false
 
@@ -10,81 +10,35 @@ from __future__ import annotations
 
 import ast
 import inspect
+import types
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 from horsies._catalog.catalog import CheckProblemCode
 from horsies.core.client_checks.body_read import parse_function_tree
-from horsies.core.client_checks.names import (
-    canonical_path,
-    dotted_name,
-    matching_text,
-    names_bound_in,
-    resolve_dotted_name,
-)
+from horsies.core.client_checks.listed_paths import listed_paths
+from horsies.core.client_checks.names import dotted_name, is_of_type, names_bound_in, names_of_path, resolve_dotted_name
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 
 if TYPE_CHECKING:
     from horsies._definitions import DurableFunction
 
 
-CLOCK_CALLS: Final[frozenset[str]] = frozenset(
-    {
-        'time.time',
-        'time.monotonic',
-        'time.perf_counter',
-        'time.time_ns',
-        'time.monotonic_ns',
-        'time.perf_counter_ns',
-        'datetime.now',
-        'datetime.utcnow',
-        'datetime.today',
-        'date.today',
-        'datetime.datetime.now',
-        'datetime.datetime.utcnow',
-        'datetime.datetime.today',
-        'datetime.date.today',
-    }
-)
-_RANDOM_PREFIXES: Final[tuple[str, ...]] = ('random.', 'secrets.', 'os.urandom')
-_RANDOM_EXACT: Final[frozenset[str]] = frozenset(
-    {'uuid.uuid1', 'uuid.uuid4', 'uuid4', 'uuid1', 'urandom', 'posix.urandom'}
-)
-_ENV_NAMES: Final[frozenset[str]] = frozenset({'os.environ', 'os.getenv', 'getenv'})
-_FILE_CALLS: Final[frozenset[str]] = frozenset(
-    {'open', '_io.open', 'io.open', 'builtins.open', 'os.listdir', 'os.scandir', 'os.remove', 'os.unlink', 'os.mkdir', 'os.makedirs'}
-)
 _FILE_METHODS: Final[frozenset[str]] = frozenset({'read_text', 'read_bytes', 'write_text', 'write_bytes', 'open'})
-_NETWORK_PREFIXES: Final[tuple[str, ...]] = (
-    'urllib.',
-    'http.',
-    'socket.',
-    'httpx.',
-    'requests.',
-    'aiohttp.',
-    'websockets.',
+
+_LISTED_CALLS: Final[tuple[tuple[CheckProblemCode, str], ...]] = (
+    (CheckProblemCode.DURABLE_BODY_READS_CLOCK, 'durable body calls'),
+    (CheckProblemCode.DURABLE_BODY_READS_RANDOMNESS, 'durable body calls'),
+    (CheckProblemCode.DURABLE_BODY_READS_FILE, 'durable body accesses files via'),
+    (CheckProblemCode.DURABLE_BODY_CALLS_NETWORK, 'durable body calls network'),
+    (CheckProblemCode.DURABLE_BODY_CALLS_DATABASE, 'durable body calls database'),
+    (CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE, 'durable body calls concurrency primitive'),
 )
-_DB_PREFIXES: Final[tuple[str, ...]] = ('asyncpg.', 'psycopg.', 'psycopg2.', 'sqlite3.', 'sqlalchemy.')
-_CONCURRENCY_CALLS: Final[frozenset[str]] = frozenset(
-    {
-        'asyncio.create_task',
-        'asyncio.gather',
-        'asyncio.wait',
-        'asyncio.wait_for',
-        'asyncio.sleep',
-        'asyncio.ensure_future',
-        'asyncio.tasks.create_task',
-        'asyncio.tasks.gather',
-        'asyncio.tasks.wait',
-        'asyncio.tasks.wait_for',
-        'asyncio.tasks.sleep',
-        'asyncio.tasks.ensure_future',
-        'threading.Thread',
-        'concurrent.futures.ThreadPoolExecutor',
-        'concurrent.futures.ProcessPoolExecutor',
-        'concurrent.futures.thread.ThreadPoolExecutor',
-        'concurrent.futures.process.ProcessPoolExecutor',
-    }
+"""The rules for a call of a durable body, with the words of their problems. The first rule that lists a call reports it."""
+
+_LISTED_CALLS_IN_RECORD: Final[tuple[tuple[CheckProblemCode, str], ...]] = (
+    (CheckProblemCode.RECORD_FUNCTION_CALLS_HORSIES, 'record() calls'),
+    (CheckProblemCode.RECORD_FUNCTION_DOES_IO, 'record() performs I/O via'),
 )
 
 
@@ -199,6 +153,7 @@ class _DurableBodyScanner:
         self._unresolved_calls = unresolved_calls
         self._ctx_param = self._find_ctx_param()
         self._local_names = names_bound_in(function_tree)
+        self._names_by_path: dict[str, tuple[str, ...]] = {}
 
     def _find_ctx_param(self) -> str | None:
         """The name of the first parameter, or `None` when the function has none or its signature cannot be read."""
@@ -209,9 +164,11 @@ class _DurableBodyScanner:
             return None
         return params[0] if params else None
 
-    def _path_text(self, dotted: str) -> str | None:
-        """The text of a path to match against the lists: by identity, or `None` for a name that the body binds."""
-        return matching_text(canonical_path(dotted, self._function, self._local_names))
+    def _names_of(self, dotted: str) -> tuple[str, ...]:
+        """The names of a written path for the lists. A body writes one path many times: each path is resolved once."""
+        if dotted not in self._names_by_path:
+            self._names_by_path[dotted] = names_of_path(dotted, self._function, self._local_names)
+        return self._names_by_path[dotted]
 
     def scan(self, root: ast.AST) -> None:
         """Visits `root`, every helper that it gives the context to, and everything below them, in source order, with
@@ -237,8 +194,8 @@ class _DurableBodyScanner:
                 self._check_except_handler(node)
             case ast.For(iter=iterated) | ast.comprehension(iter=iterated):
                 self._check_unordered_iteration(iterated)
-            case ast.Attribute():
-                self._check_environment_member(node, in_record)
+            case ast.Attribute() | ast.Name(ctx=ast.Load()):
+                self._check_environment_read(node, in_record)
             case ast.Call():
                 return self._visit_call(node, in_record)
             case _:
@@ -250,33 +207,37 @@ class _DurableBodyScanner:
             self._add(CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND, 'bare except: in durable body would swallow suspension')
             return
         caught = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
-        for member in caught:
-            if isinstance(member, ast.Name) and member.id == 'BaseException' and member.id not in self._local_names:
-                self._add(
-                    CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
-                    'except BaseException: in durable body would swallow suspension',
-                )
-                return
+        if any(self._is_base_exception(member) for member in caught):
+            self._add(
+                CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
+                'except BaseException: in durable body would swallow suspension',
+            )
+
+    def _is_base_exception(self, node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and node.id == 'BaseException' and node.id not in self._local_names
 
     def _check_unordered_iteration(self, iterated: ast.AST) -> None:
+        called = dotted_name(iterated.func) if isinstance(iterated, ast.Call) else None
         if isinstance(iterated, ast.Set):
-            self._add(
-                CheckProblemCode.DURABLE_BODY_UNORDERED_ITERATION,
-                'iterating over a set literal in a durable body is non-deterministic',
-            )
-        elif isinstance(iterated, ast.Call) and dotted_name(iterated.func) == 'set' and 'set' not in self._local_names:
-            self._add(
-                CheckProblemCode.DURABLE_BODY_UNORDERED_ITERATION,
-                'iterating over set(...) in a durable body is non-deterministic',
-            )
+            form = 'a set literal'
+        elif isinstance(iterated, ast.SetComp):
+            form = 'a set comprehension'
+        elif called in ('set', 'frozenset') and called not in self._local_names:
+            form = f'{called}(...)'
+        else:
+            return
+        self._add(
+            CheckProblemCode.DURABLE_BODY_UNORDERED_ITERATION,
+            f'iterating over {form} in a durable body is non-deterministic',
+        )
 
-    def _check_environment_member(self, node: ast.Attribute, in_record: bool) -> None:
+    def _check_environment_read(self, node: ast.Attribute | ast.Name, in_record: bool) -> None:
         dotted = dotted_name(node)
         if dotted is None or in_record:
             return
-        text = self._path_text(dotted)
-        if text in _ENV_NAMES:
-            self._add(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, f'durable body reads environment via {text}')
+        found = listed_paths(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT).first_of(self._names_of(dotted))
+        if found is not None:
+            self._add(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, f'durable body reads environment via {found}')
 
     def _add(self, code: CheckProblemCode, detail: str) -> None:
         self._problems.append(host_problem(code, self._subject, detail))
@@ -321,7 +282,7 @@ class _DurableBodyScanner:
             isinstance(keyword.value, ast.Name) and keyword.value.id == self._ctx_param for keyword in node.keywords
         )
         callee = resolve_dotted_name(dotted, self._function)
-        if not inspect.isfunction(callee):
+        if not is_of_type(callee, types.FunctionType):
             if position is not None or passes_by_keyword:
                 self._unresolved_calls.append(UNREADABLE_BODY)
             return
@@ -355,40 +316,33 @@ class _DurableBodyScanner:
         self._helper_queue.append((child, callee_ast))
 
     def _check_call_name(self, node: ast.Call, dotted: str, in_record: bool) -> None:
-        text = self._path_text(dotted)
-        if text is None:
+        names = self._names_of(dotted)
+        for code, words in _LISTED_CALLS_IN_RECORD if in_record else ():
+            found = listed_paths(code).first_of(names)
+            if found is not None:
+                self._add(code, f'{words} {found}')
+        if in_record or not names:
             return
-        if in_record:
-            self._check_call_in_record(text)
-            return
-        if text in CLOCK_CALLS:
-            self._add(CheckProblemCode.DURABLE_BODY_READS_CLOCK, f'durable body calls {text}')
-        elif text in _RANDOM_EXACT or text.startswith(_RANDOM_PREFIXES):
-            self._add(CheckProblemCode.DURABLE_BODY_READS_RANDOMNESS, f'durable body calls {text}')
-        elif text in _ENV_NAMES:
-            self._add(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, f'durable body calls {text}')
-        elif text in _FILE_CALLS or (
-            isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS and dotted.endswith(f'.{node.func.attr}')
-        ):
-            self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}')
-        elif text.startswith(_NETWORK_PREFIXES):
-            self._add(CheckProblemCode.DURABLE_BODY_CALLS_NETWORK, f'durable body calls network {text}')
-        elif text.startswith(_DB_PREFIXES):
-            self._add(CheckProblemCode.DURABLE_BODY_CALLS_DATABASE, f'durable body calls database {text}')
-        elif text in _CONCURRENCY_CALLS:
-            self._add(CheckProblemCode.DURABLE_BODY_CONCURRENCY_PRIMITIVE, f'durable body calls concurrency primitive {text}')
+        if 'contextlib.suppress' in names and any(self._is_base_exception(argument) for argument in node.args):
+            self._add(
+                CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
+                'contextlib.suppress(BaseException) in durable body would swallow suspension',
+            )
+        is_file_method = isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS
+        for code, words in _LISTED_CALLS:
+            found = listed_paths(code).first_of(names)
+            if found is None and is_file_method and code is CheckProblemCode.DURABLE_BODY_READS_FILE:
+                found = names[0]
+            if found is not None:
+                self._add(code, f'{words} {found}')
+                return
 
     def _receiver_text(self, receiver: ast.AST) -> str:
         dotted = dotted_name(receiver.func) if isinstance(receiver, ast.Call) else dotted_name(receiver)
         if dotted is None:
             return ast.unparse(receiver)
-        return self._path_text(dotted) or dotted
-
-    def _check_call_in_record(self, text: str) -> None:
-        if text.startswith('horsies.'):
-            self._add(CheckProblemCode.RECORD_FUNCTION_CALLS_HORSIES, f'record() calls {text}')
-        if text in _FILE_CALLS or text.startswith(_NETWORK_PREFIXES) or text.startswith(_DB_PREFIXES):
-            self._add(CheckProblemCode.RECORD_FUNCTION_DOES_IO, f'record() performs I/O via {text}')
+        names = self._names_of(dotted)
+        return names[0] if names else dotted
 
     def _inspect_ctx_call(self, node: ast.Call, method: str) -> None:
         from horsies._definitions import AnyTask, AnyWorkflow, DurableFunction, Patch
@@ -401,21 +355,21 @@ class _DurableBodyScanner:
             return
         first_name = dotted_name(node.args[0])
         resolved = resolve_dotted_name(first_name, self._function)
-        if method in ('run_step', 'start_step', 'run_inline_step', 'run_database_step') and isinstance(resolved, AnyTask):
+        if method in ('run_step', 'start_step', 'run_inline_step', 'run_database_step') and is_of_type(resolved, AnyTask):
             self._step_calls.append({'kind': 'TASK', 'name': resolved.name})
             if method == 'run_inline_step':
                 self._inline_step_tasks.append(resolved.name)
         elif method in _STEP_METHODS:
             self._unresolved_calls.append(UNRESOLVED_STEP)
-        elif method in ('run_child', 'start_child') and isinstance(resolved, AnyWorkflow):
+        elif method in ('run_child', 'start_child') and is_of_type(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
         elif method in _CHILD_METHODS:
             self._unresolved_calls.append(UNRESOLVED_CHILD)
-        elif method == 'send' and isinstance(resolved, AnyTask):
+        elif method == 'send' and is_of_type(resolved, AnyTask):
             self._sent_calls.append({'kind': 'TASK', 'name': resolved.name})
-        elif method in ('start', 'signal_or_start') and isinstance(resolved, AnyWorkflow):
+        elif method in ('start', 'signal_or_start') and is_of_type(resolved, AnyWorkflow):
             self._sent_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
-        elif method == 'patch_applies' and isinstance(resolved, Patch):
+        elif method == 'patch_applies' and is_of_type(resolved, Patch):
             if resolved not in self._wf._patches:
                 self._problems.append(
                     host_problem(
@@ -424,7 +378,7 @@ class _DurableBodyScanner:
                         f'patch {resolved._name!r} is not listed in patches=',
                     )
                 )
-        elif method == 'new_segment' and isinstance(resolved, DurableFunction):
+        elif method == 'new_segment' and is_of_type(resolved, DurableFunction):
             if resolved.name != self._wf.name:
                 self._problems.append(
                     host_problem(
