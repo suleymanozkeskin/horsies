@@ -37,7 +37,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The drain of the worker at its stop ended the attempt. |
 | `ATTEMPT_LOST_SEAT_LEASE_EXPIRED` | The seat lease of the attempt expired. |
 | `ATTEMPT_LOST_SEAT_DEFECT` | A defect of the seat ended the attempt. The attempt is not blamed. |
-| `NEIGHBOUR_BLOCKED_LOOP` | Another task held the event loop of the shared async child process, and the child was killed with this run in it. |
+| `NEIGHBOUR_BLOCKED_LOOP` | Another run, of a task or of a workflow, held the event loop of the shared async child process, and the child was killed with this run in it. |
 | `NEIGHBOUR_STUCK` | The child process was killed at `maxDrainTime` because another run was stuck. This run is not blamed. |
 | `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. |
 | `STEP_INPUT_REFUSED` | The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back. |

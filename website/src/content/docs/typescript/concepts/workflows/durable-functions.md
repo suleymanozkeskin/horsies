@@ -258,6 +258,13 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
 5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
 
+A wake-up holds its seat until its body has settled, and until the timers that the body left have ended. So the next wake-up of the run never starts beside them. The body of a durable function starts no timer itself (see [The Rules of the Body](#the-rules-of-the-body)), but a library that it calls can start one. [Work Left by an Async Body](/horsies/typescript/tasks/cancellation/#work-left-by-an-async-body) says which timers count.
+
+- When the body suspends, the timers that it left are cleared at once. When it returns or throws, they have 5 s to end, and are cleared then.
+- When the body returns, the end of the run is recorded at once. The result does not wait for timers that the body left.
+- The timers that a database step leaves belong to the wake-up too. The timers that an inline step leaves have the `cancelGrace` of its task.
+- JavaScript cannot stop a running function. A body that does not settle after its suspend holds the seat up to the time limit of the wake-up (`workflows: { wakeUpTimeLimit }` of the `Worker`, default 60 s). Then the worker replaces the child process, also a shared one. It kills a shared child when the other runs in it have ended, and after `maxDrainTime` at the latest.
+
 A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process. A run that waits for a signal goes on after every worker stopped. A signal that is sent while no worker runs is stored until a worker starts. See [a signal across a worker restart](/horsies/typescript/concepts/workflows/signals/#a-signal-across-a-worker-restart).
 
 A run whose wake-ups crash `workflows.wakeUpCrashLimit` times in a row (a field of the `Worker`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.

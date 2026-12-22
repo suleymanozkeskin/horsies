@@ -16,7 +16,7 @@ A task declares where it runs with `execution`.
 | Declaration | The run gets | Child process group of the worker |
 |-------------|--------------|-----------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` |
-| `"ISOLATED"` | a child process of its own, for this run only | `isolated: { count }` |
+| `"ISOLATED"` | a whole child process, for one run at a time | `isolated: { count }` |
 | `"SHARED_THREAD"` | a thread seat in a shared child process | `sharedThread: { count, seatsPerProcess, maxDrainTime }` |
 
 The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
