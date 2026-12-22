@@ -47,7 +47,7 @@ pub fn build_worker() -> Worker {
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, count 1 to 1,024 |
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
-- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
+- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
 - `ParentCpu::Shared` or the other parent CPU settings control the CPU share of the worker process.

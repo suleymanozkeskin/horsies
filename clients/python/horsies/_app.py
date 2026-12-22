@@ -215,7 +215,8 @@ _DEFAULT_CLUSTER._site = None
 
 @final
 class WorkflowPolicy:
-    """Workflow execution policy for a worker."""
+    """Workflow execution policy for a worker. `wake_up_crash_limit`: consecutive attributed wake-up crashes before
+    quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses."""
 
     __slots__ = ('_wake_up_crash_limit', '_wake_up_time_limit', '_wake_up_time_slice', '_linger')
     _wake_up_crash_limit: int

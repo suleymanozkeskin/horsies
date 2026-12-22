@@ -107,7 +107,7 @@ class Cluster:
 @final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
     flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s."""
     def __init__(

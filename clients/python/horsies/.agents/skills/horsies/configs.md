@@ -103,7 +103,7 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
-- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
   `incident_records` 30 days, `batches_at_once` 4, `cluster_cap`. Workers that disagree are a finding of the live check.

@@ -232,7 +232,8 @@ impl Cluster {
     }
 }
 
-/// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value.
+/// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value: the
+/// wake-up crashes in a row that quarantine a run, and the wake-ups in a row whose statement the database refuses.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
 #[derive(Debug, Clone)]
 pub struct WorkflowPolicy {
