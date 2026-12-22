@@ -31,7 +31,9 @@ from tests.e2e.scenarios.programs.meter import (
     TOTAL_USAGES,
     Billed,
     GreedyIn,
+    GreedyOut,
     DEFAULT_SEGMENT_STEPS,
+    GREEDY_STEPS,
     PROBE_SLEEP,
     ProbeIn,
     ProbeOut,
@@ -230,3 +232,72 @@ async def test_dur_05_repro_segment_steps_left_gives_the_same_number_on_every_re
         assert end == horsies.Completed(ProbeOut(left_at_start=DEFAULT_SEGMENT_STEPS)), (
             f'{end}: {await describe_run(app, started.run)}'
         )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_05_a_segment_full_run_quarantines_again_on_the_same_build_and_completes_on_a_build_with_a_larger_limit(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    low_locator = f'tests.e2e.scenarios.programs.meter:app_{mode.value}'
+    high_locator = f'tests.e2e.scenarios.programs.meter:app_large_{mode.value}'
+    url = scenario.url
+    w1 = scenario.workers.start(low_locator, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, w1.pid)
+        started = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name='greedy')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def state_of() -> horsies.WorkflowRunStatus:
+            read = await app.state(run)
+            assert isinstance(read, horsies.Found), read
+            return read.value.state
+
+        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
+            status = await state_of()
+            if (
+                isinstance(status, horsies.WorkflowRunQuarantined)
+                and status.code is horsies.WorkflowRunStateCode.QUARANTINED
+                and status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL
+            ):
+                return status
+            return None
+
+        first = await wait_until(quarantined, bound=STEP_BOUND, what='the greedy run quarantined SEGMENT_FULL')
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+        same_build = await app.unblock(run, quarantine=first.quarantine.id, reason='x04p: unblock on the same build')
+        assert isinstance(same_build, horsies.Applied), same_build
+
+        async def quarantined_again() -> horsies.WorkflowRunQuarantined | None:
+            status = await state_of()
+            if (
+                isinstance(status, horsies.WorkflowRunQuarantined)
+                and status.code is horsies.WorkflowRunStateCode.QUARANTINED
+                and status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL
+                and status.quarantine.id != first.quarantine.id
+            ):
+                return status
+            return None
+
+        again = await wait_until(
+            quarantined_again, bound=STEP_BOUND, what='the greedy run quarantined again on the same build'
+        )
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+
+        w1.kill_tree()
+        w2 = scenario.workers.start(high_locator, name='w2')
+        await live_worker_id(app, w2.pid)
+        raised = await app.unblock(run, quarantine=again.quarantine.id, reason='x04p: unblock on the build with the raised limit')
+        assert isinstance(raised, horsies.Applied), raised
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        # guarantee: X04p
+        assert end == horsies.Completed(GreedyOut(steps=GREEDY_STEPS)), f'{end}: {await describe_run(app, run)}'
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+        assert len(recorded) == GREEDY_STEPS and len({s.number for s in recorded}) == GREEDY_STEPS, recorded
+        await inv.check_no_stuck_run(app)

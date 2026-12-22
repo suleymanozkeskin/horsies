@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
-from typing import Any, Final
+from typing import Final, Never
 
 import pytest
 
@@ -93,7 +93,9 @@ async def wait_recovered(url: str, victim_pids: set[int], *, what: str) -> None:
     await wait_until(read, bound=RECOVERY_BOUND, what=what)
 
 
-async def check_bounds(app: horsies.AsyncHorsies, url: str, roots: dict[str, Any]) -> None:
+async def check_bounds(
+    app: horsies.AsyncHorsies, url: str, roots: dict[str, horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]]
+) -> None:
     running = await app.ops.list_runs(
         horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.RUNNING), page_size=inv.PAGE_SIZE
     )
@@ -128,7 +130,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
     }
     async with open_app(prog.definitions, url) as app:
         ids = await wait_all_live(app, workers)
-        roots: dict[str, Any] = {}
+        roots: dict[str, horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never]] = {}
         for label in LABELS:
             started = await when_range_open(lambda label=label: app.start(prog.churn, fc.ChurnIn(label=label)))
             assert isinstance(started, horsies.Started), started
@@ -194,7 +196,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
         replacement3_id = await live_worker_id(app, replacement3.pid)
         _ = (replacement2_id, replacement3_id, replacement_pids)
 
-        ends: list[tuple[Any, object]] = []
+        ends: list[tuple[horsies.DurableRunRef[fc.ChurnIn, fc.ChurnOut, Never], object]] = []
         for label in LABELS:
             end = await wait_for_end(app, roots[label], bound=END_BOUND)
             # guarantee: D17p
@@ -221,8 +223,8 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
                 await inv.check_lost_wake_ups(app, roots[label], killed, require_loss=False)
 
         # Every step task run: one body start per attempt, one effect, no lost attempt on another worker.
-        all_refs: dict[tuple[str, str], Any] = {}
-        attempts_by_key: dict[str, tuple[Any, ...]] = {}
+        all_refs: dict[tuple[str, str], horsies.TaskRunRef[fc.StepIn, fc.StepDone, Never]] = {}
+        attempts_by_key: dict[str, tuple[horsies.AttemptFacts, ...]] = {}
         expected_starts: dict[tuple[str, str], int] = {}
         loss_count = 0
         for label in LABELS:

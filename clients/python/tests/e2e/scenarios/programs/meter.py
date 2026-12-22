@@ -31,6 +31,8 @@ ROLL_BELOW: Final = 5
 """Version 1 rolls when fewer than this many steps are left before the record of the value: after 3 usages (9 steps)
 3 are left; the record takes 1, the checkpoint 1 and a repeat of it 1, so the segment ends exactly full."""
 GREEDY_SEGMENT_STEPS: Final = 5
+RAISED_GREEDY_SEGMENT_STEPS: Final = 10
+"""The greedy segment limit of the build that completes the greedy run."""
 GREEDY_STEPS: Final = 8
 DEFAULT_SEGMENT_STEPS: Final = 1_000
 """The `max_steps_per_segment` of a durable function that names none (the API default)."""
@@ -140,7 +142,7 @@ class Program:
 
 
 @functools.cache
-def program(mode: Mode) -> Program:
+def program(mode: Mode, greedy_limit: int = GREEDY_SEGMENT_STEPS) -> Program:
     execution = mode.execution
     shared = horsies.Execution.SHARED
 
@@ -232,7 +234,7 @@ def program(mode: Mode) -> Program:
 
         @horsies.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-            max_steps_per_segment=GREEDY_SEGMENT_STEPS,
+            max_steps_per_segment=greedy_limit,
         )
         def greedy(ctx: horsies.WorkflowContext, value: GreedyIn) -> horsies.WorkflowResult[GreedyOut]:
             for number in range(GREEDY_STEPS):
@@ -316,7 +318,7 @@ def program(mode: Mode) -> Program:
 
         @horsies.durable_function(
             'dur05_greedy', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
-            max_steps_per_segment=GREEDY_SEGMENT_STEPS,
+            max_steps_per_segment=greedy_limit,
         )
         async def greedy(ctx: horsies.AsyncWorkflowContext, value: GreedyIn) -> horsies.WorkflowResult[GreedyOut]:
             for number in range(GREEDY_STEPS):
@@ -344,9 +346,16 @@ def _app(mode: Mode) -> horsies.AsyncHorsies:
     return worker_app(program(mode).definitions, worker)
 
 
+def _large_app(mode: Mode) -> horsies.AsyncHorsies:
+    worker = mixed_worker(f'dur05-large-{mode.value}', isolated=ISOLATED_PROCESSES, shared_seats=SEATS_PER_SHARED_PROCESS)
+    return worker_app(program(mode, RAISED_GREEDY_SEGMENT_STEPS).definitions, worker)
+
+
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    """`app_<mode>`: the async worker app of a mode. Modes: shared_async, shared_thread."""
+    """`app_<mode>`: the async worker app of a mode; `app_large_<mode>`: the build with the raised greedy limit."""
     for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD):
         if name == f'app_{mode.value}':
             return _app(mode)
+        if name == f'app_large_{mode.value}':
+            return _large_app(mode)
     raise AttributeError(name)
