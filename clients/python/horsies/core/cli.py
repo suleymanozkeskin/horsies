@@ -29,7 +29,7 @@ from horsies._reasons import DeployError, HorsiesDefect, InvalidCall, TransientE
 from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.compile import compile_database_config
-from horsies.core.settings import publish_app_locator
+from horsies.core.settings import app_locator_of_the_worker_command
 from horsies.core.wire_fields import required_field
 from horsies.core.worker import load_app_object
 from horsies.core.docs_fetcher import (
@@ -205,7 +205,12 @@ def _end_the_process_at_a_core_panic() -> None:
 
 def _cmd_worker(locator: str) -> int:
     _end_the_process_at_a_core_panic()
-    publish_app_locator(locator)
+    with app_locator_of_the_worker_command(locator):
+        return _import_and_serve(locator)
+
+
+def _import_and_serve(locator: str) -> int:
+    """Imports the app of the locator, runs its worker to its end, and gives the exit status as `WorkerExitCode` names it."""
     try:
         obj = load_app_object(locator)
     except BaseException as exc:

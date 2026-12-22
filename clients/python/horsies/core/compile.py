@@ -49,7 +49,7 @@ from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
-from horsies.core.settings import app_locator_from_environment
+from horsies.core.settings import app_locator_of_this_process
 from horsies.core.durable import (
     _declared_signal_name,
     type_text,
@@ -941,10 +941,10 @@ def compile_database_config(db: Database) -> BridgeDict:
 
 
 def _default_child_launch() -> BridgeDict:
-    """A worker started by `horsies worker <app>` (it sets the locator) starts children of the locator. Any other
+    """A worker started by `horsies worker <app>` (it keeps the locator) starts children of the locator. Any other
     worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
     locator program here; `serve()` refuses that entry before any child starts."""
-    app_locator = app_locator_from_environment()
+    app_locator = app_locator_of_this_process()
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
@@ -1479,12 +1479,7 @@ def client_settings_of(
 def host_findings(host_problems: object) -> list[ConfigProblem]:
     """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
     `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
-    from horsies._app import (
-        CheckSubject as PublicCheckSubject,
-        ConfigProblem as PublicConfigProblem,
-        NoSourceCause,
-        NoSourceLocation,
-    )
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
 
     # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
     items = cast('list[HostProblem]', host_problems)
@@ -1494,7 +1489,7 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
             severity='FINDING',
             subject=PublicCheckSubject(text=str(HostSubject.of_wire(item['subject']))),
             detail=item['detail'],
-            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+            location=_public_problem_location(item['site']),
         )
         for item in items
         if item['code'] in HOST_FINDING_CODES

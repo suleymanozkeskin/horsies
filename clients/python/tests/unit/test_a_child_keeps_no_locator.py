@@ -1,16 +1,19 @@
-"""A child of `horsies worker <app>` reads the locator of the app and removes it from its environment before it loads the
-app. A program that a task body starts inherits that environment: a locator in it would make the children of that program
-serve this app and not their own. No database and no worker: the first step after the arguments only prints the variable."""
+"""A program that the code of an app starts never sees the locator of that app in its environment: a locator there would
+make the children of the program serve this app and not their own. `horsies worker` keeps the locator in its process, and
+a child removes a locator that a user set by hand before it loads the app. No database and no worker is needed."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from horsies.core.settings import APP_LOCATOR_VARIABLE
+from horsies._runs import WORKER_EXIT_CODE_NUMBERS, WorkerExitCode
+from horsies.core import cli
+from horsies.core.settings import APP_LOCATOR_VARIABLE, app_locator_of_this_process
 
 _PROGRAM = """
 import os, sys
@@ -24,6 +27,33 @@ def show(*given):
 entry.{first_step} = show
 entry.main(['3', '1'])
 """
+
+
+_MODULE_THAT_STARTS_A_PROGRAM = """
+import subprocess, sys
+from horsies.core.settings import app_locator_of_this_process
+
+READS_THE_VARIABLE = "import os, sys; sys.stdout.write(repr(os.environ.get('{variable}')))"
+SEEN_BY_THE_PROGRAM = subprocess.run([sys.executable, '-c', READS_THE_VARIABLE], capture_output=True, text=True).stdout
+KEPT_IN_THE_PROCESS = app_locator_of_this_process()
+app = None
+"""
+
+
+def test_a_program_that_the_app_module_starts_at_its_import_by_horsies_worker_sees_no_locator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(APP_LOCATOR_VARIABLE, raising=False)
+    monkeypatch.syspath_prepend(str(tmp_path))  # pyright: ignore[reportUnknownMemberType]  # SAFETY: `syspath_prepend` of pytest is untyped
+    locator = 'module_that_starts_a_program:app'
+    (tmp_path / 'module_that_starts_a_program.py').write_text(
+        _MODULE_THAT_STARTS_A_PROGRAM.format(variable=APP_LOCATOR_VARIABLE), encoding='utf-8'
+    )
+    # The variable of the locator is no app: the command imports the module and then refuses it, with no worker.
+    assert cli.main(['worker', locator]) == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.CONFIG_INVALID]
+    module = sys.modules['module_that_starts_a_program']
+    assert (module.SEEN_BY_THE_PROGRAM, module.KEPT_IN_THE_PROCESS) == ('None', locator)
+    assert app_locator_of_this_process() is None
 
 
 @pytest.mark.parametrize(

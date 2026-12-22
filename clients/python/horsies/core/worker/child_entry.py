@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NoReturn
 
 from horsies._codes import ServeInvalid
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
-from horsies.core.settings import app_locator_from_environment
+from horsies.core.settings import app_locator_of_this_process
 from horsies.core.worker.rerun_entry import (
     ModuleEntry,
     NotRerunnableEntry,
@@ -126,7 +126,7 @@ def enter_serve_blocking(app: Horsies, *, has_worker: bool) -> InvalidCall[Serve
 
 
 def _refusal_of_unrerunnable_entry(*, has_worker: bool) -> InvalidCall[ServeInvalid] | None:
-    if not has_worker or app_locator_from_environment() is not None:
+    if not has_worker or app_locator_of_this_process() is not None:
         return None
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     match entry:

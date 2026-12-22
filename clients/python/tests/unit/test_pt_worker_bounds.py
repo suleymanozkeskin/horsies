@@ -13,6 +13,7 @@ import pytest
 
 import horsies
 from horsies.core import compile as compile_mod
+from horsies.core.settings import app_locator_of_the_worker_command
 from tests.flow_support import ok_task
 
 SECOND = timedelta(seconds=1)
@@ -283,6 +284,9 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
         'log_level': 'INFO',
     }
     monkeypatch.delenv('HORSIES_APP_LOCATOR')
+    # `horsies worker package.module:app` keeps the locator in its process: the child gets it on its command line too.
+    with app_locator_of_the_worker_command('package.module:app'):
+        assert compile_mod._default_child_launch() == launch
     # A command-text entry cannot be run again, so the child gets the locator program (`serve()` refuses this entry).
     monkeypatch.setattr(sys, 'orig_argv', [sys.executable, '-c', 'pass'])
     assert compile_mod._default_child_launch()['command'] == {
