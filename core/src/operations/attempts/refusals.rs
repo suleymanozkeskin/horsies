@@ -176,6 +176,7 @@ pub(super) const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::CallStorageMismatch,
     RefusalCode::InputNotJson,
     RefusalCode::IdGenerationFailed,
+    RefusalCode::TextHasNul,
 ];
 
 /// The number of codes in `parts`.

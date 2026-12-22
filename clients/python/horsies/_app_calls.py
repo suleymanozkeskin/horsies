@@ -1417,9 +1417,9 @@ class AsyncOps:
 
     async def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
-        meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
-        answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-        return decode_list_runs_reply(answered, ans_meta, ans_values)
+        return await _run(
+            self._core, build_list_runs_call(filter, page_size=page_size, after=after), NotRead, decode_list_runs_reply
+        )
 
     async def health(self) -> HealthOutcome:
         meta, values = wo.encode_read_health(wo.ReadHealthReq())

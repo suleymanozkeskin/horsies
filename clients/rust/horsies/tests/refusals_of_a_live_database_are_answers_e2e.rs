@@ -13,9 +13,9 @@ use horsies::{
     DurableFunctionSpec, DurableRunRef, EncodedWorkflowRunRef, Execution, FeedPosition, FeedStart,
     FirstOf1, Graph, GraphBuilder, GraphEnd, GraphSpec, HorsiesDefect, NoError, Once, PageCursor,
     PageRequest, PublishedValue, PublishedWaitAnswer, Queue, RefFact, RelayWake, RerunOutcome,
-    Retention, Retry, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule, SchedulePattern,
-    SendOutcome, Signal, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime, TestRuntimeReason,
-    TestSettings, ValueCodec, WhenFull, WorkflowContext,
+    Retention, Retry, RunFilter, RunForKeyAnswer, RunLimit, RunStop, RunningSteps, Schedule,
+    SchedulePattern, SendOutcome, Signal, StartOutcome, Task, TaskRunRef, TaskSpec, TestRuntime,
+    TestRuntimeReason, TestSettings, ValueCodec, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -1056,9 +1056,7 @@ async fn a_queue_name_above_its_bound_in_a_send_option_is_a_queue_that_no_deploy
     .await;
 }
 
-/// Expected failure: no layer refuses the text before the database does, and that error has no code of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "a SQLSTATE that horsies does not classify: 22021")]
 async fn a_text_with_a_nul_character_is_refused() {
     with_runtime(
         definitions(),
@@ -1073,17 +1071,23 @@ async fn a_text_with_a_nul_character_is_refused() {
             let run = started(rt.app(), "x").await;
             let client = client_of(rt);
             let paused = answered(async move { client.pause(&run, "a\0b").await }).await;
-            assert!(keyed.is_ok(), "the keyed send panicked: {keyed:?}");
-            assert!(paused.is_ok(), "the command panicked: {paused:?}");
+            let client = client_of(rt);
+            let queued = answered(async move {
+                client
+                    .send(Echo::call("x".to_owned()).queue(Queue::new("a\0b", 1)))
+                    .await
+            })
+            .await;
+            for answer in [keyed, paused, queued] {
+                refused_with(answer, "TextHasNul");
+            }
         },
     )
     .await;
 }
 
-/// Expected failure: the call cuts the fire time to whole microseconds and fires.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "the answer does not name TimeNotWholeMicroseconds: Fired")]
-async fn a_fire_time_with_nanoseconds_is_refused() {
+async fn a_time_that_the_wire_does_not_hold_is_refused() {
     with_runtime(
         definitions(),
         async |rt: &TestRuntime, _database: &TestDatabase| {
@@ -1123,6 +1127,36 @@ async fn a_fire_time_with_nanoseconds_is_refused() {
             })
             .await;
             refused_with(answer, "TimeNotWholeMicroseconds");
+            let late = chrono::DateTime::<chrono::Utc>::MAX_UTC;
+            for (time, code) in [
+                (
+                    now + chrono::Duration::nanoseconds(1),
+                    "TimeNotWholeMicroseconds",
+                ),
+                (
+                    late - chrono::Duration::nanoseconds(999),
+                    "DueTimeOverMaximum",
+                ),
+            ] {
+                let client = client_of(rt);
+                let listed = answered(async move {
+                    client
+                        .ops()
+                        .list_runs(RunFilter::task_runs().before(time), PageRequest::first(10))
+                        .await
+                })
+                .await;
+                refused_with(listed, code);
+                let client = client_of(rt);
+                let fires = answered(async move {
+                    client
+                        .schedules()
+                        .fires("hourly", Some(time), None, PageRequest::first(10))
+                        .await
+                })
+                .await;
+                refused_with(fires, code);
+            }
         },
     )
     .await;

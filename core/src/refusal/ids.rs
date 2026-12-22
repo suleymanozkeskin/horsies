@@ -12,8 +12,10 @@
 
 use uuid::Uuid;
 
+use crate::catalog::InvalidCallCode;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
+use crate::refusal::TextHasNul;
 
 /// The id of a task run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -185,6 +187,20 @@ pub enum KeyTextRefused {
         "an idempotency key is at most {IDEMPOTENCY_KEY_MAX_BYTES} bytes; the text has {given}"
     )]
     AboveMaximum { given: usize },
+    /// The text has a NUL character.
+    #[error(transparent)]
+    HasNul(TextHasNul),
+}
+
+impl KeyTextRefused {
+    /// The `InvalidCall` code of the refusal: `TEXT_SIZE_OUT_OF_RANGE` for
+    /// the length, `TEXT_HAS_NUL` for a NUL character. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::Empty | Self::AboveMaximum { .. } => InvalidCallCode::TextSizeOutOfRange,
+            Self::HasNul(refused) => refused.invalid_call(),
+        }
+    }
 }
 
 /// The text of an idempotency key: 1 to [`IDEMPOTENCY_KEY_MAX_BYTES`] bytes.
@@ -194,15 +210,18 @@ pub struct KeyText(String);
 impl KeyText {
     /// The key text `text`.
     ///
-    /// Errors: [`KeyTextRefused`] for an empty text or a text above the key
-    /// bound.
+    /// Errors: [`KeyTextRefused`] for an empty text, a text above the key
+    /// bound, or a text with a NUL character.
     pub fn new(text: String) -> Result<Self, KeyTextRefused> {
         match text.len() {
             0 => Err(KeyTextRefused::Empty),
             given if given > IDEMPOTENCY_KEY_MAX_BYTES => {
                 Err(KeyTextRefused::AboveMaximum { given })
             }
-            _ => Ok(Self(text)),
+            _ => match TextHasNul::check(&text) {
+                Ok(()) => Ok(Self(text)),
+                Err(refused) => Err(KeyTextRefused::HasNul(refused)),
+            },
         }
     }
 

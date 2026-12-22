@@ -1117,11 +1117,12 @@ export function createSchedules(
     },
 
     async fire(name, options) {
-      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+      const askedTime = dateToMicros(options.fireTime);
+      const refused = firstRefusedArgument({ texts: { name, reason: options.reason }, times: { fireTime: askedTime } });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "FIRE_SCHEDULE", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "FIRE_SCHEDULE", refused.message, refused.field),
           "NOT_FIRED",
           "MAYBE_FIRED",
           ledger,
@@ -1131,7 +1132,7 @@ export function createSchedules(
 
       const call = encodeFireSchedule({
         name,
-        fireTime: dateToMicros(options.fireTime),
+        fireTime: askedTime,
         reason: options.reason,
       });
 
@@ -1197,7 +1198,14 @@ export function createSchedules(
     },
 
     async fires(name, options) {
-      const refused = firstRefusedArgument({ texts: { name }, counts: { pageSize: options.pageSize } });
+      const fromAt = options.from !== undefined ? dateToMicros(options.from) : null;
+      const toAt = options.to !== undefined ? dateToMicros(options.to) : null;
+
+      const refused = firstRefusedArgument({
+        texts: { name },
+        counts: { pageSize: options.pageSize },
+        times: { from: fromAt, to: toAt },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -1213,8 +1221,8 @@ export function createSchedules(
         name,
         pageSize: options.pageSize,
         after: options.after?.toText() ?? null,
-        fromAt: options.from !== undefined ? dateToMicros(options.from) : null,
-        toAt: options.to !== undefined ? dateToMicros(options.to) : null,
+        fromAt,
+        toAt,
       });
 
       const reply = await unwrapAsync("schedules.fires", () =>
@@ -1866,6 +1874,7 @@ export function createOps(
       const refused = firstRefusedArgument({
         texts: { filter: targetNameOf(wireFilter) },
         counts: { pageSize: pageOptions.pageSize },
+        times: { filter: "before" in wireFilter ? wireFilter.before : undefined },
       });
 
       if (refused !== undefined) {

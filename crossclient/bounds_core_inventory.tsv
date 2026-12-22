@@ -485,9 +485,9 @@ core/src/feed/health.rs	33	PENDING_COUNT_CAP	i64	100_000	no
 core/src/feed/health.rs	36	READER_LIST_CAP	i64	1_000	no
 core/src/feed/layouts.rs	40	WORKFLOW_EVENT_TRAILER_BYTES	usize	6	no
 core/src/feed/layouts.rs	70	STEP_CHANGE_KIND_OFFSET	usize	8	no
-core/src/feed/reader.rs	53	READER_NAME_MAX_BYTES	usize	255	no
-core/src/feed/reader.rs	60	MAX_LAG_STORAGE_LIMIT_SECS	u64	2_147_483_647 * 3_600	no
-core/src/feed/reader.rs	610	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)	no
+core/src/feed/reader.rs	55	READER_NAME_MAX_BYTES	usize	255	no
+core/src/feed/reader.rs	62	MAX_LAG_STORAGE_LIMIT_SECS	u64	2_147_483_647 * 3_600	no
+core/src/feed/reader.rs	628	DOORBELL_SUBSCRIBE_BOUND	Duration	Duration::from_secs(2)	no
 core/src/host/callback_bound.rs	28	HOST_CALLBACK_BOUND	Duration	Duration::from_secs(15)	no
 core/src/host/step_statements.rs	29	STEP_STATEMENT_ROWS_MAXIMUM	usize	10_000	no
 core/src/manifest.rs	32	PRODUCER_MANIFEST_VERSION	u32	1	no
@@ -499,8 +499,8 @@ core/src/operations/commands/lost/read.rs	29	MICROSECONDS_PER_SECOND	u128	1_000_
 core/src/operations/commands/lost/read.rs	32	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/commands/lost/read.rs	35	HEX_LETTER_BASE	u8	10	no
 core/src/operations/commands/lost/read.rs	38	HEX_DIGIT_BITS	u32	4	no
-core/src/operations/commands/types.rs	135	MAXIMUM	u16	i16::MAX as u16	no
-core/src/operations/commands/types.rs	159	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
+core/src/operations/commands/types.rs	147	MAXIMUM	u16	i16::MAX as u16	no
+core/src/operations/commands/types.rs	171	NANOSECONDS_PER_MICROSECOND	u32	1_000	no
 core/src/operations/ops/check_live.rs	66	LIVE_CHECK_BUILDERS_RUN	u32	0	no
 core/src/operations/ops/replay_test.rs	56	REPLAY_RUNS_MINIMUM	u32	1	no
 core/src/operations/ops/replay_test.rs	59	REPLAY_RUNS_MAXIMUM	u32	1_000_000	no
@@ -509,7 +509,7 @@ core/src/operations/ops/replay_test.rs	65	LIVE_RUN_STATES	[i16; 2]	[1, 2]	no
 core/src/operations/reads/paging.rs	25	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	43	HISTORY_CURSOR_TAG	u8	7	no
 core/src/operations/reads/task_wait.rs	407	OUTPUT_RETRY_PAUSE	Duration	Duration::from_millis(100)	no
-core/src/operations/wire/context/scalars.rs	33	FLOAT_TEXT_MAXIMUM	usize	32	no
+core/src/operations/wire/context/scalars.rs	34	FLOAT_TEXT_MAXIMUM	usize	32	no
 core/src/operations/wire/families/attempts/values.rs	39	RETENTION_CLASS_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/attempts/values.rs	43	OUTPUT_SEQ_MAXIMUM	i64	i32::MAX as i64	no
 core/src/operations/wire/families/commands/schedules.rs	67	SKIPPED_MAXIMUM	i64	u32::MAX as i64	no
@@ -517,7 +517,7 @@ core/src/operations/wire/families/commands/values.rs	43	PAGE_SIZE_MAXIMUM	i64	PA
 core/src/operations/wire/families/commands/values.rs	46	MAX_OPEN_MAXIMUM	i64	RUN_LIMIT_MAXIMUM as i64	no
 core/src/operations/wire/families/commands/values.rs	49	VERSION_MAXIMUM	i64	VersionNumber::MAXIMUM as i64	no
 core/src/operations/wire/families/commands/values.rs	241	CATCH_UP_MAXIMUM	i64	i32::MAX as i64	no
-core/src/operations/wire/families/feed_ops/feed.rs	127	MICROS_PER_SECOND	i64	1_000_000	no
+core/src/operations/wire/families/feed_ops/feed.rs	122	MICROS_PER_SECOND	i64	1_000_000	no
 core/src/operations/wire/families/feed_ops/health.rs	51	HEALTH_CHECKS_MAXIMUM	usize	7	no
 core/src/operations/wire/families/feed_ops/health.rs	55	HEALTH_DETAIL_WIRE_MAXIMUM	usize	64 * 1024	no
 core/src/operations/wire/families/feed_ops/health.rs	58	OCCUPANTS_MAXIMUM	i64	MAX_CHILD_OCCUPANTS as i64	no
@@ -538,8 +538,8 @@ core/src/operations/wire/families/sends/answers.rs	44	INT4_LOWEST	i64	i32::MIN a
 core/src/operations/wire/families/sends/answers.rs	46	INT4_HIGHEST	i64	i32::MAX as i64	no
 core/src/operations/wire/families/sends/answers.rs	48	INT2_HIGHEST	i64	i16::MAX as i64	no
 core/src/operations/wire/families/sends/answers.rs	50	U32_HIGHEST	i64	u32::MAX as i64	no
-core/src/operations/wire/families/sends/requests.rs	46	TASK_PRIORITY_HIGHEST	i64	1	no
-core/src/operations/wire/families/sends/requests.rs	48	TASK_PRIORITY_LOWEST	i64	100	no
+core/src/operations/wire/families/sends/requests.rs	47	TASK_PRIORITY_HIGHEST	i64	1	no
+core/src/operations/wire/families/sends/requests.rs	49	TASK_PRIORITY_LOWEST	i64	100	no
 core/src/operations/wire/schema.rs	101	FRAME_BYTES	usize	17	no
 core/src/operations/wire/shape.rs	32	JSON_ESCAPE_BYTES_PER_TEXT_BYTE	usize	6	no
 core/src/operations/wire/shape.rs	128	JSON_INTEGER_MAXIMUM	i64	(1 << 53) - 1	no

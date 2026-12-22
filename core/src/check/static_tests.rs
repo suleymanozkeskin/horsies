@@ -1115,6 +1115,14 @@ rule_case!(an_empty_task_name_is_name_invalid, NameInvalid, |f| {
 });
 
 rule_case!(
+    a_queue_name_with_a_nul_character_is_name_text_invalid,
+    NameTextInvalid,
+    |f| {
+        f.defs.queues = vec![queue_of("a\0b", 5, None)];
+    }
+);
+
+rule_case!(
     a_hook_on_an_unlisted_task_is_definition_referenced_not_listed,
     DefinitionReferencedNotListed,
     |f| {

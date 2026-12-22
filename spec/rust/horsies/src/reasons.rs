@@ -271,6 +271,8 @@ pub enum InvalidCallCode {
     InputNotJson,
     /// The client could not mint a run id.
     IdGenerationFailed,
+    /// A key, a name or a reason has a NUL character (U+0000), which PostgreSQL stores in no text.
+    TextHasNul,
 }
 
 code_text!(

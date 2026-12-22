@@ -169,6 +169,7 @@ members = [
   "CALL_STORAGE_MISMATCH",
   "INPUT_NOT_JSON",
   "ID_GENERATION_FAILED",
+  "TEXT_HAS_NUL",
 ]
 
 [catalog.ReasonCode]

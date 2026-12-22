@@ -19,10 +19,10 @@ use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
     name_text_of, AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText,
-    MessageText, NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
+    NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
     StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
-use crate::operations::wire::context::scalars::{Count, Int32, Small};
+use crate::operations::wire::context::scalars::{Count, Int32, MessageText, Small};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::scalars::{Decimal, Items, RawBytes, Text};
 use crate::workflow_engine::change_waiters::{
@@ -412,7 +412,9 @@ impl From<EndFailure> for EndFailureWire {
         Self {
             error_code: Text(failure.code),
             message: match failure.message {
-                FailureMessage::Given(text) => FailureMessageWire::Given { text: Text(text) },
+                FailureMessage::Given(text) => FailureMessageWire::Given {
+                    text: MessageText(text),
+                },
                 FailureMessage::NotGiven => FailureMessageWire::NotGiven {},
             },
         }

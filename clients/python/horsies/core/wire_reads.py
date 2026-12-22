@@ -240,8 +240,9 @@ from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
 from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
+from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
-from horsies.core.wire_sends import _encoded
+from horsies.core.wire_sends import _encoded, zone_missing_refusal
 
 from horsies._outcome_support import is_instance_of_class_without_marking
 
@@ -1817,7 +1818,67 @@ def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> Fe
     return Found(_parse_feed_pos_trusted(wo.decode_read_feed_position_answer(meta, values)))
 
 
-def build_list_runs_call(run_filter: RunFilter, *, page_size: int, after: PageCursor | None) -> tuple[bytes, bytes]:
+type _FilterTarget = (
+    wo.ListRunsReqFilterTaskRunsTarget
+    | wo.ListRunsReqFilterWorkflowRunsTarget
+    | wo.ListRunsReqFilterQuarantinedTarget
+    | wo.ListRunsReqFilterNotCompletedWorkflowRunsTarget
+    | wo.ListRunsReqFilterLiveTaskRunsTarget
+)
+
+
+def _name_of_target(target: _FilterTarget) -> str | None:
+    """The name of the task or the workflow that a filter names; `None` for a filter of every one. Pure."""
+    match target:
+        case (
+            wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterLiveTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=name)
+            | wo.ListRunsReqFilterQuarantinedTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterQuarantinedTargetOneVersion(name=name)
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(name=name)
+        ):
+            return name
+        case (
+            wo.ListRunsReqFilterTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterLiveTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
+            | wo.ListRunsReqFilterQuarantinedTargetEveryWorkflow()
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow()
+        ):
+            return None
+        case _:
+            assert_never(target)
+
+
+def _refused_filter(wire_filter: wo.ListRunsReqFilter) -> InvalidCall | None:
+    """The refusal of a filter whose name UTF-8 cannot encode, or whose `before` has no time zone; `None` for a filter that
+    the wire encoder takes. Pure."""
+    match wire_filter:
+        case (
+            wo.ListRunsReqFilterTaskRuns()
+            | wo.ListRunsReqFilterWorkflowRuns()
+            | wo.ListRunsReqFilterQuarantined()
+            | wo.ListRunsReqFilterNotCompletedWorkflowRuns()
+            | wo.ListRunsReqFilterLiveTaskRuns()
+        ):
+            return text_refusal(
+                CallName.LIST_RUNS, 'filter', _name_of_target(wire_filter.target)
+            ) or zone_missing_refusal(CallName.LIST_RUNS, 'filter', wire_filter.before)
+        case wo.ListRunsReqFilterChildrenOf() | wo.ListRunsReqFilterStepsOf() | wo.ListRunsReqFilterRerunsOf():
+            return None
+        case _:
+            assert_never(wire_filter)
+
+
+def build_list_runs_call(
+    run_filter: RunFilter, *, page_size: int, after: PageCursor | None
+) -> tuple[bytes, bytes] | InvalidCall:
+    refused = _refused_filter(run_filter._wire_filter)
+    if refused is not None:
+        return refused
     req = wo.ListRunsReq(
         filter=run_filter._wire_filter,
         page_size=page_size,

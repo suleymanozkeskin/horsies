@@ -247,7 +247,7 @@ A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy r
 
 ## Keys
 
-`Once(key, { keep })` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. A different input under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
+`Once(key, { keep })` names one request. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. A different input under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 

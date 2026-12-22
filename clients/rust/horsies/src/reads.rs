@@ -1163,7 +1163,7 @@ pub(crate) async fn run_for_key<R>(
     let key_text = KeyText::new(key.to_owned()).map_err(|refused| {
         reason_of_invalid::<RunForKeyReason>(wire::invalid_call(
             call,
-            InvalidCallCode::TextSizeOutOfRange,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             "key",
             refused.to_string(),
         ))

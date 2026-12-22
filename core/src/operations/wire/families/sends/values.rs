@@ -281,11 +281,11 @@ impl ReadWire for OnceWire {
             KeepWire::Forever => SendOnce::forever(key.0),
         };
         once.map(Self).map_err(|error| match error {
-            SendOnceError::KeyLengthOutOfRange { .. } => {
-                from.refuse(InvalidCallCode::TextSizeOutOfRange, error.to_string())
+            SendOnceError::KeyLengthOutOfRange { .. } | SendOnceError::KeyHasNul(_) => {
+                from.refuse(error.invalid_call(), error.to_string())
             }
             SendOnceError::KeepOverflow { .. } => from
-                .refuse(InvalidCallCode::DurationOutOfRange, error.to_string())
+                .refuse(error.invalid_call(), error.to_string())
                 .in_field(crate::refusal::CallField::KeyKeep),
         })
     }

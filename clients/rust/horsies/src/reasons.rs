@@ -272,6 +272,8 @@ pub enum InvalidCallCode {
     CallStorageMismatch,
     InputNotJson,
     IdGenerationFailed,
+    /// A key, a name or a reason has a NUL character (U+0000), which PostgreSQL stores in no text.
+    TextHasNul,
 }
 
 code_text!(

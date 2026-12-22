@@ -9,7 +9,7 @@ import base64
 import hashlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Never
 from zoneinfo import ZoneInfo
 
@@ -587,6 +587,53 @@ async def test_a_feed_reader_name_that_is_no_name_is_refused_as_a_name(db_url: s
                     pass
                 case _:
                     pytest.fail(repr((registered, removed)))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_text_with_a_nul_character_is_refused_with_its_own_code(db_url: str) -> None:
+    async with await _open(db_url) as rt:
+        run = await _waiting_stages(rt)
+        nul = 'a\0b'
+        outcomes = (
+            await rt.app.send_keyed(_echo, 'x', key=horsies.Once.forever(nul)),
+            await rt.app.send(_echo, 'x', queue=horsies.Queue(nul, priority=1)),
+            await rt.app.pause(run, reason=nul),
+            await rt.app.queues.state(nul),
+            await rt.app.feed.register(nul, start=horsies.FeedStart.NOW, max_lag=DAY),
+        )
+    for outcome in outcomes:
+        match outcome:
+            case (
+                horsies.NotSent(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
+                | horsies.NotApplied(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
+                | horsies.NotRead(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
+                | horsies.NotRegistered(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.TEXT_HAS_NUL))
+            ):
+                pass
+            case _:
+                pytest.fail(repr(outcome))
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_time_of_a_list_or_a_fire_that_the_wire_does_not_hold_is_refused(db_url: str) -> None:
+    late = datetime(9999, 1, 1, tzinfo=timezone.utc)
+    naive = datetime(2026, 1, 1)
+    async with await _open(db_url) as rt:
+        for time, code in (
+            (late, horsies.InvalidCallCode.DUE_TIME_OVER_MAXIMUM),
+            (naive, horsies.InvalidCallCode.TIME_ZONE_MISSING),
+        ):
+            fired = await rt.app.schedules.fire('any', fire_time=time, reason='r')
+            fires = await rt.app.schedules.fires('any', page_size=10, from_at=time)
+            listed = await rt.app.ops.list_runs(horsies.RunFilter.task_runs(before=time), page_size=10)
+            assert isinstance(fired, horsies.NotFired), fired
+            assert isinstance(fires, horsies.NotRead), fires
+            assert isinstance(listed, horsies.NotRead), listed
+            for reason, field in ((fired.reason, 'fire_time'), (fires.reason, 'from_at'), (listed.reason, 'filter')):
+                assert isinstance(reason, horsies.InvalidCall), reason
+                assert (reason.code, reason.field) == (code, field)
 
 
 @pytest.mark.integration

@@ -21,7 +21,7 @@ use crate::catalog::InvalidCallCode;
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, OUTPUT_CHUNK_BYTES_MAXIMUM};
 use crate::core::value_codec::{STORED_VALUE_MAXIMUM, VALUE_CODEC_HEADER_LENGTH};
 use crate::operations::CallSite;
-use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, TaskRunId};
+use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, TaskRunId, TextHasNul};
 
 /// The most plain bytes of one output chunk, as v9 states. The stored form
 /// adds the one byte header of the value codec.
@@ -157,20 +157,37 @@ pub enum PublishedValueNameRefused {
         "the name of a published value has at most {DEFINITION_NAME_MAX_BYTES} bytes; the name has {given}"
     )]
     AboveMaximum { given: usize },
+    /// The name has a NUL character.
+    #[error(transparent)]
+    HasNul(TextHasNul),
+}
+
+impl PublishedValueNameRefused {
+    /// The `InvalidCall` code of the refusal: `NAME_INVALID` for the length,
+    /// `TEXT_HAS_NUL` for a NUL character. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::Empty | Self::AboveMaximum { .. } => InvalidCallCode::NameInvalid,
+            Self::HasNul(refused) => refused.invalid_call(),
+        }
+    }
 }
 
 impl PublishedValueName {
     /// The name `text`.
     ///
-    /// Errors: [`PublishedValueNameRefused`] for an empty text or a text
-    /// above [`DEFINITION_NAME_MAX_BYTES`] bytes.
+    /// Errors: [`PublishedValueNameRefused`] for an empty text, a text above
+    /// [`DEFINITION_NAME_MAX_BYTES`] bytes, or a text with a NUL character.
     pub fn new(text: String) -> Result<Self, PublishedValueNameRefused> {
         match text.len() {
             0 => Err(PublishedValueNameRefused::Empty),
             given if given > DEFINITION_NAME_MAX_BYTES => {
                 Err(PublishedValueNameRefused::AboveMaximum { given })
             }
-            _ => Ok(Self(text)),
+            _ => match TextHasNul::check(&text) {
+                Ok(()) => Ok(Self(text)),
+                Err(refused) => Err(PublishedValueNameRefused::HasNul(refused)),
+            },
         }
     }
 
@@ -235,11 +252,7 @@ impl RefusalOf for OutputChunkRefused {
 
 impl RefusalOf for PublishedValueNameRefused {
     fn failure(self, _site: &CallSite) -> Failure {
-        invalid_call(
-            InvalidCallCode::NameInvalid,
-            CallField::Published,
-            &self.to_string(),
-        )
+        invalid_call(self.invalid_call(), CallField::Published, &self.to_string())
     }
 }
 

@@ -217,6 +217,7 @@ class InvalidCallCode(StrEnum):
     CALL_STORAGE_MISMATCH = 'CALL_STORAGE_MISMATCH'
     INPUT_NOT_JSON = 'INPUT_NOT_JSON'
     ID_GENERATION_FAILED = 'ID_GENERATION_FAILED'
+    TEXT_HAS_NUL = 'TEXT_HAS_NUL'
 
 class ReasonCode(StrEnum):
     """The code of each reason that has exactly one code."""

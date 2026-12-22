@@ -1066,9 +1066,9 @@ return decode_feed_position_reply(answered, ans_meta, ans_values)'''
 
 _O = 'AsyncOps'
 APP_BODIES[(_O, 'list_runs')] = '''\
-meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
-answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-return decode_list_runs_reply(answered, ans_meta, ans_values)'''
+return await _run(
+    self._core, build_list_runs_call(filter, page_size=page_size, after=after), NotRead, decode_list_runs_reply
+)'''
 APP_BODIES[(_O, 'health')] = '''\
 meta, values = wo.encode_read_health(wo.ReadHealthReq())
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)

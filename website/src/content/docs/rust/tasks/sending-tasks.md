@@ -82,7 +82,7 @@ pub fn receipt_call(order_id: String) -> TaskCall<String, (), horsies::NoError> 
 
 ## Keyed Send: One Run per Key
 
-While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
+A key has 1 to 255 bytes and no NUL character (`TextHasNul`). While a keyed run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent: true`. Another request with the same key gives `KeyConflict`. `Once::forever(key)` keeps the key with no end. A lost reply of a keyed send is repaired by the same call again; `app.repeat` does not take a keyed maybe: it does not compile.
 
 ```rust
 use std::time::Duration;

@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 208] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 209] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -163,6 +163,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 208] = [
     "CALL_STORAGE_MISMATCH",
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
+    "TEXT_HAS_NUL",
     "KEY_CONFLICT",
     "RUN_LIMIT_FULL",
     "RUN_OF_ANOTHER_DEFINITION",
@@ -642,7 +643,7 @@ pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 71] = [
 ];
 
 /// The `InvalidCall` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 49] = [
+pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 50] = [
     "INPUT_REFUSED",
     "PAYLOAD_REFUSED",
     "VALUE_TOO_LARGE",
@@ -692,4 +693,5 @@ pub(crate) const EXPECTED_INVALID_CALL_CODES: [&str; 49] = [
     "CALL_STORAGE_MISMATCH",
     "INPUT_NOT_JSON",
     "ID_GENERATION_FAILED",
+    "TEXT_HAS_NUL",
 ];

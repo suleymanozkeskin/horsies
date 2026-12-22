@@ -35,7 +35,8 @@ use crate::operations::wire::scalars::{Int, Items, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::refusal::{
-    CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, WorkflowRunId,
+    CallField, KeyText, NameKind, RegisteredName, RunId, SubjectTarget, TaskRunId, TextHasNul,
+    WorkflowRunId,
 };
 use crate::wire_request;
 use crate::workflow_engine::signals::SIGNAL_NAME_MAXIMUM;
@@ -82,8 +83,12 @@ impl WireShape for QueueOption {
 }
 
 impl ReadWire for QueueOption {
+    /// Errors: `TEXT_HAS_NUL` for a NUL character.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        from.text().map(|text| Self(text.to_owned()))
+        let text = from.text()?;
+        TextHasNul::check(text)
+            .map(|()| Self(text.to_owned()))
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 
@@ -366,12 +371,8 @@ impl WireShape for KeyText {
 
 impl ReadWire for KeyText {
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        KeyText::new(from.text()?.to_owned()).map_err(|refused| {
-            from.refuse(
-                crate::catalog::InvalidCallCode::TextSizeOutOfRange,
-                refused.to_string(),
-            )
-        })
+        KeyText::new(from.text()?.to_owned())
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

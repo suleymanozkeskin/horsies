@@ -320,15 +320,15 @@ impl TraceWire {
     /// call goes on with no trace. The process logs its first such carrier as
     /// one warning.
     pub fn storable(trace_id: Uuid, carrier: String) -> Option<Self> {
-        match Text::new(carrier) {
-            Ok(trace_carrier) => Some(Self {
-                trace_id,
-                trace_carrier,
-            }),
-            Err(above) => {
-                log_carrier_above_bound(above.bytes);
+        match carrier.len() > TRACE_CARRIER_MAXIMUM {
+            true => {
+                log_carrier_above_bound(carrier.len());
                 None
             }
+            false => Some(Self {
+                trace_id,
+                trace_carrier: Text(carrier),
+            }),
         }
     }
 }

@@ -140,10 +140,10 @@ impl WireShape for PublishedValueName {
 
 impl ReadWire for PublishedValueName {
     /// Errors: `NAME_INVALID` for an empty name or a name above
-    /// [`DEFINITION_NAME_MAX_BYTES`] bytes.
+    /// [`DEFINITION_NAME_MAX_BYTES`] bytes; `TEXT_HAS_NUL` for a NUL character.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
         PublishedValueName::new(from.text()?.to_owned())
-            .map_err(|error| from.refuse(InvalidCallCode::NameInvalid, error.to_string()))
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

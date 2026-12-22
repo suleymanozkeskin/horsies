@@ -702,6 +702,7 @@ pub(crate) fn invalid_call_code_to_core(
         InvalidCallCode::IdGenerationFailed => {
             horsies_core::catalog::InvalidCallCode::IdGenerationFailed
         }
+        InvalidCallCode::TextHasNul => horsies_core::catalog::InvalidCallCode::TextHasNul,
     }
 }
 
@@ -838,6 +839,7 @@ pub(crate) fn invalid_call_code_of_core(
         horsies_core::catalog::InvalidCallCode::IdGenerationFailed => {
             InvalidCallCode::IdGenerationFailed
         }
+        horsies_core::catalog::InvalidCallCode::TextHasNul => InvalidCallCode::TextHasNul,
     }
 }
 
@@ -2882,6 +2884,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
             Some(horsies_core::refusal::RefusalCode::WakeUpRouteNotRegistered)
         }
         ReasonCode::TaskNotQueued => Some(horsies_core::refusal::RefusalCode::TaskNotQueued),
+        ReasonCode::DatabaseConnectionVariableRefused => {
+            Some(horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused)
+        }
         ReasonCode::InputRefused => Some(horsies_core::refusal::RefusalCode::InputRefused),
         ReasonCode::PayloadRefused => Some(horsies_core::refusal::RefusalCode::PayloadRefused),
         ReasonCode::ValueTooLarge => Some(horsies_core::refusal::RefusalCode::ValueTooLarge),
@@ -3386,7 +3391,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
             Some(ReasonCode::WakeUpRouteNotRegistered)
         }
         horsies_core::refusal::RefusalCode::TaskNotQueued => Some(ReasonCode::TaskNotQueued),
-        horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused => None,
+        horsies_core::refusal::RefusalCode::DatabaseConnectionVariableRefused => {
+            Some(ReasonCode::DatabaseConnectionVariableRefused)
+        }
         horsies_core::refusal::RefusalCode::InputRefused => Some(ReasonCode::InputRefused),
         horsies_core::refusal::RefusalCode::PayloadRefused => Some(ReasonCode::PayloadRefused),
         horsies_core::refusal::RefusalCode::ValueTooLarge => Some(ReasonCode::ValueTooLarge),
@@ -3512,6 +3519,7 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         horsies_core::refusal::RefusalCode::IdGenerationFailed => {
             Some(ReasonCode::IdGenerationFailed)
         }
+        horsies_core::refusal::RefusalCode::TextHasNul => None,
         horsies_core::refusal::RefusalCode::KeyConflict => None,
         horsies_core::refusal::RefusalCode::RunLimitFull => Some(ReasonCode::RunLimitFull),
         horsies_core::refusal::RefusalCode::RunOfAnotherDefinition => {

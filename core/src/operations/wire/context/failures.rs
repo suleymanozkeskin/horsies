@@ -27,9 +27,11 @@ use uuid::Uuid;
 
 use crate::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
 use crate::operations::wire::context::members::{
-    ErrorCodeText, HeldRunNotActiveWire, LongText, MessageText, SuspendReasonWire,
+    ErrorCodeText, HeldRunNotActiveWire, LongText, SuspendReasonWire,
 };
-use crate::operations::wire::context::scalars::{Count, HostText, Int32, Small, Unsigned32};
+use crate::operations::wire::context::scalars::{
+    Count, HostText, Int32, MessageText, Small, Unsigned32,
+};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{Decimal, Text, UserJson};
 use crate::operations::wire::shape::{WireShape, WireType};
@@ -379,7 +381,7 @@ impl From<DurableBodyError> for BodyErrorWire {
             } => Self::WorkflowFailed {
                 detail,
                 error_code: Text(error_code),
-                error_message: error_message.map(Text),
+                error_message: error_message.map(MessageText),
             },
             DurableBodyError::InvalidCall(cause) => {
                 let detail = HostText::of(&cause.to_string());
@@ -476,7 +478,7 @@ impl From<DurableBodyResult> for BodyResultWire {
                 error_data,
             } => Self::Failed {
                 error_code: Text(error_code),
-                error_message: error_message.map(Text),
+                error_message: error_message.map(MessageText),
                 error_data: error_data.map(UserJson),
             },
             DurableBodyResult::NewSegment {

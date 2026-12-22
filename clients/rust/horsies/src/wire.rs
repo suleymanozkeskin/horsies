@@ -24,7 +24,7 @@ use horsies_core::operations::wire::scalars::{
     Int, Items, KeyTextWire, Span, Text, UserJson, micros_of_instant,
 };
 use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
-use horsies_core::refusal::RegisteredName;
+use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
@@ -400,7 +400,7 @@ pub(crate) fn registered_name(
     RegisteredName::new(name.to_owned()).map_err(|refused| {
         invalid_call(
             call,
-            InvalidCallCode::NameInvalid,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             field,
             refused.to_string(),
         )
@@ -434,7 +434,7 @@ pub(crate) fn once_wire(call: CallName, key: &Once) -> Result<OnceWire, InvalidC
         )),
         Err(refused) => Err(invalid_call(
             call,
-            InvalidCallCode::TextSizeOutOfRange,
+            crate::link::invalid_call_code_of_core(refused.invalid_call()),
             "key",
             refused.to_string(),
         )),
@@ -559,6 +559,21 @@ fn input_member(
     }
 }
 
+/// The queue that a send names. A name with a NUL character is refused here; the core answers every other name that is not
+/// registered. Pure.
+fn queue_option(call: CallName, queue: &str) -> Result<QueueOption, InvalidCall> {
+    TextHasNul::check(queue)
+        .map(|()| QueueOption(queue.to_owned()))
+        .map_err(|refused| {
+            invalid_call(
+                call,
+                crate::link::invalid_call_code_of_core(refused.invalid_call()),
+                "queue",
+                refused.to_string(),
+            )
+        })
+}
+
 /// The target and the item of the send of `call`, with the idempotency key `key` when it has one.
 ///
 /// Errors: `InvalidCall` for an input that does not encode, a key window outside bounds, or a name that the core
@@ -590,7 +605,8 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         .transpose()?;
     let queue = options
         .queue
-        .map(|queue| QueueOption(queue.name().to_owned()));
+        .map(|queue| queue_option(name_of_call, queue.name()))
+        .transpose()?;
     let retention = retention
         .map(|retention| retention_wire(name_of_call, retention))
         .transpose()?;

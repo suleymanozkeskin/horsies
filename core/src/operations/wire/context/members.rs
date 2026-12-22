@@ -23,11 +23,11 @@ use crate::catalog::{
     CancelCause, DeadlineCause, EndingTaskPolicy, RunEndKind, TaskRunStateCode, WorkflowRunState,
 };
 use crate::core::defaults::{
-    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, ERROR_MESSAGE_MAXIMUM,
-    MATCH_KEY_PLAIN_MAXIMUM, OPERATOR_REASON_MAXIMUM,
+    DECLARED_ERROR_CODE_MAX_BYTES, DEFINITION_NAME_MAX_BYTES, MATCH_KEY_PLAIN_MAXIMUM,
+    OPERATOR_REASON_MAXIMUM,
 };
 use crate::core::value_codec::STORED_WRAPPER_MAXIMUM;
-use crate::operations::wire::context::scalars::{Int32, SignedMicros};
+use crate::operations::wire::context::scalars::{Int32, MessageText, SignedMicros};
 use crate::operations::wire::families::reads::codes::Code;
 use crate::operations::wire::families::sends::values::{LocationRetentionWire, RetentionWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
@@ -51,8 +51,6 @@ pub fn name_text_of(name: &crate::refusal::RegisteredName) -> NameText {
 }
 /// An error code of a step or a body.
 pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
-/// An error message.
-pub type MessageText = Text<ERROR_MESSAGE_MAXIMUM>;
 /// The match key of a signal.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
 /// The reason of a command or an end request.
@@ -342,7 +340,7 @@ impl From<DurableStepOutcome> for StepOutcomeWire {
                 deadline_cause,
             } => Self::Failed {
                 error_code: Text(error_code),
-                error_message: error_message.map(Text),
+                error_message: error_message.map(MessageText),
                 error_data: error_data.map(UserJson),
                 ended_at,
                 deadline_cause: deadline_cause.map(Code),

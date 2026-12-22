@@ -29,7 +29,7 @@ use crate::core::defaults::PAGE_MAXIMUM;
 use crate::operations::reads::{ExpectedForm, OutputPosition, OutputStart, PageAsked};
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{
-    Int, IntegerOutsideRange, LengthRefused, Span, Text, TextAboveBound,
+    Int, IntegerOutsideRange, LengthRefused, Span, Text, TextRefused,
 };
 use crate::operations::wire::shape::{
     Presence, WireField, WireShape, WireType, WireVariant, JSON_INTEGER_MAXIMUM,
@@ -405,9 +405,9 @@ const FIRST_STEP_NUMBER: i32 = 1;
 impl StepAddress {
     /// The step of the graph node `node`.
     ///
-    /// Errors: [`TextAboveBound`] for a node id above
-    /// `GRAPH_NODE_ID_MAX_BYTES` bytes.
-    pub fn node(node: String) -> Result<Self, TextAboveBound> {
+    /// Errors: [`TextRefused`] for a node id above `GRAPH_NODE_ID_MAX_BYTES`
+    /// bytes, or a node id with a NUL character.
+    pub fn node(node: String) -> Result<Self, TextRefused> {
         NodeIdText::new(node).map(|node| Self(StepSelector::ByNodeId(node.into())))
     }
 

@@ -25,13 +25,16 @@ use crate::check::{
     CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
 };
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
+use crate::refusal::TextHasNul;
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
 pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {
     !name.is_empty() && name.len() <= maximum
 }
 
-/// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
+/// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes, and
+/// `NAME_TEXT_INVALID` when it has a NUL character, which PostgreSQL stores in
+/// no text.
 pub(super) fn name_in_bounds(
     found: &mut Found,
     owner: &str,
@@ -49,10 +52,17 @@ pub(super) fn name_in_bounds(
             ),
             site.location(),
         );
+    } else if let Err(refused) = TextHasNul::check(name) {
+        found.add(
+            CheckProblemCode::NameTextInvalid,
+            owner,
+            &refused.to_string(),
+            site.location(),
+        );
     }
 }
 
-/// `NAME_INVALID` for each name of the definitions that is outside its bound.
+/// `NAME_INVALID` or `NAME_TEXT_INVALID` for each name of the definitions that is outside its bound.
 pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     queue_name_problems(defs, found);
     task_name_problems(defs, found);

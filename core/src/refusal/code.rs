@@ -337,6 +337,8 @@ pub enum RefusalCode {
     InputNotJson,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     IdGenerationFailed,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    TextHasNul,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -659,6 +661,7 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::CallStorageMismatch => Self::CallStorageMismatch,
             InvalidCallCode::InputNotJson => Self::InputNotJson,
             InvalidCallCode::IdGenerationFailed => Self::IdGenerationFailed,
+            InvalidCallCode::TextHasNul => Self::TextHasNul,
         }
     }
 }

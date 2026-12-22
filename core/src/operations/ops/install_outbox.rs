@@ -204,6 +204,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
     RefusalCode::TextSizeOutOfRange,
+    RefusalCode::TextHasNul,
     RefusalCode::AppDatabaseNotInConfig,
 ];
 
