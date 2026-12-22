@@ -520,6 +520,44 @@ pub const LOSS_ATTEMPT_CODES: [BuiltInCode; 9] = [
     BuiltInCode::NeighbourStuck,
 ];
 
+/// The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up
+/// writes such a code as the end of a lost inline attempt (`lost_inline_end` in
+/// core/src/workflow_engine/durable/inline_step.rs), so the end reads `Recovery` although the worker lived on. A seat
+/// lease expires when the worker no longer renews it, so `AttemptLostSeatLeaseExpired` is not here.
+pub const WORKER_LIVED_ON_CODES: [BuiltInCode; 9] = [
+    BuiltInCode::AttemptCrashedItsChildProcess,
+    BuiltInCode::AttemptLostWithSharedChildProcess,
+    BuiltInCode::AttemptLostWhenReusedChildProcessDied,
+    BuiltInCode::AttemptLostSeatDefect,
+    BuiltInCode::NeighbourBlockedLoop,
+    BuiltInCode::NeighbourStuck,
+    BuiltInCode::TaskBlockedEventLoop,
+    BuiltInCode::TaskStuck,
+    BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
+];
+
+/// Whether recovery wrote the end `end` and its code does not say that the worker of the attempt lived on.
+fn lost_with_its_worker(end: &SpanEnd) -> bool {
+    match end {
+        SpanEnd::EndedByHorsies {
+            code,
+            ended_by: EndedBy::Recovery,
+        } => match code {
+            horsies::AttemptEndCode::BuiltIn(built_in) => !WORKER_LIVED_ON_CODES.contains(built_in),
+            horsies::AttemptEndCode::DeadlinePassed(_) => true,
+        },
+        SpanEnd::EndedByHorsies {
+            ended_by: EndedBy::Worker,
+            ..
+        }
+        | SpanEnd::Completed
+        | SpanEnd::Failed
+        | SpanEnd::Cancelled
+        | SpanEnd::ReleasedAtDrain
+        | SpanEnd::Open => false,
+    }
+}
+
 fn is_loss_attempt_code(code: &horsies::AttemptEndCode) -> bool {
     match code {
         horsies::AttemptEndCode::BuiltIn(built_in) => LOSS_ATTEMPT_CODES.contains(built_in),
@@ -970,7 +1008,7 @@ async fn check_feed_end<W: WorkflowRef>(app: &Client, run: &W, history_end: &End
     );
 }
 
-fn is_graph_step_end(state: StepStateCode) -> bool {
+pub fn is_graph_step_end(state: StepStateCode) -> bool {
     match state {
         StepStateCode::Succeeded
         | StepStateCode::Failed
@@ -1356,7 +1394,9 @@ fn span_over_at(span: &AttemptSpan) -> DateTime<Utc> {
 
 /// no_overlap, from the attempt facts the read gives: attempts are in increasing number order; every attempt began at
 /// or after it was claimed and ended at or after it began; every attempt after the first began at or after the attempt
-/// before it ended (README rule 5: a retry never starts while the earlier attempt runs).
+/// before it ended (README rule 5: a retry never starts while the earlier attempt runs). The attempt after one that was
+/// lost with its worker ran on another worker. A worker that lived on may run the next attempt; when the process was
+/// lost, [`check_attempt_starts`] checks that the next one ran in another process.
 ///
 /// The read names the attempt's end time; it does not name the child process exit time. A worker-loss attempt ends by
 /// recovery after the process is gone, so its end time is later than the exit; the check uses that readable time.
@@ -1369,7 +1409,7 @@ pub fn check_span_sequence(spans: &[AttemptSpan], subject: &str) {
     let mut previous_end: Option<DateTime<Utc>> = None;
     let mut previous_number: Option<u32> = None;
     let mut previous_worker: Option<String> = None;
-    let mut previous_recovery_loss = false;
+    let mut previous_lost_its_worker = false;
     let mut previous_released_at_drain = false;
     for span in spans {
         let number = span.number;
@@ -1407,7 +1447,7 @@ pub fn check_span_sequence(spans: &[AttemptSpan], subject: &str) {
                     "{subject}: attempt {number} began at {began}, before the attempt before it ended at {before_end}"
                 );
             }
-            if previous_recovery_loss {
+            if previous_lost_its_worker {
                 assert!(
                     previous_worker.as_deref() != Some(span.worker.as_str()),
                     "{subject}: attempt {number} ran on worker {}, the worker of the lost attempt before it was not gone",
@@ -1417,13 +1457,7 @@ pub fn check_span_sequence(spans: &[AttemptSpan], subject: &str) {
         }
         previous_end = Some(ended);
         previous_worker = Some(span.worker.clone());
-        previous_recovery_loss = matches!(
-            span.end,
-            SpanEnd::EndedByHorsies {
-                ended_by: EndedBy::Recovery,
-                ..
-            }
-        );
+        previous_lost_its_worker = lost_with_its_worker(&span.end);
         previous_released_at_drain = span.end == SpanEnd::ReleasedAtDrain;
     }
 }

@@ -10,6 +10,7 @@ from typing import Any, Final
 import pytest
 
 import horsies
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
@@ -52,6 +53,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
     worker = scenario.workers.start(f'tests.e2e.scenarios.programs.campaign:app_{mode.value}', name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
+        feed_start = await watch_feed(app, 'cmp06')
         started = await when_range_open(lambda: app.start(prog.launch_campaign, Campaign(campaign_id=CAMPAIGN_ID)))
         # guarantee: D16p
         assert isinstance(started, horsies.Started), started
@@ -61,8 +63,9 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             for label in WAVE_LABELS
         }
 
-        # All four children stand at their gate and the announce step stands at its own, before the parent returns.
+        # All four children stand at their gate, side stands at its gate, and announce stands at its own before return.
         await wait_body_keys(scenario.url, 'wave', set(WAVE_LABELS))
+        await wait_body_keys(scenario.url, 'side', {CAMPAIGN_ID})
         await wait_body_keys(scenario.url, 'announce', {CAMPAIGN_ID})
         for label in KEPT:
             # guarantee: D18p
@@ -110,6 +113,11 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             outcome = released.value.outcome
             assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.ChildStepReleased), outcome
             assert outcome.reason.child == children[label].id
+        released = [e for e in await feed_since(app, 'cmp06', feed_start) if isinstance(e, horsies.ChildStepReleasedEvent)]
+        # The parent released its two keep children, and no other run released a step.
+        # guarantee: E11p
+        assert sorted((e.step, e.child.to_text()) for e in released) == sorted((STEP_OF[label], children[label].id.to_text()) for label in KEPT), released
+        assert {e.run for e in released} == {root.id}, released
         release_events = inv.events_of(await inv.history(app, root), horsies.ChildStepReleasedEvent)
         assert sorted((e.step, e.child) for e in release_events) == sorted(
             (STEP_OF[label], children[label].id) for label in KEPT
@@ -150,14 +158,25 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
             attempts = await inv.attempts(app, task_ref)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
             await inv.check_origin(app, task_ref, horsies.SentByRun(run=child.id, step=step.value.facts.number))
-        announce_steps = [s for s in await inv.steps(app, root) if s.kind is horsies.StepKind.TASK]
-        assert len(announce_steps) == 1, announce_steps
-        announce_step = await app.step(root, announce_steps[0].number, prog.announce_step)
+        side_step = await app.step(root, 5, prog.side_step)
+        # guarantee: D16p
+        assert isinstance(side_step, horsies.Found) and isinstance(side_step.value.facts, horsies.StepEnded), side_step
+        # guarantee: D16p
+        assert side_step.value.facts.end is horsies.RunEndKind.CANCELLED, side_step
+        side_ref = prog.side_step.ref(inv.task_run_id_of_step(side_step.value.facts))
+        side_attempts = await inv.attempts(app, side_ref)
+        # guarantee: D16p
+        assert len(side_attempts) == 1 and isinstance(side_attempts[0], horsies.AttemptEnded), side_attempts
+        # guarantee: D16p
+        assert isinstance(side_attempts[0].end, horsies.AttemptCancelled), side_attempts[0]
+        ledger.open_gate(scenario.url, gate_name('side', CAMPAIGN_ID))
+
+        announce_step = await app.step(root, 6, prog.announce_step)
         assert isinstance(announce_step, horsies.Found)
         announce_ref = prog.announce_step.ref(inv.task_run_id_of_step(announce_step.value.facts))
         announce_attempts = await inv.attempts(app, announce_ref)
         assert len(announce_attempts) == 1 and isinstance(announce_attempts[0].end, horsies.AttemptCompleted), announce_attempts
-        await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=announce_steps[0].number))
+        await inv.check_origin(app, announce_ref, horsies.SentByRun(run=root.id, step=6))
         # The released steps of the parent stay RELEASED after their children complete.
         for label in KEPT:
             released_after = await app.step(root, STEP_OF[label], definition_of(prog, label))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and outcomes
@@ -176,6 +195,7 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         )
         starts: dict[tuple[str, str], int] = {('wave', label): 1 for label in WAVE_LABELS}
         starts[('announce', CAMPAIGN_ID)] = 1
+        starts[('side', CAMPAIGN_ID)] = 1
         starts.update({('hook_record', key): 1 for key in hook_keys})
         inv.check_body_starts(scenario.url, starts)
 
@@ -183,4 +203,45 @@ async def test_cmp_06_a_returning_parent_cancels_its_cancel_children_and_release
         await inv.check_origin(app, root, horsies.SentByCaller())
         for label, child in children.items():
             await inv.check_origin(app, child, horsies.SentByRun(run=root.id, step=STEP_OF[label]))
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_cmp_06_a_member_that_lost_wait_first_is_stopped_when_the_parent_returns(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = program(mode)
+    label = 'race1'
+    worker = scenario.workers.start(f'tests.e2e.scenarios.programs.campaign:app_{mode.value}', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.race_return, Campaign(campaign_id=label)))
+        assert isinstance(started, horsies.Started), started
+        root = started.run
+        await wait_body_keys(scenario.url, 'race_a', {label})
+        await wait_body_keys(scenario.url, 'race_b', {label})
+        ledger.open_gate(scenario.url, gate_name('race_a', label))
+        end = await app.wait(root, max_wait=STEP_BOUND)
+        assert end == horsies.Completed(Launched(campaign_id=label)), end
+        await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
+        ledger.open_gate(scenario.url, gate_name('race_b', label))
+
+        loser_step = await app.step(root, 2, prog.race_b)
+        # guarantee: D16p
+        assert isinstance(loser_step, horsies.Found) and isinstance(loser_step.value.facts, horsies.StepEnded), loser_step
+        # guarantee: D16p
+        assert loser_step.value.facts.end is horsies.RunEndKind.CANCELLED, loser_step
+        loser_ref = prog.race_b.ref(inv.task_run_id_of_step(loser_step.value.facts))
+        loser_attempts = await inv.attempts(app, loser_ref)
+        # guarantee: D16p
+        assert len(loser_attempts) == 1 and isinstance(loser_attempts[0], horsies.AttemptEnded), loser_attempts
+        # guarantee: D16p
+        assert isinstance(loser_attempts[0].end, horsies.AttemptCancelled), loser_attempts[0]
+        lost = [e for e in ledger.effects(scenario.url) if e.effect == 'race_b']
+        # guarantee: D16p
+        assert lost == [], lost
+        inv.check_effects_once(scenario.url, {'race_a': {label}})
+        inv.check_body_starts(scenario.url, {('race_a', label): 1, ('race_b', label): 1})
         await inv.check_no_stuck_run(app)

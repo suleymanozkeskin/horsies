@@ -1251,7 +1251,7 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
         let phase = board.phase(index);
         lines.push(format!("  slot {index}: {phase:?}"));
         match phase {
-            SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => {
+            SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => {
                 lines.push(format!("    {}", process_line(pid.as_pid_t())));
             }
             SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
@@ -1359,7 +1359,7 @@ fn stat_fields(stat: &str) -> String {
 /// The pid of the child that serves slot `index`, if one serves.
 pub(super) fn serving_pid(board: &PoolBoard, index: usize) -> Option<ProcessId> {
     match board.phase(index) {
-        SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => Some(pid),
+        SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(pid),
         SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
     }
 }

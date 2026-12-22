@@ -11,6 +11,7 @@ import horsies
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios.conftest import Scenario
+from tests.e2e.scenarios.exit_watch import ExitWatch
 from tests.e2e.scenarios.harness import Entry, live_worker_id, open_app, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
@@ -75,8 +76,17 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                 await wait_body_starts(scenario.url, 'hold', key, 1)
                 hold_run = await task_step_run(app, root, 1, prog.hold)
 
+                children: ExitWatch | None = None
                 if fault == 'kill_worker_step':
-                    first.kill_tree()
+                    # The peer runs before the kill, so it can retry the held step as soon as the engine lets it.
+                    second = scenario.workers.start(locator, name=f'{key}-w2', entry=entry)
+                    new_id = await live_worker_id(app, second.pid)
+                    with ExitWatch(scenario.url, {process.pid for process in first.descendants()}) as children:
+                        first.kill_tree()
+                        await wait_body_starts(scenario.url, 'hold', key, 2)
+                        running = children.still_running()
+                    # guarantee: RR5
+                    assert running == [], f'{key}: children of the killed worker ran beside the retry: {running}'
                     assert first.leaked_children() == [], f'{key}: a child survived the kill'
                     first_attempt_code = horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
                 else:
@@ -84,9 +94,9 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                     assert exit_code == 0, f'{key}: worker exit code {exit_code}: {first.log_tail()}'
                     assert first.leaked_children() == [], f'{key}: a child survived the stop'
                     first_attempt_code = horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN
+                    second = scenario.workers.start(locator, name=f'{key}-w2', entry=entry)
+                    new_id = await live_worker_id(app, second.pid)
 
-                second = scenario.workers.start(locator, name=f'{key}-w2', entry=entry)
-                new_id = await live_worker_id(app, second.pid)
                 ledger.open_gate(scenario.url, worker_lifecycle.hold_gate(key))
                 end = await wait_for_end(app, root, bound=RECOVERY_BOUND)
                 assert end == horsies.Completed(worker_lifecycle.Done(key=key)), (key, end)
@@ -101,6 +111,12 @@ async def test_wrk_02_every_entry_completes_after_a_kill_and_after_a_sigterm_dra
                 assert isinstance(second_attempt, horsies.AttemptEnded), (key, second_attempt)
                 assert isinstance(second_attempt.end, horsies.AttemptCompleted), (key, second_attempt)
                 assert second_attempt.worker == new_id, (key, second_attempt, new_id)
+                if children is not None:
+                    gone_by = children.all_gone_by()
+                    # guarantee: RR5
+                    assert second_attempt.claimed_at >= gone_by, (
+                        f'{key}: the retry was claimed at {second_attempt.claimed_at}, the last child was gone at {gone_by}'
+                    )
 
                 step_id = await inv.step_run_id(app, root, 2, prog.step)
                 assert step_id is not None, f'{key}: step made no run'

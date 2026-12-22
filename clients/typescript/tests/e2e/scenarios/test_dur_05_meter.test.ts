@@ -1,7 +1,7 @@
 // Scenario DUR-05 (durable): a meter rolls into new segments and moves to version 2, with a worker killed before the
 // roll; a run that ignores the segment size quarantines.
-// The second test pins that segment_steps_left() gives the same number in every replay of a body (it counted the steps
-// recorded by now, not the steps before the replay position, so the replayed body read a different number).
+// The second test pins that segment_steps_left() gives the same number in every replay of a body: it counts the steps up
+// to the replay position, not every step that is recorded.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -23,13 +23,17 @@ import {
   TOTAL_USAGES,
   Usage,
   program,
+  type GreedyIn,
+  type GreedyOut,
+  type MeterOut,
+  type Program,
 } from "./programs/meter.ts";
 
 const MODES: readonly Mode[] = ["shared_async"];
 
 const CUSTOMER = "c1";
 
-// The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 2 of
+// The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 3 of
 // them (the record of the steps left, the wait and the bill), so with the roll below 5 steps left, version 1 bills 3
 // usages (12 - 3 * 3 = 3 < 5; after 2 usages 6 are left).
 const CENTS_OF_USAGE: Record<number, number> = Object.fromEntries(
@@ -42,6 +46,10 @@ const CENTS_OF_USAGE: Record<number, number> = Object.fromEntries(
 
 const EXPECTED_TOTAL_CENTS = Object.values(CENTS_OF_USAGE).reduce((sum, cents) => sum + cents, 0);
 const USAGES_IN_FIRST_SEGMENT = 3;
+
+/** The steps left at each record of them: version 1 before each of its three usages and before its checkpoint, then
+ * version 2 at its first line, which has recorded no step of the new segment (1,000: a version that names no limit). */
+const EXPECTED_STEPS_LEFT = [12, 9, 6, 3, 1_000] as const;
 const REPEATED_KEYS = [2, 9] as const;
 /** Usages that the caller sends a second time with the same dedup key. */
 
@@ -71,6 +79,48 @@ function endedRun(found: unknown, subject: string): H.TaskRunId {
   return facts.run.run as H.TaskRunId;
 }
 
+/** Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step. */
+async function segmentFullRun(
+  app: H.Horsies,
+  prog: Program,
+  name: string,
+): Promise<H.DurableRunRef<GreedyIn, GreedyOut, never>> {
+  const started = await harness.whenRangeOpen(() => app.start(prog.greedy, { name }));
+
+  assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+  if (started.kind !== "STARTED") {
+    throw new Error(`the greedy run ${name} did not start: ${JSON.stringify(started)}`);
+  }
+
+  const run = started.run;
+
+  const status = await harness.waitUntil(
+    async () => {
+      const read = await app.state(run);
+
+      assert.equal(read.kind, "FOUND", JSON.stringify(read));
+
+      if (read.kind !== "FOUND") {
+        return undefined;
+      }
+
+      const held = read.value.state;
+
+      return held.kind === "QUARANTINED" ? held : undefined;
+    },
+    { bound: harness.STEP_BOUND, what: `the greedy run ${name} quarantined` },
+  );
+
+  assert.equal(status.code, "QUARANTINED", JSON.stringify(status));
+  assert.equal(status.quarantine.reason, "SEGMENT_FULL", JSON.stringify(status));
+  const recorded = (await invariants.steps(app, run)).filter((step) => step.kind === "RECORDED_VALUE");
+
+  assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+
+  return run;
+}
+
 describe("DUR-05 a meter rolls into a new segment on version 2 through a kill and a greedy run quarantines", () => {
   for (const mode of MODES) {
     test(`dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_kill_and_a_greedy_run_quarantines [${mode}]`, async () => {
@@ -83,7 +133,7 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           const killedWorker = await harness.liveWorkerId(app, first.pid);
 
           const started = await harness.whenRangeOpen(() =>
-            app.start(prog.meterV1, { customer: CUSTOMER, billed: 0, cents: 0 })
+            app.start(prog.meterV1, { customer: CUSTOMER, billed: 0, cents: 0, stepsLeft: [] })
           );
 
           // guarantee: D49p
@@ -108,7 +158,6 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
               { dedupKey: `u${String(number)}` },
             );
 
-            // guarantee: D50p
             assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
 
             if (sent.kind !== "SIGNALED") {
@@ -116,7 +165,6 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
             }
 
             deliveries.push(sent.sent.delivery);
-            // guarantee: D51p
             assert.ok(
               sent.sent.delivery === "DELIVERED" || sent.sent.delivery === "BUFFERED",
               JSON.stringify(sent),
@@ -194,10 +242,21 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           await ledger.openGate(url, ROLL_GATE);
           const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
 
+          const ended = end as { readonly kind: string; readonly value?: MeterOut };
+
+          assert.equal(ended.kind, "COMPLETED", `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`);
+          // The values come from the record: the wake-up that rolled replayed all four of version 1, in a new process.
+          // guarantee: D50p
+          assert.deepEqual(ended.value?.stepsLeft, EXPECTED_STEPS_LEFT, JSON.stringify(end));
           assert.deepEqual(
-            end,
-            { kind: "COMPLETED", value: { customer: CUSTOMER, usages: TOTAL_USAGES, cents: EXPECTED_TOTAL_CENTS } },
-            `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+            ended.value,
+            {
+              customer: CUSTOMER,
+              usages: TOTAL_USAGES,
+              cents: EXPECTED_TOTAL_CENTS,
+              stepsLeft: EXPECTED_STEPS_LEFT,
+            },
+            JSON.stringify(end),
           );
 
           // outcome_everywhere; the run keeps its id and reads version 2.
@@ -364,57 +423,38 @@ describe("DUR-05 a meter rolls into a new segment on version 2 through a kill an
           assert.deepEqual(invariants.eventsOf(events, "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), [], JSON.stringify(events));
           await invariants.checkOrigin(app, run, { kind: "SENT_BY_CALLER" });
 
-          // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then
-          // cancelled.
-          const greedy = await harness.whenRangeOpen(() => app.start(prog.greedy, { name: "greedy" }));
-
-          assert.equal(greedy.kind, "STARTED", JSON.stringify(greedy));
-
-          if (greedy.kind !== "STARTED") {
-            return;
-          }
-
-          const status = await harness.waitUntil(
-            async () => {
-              const read = await app.state(greedy.run);
-
-              assert.equal(read.kind, "FOUND", JSON.stringify(read));
-
-              if (read.kind !== "FOUND") {
-                return undefined;
-              }
-
-              const held = read.value.state;
-
-              return held.kind === "QUARANTINED" ? held : undefined;
-            },
-            { bound: harness.STEP_BOUND, what: "the greedy run quarantined" },
-          );
-
-          assert.equal(status.quarantine.reason, "SEGMENT_FULL", JSON.stringify(status));
-
-          const recorded = (await invariants.steps(app, greedy.run)).filter(
-            (step) => step.kind === "RECORDED_VALUE",
-          );
-
-          assert.equal(recorded.length, GREEDY_SEGMENT_STEPS, JSON.stringify(recorded));
+          // Two greedy runs ignore their segment size: each is quarantined SEGMENT_FULL after its fifth step. The operator
+          // cancels one and fails the other.
+          const toCancel = await segmentFullRun(app, prog, "to_cancel");
+          const toFail = await segmentFullRun(app, prog, "to_fail");
 
           const cancelled = await (app.cancel as unknown as (
             target: invariants.AnyWorkflowRunRef,
             options: { readonly runningSteps: H.RunningSteps; readonly reason: string },
-          ) => Promise<{ readonly kind: string }>).call(app, greedy.run, {
+          ) => Promise<{ readonly kind: string }>).call(app, toCancel, {
             runningSteps: "STOP_RUNNING_STEPS",
             reason: "scenario end",
           });
 
           assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-          const gone = await helpers.waitForEnd(app, greedy.run, { bound: harness.STEP_BOUND });
+          const gone = await helpers.waitForEnd(app, toCancel, { bound: harness.STEP_BOUND });
           const goneValue = gone as { readonly kind: string; readonly reason?: { readonly kind: string } };
 
+          // guarantee: D51p
           assert.equal(goneValue.kind, "NOT_COMPLETED", JSON.stringify(gone));
           assert.equal(goneValue.reason?.kind, "CANCELLED", JSON.stringify(gone));
-          await invariants.checkWorkflowEnd(app, greedy.run, "CANCELLED", gone);
-          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end], [greedy.run, gone]]);
+          await invariants.checkWorkflowEnd(app, toCancel, "CANCELLED", gone);
+          const failed = await app.fail(toFail, { runningSteps: "STOP_RUNNING_STEPS", reason: "scenario end" });
+
+          // guarantee: D51p
+          assert.equal(failed.kind, "APPLIED", `the operator cannot fail the SEGMENT_FULL run: ${JSON.stringify(failed)}`);
+          const failure = await helpers.waitForEnd(app, toFail, { bound: harness.STEP_BOUND });
+          const failureValue = failure as { readonly kind: string; readonly reason?: { readonly kind: string } };
+
+          // guarantee: D51p
+          assert.equal(failureValue.reason?.kind, "SYSTEM_FAILURE", JSON.stringify(failure));
+          await invariants.checkWorkflowNotCompleted(app, toFail, "FAILED", "SYSTEM_FAILURE", "FAILED_BY_OPERATOR");
+          await helpers.checkFreshAppReads(prog.definitions, url, [[run, end], [toCancel, gone], [toFail, failure]]);
           await invariants.checkNoStuckRun(app);
         });
       });

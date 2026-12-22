@@ -6,12 +6,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, EndedBy, HorsiesError, IsolatedProcesses,
-    Reason, ReasonCode, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartCall,
-    StartOutcome, StepError, TaskRunQueue, TaskRunState, Worker, WorkflowPolicy,
+    Reason, ReasonCode, RunRef, SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses,
+    StartCall, StartOutcome, StepError, TaskRunOpenCode, TaskRunQueue, TaskRunRef, TaskRunState,
+    TaskRunStatus, Worker, WorkerEntry, WorkerId, WorkerStateCode, WorkflowPolicy,
 };
 use serde::Serialize;
 
-use crate::harness::{producer, wait_until, when_range_open};
+use crate::harness::{POLL, producer, wait_until, when_range_open};
 use crate::invariants;
 use crate::ledger;
 use crate::liveness::{
@@ -35,6 +36,88 @@ pub const DEATH_SPAN_OF_PROFILE: Duration = Duration::from_secs(
 /// From the SIGKILL of a worker to the end of its attempts: the death span and a few beat intervals.
 pub const DEATH_WATCH_BOUND: Duration =
     Duration::from_secs(DEATH_SPAN_OF_PROFILE.as_secs() + 3 * BEAT_INTERVAL.as_secs());
+
+/// The state of a worker and the time of its last beat, as `ops().health()` reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerBeat {
+    pub state: WorkerStateCode,
+    pub last_beat_at: DateTime<Utc>,
+}
+
+/// What `ops().health()` reads of `worker` now; a worker that it does not list fails.
+pub async fn worker_beat(app: &Client, worker: &WorkerId) -> WorkerBeat {
+    let report = match app.ops().health().await {
+        Ok(report) => report,
+        Err(reason) => panic!("health: {reason}"),
+    };
+    let found = report.workers.iter().find_map(|entry| match entry {
+        WorkerEntry::Reported(facts) if &facts.id == worker => Some(WorkerBeat {
+            state: facts.state,
+            last_beat_at: facts.last_beat_at,
+        }),
+        WorkerEntry::WithoutSnapshot {
+            id,
+            state,
+            last_beat_at,
+            ..
+        } if id == worker => Some(WorkerBeat {
+            state: *state,
+            last_beat_at: *last_beat_at,
+        }),
+        WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+    });
+    match found {
+        Some(beat) => beat,
+        None => panic!(
+            "ops().health() does not list worker {worker}: {:?}",
+            report.workers
+        ),
+    }
+}
+
+/// The state of `worker` once it beat after `last_beat`, or once it is no longer LIVE.
+pub async fn state_at_next_beat(
+    app: &Client,
+    worker: &WorkerId,
+    last_beat: DateTime<Utc>,
+) -> WorkerStateCode {
+    let read = async || {
+        let now = worker_beat(app, worker).await;
+        let beat_or_ended = now.last_beat_at > last_beat || now.state != WorkerStateCode::Live;
+        beat_or_ended.then_some(now.state)
+    };
+    wait_until(
+        read,
+        STEP_BOUND,
+        &format!("a beat of worker {worker} after {last_beat}"),
+    )
+    .await
+}
+
+/// The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it has
+/// then, for the assertion of the caller.
+pub async fn task_status_within<In, T, E>(
+    app: &Client,
+    run: &TaskRunRef<In, T, E>,
+    code: TaskRunOpenCode,
+    bound: Duration,
+) -> TaskRunStatus
+where
+    TaskRunRef<In, T, E>: RunRef<State = TaskRunState>,
+{
+    let deadline = std::time::Instant::now() + bound;
+    loop {
+        let status = match app.state(run).await {
+            Ok(state) => state.state,
+            Err(reason) => panic!("state of a task run: {reason}"),
+        };
+        let is_reached = matches!(&status, TaskRunStatus::Open(open) if open.code == code);
+        if is_reached || std::time::Instant::now() >= deadline {
+            return status;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
 
 /// A mixed worker of the scenario profile with `isolated` isolated processes and `seats` seats per shared child.
 pub fn mixed_worker_seats(name: &str, isolated: u32, seats: u32) -> Worker {
@@ -199,9 +282,9 @@ pub fn body_key<Body: Into<String>, Key: Into<String>>(body: Body, key: Key) -> 
 }
 
 /// Whether a database error is a connection outage: the server ended the session, refuses connections now, or the
-/// connection is closed. Any other error is a fault that the scenario must report, not wait out.
+/// connection is closed or reset. Any other error is a fault that the scenario must report, not wait out.
 fn is_outage_error(error: &tokio_postgres::Error) -> bool {
-    if error.is_closed() {
+    if error.is_closed() || is_lost_connection(error) {
         return true;
     }
     if let Some(code) = error.code() {
@@ -215,6 +298,27 @@ fn is_outage_error(error: &tokio_postgres::Error) -> bool {
         || message.contains("not queryable")
         || message.contains("timeout expired")
         || message.contains("connection closed")
+}
+
+/// The socket of the connection failed: the other side closed or reset it, or accepts no connection.
+fn is_lost_connection(error: &tokio_postgres::Error) -> bool {
+    use std::error::Error;
+    use std::io::ErrorKind;
+
+    let Some(socket_error) = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<std::io::Error>())
+    else {
+        return false;
+    };
+    matches!(
+        socket_error.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+    )
 }
 
 /// Wait at a gate in a body that must live through a database outage: a read that fails on a lost or refused

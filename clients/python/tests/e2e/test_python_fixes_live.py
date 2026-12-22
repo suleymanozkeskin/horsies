@@ -248,7 +248,7 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
     if detail is not None:
         # guarantee: K14
-        assert ended.reason.detail == detail, ended.reason.detail
+        assert ended.reason.detail == detail, f'detail of the wrong return type: {ended.reason.detail}'
     assert neighbour_end == horsies.Completed('next')
 
 
@@ -313,7 +313,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
     # guarantee: K4
-    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), f'refusal of the member that the type does not name: {refused}'
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'note' in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed

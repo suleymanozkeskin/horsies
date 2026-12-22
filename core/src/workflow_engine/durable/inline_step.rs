@@ -1154,9 +1154,7 @@ async fn finish_inline_success_tx(
             deadline,
         )
         .await
-        .map_err(|err| {
-            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
-        })?;
+        .map_err(BrokerError::from)?;
 
         let ended_at = match end_res {
             EndTaskRunItemOutcome::Applied { ended_at, .. }
@@ -1416,9 +1414,7 @@ async fn finish_inline_failure_tx(
             deadline,
         )
         .await
-        .map_err(|err| {
-            DurableBodyError::Broker(BrokerError::HistoryReadContract(err.to_string()))
-        })?;
+        .map_err(BrokerError::from)?;
 
         let (ended_at, next_attempt, retry_due_at) = match end_res {
             EndTaskRunItemOutcome::Applied {
@@ -1937,8 +1933,8 @@ enum LostAttemptWrite {
 /// Writes the end of the lost attempt of `facts` with `message`
 /// ([`LostAttemptFacts::task_end`]). Writes in `tx`; it does not commit.
 ///
-/// Errors: the end function failed; its error text as a
-/// [`BrokerError::HistoryReadContract`].
+/// Errors: the end statement failed, with its own cause, so a failure that
+/// may clear is seen as one; or the end broke the contract of the end batch.
 async fn end_lost_attempt(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1948,9 +1944,7 @@ async fn end_lost_attempt(
     deadline: WorkDeadline,
 ) -> Result<LostAttemptWrite, BrokerError> {
     let end = facts.task_end(run, message);
-    let outcome = end_direct_step_task_in_tx(tx, log, &end, deadline)
-        .await
-        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+    let outcome = end_direct_step_task_in_tx(tx, log, &end, deadline).await?;
     Ok(match outcome {
         EndTaskRunItemOutcome::Applied {
             ended_at,

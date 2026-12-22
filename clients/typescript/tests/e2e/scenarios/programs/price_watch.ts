@@ -1,12 +1,15 @@
 // Scenario DUR-04: price watch.
 //
-// Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`),
-// publishes `WATCH` 1, sends the task `quote_feed` (it publishes `QUOTE` 1, 2, 3, each after the gate `quote_go_<n>`),
+// Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`; the
+// recorded function gives another band at each call, and the body writes each call to the ledger), publishes `WATCH` 1,
+// sends the task `quote_feed` (it publishes `QUOTE` 1, 2, 3; 2 and 3 after the gate `quote_go_<n>`),
 // waits for each change of `QUOTE` (`ChangeOf.published`, with the token of the one before), starts the durable `peer`
 // (a 2 s sleep) and waits for its state and then its end, runs the inline step `persist` with the recorded values (it
 // stands at the gate `persist`; a lost try is repeated by the body), and publishes `WATCH` 2.
 //
 // A run of `price_watch` with `oversize=True` publishes a value over the cluster's stored-value limit instead.
+
+import { randomInt } from "node:crypto";
 
 import {
   ChangeOf,
@@ -39,9 +42,25 @@ import {
   scenarioDefinitions,
 } from "./common.ts";
 
+/** The bands are `BAND_BASE` and the `BAND_COUNT` - 1 numbers above it: two calls of the recorded function give the
+ * same band once in a million times. */
 export const BAND_BASE = 100;
+export const BAND_COUNT = 1_000_000;
 
-/** The band of a sku is `BAND_BASE` plus the length of the sku. */
+/** The ledger facts of a call of the recorded function: it runs in the durable body, not in an attempt. */
+const RECORDED_CALL: ledger.AttemptFacts = { operationKey: "recorded-function", attempt: 0, fencingToken: 0 };
+
+/** The recorded function of the band: another band at each call, so a replay that calls it again, instead of reading
+ * the record, gives the body another band. */
+function computeBand(): number {
+  return BAND_BASE + randomInt(BAND_COUNT);
+}
+
+/** The ledger key of a call of the recorded function: the sku and the band that the call gave. */
+export function bandKey(sku: string, band: number): string {
+  return `${sku}|${String(band)}`;
+}
+
 export const QUOTE_COUNT = 3;
 export const PEER_SLEEP = Duration.seconds(2);
 export const WAIT_WINDOW = Duration.minutes(10);
@@ -236,13 +255,26 @@ export function program(mode: Mode): Program {
   const priceWatchBody = implement(priceWatch, async (ctx, value) => {
     const t0 = await ctx.now();
     const ref = await ctx.newId();
-    const recorded = await ctx.record(h.int(), () => BAND_BASE + value.sku.length);
+    const computed: number[] = [];
+
+    const recorded = await ctx.record(h.int(), () => {
+      const band = computeBand();
+
+      computed.push(band);
+
+      return band;
+    });
 
     if (recorded.kind !== "OK") {
       throw new Error(`record refused: ${JSON.stringify(recorded)}`);
     }
 
     const band = recorded.value;
+
+    // The test's instrument: the calls of the recorded function in this wake-up. (The body of an app does no I/O.)
+    for (const given of computed) {
+      await ledger.recordStart("band", bandKey(value.sku, given), RECORDED_CALL);
+    }
 
     await ctx.publish(WATCH, 1);
 

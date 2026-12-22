@@ -7,6 +7,8 @@ the scenario groups that other agents write do not meet in one file.
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime, timedelta
@@ -15,7 +17,7 @@ from typing import Any, Final, overload
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
-from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, open_app, wait_until
+from tests.e2e.scenarios.harness import POLL, WORKER_BOOT_BOUND, open_app, wait_until
 from tests.e2e.scenarios.programs.common import DEATH_SPAN
 
 REAPER_PASS_INTERVAL: Final = timedelta(seconds=30)
@@ -43,6 +45,50 @@ async def live_worker_id(app: horsies.AsyncHorsies, pid: int) -> horsies.WorkerI
         return None
 
     return await wait_until(read, bound=WORKER_BOOT_BOUND, what=f'the worker of pid {pid} live in ops.health()')
+
+
+async def worker_facts(
+    app: horsies.AsyncHorsies, worker: horsies.WorkerId
+) -> horsies.WorkerFacts | horsies.WorkerWithoutSnapshot:
+    """What `ops.health()` reads of `worker`; a worker that it does not list fails."""
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    found = [facts for facts in health.value.workers if facts.id == worker]
+    assert len(found) == 1, f'ops.health lists {worker} {len(found)} times: {health.value.workers}'
+    return found[0]
+
+
+async def worker_state(app: horsies.AsyncHorsies, worker: horsies.WorkerId) -> horsies.WorkerStateCode:
+    """The state that `ops.health()` gives `worker`."""
+    return (await worker_facts(app, worker)).state
+
+
+async def state_at_next_beat(
+    app: horsies.AsyncHorsies, worker: horsies.WorkerId, last_beat: datetime
+) -> horsies.WorkerStateCode:
+    """The state of `worker` once it beat after `last_beat`, or once it is no longer LIVE."""
+
+    async def read() -> horsies.WorkerStateCode | None:
+        facts = await worker_facts(app, worker)
+        beat_or_ended = facts.last_beat_at > last_beat or facts.state is not horsies.WorkerStateCode.LIVE
+        return facts.state if beat_or_ended else None
+
+    return await wait_until(read, bound=STEP_BOUND, what=f'a beat of worker {worker} after {last_beat}')
+
+
+async def task_status_within(
+    app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef, code: horsies.TaskRunStateCode, *, bound: timedelta
+) -> horsies.TaskRunStatus:
+    """The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it
+    has then, for the assertion of the caller."""
+    deadline = time.monotonic() + bound.total_seconds()
+    while True:
+        found = await app.state(run)
+        assert isinstance(found, horsies.Found), f'state of {run.id}: {found}'
+        status = found.value.state
+        if (isinstance(status, horsies.TaskRunOpen) and status.code is code) or time.monotonic() >= deadline:
+            return status
+        await asyncio.sleep(POLL.total_seconds())
 
 
 async def open_step_of_kind(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, kind: horsies.StepKind) -> bool:

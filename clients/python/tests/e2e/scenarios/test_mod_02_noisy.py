@@ -11,12 +11,23 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import live_worker_id, open_app
+from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until
 from tests.e2e.scenarios.helpers_a import check_attempts_match_ledger, check_fresh_app_reads
 from tests.e2e.scenarios.helpers_j import attempts_of_run, starts_of, wait_child_modes
 from tests.e2e.scenarios.mix import LOOP_BLOCK_BOUND, send_task, start_run, task_step_run, wait_body_starts
-from tests.e2e.scenarios.programs.common import Mode
-from tests.e2e.scenarios.programs.noisy import HOLD_GATE, Held, Hold, InlineLost, Spoil, Spoiled, Watched, program
+from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, Mode
+from tests.e2e.scenarios.programs.noisy import (
+    HOLD_GATE,
+    SNAPSHOT_SEEN_DRAIN,
+    THREAD_CULPRIT_TIMEOUT,
+    Held,
+    Hold,
+    InlineLost,
+    Spoil,
+    Spoiled,
+    Watched,
+    program,
+)
 
 KEY: Final = 'run-4'
 SHARED_MODES: Final = [pytest.param(Mode.SHARED_ASYNC, id='shared_async'), pytest.param(Mode.SHARED_THREAD, id='shared_thread')]
@@ -127,4 +138,64 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
         assert isinstance(root_state, horsies.Found) and root_state.value.state == horsies.RunEnded(
             end=horsies.RunEndKind.COMPLETED
         ), root_state
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_mod_02_a_draining_thread_child_takes_no_new_task_and_its_neighbours_end_at_the_drain_bound(
+    scenario: Scenario,
+) -> None:
+    drain = SNAPSHOT_SEEN_DRAIN
+    prog = program(Mode.SHARED_THREAD, drain)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.noisy:app_shared_thread_long_drain', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        root = await start_run(app, prog.watch, Hold(key=KEY))
+        await wait_body_starts(scenario.url, 'step', KEY, 1)
+        await wait_body_starts(scenario.url, 'inline', KEY, 1)
+        step_run = await task_step_run(app, root, HELD_STEP_NUMBER, prog.held_step)
+        culprit = await send_task(app, prog.culprit, Spoil(key=KEY))
+        await wait_body_starts(scenario.url, 'culprit', KEY, 1)
+        stuck_pid = starts_of(scenario.url, 'culprit', KEY)[0].pid
+
+        async def draining() -> horsies.DrainClockRunning | None:
+            for child in await inv.draining_children(app):
+                if child.pid == stuck_pid and isinstance(child.drain, horsies.DrainClockRunning):
+                    return child.drain
+            return None
+
+        clock = await wait_until(draining, bound=LOOP_BLOCK_BOUND, what='the child of the stuck thread reads DRAINING')
+        quick = await send_task(app, prog.quick, Hold(key=KEY))
+        quick_end = await app.wait(quick, max_wait=LOOP_BLOCK_BOUND)
+        assert quick_end == horsies.Completed(Held(key=KEY)), quick_end
+        quick_starts = starts_of(scenario.url, 'quick', KEY)
+        # guarantee: X6
+        assert len(quick_starts) == 1 and quick_starts[0].pid != stuck_pid, f'new task on the draining child: {(stuck_pid, quick_starts)}'
+        (quick_attempt,) = await attempts_of_run(app, quick)
+        assert isinstance(quick_attempt.end, horsies.AttemptCompleted), quick_attempt
+
+        # The neighbour stands at its gate, so only the kill at the drain bound can end its first attempt.
+        async def neighbour_ended() -> horsies.AttemptEnded | None:
+            attempts = await inv.attempts(app, step_run)
+            return attempts[0] if attempts and isinstance(attempts[0], horsies.AttemptEnded) else None
+
+        # Five drain bounds: a worker that keeps the child too long fails at the drain assertion, not at this wait.
+        step_first = await wait_until(neighbour_ended, bound=5 * drain.max_drain_time, what='the neighbour ended')
+        culprit_first = (await inv.attempts(app, culprit))[0]
+        assert isinstance(culprit_first, horsies.AttemptEnded) and culprit_first.began_at is not None, culprit_first
+        # A thread is stuck when it did not stop after its timeout and its cancel grace: the clock starts then.
+        assert clock.started_at >= culprit_first.began_at + THREAD_CULPRIT_TIMEOUT, (clock, culprit_first)
+        drained_for = step_first.end.ended_at - clock.started_at
+        # The worker sees the drain bound at a beat, so one beat lies between the bound and the end.
+        # guarantee: X5
+        # guarantee: X6
+        assert drain.max_drain_time - BEAT_INTERVAL <= drained_for <= drain.max_drain_time + BEAT_INTERVAL, (
+            f'drain bound of the stuck child: {(drained_for, culprit_first, step_first)}'
+        )
+        await wait_body_starts(scenario.url, 'step', KEY, 2)
+        ledger.open_gate(scenario.url, HOLD_GATE)
+        assert await app.wait(culprit, max_wait=LOOP_BLOCK_BOUND) == horsies.Completed(Spoiled(key=KEY))
+        end = await app.wait(root, max_wait=LOOP_BLOCK_BOUND)
+        assert isinstance(end, horsies.Completed), end
         await inv.check_no_stuck_run(app)

@@ -276,6 +276,22 @@ async fn scenario_claimed(mode: Mode) {
         "{:?}",
         state.state
     );
+    let facts = invariants::attempts(&app, &step_ref).await;
+    // guarantee: R35p
+    assert_eq!(facts.len(), 1, "{facts:?}");
+    // guarantee: R35p
+    assert!(
+        matches!(&facts[0], AttemptFacts::Ended(ended) if ended.number == 1 && ended.claims == 2 && matches!(ended.end, AttemptEnd::Completed { .. })),
+        "{facts:?}"
+    );
+    let step_starts: Vec<_> = invariants::ledger_starts(&url, Some("step"))
+        .await
+        .into_iter()
+        .filter(|start| start.key == "P1")
+        .collect();
+    // guarantee: R35p
+    assert_eq!(step_starts.len(), 1, "{step_starts:?}");
+    assert_eq!(step_starts[0].attempt, 1, "{step_starts:?}");
     invariants::check_effects_once(&url, &effect_set(&[("blocker", &["b"]), ("step", &["P1"])]))
         .await;
     invariants::check_body_starts(
@@ -392,6 +408,14 @@ async fn scenario_waiting(mode: Mode) {
         ),
         Err(failure) => panic!("parked run end: {failure}"),
     }
+    // The task run that the pause parked is the run that ran after the resume.
+    let state = app.state(&step_ref).await.expect("step state");
+    // guarantee: G6
+    assert!(
+        matches!(&state.state, TaskRunStatus::Ended(ended) if ended.end == horsies::RunEndKind::Completed),
+        "end of the parked step task run: parked step task run: {:?}",
+        state.state
+    );
     invariants::check_effects_once(&url, &effect_set(&[("blocker", &["b"]), ("step", &["P2"])]))
         .await;
     invariants::check_body_starts(

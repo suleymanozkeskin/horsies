@@ -22,6 +22,8 @@ pub enum Program {
     Orders,
     /// DUR-01: a member end or a timer against a signal.
     SignalWindow,
+    /// CTL-05: more waiting steps than the engine ends in one batch.
+    ManyOpenSteps,
     /// SIG-01: support tickets.
     Tickets,
     /// SIG-02: usage metering.
@@ -34,8 +36,16 @@ pub enum Program {
     ReleaseTrain,
     /// DUR-03: bulk re-pricing under a per-creating-run limit.
     Repricing,
+    /// DUR-03: members of one creating run that end one at a time.
+    MemberPlaces,
+    /// DUR-03: a step whose first attempt does not end well, on one shared seat.
+    RetryRoute,
     /// DUR-07: the wait_all load point of 1,000 members.
     LoadPoint,
+    /// DUR-01: waits for events outside the run, each with an `until` bound.
+    WaitBounds,
+    /// DUR-01: the same waits on a worker whose wake-ups linger for longer than the bound.
+    WaitBoundsLongLinger,
     /// DUR-04: recorded values, published values and change waits.
     PriceWatch,
     /// CMP-01: batch fulfilment on uniform isolated seats.
@@ -80,6 +90,18 @@ pub enum Program {
     QueueClaimOneSeat,
     /// QUE-01: queue claim tasks with a prefetch buffer of one claimed task.
     QueueClaimPrefetch,
+    /// QUE-01: the same with a claim lease that does not end during a scenario.
+    QueueClaimPrefetchLongLease,
+    /// QUE-01: queue claim tasks with a prefetch buffer of two, on a worker that stops itself only after minutes.
+    QueueClaimPrefetchTwoPatient,
+    /// QUE-01: a peer that recovers the work of other workers and takes none.
+    QueueClaimPeer,
+    /// QUE-01: the same peer, which declares a silent worker dead only after minutes.
+    QueueClaimPeerPatient,
+    /// ADP-01: a task whose child process exits slowly when its timeout kills it.
+    TaskTimeout,
+    /// An async body on a shared seat that never reads its stop request.
+    IgnoredStop,
     /// FLT-10: fleet churn with a mixed worker.
     FleetChurnMixed,
     /// FLT-10: fleet churn with an isolated-only worker.
@@ -134,8 +156,14 @@ pub enum Program {
     LongInline,
     /// MOD-04: one seat.
     OneSeat,
+    /// MOD-04: a wake-up that lingers a short time beside a free seat.
+    ShortLinger,
+    /// MOD-04: a wake-up that lingers far longer than its steps work.
+    LongLinger,
     /// MOD-05: worker topologies.
     Topologies,
+    /// MOD-05: durable functions that tell where their code runs.
+    WakeUpSeats,
     /// MOD-06: child boot faults.
     BootFaults,
     /// WRK-01: worker entries.
@@ -184,20 +212,66 @@ pub enum Program {
     Queues,
     /// QUE-01: queue wakes on a capped queue.
     QueueWakes,
+    /// QUE-01: the claim order of one queue on one task seat.
+    ClaimOrder,
+    /// QUE-01: the places of a capped queue, on a worker that claims one task ahead of its one seat.
+    QueuePlacesClaimsAhead,
+    /// QUE-01: the places of a capped queue, on a worker with free task seats.
+    QueuePlacesFreeTaskSeats,
     /// OBS-01: JSON worker log lines.
     ObservedLogs,
     /// OBS-01: the worker metrics endpoint.
     ObservedMetrics,
+    /// OBS-01: a blocked run and a refused fire with a metrics endpoint.
+    ObservedBlocked,
+    /// OBS-01: a version move that the recorded steps refuse.
+    VersionRefusal,
+    /// Worker facts: a claim-ahead place.
+    FactsClaimed,
+    /// Worker facts: an isolated and two shared async children.
+    FactsSplit,
+    /// Worker facts: every task registered.
+    FactsFull,
+    /// Worker facts: one task without a body.
+    FactsWithoutQuick,
+    /// Worker facts: a draining thread child.
+    FactsDrain,
     /// OBS-02: the app database identity checks.
     AppDatabaseIdentity,
     /// OBS-04: the web UI routes and read views of a live graph, durable function, task and quarantine.
     WebUi,
     /// RET-01: retention under a live worker.
     Retention,
+    /// RET-01: one record for each retention period.
+    RetentionPeriods,
+    /// SURFACE-02: refusal reasons of the durable and operator surfaces.
+    SurfaceReasons,
+    /// SURFACE-02: the worker with one wake-up crash.
+    SurfaceReasonsCrashOne,
+    /// SURFACE-02: the worker with a long thread drain window.
+    SurfaceReasonsDrainClock,
+    /// SURFACE-02: the worker that registers `sr_echo` only.
+    SurfaceReasonsSubset,
+    /// SURFACE-02: the subset worker with the outbox app database.
+    SurfaceReasonsOutbox,
+    /// Feature codes on live runs: the base worker profile.
+    SurfaceCodes,
+    /// Feature codes: the short wake-up time limit of the inline step probe.
+    SurfaceCodesInline,
+    /// Feature codes: the cluster settings that differ from the base profile.
+    SurfaceCodesCluster,
+    /// Feature codes: one isolated child process.
+    SurfaceCodesIsolatedOne,
+    /// Feature codes: the worker of an app with a separate app database.
+    SurfaceCodesOutbox,
     /// SCH-01: back office schedules.
     BackOffice,
     /// SCH-02: schedule operations.
     SchedOps,
+    /// SCH-02: a worker killed mid fire.
+    FireAtomic,
+    /// SCH-02: due fires by the database clock.
+    FireDaily,
     /// TSK-01: payment capture.
     Capture,
     /// DAT-01: customer records.
@@ -212,6 +286,14 @@ pub enum Program {
     WholeKey,
     /// ADP-24: the feature surface.
     SurfaceOps,
+    /// CMP-02: a survey whose parts are known only while it runs.
+    Survey,
+    /// CMP-02: a wait whose members are runs that wait themselves.
+    NestedWaits,
+    /// GRF-02: siblings of every kind that one wake-up makes ready.
+    Siblings,
+    /// ADP-24: a durable function that fails at a signal.
+    FaultOnSignal,
 }
 
 impl Program {
@@ -221,13 +303,18 @@ impl Program {
             Program::Audit => "audit",
             Program::Orders => "orders",
             Program::SignalWindow => "signal_window",
+            Program::ManyOpenSteps => "many_open_steps",
             Program::Tickets => "tickets",
             Program::Metering => "metering",
             Program::CatalogImport => "catalog_import",
             Program::Campaign => "campaign",
             Program::ReleaseTrain => "release_train",
             Program::Repricing => "repricing",
+            Program::MemberPlaces => "member_places",
+            Program::RetryRoute => "retry_route",
             Program::LoadPoint => "load_point",
+            Program::WaitBounds => "wait_bounds",
+            Program::WaitBoundsLongLinger => "wait_bounds_long_linger",
             Program::PriceWatch => "price_watch",
             Program::FulfilmentIsolated => "fulfilment_isolated",
             Program::FulfilmentSharedAsync => "fulfilment_shared_async",
@@ -250,6 +337,12 @@ impl Program {
             Program::ParkedNoPrefetch => "parked_no_prefetch",
             Program::QueueClaimOneSeat => "queue_claim_one_seat",
             Program::QueueClaimPrefetch => "queue_claim_prefetch",
+            Program::QueueClaimPrefetchLongLease => "queue_claim_prefetch_long_lease",
+            Program::QueueClaimPrefetchTwoPatient => "queue_claim_prefetch_two_patient",
+            Program::QueueClaimPeer => "queue_claim_peer",
+            Program::QueueClaimPeerPatient => "queue_claim_peer_patient",
+            Program::TaskTimeout => "task_timeout",
+            Program::IgnoredStop => "ignored_stop",
             Program::FleetChurnMixed => "fleet_churn_mixed",
             Program::FleetChurnIsolated => "fleet_churn_isolated",
             Program::FleetChurnShared => "fleet_churn_shared",
@@ -277,7 +370,10 @@ impl Program {
             Program::Noisy => "noisy",
             Program::LongInline => "long_inline",
             Program::OneSeat => "one_seat",
+            Program::ShortLinger => "short_linger",
+            Program::LongLinger => "long_linger",
             Program::Topologies => "topologies",
+            Program::WakeUpSeats => "wake_up_seats",
             Program::BootFaults => "boot_faults",
             Program::WorkerBatch => "worker_batch",
             Program::WorkerLifecycle => "worker_lifecycle",
@@ -302,13 +398,36 @@ impl Program {
             Program::Checkout => "checkout",
             Program::Queues => "queues",
             Program::QueueWakes => "queue_wakes",
+            Program::ClaimOrder => "claim_order",
+            Program::QueuePlacesClaimsAhead => "queue_places_claims_ahead",
+            Program::QueuePlacesFreeTaskSeats => "queue_places_free_task_seats",
             Program::ObservedLogs => "observed_logs",
             Program::ObservedMetrics => "observed_metrics",
+            Program::ObservedBlocked => "observed_blocked",
+            Program::VersionRefusal => "version_refusal",
+            Program::FactsClaimed => "facts_claimed",
+            Program::FactsSplit => "facts_split",
+            Program::FactsFull => "facts_full",
+            Program::FactsWithoutQuick => "facts_without_quick",
+            Program::FactsDrain => "facts_drain",
             Program::AppDatabaseIdentity => "app_database_identity",
             Program::WebUi => "web_ui",
             Program::Retention => "retention",
+            Program::RetentionPeriods => "retention_periods",
+            Program::SurfaceReasons => "surface_reasons",
+            Program::SurfaceReasonsCrashOne => "surface_reasons_crash_one",
+            Program::SurfaceReasonsDrainClock => "surface_reasons_drain_clock",
+            Program::SurfaceReasonsSubset => "surface_reasons_subset",
+            Program::SurfaceReasonsOutbox => "surface_reasons_outbox",
+            Program::SurfaceCodes => "surface_codes",
+            Program::SurfaceCodesInline => "surface_codes_inline",
+            Program::SurfaceCodesCluster => "surface_codes_cluster",
+            Program::SurfaceCodesIsolatedOne => "surface_codes_iso_one",
+            Program::SurfaceCodesOutbox => "surface_codes_outbox",
             Program::BackOffice => "back_office",
             Program::SchedOps => "sched_ops",
+            Program::FireAtomic => "sch_fire_atomic",
+            Program::FireDaily => "sch_fire_daily",
             Program::Capture => "capture",
             Program::Records => "records",
             Program::Notifications => "notifications",
@@ -316,6 +435,10 @@ impl Program {
             Program::OneKey => "one_key",
             Program::WholeKey => "whole_key",
             Program::SurfaceOps => "surface_ops",
+            Program::Survey => "survey",
+            Program::NestedWaits => "nested_waits",
+            Program::Siblings => "siblings",
+            Program::FaultOnSignal => "fault_on_signal",
         }
     }
 
@@ -325,13 +448,18 @@ impl Program {
             "audit" => Ok(Program::Audit),
             "orders" => Ok(Program::Orders),
             "signal_window" => Ok(Program::SignalWindow),
+            "many_open_steps" => Ok(Program::ManyOpenSteps),
             "tickets" => Ok(Program::Tickets),
             "metering" => Ok(Program::Metering),
             "catalog_import" => Ok(Program::CatalogImport),
             "campaign" => Ok(Program::Campaign),
             "release_train" => Ok(Program::ReleaseTrain),
             "repricing" => Ok(Program::Repricing),
+            "member_places" => Ok(Program::MemberPlaces),
+            "retry_route" => Ok(Program::RetryRoute),
             "load_point" => Ok(Program::LoadPoint),
+            "wait_bounds" => Ok(Program::WaitBounds),
+            "wait_bounds_long_linger" => Ok(Program::WaitBoundsLongLinger),
             "price_watch" => Ok(Program::PriceWatch),
             "fulfilment_isolated" => Ok(Program::FulfilmentIsolated),
             "fulfilment_shared_async" => Ok(Program::FulfilmentSharedAsync),
@@ -354,6 +482,12 @@ impl Program {
             "parked_no_prefetch" => Ok(Program::ParkedNoPrefetch),
             "queue_claim_one_seat" => Ok(Program::QueueClaimOneSeat),
             "queue_claim_prefetch" => Ok(Program::QueueClaimPrefetch),
+            "queue_claim_prefetch_long_lease" => Ok(Program::QueueClaimPrefetchLongLease),
+            "queue_claim_prefetch_two_patient" => Ok(Program::QueueClaimPrefetchTwoPatient),
+            "queue_claim_peer" => Ok(Program::QueueClaimPeer),
+            "queue_claim_peer_patient" => Ok(Program::QueueClaimPeerPatient),
+            "task_timeout" => Ok(Program::TaskTimeout),
+            "ignored_stop" => Ok(Program::IgnoredStop),
             "fleet_churn_mixed" => Ok(Program::FleetChurnMixed),
             "fleet_churn_isolated" => Ok(Program::FleetChurnIsolated),
             "fleet_churn_shared" => Ok(Program::FleetChurnShared),
@@ -381,7 +515,10 @@ impl Program {
             "noisy" => Ok(Program::Noisy),
             "long_inline" => Ok(Program::LongInline),
             "one_seat" => Ok(Program::OneSeat),
+            "short_linger" => Ok(Program::ShortLinger),
+            "long_linger" => Ok(Program::LongLinger),
             "topologies" => Ok(Program::Topologies),
+            "wake_up_seats" => Ok(Program::WakeUpSeats),
             "boot_faults" => Ok(Program::BootFaults),
             "worker_batch" => Ok(Program::WorkerBatch),
             "worker_lifecycle" => Ok(Program::WorkerLifecycle),
@@ -406,13 +543,36 @@ impl Program {
             "checkout" => Ok(Program::Checkout),
             "queues" => Ok(Program::Queues),
             "queue_wakes" => Ok(Program::QueueWakes),
+            "claim_order" => Ok(Program::ClaimOrder),
+            "queue_places_claims_ahead" => Ok(Program::QueuePlacesClaimsAhead),
+            "queue_places_free_task_seats" => Ok(Program::QueuePlacesFreeTaskSeats),
             "observed_logs" => Ok(Program::ObservedLogs),
             "observed_metrics" => Ok(Program::ObservedMetrics),
+            "observed_blocked" => Ok(Program::ObservedBlocked),
+            "version_refusal" => Ok(Program::VersionRefusal),
+            "facts_claimed" => Ok(Program::FactsClaimed),
+            "facts_split" => Ok(Program::FactsSplit),
+            "facts_full" => Ok(Program::FactsFull),
+            "facts_without_quick" => Ok(Program::FactsWithoutQuick),
+            "facts_drain" => Ok(Program::FactsDrain),
             "app_database_identity" => Ok(Program::AppDatabaseIdentity),
             "web_ui" => Ok(Program::WebUi),
             "retention" => Ok(Program::Retention),
+            "retention_periods" => Ok(Program::RetentionPeriods),
+            "surface_reasons" => Ok(Program::SurfaceReasons),
+            "surface_reasons_crash_one" => Ok(Program::SurfaceReasonsCrashOne),
+            "surface_reasons_drain_clock" => Ok(Program::SurfaceReasonsDrainClock),
+            "surface_reasons_subset" => Ok(Program::SurfaceReasonsSubset),
+            "surface_reasons_outbox" => Ok(Program::SurfaceReasonsOutbox),
+            "surface_codes" => Ok(Program::SurfaceCodes),
+            "surface_codes_inline" => Ok(Program::SurfaceCodesInline),
+            "surface_codes_cluster" => Ok(Program::SurfaceCodesCluster),
+            "surface_codes_iso_one" => Ok(Program::SurfaceCodesIsolatedOne),
+            "surface_codes_outbox" => Ok(Program::SurfaceCodesOutbox),
             "back_office" => Ok(Program::BackOffice),
             "sched_ops" => Ok(Program::SchedOps),
+            "sch_fire_atomic" => Ok(Program::FireAtomic),
+            "sch_fire_daily" => Ok(Program::FireDaily),
             "capture" => Ok(Program::Capture),
             "records" => Ok(Program::Records),
             "notifications" => Ok(Program::Notifications),
@@ -420,6 +580,10 @@ impl Program {
             "one_key" => Ok(Program::OneKey),
             "whole_key" => Ok(Program::WholeKey),
             "surface_ops" => Ok(Program::SurfaceOps),
+            "survey" => Ok(Program::Survey),
+            "nested_waits" => Ok(Program::NestedWaits),
+            "siblings" => Ok(Program::Siblings),
+            "fault_on_signal" => Ok(Program::FaultOnSignal),
             other => Err(SelectionError::Unknown {
                 variable: PROGRAM_VARIABLE,
                 text: other.to_owned(),
@@ -490,12 +654,20 @@ pub enum Build {
     ClaimChangedInput,
     ClaimEarlyReturn,
     ClaimChangedOutput,
+    /// `ver02_claim_flow` with an input type that does not read a stored `Claim`.
+    ClaimBadRunInput,
+    /// A new member with a default in the output of `assess`.
+    ClaimCompatibleOutput,
+    /// Only the task `intake`, with an input type that does not read a stored `Claim`.
+    ClaimBadStepInput,
     PricingVersions1,
     PricingVersions12,
     PricingVersions123,
     ReportThreeSections,
     ReportFourSections,
     ReportNoReport,
+    /// `ver04_monthly_report` with an input type that does not read a stored `Month`.
+    ReportBadInput,
     QueOneSeat,
     QueManySeat,
 }
@@ -517,12 +689,16 @@ impl Build {
             Build::ClaimChangedInput => "claim_changed_input",
             Build::ClaimEarlyReturn => "claim_early_return",
             Build::ClaimChangedOutput => "claim_changed_output",
+            Build::ClaimBadRunInput => "claim_bad_run_input",
+            Build::ClaimCompatibleOutput => "claim_compatible_output",
+            Build::ClaimBadStepInput => "claim_bad_step_input",
             Build::PricingVersions1 => "pricing_versions_1",
             Build::PricingVersions12 => "pricing_versions_12",
             Build::PricingVersions123 => "pricing_versions_123",
             Build::ReportThreeSections => "report_three_sections",
             Build::ReportFourSections => "report_four_sections",
             Build::ReportNoReport => "report_no_report",
+            Build::ReportBadInput => "report_bad_input",
             Build::QueOneSeat => "que_one_seat",
             Build::QueManySeat => "que_many_seat",
         }
@@ -544,12 +720,16 @@ impl Build {
             "claim_changed_input" => Ok(Build::ClaimChangedInput),
             "claim_early_return" => Ok(Build::ClaimEarlyReturn),
             "claim_changed_output" => Ok(Build::ClaimChangedOutput),
+            "claim_bad_run_input" => Ok(Build::ClaimBadRunInput),
+            "claim_compatible_output" => Ok(Build::ClaimCompatibleOutput),
+            "claim_bad_step_input" => Ok(Build::ClaimBadStepInput),
             "pricing_versions_1" => Ok(Build::PricingVersions1),
             "pricing_versions_12" => Ok(Build::PricingVersions12),
             "pricing_versions_123" => Ok(Build::PricingVersions123),
             "report_three_sections" => Ok(Build::ReportThreeSections),
             "report_four_sections" => Ok(Build::ReportFourSections),
             "report_no_report" => Ok(Build::ReportNoReport),
+            "report_bad_input" => Ok(Build::ReportBadInput),
             "que_one_seat" => Ok(Build::QueOneSeat),
             "que_many_seat" => Ok(Build::QueManySeat),
             other => Err(SelectionError::Unknown {

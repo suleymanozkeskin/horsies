@@ -1,5 +1,6 @@
 //! Scenario ADP-24: the feature surface on live workers.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -7,14 +8,16 @@ use horsies::{
     BatchSendOutcome, BatchStartOutcome, Client, CommandOutcome, DurableRunEndReason, FeedPosition,
     KeyedBatchSendReason, KeyedBatchStartReason, KeyedRerunOutcome, Once, Origin,
     PublishedWaitAnswer, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome, StartOutcome,
-    StateWaitAnswer, StepKind, TaskRunEndReason, WaitAnswer, WaitError, WorkflowRunId,
+    StateWaitAnswer, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError, WorkflowRunId,
     WorkflowRunStatus,
 };
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::check_task_origin;
+use horsies_e2e::invariants::{self, check_task_origin};
 use horsies_e2e::ledger;
-use horsies_e2e::obs_ver_helpers::{wait_quarantined, wait_suspended_in};
+use horsies_e2e::obs_ver_helpers::{quarantine_of, wait_quarantined, wait_suspended_in};
+use horsies_e2e::programs::fault_on_signal;
 use horsies_e2e::programs::surface_ops::{
     self as program, AdminInput, AdminOut, CommandIn, CommandReport, Done, FlowInput, FlowOut,
     GoPayload, Label, OriginOut, PUB, Versioned,
@@ -1003,18 +1006,184 @@ async fn adp_24_durable_context_calls_and_task_body_commands() {
         }
         Err(failure) => panic!("moved run end: {failure}"),
     }
-    match app
-        .cancel(
+    // The task body unblocked this run and its body faults again: the fail goes in only when the run
+    // reads a second quarantine.
+    wait_until(
+        async || {
+            quarantine_of(&app, &quarantine_run)
+                .await
+                .is_some_and(|current| current.id.to_string() != quarantine.id.to_string())
+                .then_some(())
+        },
+        BOUND,
+        "the unblocked command target quarantined again",
+    )
+    .await;
+    let failed_quarantined = app
+        .fail(
             &quarantine_run,
-            RunningSteps::LetRunningStepsFinish,
-            "surface: end",
+            RunningSteps::StopRunningSteps,
+            "surface: fail quarantined",
         )
+        .await;
+    // guarantee: R42p
+    assert!(
+        matches!(failed_quarantined, CommandOutcome::Applied { .. }),
+        "fail quarantined run: {failed_quarantined:?}"
+    );
+    let _ = wait_for_end(&app, &quarantine_run, BOUND).await;
+    horsies_e2e::invariants::check_workflow_not_completed(
+        &app,
+        &quarantine_run,
+        horsies::RunEndKind::Failed,
+        horsies::ReasonCode::FailedByOperator,
+    )
+    .await;
+
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// The time between two reads of a `wait_change_after` that hears no notice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE` of
+/// core/src/broker/workflow_waits.rs). It reads the run when it begins, and then at each notice or slice.
+const REPOLL_SLICE: Duration = Duration::from_secs(1);
+
+/// Engine tuning: the pause between the call of `wait_change_after` and the signal, so that the wait has read the run at
+/// its begin. A shorter pause makes more rounds in which that read finds the quarantine: such a round shows nothing and
+/// passes. It never makes a round of a product with the notice fail.
+const WAIT_BEGINS: Duration = Duration::from_millis(100);
+
+/// The least time that the notice of a quarantine has before the next read of a wait that hears nothing (half of
+/// `REPOLL_SLICE`). A round whose quarantine came later (a loaded machine) does not show which of the two ended the wait.
+/// Measured with the Python client, three test processes at once on 16 cores at a load of 40, five rounds: the quarantine
+/// came 136 to 149 ms after the call (100 ms of it is `WAIT_BEGINS`), and the wait returned 8 to 14 ms after the
+/// quarantine.
+const NOTICE_ROOM: Duration = Duration::from_millis(500);
+
+/// Engine tuning: one round that shows the return is enough; more rounds make a run with none of them less likely.
+const QUARANTINE_ROUNDS: usize = 5;
+
+/// The database times of one round: before the call of `wait_change_after`, of the quarantine, and after its return.
+#[derive(Debug)]
+struct QuarantineRound {
+    called_at: Timestamp,
+    quarantined_at: Timestamp,
+    returned_at: Timestamp,
+}
+
+async fn database_time(app: &Client) -> Timestamp {
+    app.ops().database_time().await.expect("the database time")
+}
+
+/// Wait for the next change of an open run, then let its code fail: the wait returns the quarantined state.
+async fn quarantine_round(app: &Client, label: &str) -> QuarantineRound {
+    let run = start_run(app, || fault_on_signal::fault_on_signal_call(label)).await;
+    let what = format!("{label} waits for its signal");
+    wait_suspended_in(app, &run, StepKind::WaitForFirst, &what).await;
+    let seen = match app.wait_change(&run, BOUND).await {
+        Ok(StateWaitAnswer::Seen(seen)) => seen,
+        other => panic!("{label}: {other:?}"),
+    };
+    assert!(
+        matches!(seen.value.state, WorkflowRunStatus::Open(_)),
+        "{label}: {seen:?}"
+    );
+
+    let called_at = database_time(app).await;
+    let returned = Cell::new(false);
+    let waiting = async {
+        let change = app.wait_change_after(&run, &seen.token, BOUND).await;
+        returned.set(true);
+        (change, database_time(app).await)
+    };
+    let failing = async {
+        tokio::time::sleep(WAIT_BEGINS).await;
+        assert!(
+            !returned.get(),
+            "{label}: wait_change returned before any change"
+        );
+        let fail = fault_on_signal::FAIL.with(fault_on_signal::FailPayload {
+            note: "fail".to_owned(),
+        });
+        app.signal(&run, fail).await
+    };
+    let ((change, returned_at), signaled) = tokio::join!(waiting, failing);
+    assert!(
+        matches!(&signaled, horsies::SignalOutcome::Signaled(_)),
+        "{label}: {signaled:?}"
+    );
+    // guarantee: R47p
+    assert!(
+        matches!(
+            &change,
+            Ok(StateWaitAnswer::Seen(seen))
+                if matches!(seen.value.state, WorkflowRunStatus::Quarantined(_))
+        ),
+        "{label}: {change:?}"
+    );
+    let quarantined_at = invariants::history(app, &run)
+        .await
+        .iter()
+        .find(|row| matches!(row.event, horsies::WorkflowRunEvent::Quarantined { .. }))
+        .unwrap_or_else(|| panic!("{label}: no quarantine event"))
+        .at;
+    let still_open = app.wait(&run, APPEARS).await;
+    assert!(
+        matches!(&still_open, Ok(WaitAnswer::StillOpen(_))),
+        "{label}: {still_open:?}"
+    );
+    match app
+        .cancel(&run, RunningSteps::StopRunningSteps, "surface: end")
         .await
     {
-        CommandOutcome::Applied { .. } | CommandOutcome::AlreadyInTargetState => {}
-        other => panic!("cleanup cancel: {other:?}"),
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("{label}: {other:?}"),
     }
+    QuarantineRound {
+        called_at,
+        quarantined_at,
+        returned_at,
+    }
+}
 
+/// A caller waits for the next change of a run that has not failed yet; the run is then quarantined by a fault in its
+/// code. The wait returns the quarantined state at the notice of the change, before a wait that heard nothing would read
+/// the run again, and `wait` on the same run goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn adp_24_wait_change_returns_at_once_when_the_run_is_quarantined() {
+    let mut scenario = Scenario::start(WORKER, "surface_at_once")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::FaultOnSignal, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(fault_on_signal::definitions(), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let mut rounds = Vec::new();
+    for number in 0..QUARANTINE_ROUNDS {
+        rounds.push(quarantine_round(&app, &format!("round-{number}")).await);
+    }
+    let shown: Vec<&QuarantineRound> = rounds
+        .iter()
+        .filter(|done| done.quarantined_at < done.called_at + NOTICE_ROOM)
+        .collect();
+    assert!(
+        !shown.is_empty(),
+        "no round quarantined its run within {NOTICE_ROOM:?} of the call of wait_change: {rounds:?}"
+    );
+    // guarantee: R47p
+    assert!(
+        shown
+            .iter()
+            .all(|done| done.returned_at < done.called_at + REPOLL_SLICE),
+        "wait_change returned at the next read of a wait that hears no notice: {shown:?}"
+    );
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

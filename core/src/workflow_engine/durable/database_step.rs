@@ -1815,7 +1815,7 @@ async fn end_attempt_row_in(
     }
     let written = end_direct_step_task_in_tx(tx, call.log, &end, deadline)
         .await
-        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+        .map_err(BrokerError::from)?;
     match written {
         EndTaskRunItemOutcome::Applied {
             ended_at,

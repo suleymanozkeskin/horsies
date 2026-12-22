@@ -1012,7 +1012,7 @@ fn step_claimed_tasks(
                 execution: ExecutionMode::SharedAsync,
                 workflow: RunWorkflow::InWorkflow {
                     workflow_id: uuid::Uuid::from_u128(0x57),
-                    node_index: crate::worker::executor::protocol::WorkflowNodeIndex::SMALLEST,
+                    step_seq: crate::events::StepNumber::SMALLEST,
                     root_workflow_id: uuid::Uuid::from_u128(0x58),
                 },
                 retry: RetryFacts {

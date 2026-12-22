@@ -1224,7 +1224,12 @@ export function createHostCallbacks(
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
 
             if (!decodedInput.ok) {
-              throw new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message);
+              return {
+                kind: "RECORD_UNREADABLE",
+                record: "RUN_INPUT",
+                declaredType: schemaTypeText(def._signature.input),
+                cause: decodedInput.error.message,
+              };
             }
 
             const result = await impl._durableBody(ctx, decodedInput.value);

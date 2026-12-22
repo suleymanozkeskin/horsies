@@ -2,7 +2,8 @@
 //!
 //! Durable `meter` version 1 (12 steps per segment) bills each `Usage` signal with the queued step `bill_usage`.
 //! When a usage starts with under `ROLL_BELOW` steps left, version 1 runs the inline gated step `checkpoint` and rolls
-//! over with `new_segment` into version 2, which bills the rest. `greedy` records 8 values in a segment of 5 and is
+//! over with `new_segment` into version 2, which records the steps left at its first line and bills the rest. The output
+//! holds every recorded value of the steps left, in order. `greedy` records 8 values in a segment of 5 and is
 //! quarantined `SEGMENT_FULL`. `steps_left_probe` reads `segment_steps_left()` across a sleep.
 
 use std::convert::Infallible;
@@ -49,6 +50,8 @@ pub struct MeterIn {
     pub customer: String,
     pub billed: u32,
     pub cents: i64,
+    /// The recorded values of `segment_steps_left()` in the segments before this one, oldest first.
+    pub steps_left: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +59,8 @@ pub struct MeterOut {
     pub customer: String,
     pub usages: u32,
     pub cents: i64,
+    /// The recorded values of `segment_steps_left()` in every segment, oldest first.
+    pub steps_left: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +169,12 @@ macro_rules! async_program {
                 ) -> Result<MeterOut, RunStop<NoError>> {
                     let mut billed = value.billed;
                     let mut cents = value.cents;
+                    let mut steps_left = value.steps_left;
+                    let left = ctx.segment_steps_left();
+                    match ctx.record(move || left).await {
+                        Ok(seen) => steps_left.push(seen),
+                        Err(refused) => panic!("record refused: {refused:?}"),
+                    }
                     while billed < TOTAL_USAGES {
                         match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW).await {
                             FirstOf1::First(received) => {
@@ -193,6 +204,7 @@ macro_rules! async_program {
                         customer: value.customer,
                         usages: billed,
                         cents,
+                        steps_left,
                     })
                 }
             }
@@ -219,12 +231,14 @@ macro_rules! async_program {
                 ) -> Result<MeterOut, RunStop<NoError>> {
                     let mut billed = value.billed;
                     let mut cents = value.cents;
+                    let mut steps_left = value.steps_left;
                     while billed < TOTAL_USAGES {
                         let left = ctx.segment_steps_left();
                         let seen_left = match ctx.record(move || left).await {
                             Ok(seen) => seen,
                             Err(refused) => panic!("record refused: {refused:?}"),
                         };
+                        steps_left.push(seen_left);
                         if seen_left < ROLL_BELOW {
                             let mut outcome = ctx
                                 .run_inline_step(Checkpoint::inline_call(CheckpointIn {
@@ -251,6 +265,7 @@ macro_rules! async_program {
                                         customer: value.customer.clone(),
                                         billed,
                                         cents,
+                                        steps_left,
                                     });
                                     match roll {
                                         Ok(segment) => return Err(segment.into()),
@@ -293,6 +308,7 @@ macro_rules! async_program {
                         customer: value.customer,
                         usages: billed,
                         cents,
+                        steps_left,
                     })
                 }
             }
@@ -492,6 +508,12 @@ pub mod shared_thread {
         ) -> Result<MeterOut, RunStop<NoError>> {
             let mut billed = value.billed;
             let mut cents = value.cents;
+            let mut steps_left = value.steps_left;
+            let left = ctx.segment_steps_left();
+            match ctx.record(move || left) {
+                Ok(seen) => steps_left.push(seen),
+                Err(refused) => panic!("record refused: {refused:?}"),
+            }
             while billed < TOTAL_USAGES {
                 match ctx.wait_first((USAGE.arrival(),), USAGE_WINDOW) {
                     FirstOf1::First(received) => {
@@ -516,6 +538,7 @@ pub mod shared_thread {
                 customer: value.customer,
                 usages: billed,
                 cents,
+                steps_left,
             })
         }
     }
@@ -542,12 +565,14 @@ pub mod shared_thread {
         ) -> Result<MeterOut, RunStop<NoError>> {
             let mut billed = value.billed;
             let mut cents = value.cents;
+            let mut steps_left = value.steps_left;
             while billed < TOTAL_USAGES {
                 let left = ctx.segment_steps_left();
                 let seen_left = match ctx.record(move || left) {
                     Ok(seen) => seen,
                     Err(refused) => panic!("record refused: {refused:?}"),
                 };
+                steps_left.push(seen_left);
                 if seen_left < ROLL_BELOW {
                     let mut outcome = ctx.run_inline_step(Checkpoint::inline_call(CheckpointIn {
                         customer: value.customer.clone(),
@@ -569,6 +594,7 @@ pub mod shared_thread {
                                 customer: value.customer.clone(),
                                 billed,
                                 cents,
+                                steps_left,
                             });
                             match roll {
                                 Ok(segment) => return Err(segment.into()),
@@ -604,6 +630,7 @@ pub mod shared_thread {
                 customer: value.customer,
                 usages: billed,
                 cents,
+                steps_left,
             })
         }
     }

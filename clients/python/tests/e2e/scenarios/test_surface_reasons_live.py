@@ -66,7 +66,7 @@ async def test_surface_02_durable_body_quarantine_reasons(scenario: Scenario) ->
             run = started.run
             held = await wait_quarantined(app, run, what=f'{label} quarantined with {reason.value}')
             # guarantee: D65p
-            assert held.reason is reason, held
+            assert held.reason is reason, f'quarantine reason of {label}: {held}'
             assert detail_part in held.detail, (label, held.detail)
             assert await inv.steps(app, run) == [], (label, await inv.steps(app, run))
             cancelled = await app.cancel(
@@ -77,7 +77,7 @@ async def test_surface_02_durable_body_quarantine_reasons(scenario: Scenario) ->
             assert isinstance(end, horsies.NotCompleted), (label, end)
             assert isinstance(end.reason, horsies.Cancelled), (label, end)
             # guarantee: R33p
-            assert end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, (label, end)
+            assert end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, f'cancel cause of the quarantined run: {(label, end)}'
 
         await quarantined_by(
             prog.sr_send_missing, 'send-missing', horsies.QuarantineReason.SENT_RUN_NOT_IN_DEFINITIONS, 'sr_ghost_task'
@@ -143,7 +143,7 @@ async def test_surface_02_ending_run_refuses_signal_fail_and_keyed_calls(scenari
         late_signal = await app.signal(run, Go(note='late'), match_key='keyed')
         assert isinstance(late_signal, horsies.NotSignaled), late_signal
         # guarantee: R14p
-        assert isinstance(late_signal.reason, horsies.SignalRefusedWorkflowRunEnding), late_signal
+        assert isinstance(late_signal.reason, horsies.SignalRefusedWorkflowRunEnding), f'reason of the signal to an ending run: {late_signal}'
         assert late_signal.reason.code is horsies.ReasonCode.SIGNAL_REFUSED_WORKFLOW_RUN_ENDING, late_signal
 
         late_fail = await app.fail(
@@ -222,7 +222,7 @@ async def test_surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unbloc
             quarantined_while_paused, bound=STEP_BOUND, what='the paused run quarantined at the wake-up crash limit'
         )
         # guarantee: G19
-        assert held.quarantine.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, held
+        assert held.quarantine.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, f'quarantine reason of the paused run: {held}'
         assert held.pause_reason is horsies.PauseReason.OPERATOR, held
         assert held.quarantine.detail is not None, held
         state = await app.state(run)
@@ -241,7 +241,7 @@ async def test_surface_02_a_paused_run_quarantines_on_a_wake_up_crash_and_unbloc
         paused_state = await app.state(run)
         assert isinstance(paused_state, horsies.Found), paused_state
         # guarantee: R41p
-        assert paused_state.value.state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), paused_state.value
+        assert paused_state.value.state == horsies.WorkflowRunPaused(pause_reason=horsies.PauseReason.OPERATOR), f'state after the unblock of a paused run: {paused_state.value}'
         assert paused_state.value.allowed_commands == frozenset({
             horsies.WorkflowCommand.RESUME,
             horsies.WorkflowCommand.FAIL,
@@ -275,7 +275,7 @@ async def test_surface_02_single_run_reason_refusals(scenario: Scenario) -> None
         report = own_end.value
         assert isinstance(report, OwnReport), report
         assert report.outcome_class == 'NotApplied', report
-        assert report.reason_class == 'CommandOnOwnRun', report
+        assert report.reason_class == 'CommandOnOwnRun', f'reason of the cancel of the own run: {report}'
         assert report.subject_call == horsies.CallName.CANCEL_RUN.value, report
 
         # RunOfAnotherDefinition: a task ref names a run of another task.
@@ -351,7 +351,7 @@ async def test_surface_02_feed_and_step_reason_refusals(scenario: Scenario) -> N
         ahead_position = horsies.FeedPosition('END_OF_GROUP', 10_000_000, 0)
         ahead = await app.feed.read('ahead', after=ahead_position, max_wait=FEED_WAIT)
         assert isinstance(ahead, horsies.NotRead), ahead
-        assert isinstance(ahead.reason, horsies.FeedPositionAheadOfReader), ahead
+        assert isinstance(ahead.reason, horsies.FeedPositionAheadOfReader), f'reason of the read ahead of the feed: {ahead}'
         assert ahead.reason.code is horsies.ReasonCode.FEED_POSITION_AHEAD_OF_READER, ahead
         assert ahead.reason.subject.call is horsies.CallName.READ_FEED, ahead
 
@@ -435,7 +435,7 @@ async def test_surface_02_a_drain_of_a_declared_dead_worker_is_refused(scenario:
         await wait_until(declared_dead, bound=timedelta(seconds=90), what='the killed worker declared dead')
         refused = await app.ops.drain_worker(w1_id, reason='surface: drain a declared-dead worker')
         assert isinstance(refused, horsies.NotApplied), refused
-        assert isinstance(refused.reason, horsies.WorkerAlreadyDeclaredDead), refused
+        assert isinstance(refused.reason, horsies.WorkerAlreadyDeclaredDead), f'reason of the drain of a dead worker: {refused}'
         assert refused.reason.code is horsies.ReasonCode.WORKER_ALREADY_DECLARED_DEAD, refused
         assert isinstance(refused.reason.dead_at, datetime), refused.reason.dead_at
         assert refused.reason.subject.call is horsies.CallName.DRAIN_WORKER, refused
@@ -457,7 +457,7 @@ async def test_surface_02_schedule_ownership_and_fire_time_reasons(scenario: Sce
             timezone=UTC, catch_up=1, reason='surface: change code schedule',
         )
         assert isinstance(changed, horsies.NotApplied), changed
-        assert isinstance(changed.reason, horsies.ScheduleOwnedByCode), changed
+        assert isinstance(changed.reason, horsies.ScheduleOwnedByCode), f'reason of the change of a code schedule: {changed}'
         assert changed.reason.code is horsies.ReasonCode.SCHEDULE_OWNED_BY_CODE, changed
         assert changed.reason.subject.call is horsies.CallName.CHANGE_SCHEDULE, changed
         removed = await app.schedules.remove('sr_code_sched', reason='surface: remove code schedule')
@@ -531,7 +531,7 @@ async def test_surface_02_an_attempt_released_at_drain_is_read_and_the_retry_com
             raise AssertionError(f'expected one AttemptReleasedAtDrain, got {found.value!r}')
         attempt = released[0]
         # guarantee: E16p
-        assert attempt.worker == w1_id, attempt
+        assert attempt.worker == w1_id, f'worker of the released attempt: {attempt}'
         assert isinstance(attempt.began_at, datetime) and isinstance(attempt.released_at, datetime), attempt
         assert attempt.claimed_at <= attempt.began_at <= attempt.released_at, attempt
         assert attempt.claims >= 1, attempt
@@ -544,7 +544,7 @@ async def test_surface_02_an_attempt_released_at_drain_is_read_and_the_retry_com
         assert isinstance(after, horsies.Found), after
         ended = [a for a in after.value if isinstance(a, horsies.AttemptEnded)]
         # guarantee: R3
-        assert len(ended) == 1, after.value
+        assert len(ended) == 1, f'ended attempts after the drain: {after.value}'
         assert ended[0].worker == w2_id, ended[0]
         assert isinstance(ended[0].end, horsies.AttemptCompleted), ended[0]
         await inv.check_no_stuck_run(app)
@@ -605,7 +605,7 @@ async def test_surface_02_child_drain_clock_reads_running_while_a_thread_occupan
             draining_child, bound=STEP_BOUND, what='a draining child with a running drain clock in ops.health()'
         )
         # guarantee: O6
-        assert child.occupants >= 1 and child.stuck >= 1, child
+        assert child.occupants >= 1 and child.stuck >= 1, f'occupants of the draining child: {child}'
         assert isinstance(child.mode, horsies.ExecutionKind), child
         assert clock.started_at <= clock.deadline, clock
         assert clock.deadline - clock.started_at == timedelta(seconds=DRAIN_DEADLINE_SECONDS), clock
@@ -648,7 +648,7 @@ async def test_surface_02_durable_wait_and_returned_outcomes(scenario: Scenario)
             # guarantee: D25p
             assert end == horsies.Completed(
                 WaitSeen(position=position, outcome=name, note=note, match_key=match_key, window_ok=False)
-            ), end
+            ), f'end of the ranked wait: {end}'
 
         # TimeReached: the until bound comes before the signal.
         timed_start = await app.start(prog.sr_wait_timeout, Label(label='timeout'))
@@ -723,7 +723,7 @@ async def test_surface_02_version_move_refusals_for_changed_limit_and_buffered_s
         moved_limit = await app.move_to_version(limited.run, version=2, reason='surface: move to changed limit')
         assert isinstance(moved_limit, horsies.NotApplied), moved_limit
         # guarantee: P8-10
-        assert isinstance(moved_limit.reason, horsies.VersionMoveChangesRunLimit), moved_limit
+        assert isinstance(moved_limit.reason, horsies.VersionMoveChangesRunLimit), f'reason of the move that changes the run limit: {moved_limit}'
         assert moved_limit.reason.code is horsies.ReasonCode.VERSION_MOVE_CHANGES_RUN_LIMIT, moved_limit
         assert moved_limit.reason.subject.call is horsies.CallName.MOVE_WORKFLOW_TO_VERSION, moved_limit
         sent_go = await app.signal(limited.run, Go(note='after refusal'), match_key='changed-limit')
@@ -743,7 +743,7 @@ async def test_surface_02_version_move_refusals_for_changed_limit_and_buffered_s
         dropped = await app.move_to_version(moved.run, version=2, reason='surface: move drops the signal')
         assert isinstance(dropped, horsies.NotApplied), dropped
         # guarantee: P8-10
-        assert isinstance(dropped.reason, horsies.VersionMoveDropsBufferedSignal), dropped
+        assert isinstance(dropped.reason, horsies.VersionMoveDropsBufferedSignal), f'reason of the move that drops a signal: {dropped}'
         assert dropped.reason.signal == 'sr_extra', dropped
         assert dropped.reason.code is horsies.ReasonCode.VERSION_MOVE_DROPS_BUFFERED_SIGNAL, dropped
         assert dropped.reason.subject.call is horsies.CallName.MOVE_WORKFLOW_TO_VERSION, dropped
@@ -809,7 +809,7 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
         async def read_while_open(held: Any) -> Any:
             assert isinstance(held, horsies.SendHeld), held
             answer = await app.call_answer(held.call)
-            assert isinstance(answer, horsies.CallNotCommittedYet), answer
+            assert isinstance(answer, horsies.CallNotCommittedYet), f'answer of the open transaction: {answer}'
             return answer
 
         held, answer = await transaction_send(
@@ -826,7 +826,7 @@ async def test_surface_02_call_answer_reports_pending_rollback_apply_and_refusal
         assert isinstance(answer, horsies.CallNotCommittedYet), answer
         rolled = await app.call_answer(held.call)
         # guarantee: O16p
-        assert isinstance(rolled, horsies.CallNotCommitted), rolled
+        assert isinstance(rolled, horsies.CallNotCommitted), f'answer of the rolled back call: {rolled}'
         assert not await run_exists_after_refusal(app, held.run), 'a rolled back send made a run'
 
         # CallNotYetApplied: the transaction commits while no worker runs; then a worker applies it to Sent.
@@ -911,7 +911,7 @@ async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
             assert isinstance(answer, horsies.NotSent), answer
             refused = answer.reason
             # guarantee: O16p
-            assert isinstance(refused, horsies.ApplyRefused), refused
+            assert isinstance(refused, horsies.ApplyRefused), f'reason of the refused apply: {refused}'
             assert refused.code is horsies.ReasonCode.APPLY_REFUSED, refused
             assert refused.retry is horsies.RetryCondition.AFTER_DEPLOYMENT_CHANGE, refused
             assert refused.subject.call is horsies.CallName.CALL_ANSWER, refused
@@ -1011,7 +1011,7 @@ async def test_surface_02_feed_outcomes_replay_test_and_live_check(scenario: Sce
         await wait_suspended_in(app, first.run, horsies.StepKind.WAIT_FOR_FIRST, what='first replay run')
         await wait_suspended_in(app, second.run, horsies.StepKind.WAIT_FOR_FIRST, what='second replay run')
         incomplete = await app.ops.replay_test(max_runs=1)
-        assert isinstance(incomplete, horsies.ReplayIncomplete), incomplete
+        assert isinstance(incomplete, horsies.ReplayIncomplete), f'replay test over its maximum: {incomplete}'
         assert incomplete.report.tested == 1, incomplete
         assert incomplete.report.not_tested == 1, incomplete
         assert incomplete.report.could_not_test == (), incomplete
@@ -1306,7 +1306,7 @@ async def test_surface_02_run_states_summaries_and_keyed_open_ended(scenario: Sc
         open_key = await app.run_for_key(prog.sr_wait_go, 'surface-state-key')
         assert isinstance(open_key, horsies.Found), open_key
         # guarantee: R05p
-        assert open_key.value == horsies.KeyedRunOpen(run=keyed_run), open_key
+        assert open_key.value == horsies.KeyedRunOpen(run=keyed_run), f'keyed read of the open run: {open_key}'
         missing_key = await app.run_for_key(prog.sr_wait_go, 'surface-key-not-used')
         assert isinstance(missing_key, horsies.NoRunForKey), missing_key
         keyed_signal = await app.signal(keyed_run, Go(note='keyed-done'), match_key='state-keyed')
@@ -1458,7 +1458,7 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                         assert isinstance(parsed, horsies.Ok), (label, parsed)
                         assert type(parsed.value) is expected, (label, type(parsed.value), expected)
                         # guarantee: P8-8
-                        assert parsed.value == call, (label, parsed.value, call)
+                        assert parsed.value == call, f'parsed form of a held call: {(label, parsed.value, call)}'
                         assert parsed.value.to_text() == text, label
                     assert len(cases) == 12, len(cases)
                     raise psycopg.Rollback()
@@ -1520,7 +1520,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
         await live_worker_id(app, worker.pid)
 
         def called(outcome: object, expected: horsies.CallName) -> None:
-            assert subject_call_of(outcome) is expected, (expected, outcome)
+            assert subject_call_of(outcome) is expected, f'subject call of {expected.value}: {outcome}'
 
         # Send and start verbs refuse an invalid priority or an empty batch.
         called(await app.send(prog.sr_echo, Label(label='cn-send'), priority=0), horsies.CallName.SEND)

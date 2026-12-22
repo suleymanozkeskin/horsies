@@ -9,6 +9,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { exitCodeOfStart, ofKind, rowsOf } from "./helpers_o.ts";
 import * as identity from "./programs/app_database_identity.ts";
 
 const LOCATOR = "app_database_identity:shared_async";
@@ -112,5 +113,100 @@ test("obs_02_the_installation_id_check_refuses_the_horsies_database_as_an_app_da
       [],
       `unreachable left child processes: ${JSON.stringify(await unreachable.leakedChildren())}`,
     );
+  });
+}, 180_000);
+
+/** The two names of the host of the scenario server, which listens on the loopback address. */
+const OTHER_LOOPBACK_NAME: ReadonlyMap<string, string> = new Map([["127.0.0.1", "localhost"], ["localhost", "127.0.0.1"]]);
+
+/** The URL of the same database with the other name of the host: a comparison of the two URLs, as text or by host, port
+ * and database name, finds two databases. */
+function urlByAnotherHostName(url: string): string {
+  const parsed = new URL(url);
+  const other = OTHER_LOOPBACK_NAME.get(parsed.hostname);
+
+  assert.ok(other !== undefined, `the scenario server is not on the loopback address: ${parsed.hostname}`);
+  parsed.hostname = other;
+
+  return parsed.toString();
+}
+
+/** What the database behind `url` is for the server: the start of the server process and the id of the database. */
+async function databaseBehind(url: string): Promise<string> {
+  const rows = await rowsOf<{ readonly identity: string }>(
+    url,
+    "SELECT pg_postmaster_start_time()::text || ' ' || oid AS identity FROM pg_database WHERE datname = current_database()",
+  );
+
+  return String(rows[0]?.identity);
+}
+
+// The app database URL differs from the horsies URL in its text and reaches the same database. The two databases are
+// compared by the installation ids that they hold, so the install of the outbox, the live check and the start of a worker
+// refuse it, and no outbox is written into the horsies database.
+test("obs_02_the_horsies_database_under_another_url_is_refused_as_an_app_database", async () => {
+  await harness.withScenario("obs02_other_url", async ({ url, workers }) => {
+    const prog = identity.program();
+    const otherUrl = urlByAnotherHostName(url);
+
+    assert.notEqual(new URL(otherUrl).hostname, new URL(url).hostname);
+    assert.equal(await databaseBehind(otherUrl), await databaseBehind(url));
+
+    // A worker installs the horsies schema, with the installation id of the database.
+    const setup = workers.start(LOCATOR, { name: "setup", env: { [identity.APP_DATABASE_URL_VARIABLE]: UNREACHABLE_URL } });
+    const app = clientApp(prog.definitions, url, otherUrl);
+
+    try {
+      await harness.liveWorkerId(app, setup.pid);
+      await setup.terminate();
+
+      const installed = await app.ops.installOutbox(identity.APP_DATABASE_NAME);
+
+      // guarantee: O03p
+      assert.ok(
+        installed.kind === "OUTBOX_NOT_INSTALLED"
+          && installed.reason.kind === "DEPLOY_ERROR"
+          && installed.reason.code === "APP_DATABASE_IS_HORSIES_DATABASE",
+        `install_outbox on the horsies database under ${otherUrl}: ${JSON.stringify(installed)}`,
+      );
+
+      const outbox = await rowsOf<{ readonly present: boolean }>(
+        url,
+        "SELECT to_regclass('public.horsies_app_outbox') IS NOT NULL AS present",
+      );
+
+      assert.equal(outbox[0]?.present, false);
+
+      const checked = ofKind(await app.ops.checkLive(), "LIVE_CHECK_FOUND_PROBLEMS", "check_live");
+
+      const same = checked.problems
+        .filter((problem) => problem.code === "APP_DATABASE_IS_HORSIES_DATABASE")
+        .map((problem) => problem.subject.text);
+
+      // guarantee: O03p
+      assert.deepEqual(
+        same,
+        [identity.APP_DATABASE_NAME],
+        `check_live with the horsies database under ${otherUrl}: ${JSON.stringify(checked)}`,
+      );
+
+      const worker = workers.start(LOCATOR, { name: "other-url", env: { [identity.APP_DATABASE_URL_VARIABLE]: otherUrl } });
+      const started = await exitCodeOfStart(worker);
+
+      // guarantee: O03p
+      assert.equal(
+        started,
+        DEPLOYMENT_PROBLEM_EXIT_CODE,
+        `a worker with the horsies database under ${otherUrl}: ${String(started)}; ${worker.logTail()}`,
+      );
+      // guarantee: O03p
+      assert.ok(
+        worker.logTail().split(/\r?\n/u).some((line) => line.startsWith("horsies worker refused [APP_DATABASE_IS_HORSIES_DATABASE]")),
+        worker.logTail(),
+      );
+      assert.deepEqual(await worker.leakedChildren(), []);
+    } finally {
+      await app.close();
+    }
   });
 }, 180_000);

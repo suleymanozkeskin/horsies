@@ -386,11 +386,11 @@ async fn the_stop_ends_a_booting_child_and_starts_no_other() {
 fn a_replaced_child_does_not_count_as_another_slot_in_the_first_generation() {
     let board = PoolBoard::new(super::scripted::layout(2, 0, 0));
     let pid = ProcessId::new(10).unwrap();
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     board.set(0, SlotPhase::Retiring);
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     assert!(!board.pool_at_failure(1).first_generation_in);
-    board.set(1, SlotPhase::Serving { pid });
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
     assert!(board.pool_at_failure(0).first_generation_in);
 }
 

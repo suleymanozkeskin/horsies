@@ -26,8 +26,9 @@ BUILD_VARIABLE: Final = 'HORSIES_E2E_VER04_BUILD'
 THREE_SECTIONS_BUILD: Final = 1
 FOUR_SECTIONS_BUILD: Final = 2
 NO_REPORT_BUILD: Final = 3
-BUILDS: Final = (THREE_SECTIONS_BUILD, FOUR_SECTIONS_BUILD, NO_REPORT_BUILD)
-SECTIONS_OF_BUILD: Final = {THREE_SECTIONS_BUILD: 3, FOUR_SECTIONS_BUILD: 4}
+BAD_INPUT_BUILD: Final = 5
+BUILDS: Final = (THREE_SECTIONS_BUILD, FOUR_SECTIONS_BUILD, NO_REPORT_BUILD, BAD_INPUT_BUILD)
+SECTIONS_OF_BUILD: Final = {THREE_SECTIONS_BUILD: 3, FOUR_SECTIONS_BUILD: 4, BAD_INPUT_BUILD: 3}
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 APPROVAL_WINDOW: Final = timedelta(minutes=10)
 """The until bound of the approval wait: far above the scenario; only a missing approval reaches it."""
@@ -44,6 +45,11 @@ class Approve(horsies.Signal):
 @dataclass(frozen=True)
 class Month:
     month: str
+
+
+@dataclass(frozen=True)
+class IntMonth:
+    month: int
 
 
 @dataclass(frozen=True)
@@ -123,6 +129,31 @@ def program(mode: Mode, build: int) -> Program:
             ping=ping,
         )
     sections = SECTIONS_OF_BUILD[build]
+
+    if build == BAD_INPUT_BUILD:
+
+        @horsies.graph(
+            'ver04_monthly_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+            check_inputs=(IntMonth(month=202611),), signals=(Approve,),
+        )
+        def bad_input_report(g: horsies.GraphBuilder, value: IntMonth) -> horsies.GraphEnd[Report]:
+            month_text = str(value.month)
+            approval = g.signal_wait('approval', Approve, until=APPROVAL_WINDOW, match_key=month_text)
+            parts = [
+                g.task(f'section_{n}', section, SectionIn(month=month_text, number=n), waits_for=horsies.AllOf(approval))
+                for n in range(1, sections + 1)
+            ]
+            done = g.task(
+                'assemble', assemble, AssembleIn(month=month_text, sections=horsies.values_of(parts)),
+                waits_for=horsies.AllOf(*parts),
+            )
+            return g.end(output=done, completes_when=horsies.AllOf(done))
+
+        definitions = horsies.Definitions(tasks=(section, assemble, ping), workflows=(bad_input_report,))
+        return Program(
+            mode=mode, build=build, definitions=definitions, monthly_report=None, section=section,
+            assemble=assemble, ping=ping,
+        )
 
     @horsies.graph(
         'ver04_monthly_report', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,

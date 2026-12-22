@@ -36,7 +36,7 @@ from tests.e2e.scenarios.programs.common import (
 
 STEPS: Final = (
     'raises', 'wrong_type', 'unencodable', 'returns_none', 'times_out', 'too_large', 'drops_refusal',
-    'returns_refusal', 'exhausts', 'blocked_by_deadline',
+    'returns_refusal', 'drops_maybe', 'exhausts', 'blocked_by_deadline',
 )
 """The failing steps, in the order of the durable body."""
 STEP_TIMEOUT: Final = timedelta(seconds=1)
@@ -123,6 +123,9 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
+    too_large_retry = horsies.Retry.fixed(
+        max_attempts=2, delay=RETRY_DELAY, on=(Flaky, horsies.BuiltInCode.RESULT_TOO_LARGE)
+    )
 
     @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
     def raises(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
@@ -150,7 +153,7 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
         time.sleep(OVERRUN.total_seconds())
         return horsies.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
+    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=too_large_retry)
     def too_large(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
         _start(facts_of(attempt), value)
         return horsies.Ok('x' * OVERSIZE_CHARS)
@@ -172,6 +175,12 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
             case other:
                 raise AssertionError(f'unexpected send outcome {other}')
 
+    @horsies.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
+    def drops_maybe(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value]:
+        _start(facts_of(attempt), value)
+        attempt.app.send(noop, StepIn(name='noop'))
+        return horsies.Ok(Value(name=value.name))
+
     @horsies.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
     def exhausts(attempt: horsies.Attempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
         _start(facts_of(attempt), value)
@@ -185,7 +194,7 @@ def _blocking_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]: 
     return {
         'raises': raises, 'wrong_type': wrong_type, 'unencodable': unencodable, 'returns_none': returns_none,
         'times_out': times_out, 'too_large': too_large, 'drops_refusal': drops_refusal,
-        'returns_refusal': returns_refusal, 'exhausts': exhausts, 'blocked_by_deadline': blocked,
+        'returns_refusal': returns_refusal, 'drops_maybe': drops_maybe, 'exhausts': exhausts, 'blocked_by_deadline': blocked,
     }
 
 
@@ -193,6 +202,9 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
     exhaust_retry = horsies.Retry.fixed(max_attempts=EXHAUST_ATTEMPTS, delay=RETRY_DELAY, on=(Flaky,))
     blocked_retry = horsies.Retry.fixed(max_attempts=2, delay=BLOCKED_RETRY_DELAY, on=(Late,))
     other_retry = horsies.Retry.fixed(max_attempts=2, delay=RETRY_DELAY, on=(Flaky,))
+    too_large_retry = horsies.Retry.fixed(
+        max_attempts=2, delay=RETRY_DELAY, on=(Flaky, horsies.BuiltInCode.RESULT_TOO_LARGE)
+    )
 
     @horsies.task('dur06_raises', execution=execution, timeout=BODY_TIMEOUT)
     async def raises(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
@@ -220,7 +232,7 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
         await asyncio.sleep(OVERRUN.total_seconds())
         return horsies.Ok(Value(name=value.name))
 
-    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=other_retry)
+    @horsies.task('dur06_too_large', execution=execution, timeout=BODY_TIMEOUT, retry=too_large_retry)
     async def too_large(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[str, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
         return horsies.Ok('x' * OVERSIZE_CHARS)
@@ -242,6 +254,12 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
             case other:
                 raise AssertionError(f'unexpected send outcome {other}')
 
+    @horsies.task('dur06_drops_maybe', execution=execution, timeout=BODY_TIMEOUT)
+    async def drops_maybe(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value]:
+        await asyncio.to_thread(_start, facts_of(attempt), value)
+        await attempt.app.send(noop, StepIn(name='noop'))
+        return horsies.Ok(Value(name=value.name))
+
     @horsies.task('dur06_exhausts', execution=execution, timeout=BODY_TIMEOUT, retry=exhaust_retry)
     async def exhausts(attempt: horsies.AsyncAttempt, value: StepIn) -> horsies.TaskResult[Value, Flaky]:
         await asyncio.to_thread(_start, facts_of(attempt), value)
@@ -255,7 +273,7 @@ def _async_tasks(execution: horsies.Execution, noop: Any) -> dict[str, Any]:  # 
     return {
         'raises': raises, 'wrong_type': wrong_type, 'unencodable': unencodable, 'returns_none': returns_none,
         'times_out': times_out, 'too_large': too_large, 'drops_refusal': drops_refusal,
-        'returns_refusal': returns_refusal, 'exhausts': exhausts, 'blocked_by_deadline': blocked,
+        'returns_refusal': returns_refusal, 'drops_maybe': drops_maybe, 'exhausts': exhausts, 'blocked_by_deadline': blocked,
     }
 
 
@@ -278,7 +296,7 @@ def program(mode: Mode) -> Program:
         tasks = _async_tasks(execution, noop)
     raises, wrong_type, unencodable = tasks['raises'], tasks['wrong_type'], tasks['unencodable']
     returns_none, times_out, too_large = tasks['returns_none'], tasks['times_out'], tasks['too_large']
-    drops_refusal, returns_refusal = tasks['drops_refusal'], tasks['returns_refusal']
+    drops_refusal, returns_refusal, drops_maybe = tasks['drops_refusal'], tasks['returns_refusal'], tasks['drops_maybe']
     exhausts, blocked = tasks['exhausts'], tasks['blocked_by_deadline']
 
     if mode.blocking:
@@ -304,6 +322,8 @@ def program(mode: Mode) -> Program:
                         ends.append(describe(ctx.run_step(drops_refusal, StepIn(name='drops_refusal'))))
                     case 'returns_refusal':
                         ends.append(describe(ctx.run_step(returns_refusal, StepIn(name='returns_refusal'))))
+                    case 'drops_maybe':
+                        ends.append(describe(ctx.run_step(drops_maybe, StepIn(name='drops_maybe'))))
                     case 'exhausts':
                         ends.append(describe(ctx.run_step(exhausts, StepIn(name='exhausts'))))
                     case 'blocked_by_deadline':
@@ -344,6 +364,8 @@ def program(mode: Mode) -> Program:
                         ends.append(describe(await ctx.run_step(drops_refusal, StepIn(name='drops_refusal'))))
                     case 'returns_refusal':
                         ends.append(describe(await ctx.run_step(returns_refusal, StepIn(name='returns_refusal'))))
+                    case 'drops_maybe':
+                        ends.append(describe(await ctx.run_step(drops_maybe, StepIn(name='drops_maybe'))))
                     case 'exhausts':
                         ends.append(describe(await ctx.run_step(exhausts, StepIn(name='exhausts'))))
                     case 'blocked_by_deadline':
@@ -361,7 +383,7 @@ def program(mode: Mode) -> Program:
 
     definitions = horsies.Definitions(
         tasks=(noop, raises, wrong_type, unencodable, returns_none, times_out, too_large, drops_refusal,
-               returns_refusal, exhausts, blocked),
+               returns_refusal, drops_maybe, exhausts, blocked),
         workflows=(failure_catalogue,),
     )
     return Program(mode=mode, definitions=definitions, failure_catalogue=failure_catalogue, tasks=tasks)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import signal
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 import pytest
@@ -28,6 +29,7 @@ from tests.e2e.scenarios.mix import STEP_BOUND, lost_wake_up_codes, send_task, s
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.render_jobs import (
     HELPER_FOLDER_VARIABLE,
+    HELPER_LIFETIME,
     KILL_GATE,
     KILLING_PAGE,
     NODES_PER_SHEET,
@@ -42,6 +44,11 @@ from tests.e2e.scenarios.programs.render_jobs import (
     page_key,
     program,
 )
+
+DEAD_CHILD_END_BOUND: Final = timedelta(seconds=8)
+"""The most from the kill of a child to the end of its attempts. The worker sees the exit at once, then reads the channel of
+the dead child to its end for at most 5 s (`DRAIN_DEADLINE` of core/src/worker/executor/supervisor/channel.rs); the helper
+holds that channel open. 3 s more cover the write of the end on a loaded host."""
 
 JOB: Final = 'job-7'
 """The job (and the sheet) of the scenario; the key of a body is derived from it."""
@@ -140,6 +147,25 @@ async def test_mod_01_a_page_that_kills_its_child_process_costs_its_neighbours_o
 
         ledger.open_gate(scenario.url, KILL_GATE)  # the killing page forks its helper and kills its own child process
         lost = lost_with_the_child(mode)
+        # With no watch of the exit, the death shows only when the helper ends: this wait is longer than its life.
+        first_ends: list[tuple[tuple[str, str], horsies.AttemptEnded]] = []
+        for lost_key in sorted(lost):
+
+            async def first_attempt_ended() -> horsies.AttemptEnded | None:
+                attempts = await inv.attempts(app, runs[lost_key])
+                return attempts[0] if attempts and isinstance(attempts[0], horsies.AttemptEnded) else None
+
+            ended = await wait_until(
+                first_attempt_ended, bound=HELPER_LIFETIME + STEP_BOUND, what=f'the end of the first attempt of {lost_key}'
+            )
+            first_ends.append((lost_key, ended))
+        (marker,) = helpers.iterdir()
+        killed_at = datetime.fromisoformat(marker.read_text(encoding='utf-8').split('\n')[1])
+        for lost_key, ended in first_ends:
+            # The helper holds the channel of the dead child open, so only the exit of the child can end the attempt
+            # before the helper ends.
+            # guarantee: R14
+            assert ended.end.ended_at - killed_at < DEAD_CHILD_END_BOUND, f'exit of the child seen at once: {(lost_key, killed_at, ended)}'
         for key in all_keys():
             await wait_body_starts(scenario.url, *key, 2 if key in lost else 1)
         helper = helper_pids(helpers)

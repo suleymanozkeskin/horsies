@@ -113,8 +113,9 @@ def node_key(job: str, node: int) -> str:
 
 
 def fork_helper_then_die() -> None:
-    """Fork a helper that holds the descriptors of this process and sleeps, write its pid to the helper folder, then kill
-    this process with SIGKILL. Never returns."""
+    """Fork a helper that holds the descriptors of this process and sleeps, write a marker file to the helper folder,
+    then kill this process with SIGKILL. The file is named by the helper's pid and holds the pid of this process and the
+    database time of the kill, one per line. Never returns."""
     folder = environment.required_variable(HELPER_FOLDER_VARIABLE)
     helper = os.fork()
     if helper == 0:
@@ -123,7 +124,7 @@ def fork_helper_then_die() -> None:
         finally:
             os._exit(0)
     with open(os.path.join(folder, str(helper)), 'w', encoding='utf-8') as marker:
-        marker.write(str(os.getpid()))
+        marker.write(f'{os.getpid()}\n{ledger.database_time().isoformat()}')
     os.kill(os.getpid(), signal.SIGKILL)
 
 
