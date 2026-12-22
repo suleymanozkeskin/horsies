@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all 136 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all 149 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
@@ -163,6 +163,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
+    'NODE_INPUT_TYPE_MISMATCH': NOT_BUILT + '; a graph node with a static input of another type than the input type of its task or workflow (the palette graph builds node inputs from the generated work)',
     'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
     'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
 }

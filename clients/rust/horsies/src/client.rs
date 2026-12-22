@@ -665,11 +665,11 @@ impl Config {
 /// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
-// `NodeInputTypeMismatch`, `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
+// `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
 // (findings of `horsies check`, never a refusal at `create`), `GraphCheckInputDoesNotEncode`. A client-only code of the
 // model is in the list of its clients only: Rust has `BlockingDurableBodyNeedsPanicUnwind` and
 // `ScheduleOptionNotForTarget`, and not the Python-only `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`,
-// nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
+// `NodeInputTypeMismatch`, nor `BodySourceNotAvailable` (a Rust body carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,

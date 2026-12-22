@@ -29,6 +29,7 @@ pub enum ClientCheckCode {
     GraphBuilderReadsClock,
     GraphBuilderRaisedOnCheckInput,
     GraphCheckInputDoesNotEncode,
+    NodeInputTypeMismatch,
     TypeCannotCrossWire,
     RunLimitKeyOfAnotherInput,
     ScheduleInputDoesNotFit,
@@ -73,12 +74,13 @@ pub enum ClientCheckCodeRefused {
 
 impl ClientCheckCode {
     /// Every client check code, in the order of the catalog.
-    pub const ALL: [ClientCheckCode; 34] = [
+    pub const ALL: [ClientCheckCode; 35] = [
         ClientCheckCode::NodeValueUsedOutsideInput,
         ClientCheckCode::NodeOfAnotherBuilder,
         ClientCheckCode::GraphBuilderReadsClock,
         ClientCheckCode::GraphBuilderRaisedOnCheckInput,
         ClientCheckCode::GraphCheckInputDoesNotEncode,
+        ClientCheckCode::NodeInputTypeMismatch,
         ClientCheckCode::TypeCannotCrossWire,
         ClientCheckCode::RunLimitKeyOfAnotherInput,
         ClientCheckCode::ScheduleInputDoesNotFit,
@@ -124,6 +126,7 @@ impl ClientCheckCode {
             ClientCheckCode::GraphCheckInputDoesNotEncode => {
                 CheckProblemCode::GraphCheckInputDoesNotEncode
             }
+            ClientCheckCode::NodeInputTypeMismatch => CheckProblemCode::NodeInputTypeMismatch,
             ClientCheckCode::TypeCannotCrossWire => CheckProblemCode::TypeCannotCrossWire,
             ClientCheckCode::RunLimitKeyOfAnotherInput => {
                 CheckProblemCode::RunLimitKeyOfAnotherInput
@@ -194,6 +197,7 @@ impl ClientCheckCode {
             | ClientCheckCode::GraphBuilderReadsClock
             | ClientCheckCode::GraphBuilderRaisedOnCheckInput
             | ClientCheckCode::GraphCheckInputDoesNotEncode
+            | ClientCheckCode::NodeInputTypeMismatch
             | ClientCheckCode::TypeCannotCrossWire
             | ClientCheckCode::RunLimitKeyOfAnotherInput
             | ClientCheckCode::ScheduleInputDoesNotFit

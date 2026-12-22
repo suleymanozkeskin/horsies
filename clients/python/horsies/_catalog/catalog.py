@@ -974,6 +974,9 @@ class CheckProblemCode(Enum):
     NODE_ID_INVALID = 'NODE_ID_INVALID'
     """The check problem `NODE_ID_INVALID`."""
 
+    NODE_INPUT_TYPE_MISMATCH = 'NODE_INPUT_TYPE_MISMATCH'
+    """A static node input of a graph builder does not decode as the input type of its task or workflow."""
+
     NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
     """The check problem `NODE_VALUE_USED_OUTSIDE_INPUT`."""
 

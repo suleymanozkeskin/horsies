@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 34] = [
+pub const RULES: [Rule; 35] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -65,6 +65,13 @@ pub const RULES: [Rule; 34] = [
         Replace("give a check input that the input type of the workflow accepts"),
         NoFloorList,
         Clients::All,
+    ),
+    rule(
+        "NODE_INPUT_TYPE_MISMATCH",
+        "A static node input of a graph builder does not decode as the input type of its task or workflow.",
+        Replace("give the node an input that the input type of its target accepts"),
+        NoFloorList,
+        Clients::Only(&[Language::Python]),
     ),
     rule(
         "TYPE_CANNOT_CROSS_WIRE",
