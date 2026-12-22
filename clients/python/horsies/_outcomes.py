@@ -13,7 +13,7 @@ from horsies._reasons import HorsiesDefect
 if TYPE_CHECKING:
     from datetime import datetime
     from typing import Never, final
-    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated
+    from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
     from ._codes import CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure, CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient, CommandRequestEndDeploy, CommandRequestEndInvalid, CommandRequestEndTransient, CommandTransient, FeedReadDeploy, FeedReadInvalid, FeedReadTransient, FeedRegisterDeploy, FeedRegisterInvalid, FeedRegisterTransient, FeedUnregisterDeploy, FeedUnregisterInvalid, FeedUnregisterTransient, LimitCommandDeploy, LimitCommandInvalid, LimitCommandTransient, LimitListDeploy, LimitListInvalid, LimitListTransient, LimitReadDeploy, LimitReadInvalid, LimitReadTransient, ListRunsDeploy, ListRunsInvalid, ListRunsTransient, NodeEndCancel, NodeEndDeadline, NodeEndFailure, OpsDrainDeploy, OpsDrainInvalid, OpsDrainTransient, OpsReadDeploy, OpsReadTransient, OpsRegisteredWorkflowDeploy, OpsRegisteredWorkflowInvalid, OpsRegisteredWorkflowTransient, OutboxCallCallerCause, OutboxCallDeploy, OutboxCallInvalid, OutboxInstallDeploy, OutboxInstallInvalid, OutboxInstallTransient, ParseDeferredInvalid, ParseInvalid, QueueCommandDeploy, QueueCommandInvalid, QueueCommandTransient, QueueReadDeploy, QueueReadInvalid, QueueReadTransient, ReadEndHooksDeploy, ReadByIdDeploy, ReadByIdTransient, ReadEndHooksInvalid, ReadEndHooksTransient, ReadPagesDeploy, ReadPagesInvalid, ReadPagesTransient, ReadPublishedDeploy, ReadPublishedInvalid, ReadPublishedTransient, ReadStateDeploy, ReadStateInvalid, ReadStateTransient, ReadStepDeploy, ReadStepInvalid, ReadStepTransient, ReadValueDeploy, ReadValueInvalid, ReadValueTransient, RecordedCommandInvalid, RecordedMoveVersionInvalid, RecordedPublishedInvalid, RecordedReadInvalid, RecordedRequestEndInvalid, RecordedSendInvalid, RecordedSendKeyedInvalid, RecordedSignalInvalid, RecordedSignalOrStartInvalid, RepeatRerunTaskDeploy, RepeatRerunTaskTransient, RepeatRerunWorkflowDeploy, RepeatRerunWorkflowTransient, RepeatSendBatchDeploy, RepeatSendBatchTransient, RepeatSendDeploy, RepeatSendTransient, RepeatSignalDeploy, RepeatSignalTransient, RepeatStartBatchDeploy, RepeatStartBatchTransient, RepeatStartDeploy, RepeatStartTransient, ReplayTestDeploy, ReplayTestInvalid, ReplayTestTransient, RerunTaskDeploy, RerunTaskInvalid, RerunTaskKeyedDeploy, RerunTaskKeyedInvalid, RerunTaskKeyedTransient, RerunTaskTransient, RerunWorkflowDeploy, RerunWorkflowInvalid, RerunWorkflowKeyedDeploy, RerunWorkflowKeyedInvalid, RerunWorkflowKeyedTransient, RerunWorkflowTransient, RunForKeyDeploy, RunForKeyInvalid, RunForKeyTransient, ScheduleChangeDeploy, ScheduleChangeInvalid, ScheduleChangeTransient, ScheduleCommandDeploy, ScheduleCommandInvalid, ScheduleCommandTransient, ScheduleCreateDeploy, ScheduleCreateInvalid, ScheduleCreateTransient, ScheduleFireDeploy, ScheduleFireInvalid, ScheduleFireTransient, ScheduleFiresDeploy, ScheduleFiresInvalid, ScheduleFiresTransient, ScheduleReadDeploy, ScheduleReadInvalid, ScheduleReadTransient, SendBatchDeploy, SendBatchInvalid, SendBatchKeyedDeploy, SendBatchKeyedInvalid, SendBatchKeyedTransient, SendBatchTransient, SendDeploy, SendInvalid, SendKeyedDeploy, SendKeyedInvalid, SendKeyedTransient, SendTransient, SignalDeploy, SignalInvalid, SignalOrStartDeploy, SignalOrStartInvalid, SignalOrStartTransient, SignalTransient, StartBatchDeploy, StartBatchInvalid, StartBatchKeyedDeploy, StartBatchKeyedInvalid, StartBatchKeyedTransient, StartBatchTransient, StartDeploy, StartInvalid, StartKeyedDeploy, StartKeyedInvalid, StartKeyedTransient, StartTransient, StepEndCancel, StepEndDeadline, StepEndFailure, TaskRunEndCancel, TaskRunEndDeadline, TaskRunEndFailure, TxRerunCallerCause, TxRerunDeploy, TxRerunInvalid, TxRerunKeyedCallerCause, TxRerunKeyedDeploy, TxRerunKeyedInvalid, TxSendBatchCallerCause, TxSendBatchDeploy, TxSendBatchInvalid, TxSendBatchKeyedCallerCause, TxSendBatchKeyedDeploy, TxSendBatchKeyedInvalid, TxSendCallerCause, TxSendDeploy, TxSendInvalid, TxSendKeyedCallerCause, TxSendKeyedDeploy, TxSendKeyedInvalid, TxSignalCallerCause, TxSignalDeploy, TxSignalInvalid, TxSignalOrStartCallerCause, TxSignalOrStartDeploy, TxSignalOrStartInvalid, TxStartBatchCallerCause, TxStartBatchDeploy, TxStartBatchInvalid, TxStartCallerCause, TxStartDeploy, TxStartInvalid, TxStartKeyedCallerCause, TxStartKeyedDeploy, TxStartKeyedInvalid, WaitChangeDeploy, WaitChangeInvalid, WaitChangeTransient, WaitOutputDeploy, WaitOutputInvalid, WaitOutputTransient, WaitPublishedDeploy, WaitPublishedInvalid, WaitPublishedTransient, WaitReplyDeploy, WaitReplyInvalid, WaitReplyTransient, WaitRunDeploy, WaitRunInvalid, WaitRunTransient, WorkflowRunEndCancel, WorkflowRunEndDeadline, WorkflowRunEndFailure
     from ._context import EndRunCancelled, NewSegment
     from ._errors import Error
@@ -994,17 +994,23 @@ class NotTested[R: Reason = Reason]:
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class LiveCheckPassed:
-    """The live check found no problem. `installation` is the installation id line of the database."""
+    """The live check found no problem. `installation` is the installation id line of the database.
+
+    `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
     __match_args__ = ()
     installation: str
+    short_samples: tuple[ShortSample, ...]
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class LiveCheckFoundProblems:
-    """The live check found problems or findings. `installation` is the installation id line of the database."""
+    """The live check found problems or findings. `installation` is the installation id line of the database.
+
+    `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
     __match_args__ = ('problems',)
     problems: tuple[ConfigProblem, *tuple[ConfigProblem, ...]]
     installation: str
+    short_samples: tuple[ShortSample, ...]
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True, init=False)

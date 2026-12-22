@@ -2234,11 +2234,13 @@ __all__ = [
     'ReplayTestAnsCouldNotTestItem',
     'ReplayTestAns',
     'CheckLiveReq',
+    'CheckLiveAnsPassedShortSamplesItem',
     'CheckLiveAnsPassed',
     'CheckLiveAnsProblemsProblemsItemLocationAtSource',
     'CheckLiveAnsProblemsProblemsItemLocationNoSource',
     'CheckLiveAnsProblemsProblemsItemLocation',
     'CheckLiveAnsProblemsProblemsItem',
+    'CheckLiveAnsProblemsShortSamplesItem',
     'CheckLiveAnsProblems',
     'CheckLiveAns',
     'InstallOutboxReq',
@@ -13999,10 +14001,19 @@ class CheckLiveReq:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CheckLiveAnsPassedShortSamplesItem:
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CheckLiveAnsPassed:
     definitions: int
     builders_run: int
     installation: str
+    short_samples: tuple[CheckLiveAnsPassedShortSamplesItem, ...]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -14031,9 +14042,18 @@ class CheckLiveAnsProblemsProblemsItem:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CheckLiveAnsProblemsShortSamplesItem:
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CheckLiveAnsProblems:
     problems: tuple[CheckLiveAnsProblemsProblemsItem, ...]
     installation: str
+    short_samples: tuple[CheckLiveAnsProblemsShortSamplesItem, ...]
 
 
 type CheckLiveAns = CheckLiveAnsPassed | CheckLiveAnsProblems
@@ -38830,6 +38850,32 @@ def _enc_CheckLiveReq(val: CheckLiveReq, enc: WireEncoder) -> dict[str, object]:
     return obj
 
 
+def _dec_CheckLiveAnsPassedShortSamplesItem(raw: object, dec: WireDecoder) -> CheckLiveAnsPassedShortSamplesItem:
+    obj = dec.expect_dict(raw, 'CheckLiveAnsPassedShortSamplesItem')
+    if 'values_of' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassedShortSamplesItem.values_of')
+    raw_v = obj['values_of']
+    f_values_of = dec.expect_str(raw_v, 'CheckLiveAnsPassedShortSamplesItem.values_of')
+    if 'judged' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassedShortSamplesItem.judged')
+    raw_v = obj['judged']
+    f_judged = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.judged')
+    if 'wanted' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassedShortSamplesItem.wanted')
+    raw_v = obj['wanted']
+    f_wanted = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.wanted')
+    if 'rows_read' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassedShortSamplesItem.rows_read')
+    raw_v = obj['rows_read']
+    f_rows_read = dec.expect_int(raw_v, 'CheckLiveAnsPassedShortSamplesItem.rows_read')
+    return CheckLiveAnsPassedShortSamplesItem(
+        values_of=f_values_of,
+        judged=f_judged,
+        wanted=f_wanted,
+        rows_read=f_rows_read,
+    )
+
+
 def _dec_CheckLiveAnsPassed(raw: object, dec: WireDecoder) -> CheckLiveAnsPassed:
     obj = dec.expect_dict(raw, 'CheckLiveAnsPassed')
     if 'definitions' not in obj:
@@ -38844,10 +38890,15 @@ def _dec_CheckLiveAnsPassed(raw: object, dec: WireDecoder) -> CheckLiveAnsPassed
         raise WireDecodeError(f'missing member CheckLiveAnsPassed.installation')
     raw_v = obj['installation']
     f_installation = dec.expect_str(raw_v, 'CheckLiveAnsPassed.installation')
+    if 'short_samples' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsPassed.short_samples')
+    raw_v = obj['short_samples']
+    f_short_samples = tuple(_dec_CheckLiveAnsPassedShortSamplesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsPassed.short_samples'))
     return CheckLiveAnsPassed(
         definitions=f_definitions,
         builders_run=f_builders_run,
         installation=f_installation,
+        short_samples=f_short_samples,
     )
 
 
@@ -38929,6 +38980,32 @@ def _dec_CheckLiveAnsProblemsProblemsItem(raw: object, dec: WireDecoder) -> Chec
     )
 
 
+def _dec_CheckLiveAnsProblemsShortSamplesItem(raw: object, dec: WireDecoder) -> CheckLiveAnsProblemsShortSamplesItem:
+    obj = dec.expect_dict(raw, 'CheckLiveAnsProblemsShortSamplesItem')
+    if 'values_of' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblemsShortSamplesItem.values_of')
+    raw_v = obj['values_of']
+    f_values_of = dec.expect_str(raw_v, 'CheckLiveAnsProblemsShortSamplesItem.values_of')
+    if 'judged' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblemsShortSamplesItem.judged')
+    raw_v = obj['judged']
+    f_judged = dec.expect_int(raw_v, 'CheckLiveAnsProblemsShortSamplesItem.judged')
+    if 'wanted' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblemsShortSamplesItem.wanted')
+    raw_v = obj['wanted']
+    f_wanted = dec.expect_int(raw_v, 'CheckLiveAnsProblemsShortSamplesItem.wanted')
+    if 'rows_read' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblemsShortSamplesItem.rows_read')
+    raw_v = obj['rows_read']
+    f_rows_read = dec.expect_int(raw_v, 'CheckLiveAnsProblemsShortSamplesItem.rows_read')
+    return CheckLiveAnsProblemsShortSamplesItem(
+        values_of=f_values_of,
+        judged=f_judged,
+        wanted=f_wanted,
+        rows_read=f_rows_read,
+    )
+
+
 def _dec_CheckLiveAnsProblems(raw: object, dec: WireDecoder) -> CheckLiveAnsProblems:
     obj = dec.expect_dict(raw, 'CheckLiveAnsProblems')
     if 'problems' not in obj:
@@ -38939,9 +39016,14 @@ def _dec_CheckLiveAnsProblems(raw: object, dec: WireDecoder) -> CheckLiveAnsProb
         raise WireDecodeError(f'missing member CheckLiveAnsProblems.installation')
     raw_v = obj['installation']
     f_installation = dec.expect_str(raw_v, 'CheckLiveAnsProblems.installation')
+    if 'short_samples' not in obj:
+        raise WireDecodeError(f'missing member CheckLiveAnsProblems.short_samples')
+    raw_v = obj['short_samples']
+    f_short_samples = tuple(_dec_CheckLiveAnsProblemsShortSamplesItem(item_0, dec) for item_0 in dec.expect_list(raw_v, 'CheckLiveAnsProblems.short_samples'))
     return CheckLiveAnsProblems(
         problems=f_problems,
         installation=f_installation,
+        short_samples=f_short_samples,
     )
 
 

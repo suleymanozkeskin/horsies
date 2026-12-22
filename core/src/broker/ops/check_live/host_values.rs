@@ -19,10 +19,10 @@ use uuid::Uuid;
 
 use super::problems::owner_subject;
 use super::samples::{
-    batches, read_batch, scan, warn_of_short_samples, SampleIds, SampledTable, ScanBounds,
+    batches, read_batch, scan, short_samples, SampleIds, SampledTable, ScanBounds,
     PENDING_CHILD_RUNS,
 };
-use super::{bound, LiveCheckInputs, LiveFinding};
+use super::{bound, LiveCheckInputs, LiveFinding, ShortSample};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
@@ -154,6 +154,22 @@ impl StoredIds {
     }
 }
 
+/// What the scans of the stored values found.
+#[derive(Debug, Default)]
+pub(super) struct JudgedValues {
+    pub(super) findings: Vec<LiveFinding>,
+    /// The samples that the time bound of a scan left short.
+    pub(super) short_samples: Vec<ShortSample>,
+}
+
+impl JudgedValues {
+    /// Adds what a later scan found.
+    fn add(&mut self, later: Self) {
+        self.findings.extend(later.findings);
+        self.short_samples.extend(later.short_samples);
+    }
+}
+
 /// The findings of the codec: stored results of tasks that the codec of the app
 /// cannot decode, among the newest results of any task. A result whose key was
 /// erased is not a problem.
@@ -162,7 +178,7 @@ pub(super) async fn codec_findings(
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
     bounds: ScanBounds,
-) -> Result<Vec<LiveFinding>, BrokerError> {
+) -> Result<JudgedValues, BrokerError> {
     let table = SampledTable::EveryTaskResult;
     let found = scan(
         pool,
@@ -189,8 +205,10 @@ pub(super) async fn codec_findings(
         }
     }
     let owners = ["the value codec (results of any task)".to_owned()];
-    warn_of_short_samples(table, &found, inputs.sample, bounds, &owners);
-    Ok(findings)
+    Ok(JudgedValues {
+        findings,
+        short_samples: short_samples(table, &found, inputs.sample, bounds, &owners),
+    })
 }
 
 /// The findings that need the code of the host: the stored outcomes, the
@@ -201,9 +219,9 @@ pub(super) async fn host_findings(
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
     bounds: ScanBounds,
-) -> Result<Vec<LiveFinding>, BrokerError> {
+) -> Result<JudgedValues, BrokerError> {
     let ids = StoredIds::read(pool, log, inputs).await?;
-    let mut findings = Vec::new();
+    let mut judged = JudgedValues::default();
     for (table, samples) in [
         (SampledTable::TaskResults, task_samples(inputs, &ids)?),
         (
@@ -212,11 +230,13 @@ pub(super) async fn host_findings(
         ),
         (SampledTable::StepOutcomes, step_samples(inputs, &ids)?),
     ] {
-        findings.extend(outcome_findings(pool, log, inputs, table, &samples, bounds).await?);
+        judged.add(outcome_findings(pool, log, inputs, table, &samples, bounds).await?);
     }
-    findings.extend(schedule_input_findings(pool, log, inputs).await?);
-    findings.extend(pending_child_findings(pool, log, inputs, &ids, bounds).await?);
-    Ok(findings)
+    judged
+        .findings
+        .extend(schedule_input_findings(pool, log, inputs).await?);
+    judged.add(pending_child_findings(pool, log, inputs, &ids, bounds).await?);
+    Ok(judged)
 }
 
 /// `name`, a name that this build declares, as a registered name. Pure.
@@ -336,7 +356,7 @@ async fn outcome_findings(
     table: SampledTable,
     samples: &[TypedSample],
     bounds: ScanBounds,
-) -> Result<Vec<LiveFinding>, BrokerError> {
+) -> Result<JudgedValues, BrokerError> {
     let ids: Vec<SampleIds> = samples.iter().map(|sample| sample.ids).collect();
     let started = Instant::now();
     let found = scan(pool, log, table, &ids, inputs.sample, bounds, started).await?;
@@ -351,8 +371,10 @@ async fn outcome_findings(
         .iter()
         .map(|sample| owner_subject(&sample.owner))
         .collect();
-    warn_of_short_samples(table, &found, inputs.sample, bounds, &owners);
-    Ok(findings)
+    Ok(JudgedValues {
+        findings,
+        short_samples: short_samples(table, &found, inputs.sample, bounds, &owners),
+    })
 }
 
 /// A stored output: the result of a task run or of a workflow run, or the
@@ -667,10 +689,10 @@ async fn pending_child_findings(
     inputs: &LiveCheckInputs<'_>,
     ids: &StoredIds,
     bounds: ScanBounds,
-) -> Result<Vec<LiveFinding>, BrokerError> {
+) -> Result<JudgedValues, BrokerError> {
     let table = SampledTable::PendingChildRuns;
     let started = Instant::now();
-    let mut findings = Vec::new();
+    let mut judged = JudgedValues::default();
     for version in &inputs.declared.workflow_versions {
         let stored = ids.version_of_form(version, WorkflowForm::Graph);
         let number = WorkflowVersionNumber::new(version.version);
@@ -691,11 +713,13 @@ async fn pending_child_findings(
                 if let Some((run_id, true)) =
                     run_shape_changed(&sampled.row, version, &*builder, inputs.codec).await?
                 {
-                    findings.push(LiveFinding::BuilderWithPendingChildChanged {
-                        workflow: version.workflow_name.clone(),
-                        version: version.version,
-                        workflow_run_id: run_id,
-                    });
+                    judged
+                        .findings
+                        .push(LiveFinding::BuilderWithPendingChildChanged {
+                            workflow: version.workflow_name.clone(),
+                            version: version.version,
+                            workflow_run_id: run_id,
+                        });
                 }
             }
         }
@@ -703,7 +727,9 @@ async fn pending_child_findings(
             "workflow {} version {} (runs with a pending child)",
             version.workflow_name, version.version
         )];
-        warn_of_short_samples(table, &found, inputs.sample, bounds, &owner);
+        judged
+            .short_samples
+            .extend(short_samples(table, &found, inputs.sample, bounds, &owner));
     }
-    Ok(findings)
+    Ok(judged)
 }

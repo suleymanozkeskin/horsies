@@ -10,7 +10,7 @@
 from datetime import datetime
 from typing import Never, final
 
-from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated
+from ._app import ConfigProblem, ReplayQuarantineGroup, ReplayReport, ScheduleCreated, ShortSample
 from ._codes import (
     CallAnswerDeploy, CallAnswerInvalid, CallAnswerTransient, ChildEndCancel, ChildEndDeadline, ChildEndFailure,
     CommandDeploy, CommandInvalid, CommandMoveVersionDeploy, CommandMoveVersionInvalid, CommandMoveVersionTransient,
@@ -860,19 +860,27 @@ class NotTested[R: Reason = Reason]:
 
 @final
 class LiveCheckPassed:
-    """The live check found no problem. `installation` is the installation id line of the database."""
+    """The live check found no problem. `installation` is the installation id line of the database.
+
+    `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
     @property
     def installation(self) -> str: ...
+    @property
+    def short_samples(self) -> tuple[ShortSample, ...]: ...
 
 @final
 class LiveCheckFoundProblems:
-    """The live check found problems or findings. `installation` is the installation id line of the database."""
+    """The live check found problems or findings. `installation` is the installation id line of the database.
+
+    `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."""
     # The name matches ReplayFoundProblems.
     __match_args__ = ("problems",)
     @property
     def problems(self) -> tuple[ConfigProblem, *tuple[ConfigProblem, ...]]: ...
     @property
     def installation(self) -> str: ...
+    @property
+    def short_samples(self) -> tuple[ShortSample, ...]: ...
 
 @final
 class NotChecked[R: Reason = Reason]:

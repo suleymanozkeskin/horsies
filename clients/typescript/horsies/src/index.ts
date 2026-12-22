@@ -784,6 +784,7 @@ export type {
   Seventh,
   SharedAsyncProcesses,
   SharedThreadProcesses,
+  ShortSample,
   SignalAcceptedEvent,
   SignalAwaitingReply,
   SignalBufferFull,

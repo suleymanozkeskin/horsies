@@ -1066,6 +1066,21 @@ class ReplayReport:
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
 
 
+@final
+@dataclass(frozen=True)
+class ShortSample:
+    """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+    before the oldest row. It judged the newest values only.
+
+    `values_of` names a task, a workflow version, a step, or the value codec. `judged` of `wanted` values were judged,
+    after `rows_read` rows of the table."""
+
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
+
 class WorkerStopCause(Enum):
     STOP_SIGNAL = 'STOP_SIGNAL'
     DRAIN_REQUEST = 'DRAIN_REQUEST'

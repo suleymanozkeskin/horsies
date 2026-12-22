@@ -2583,7 +2583,7 @@ async fn the_live_check_answer_carries_the_recorded_installation_id() {
         panic!("expected a recorded installation, met {stored:?}")
     };
     let installation = match answer {
-        LiveCheckAnswer::Passed { installation } => installation,
+        LiveCheckAnswer::Passed { installation, .. } => installation,
         LiveCheckAnswer::Problems { installation, .. } => installation,
     };
     assert_eq!(installation, RecordedInstallation::Recorded(stored_id));

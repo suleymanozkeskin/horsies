@@ -28,15 +28,17 @@ use std::time::Duration;
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 use crate::broker::ops::check_live::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
-    LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, WakeUpTimeLimit,
-    DEFAULT_DECODE_SAMPLE,
+    LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, ShortSample,
+    WakeUpTimeLimit, DEFAULT_DECODE_SAMPLE,
 };
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::catalog::DeployCode;
-use crate::check::{CheckPassed, CheckedClient, DeclaredDefinitions, LiveCheckProblems};
+use crate::check::{
+    CheckPassed, CheckedClient, DeclaredDefinitions, LiveCheckProblems, CHECK_PROBLEM_LIST_MAXIMUM,
+};
 use crate::client::config::CheckedWorker;
 use crate::client::{ConfigSites, Connected};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
@@ -80,9 +82,20 @@ const KEY_HORIZON_NOT_READ: KeyHorizon = match KeyHorizon::from_micros(KEY_HORIZ
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveCheck {
     /// No problem and no finding.
-    Passed(CheckPassed, RecordedInstallation),
+    Passed(CheckPassed, LiveCheckReach),
     /// The problems and the advisory findings, at least one.
-    Problems(LiveCheckProblems, RecordedInstallation),
+    Problems(LiveCheckProblems, LiveCheckReach),
+}
+
+/// What the live check read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveCheckReach {
+    /// The installation of the database.
+    pub installation: RecordedInstallation,
+    /// The samples of stored values that the check could not fill inside its
+    /// time bound, at most [`CHECK_PROBLEM_LIST_MAXIMUM`]. They are no problem
+    /// and no finding.
+    pub short_samples: Vec<ShortSample>,
 }
 
 /// The settings of the client that the live check compares with the
@@ -188,16 +201,27 @@ pub(crate) fn live_check_of(
     definitions: u32,
     sites: &LiveSites<'_>,
 ) -> LiveCheck {
-    let (mut findings, installation) = match answer {
-        LiveCheckAnswer::Passed { installation } => (Vec::new(), installation),
+    let (mut findings, installation, mut short_samples) = match answer {
+        LiveCheckAnswer::Passed {
+            installation,
+            short_samples,
+        } => (Vec::new(), installation, short_samples),
         LiveCheckAnswer::Problems {
             findings,
             installation,
-        } => (findings, installation),
+            short_samples,
+        } => (findings, installation, short_samples),
     };
     findings.extend(unreadable);
+    // The log of the check names each short sample; the answer holds as many as
+    // a list of problems.
+    short_samples.truncate(CHECK_PROBLEM_LIST_MAXIMUM);
+    let reach = LiveCheckReach {
+        installation,
+        short_samples,
+    };
     match live_problems_of_all(&findings, sites) {
-        Some(problems) => LiveCheck::Problems(problems, installation),
+        Some(problems) => LiveCheck::Problems(problems, reach),
         None => LiveCheck::Passed(
             CheckPassed {
                 definitions,
@@ -205,7 +229,7 @@ pub(crate) fn live_check_of(
                 findings: Vec::new(),
                 defaults: Vec::new(),
             },
-            installation,
+            reach,
         ),
     }
 }
@@ -406,13 +430,26 @@ mod tests {
     use super::*;
     use crate::check::CheckProblemCode;
 
+    fn short_sample() -> ShortSample {
+        ShortSample {
+            values_of: "task rare".to_owned(),
+            judged: 1,
+            wanted: 25,
+            rows_read: 4_000_000,
+        }
+    }
+
+    /// A short sample is no finding: the check still answers `Passed`, and the
+    /// answer names the sample.
     #[test]
-    fn a_live_check_with_no_finding_answers_passed_with_the_count_of_the_definitions() {
+    fn a_live_check_with_no_finding_answers_passed_with_the_count_of_the_definitions_and_its_short_samples(
+    ) {
         let answer = live_check_of(
             LiveCheckAnswer::Passed {
                 installation: RecordedInstallation::Recorded(
                     crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
                 ),
+                short_samples: vec![short_sample()],
             },
             Vec::new(),
             3,
@@ -427,9 +464,12 @@ mod tests {
                     findings: Vec::new(),
                     defaults: Vec::new(),
                 },
-                RecordedInstallation::Recorded(
-                    crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil())
-                ),
+                LiveCheckReach {
+                    installation: RecordedInstallation::Recorded(
+                        crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil())
+                    ),
+                    short_samples: vec![short_sample()],
+                },
             )
         );
     }
@@ -477,6 +517,7 @@ mod tests {
         let answer = live_check_of(
             LiveCheckAnswer::Passed {
                 installation: RecordedInstallation::NotRecorded,
+                short_samples: Vec::new(),
             },
             vec![unreadable(&database, "no server".to_owned())],
             0,

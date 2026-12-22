@@ -11515,11 +11515,19 @@ export interface ReplayTestAns {
 
 export interface CheckLiveReq {}
 
+export interface CheckLiveAnsPassedShortSamplesItem {
+  readonly valuesOf: string;
+  readonly judged: number;
+  readonly wanted: number;
+  readonly rowsRead: number;
+}
+
 export interface CheckLiveAnsPassed {
   readonly kind: "passed";
   readonly definitions: number;
   readonly buildersRun: number;
   readonly installation: string;
+  readonly shortSamples: ReadonlyArray<CheckLiveAnsPassedShortSamplesItem>;
 }
 
 export interface CheckLiveAnsProblemsProblemsItemLocationATSOURCE {
@@ -11547,10 +11555,18 @@ export interface CheckLiveAnsProblemsProblemsItem {
   readonly remedy: string;
 }
 
+export interface CheckLiveAnsProblemsShortSamplesItem {
+  readonly valuesOf: string;
+  readonly judged: number;
+  readonly wanted: number;
+  readonly rowsRead: number;
+}
+
 export interface CheckLiveAnsProblems {
   readonly kind: "problems";
   readonly problems: ReadonlyArray<CheckLiveAnsProblemsProblemsItem>;
   readonly installation: string;
+  readonly shortSamples: ReadonlyArray<CheckLiveAnsProblemsShortSamplesItem>;
 }
 
 export type CheckLiveAns =
@@ -44087,6 +44103,45 @@ function encCheckLiveReq(_val: CheckLiveReq, _enc: WireEncoder): Record<string, 
   return {};
 }
 
+function decCheckLiveAnsPassedShortSamplesItem(raw: WireJson | undefined, dec: WireDecoder): CheckLiveAnsPassedShortSamplesItem {
+  const obj = dec.expectObject(raw, "CheckLiveAnsPassedShortSamplesItem");
+
+  if (!Object.hasOwn(obj, "values_of")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassedShortSamplesItem.values_of");
+  }
+
+  const rawValuesOf = obj["values_of"];
+  const fValuesOf = dec.expectStr(rawValuesOf, "CheckLiveAnsPassedShortSamplesItem.values_of");
+
+  if (!Object.hasOwn(obj, "judged")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassedShortSamplesItem.judged");
+  }
+
+  const rawJudged = obj["judged"];
+  const fJudged = dec.expectInt(rawJudged, "CheckLiveAnsPassedShortSamplesItem.judged");
+
+  if (!Object.hasOwn(obj, "wanted")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassedShortSamplesItem.wanted");
+  }
+
+  const rawWanted = obj["wanted"];
+  const fWanted = dec.expectInt(rawWanted, "CheckLiveAnsPassedShortSamplesItem.wanted");
+
+  if (!Object.hasOwn(obj, "rows_read")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassedShortSamplesItem.rows_read");
+  }
+
+  const rawRowsRead = obj["rows_read"];
+  const fRowsRead = dec.expectInt(rawRowsRead, "CheckLiveAnsPassedShortSamplesItem.rows_read");
+
+  return {
+    valuesOf: fValuesOf,
+    judged: fJudged,
+    wanted: fWanted,
+    rowsRead: fRowsRead,
+  };
+}
+
 function decCheckLiveAnsPassed(raw: WireJson | undefined, dec: WireDecoder): CheckLiveAnsPassed {
   const obj = dec.expectObject(raw, "CheckLiveAnsPassed");
 
@@ -44111,11 +44166,19 @@ function decCheckLiveAnsPassed(raw: WireJson | undefined, dec: WireDecoder): Che
   const rawInstallation = obj["installation"];
   const fInstallation = dec.expectStr(rawInstallation, "CheckLiveAnsPassed.installation");
 
+  if (!Object.hasOwn(obj, "short_samples")) {
+    throw new WireDecodeError("missing member CheckLiveAnsPassed.short_samples");
+  }
+
+  const rawShortSamples = obj["short_samples"];
+  const fShortSamples = dec.expectArray(rawShortSamples, "CheckLiveAnsPassed.short_samples").map((item0) => decCheckLiveAnsPassedShortSamplesItem(item0, dec));
+
   return {
     kind: "passed",
     definitions: fDefinitions,
     buildersRun: fBuildersRun,
     installation: fInstallation,
+    shortSamples: fShortSamples,
   };
 }
 
@@ -44236,6 +44299,45 @@ function decCheckLiveAnsProblemsProblemsItem(raw: WireJson | undefined, dec: Wir
   };
 }
 
+function decCheckLiveAnsProblemsShortSamplesItem(raw: WireJson | undefined, dec: WireDecoder): CheckLiveAnsProblemsShortSamplesItem {
+  const obj = dec.expectObject(raw, "CheckLiveAnsProblemsShortSamplesItem");
+
+  if (!Object.hasOwn(obj, "values_of")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblemsShortSamplesItem.values_of");
+  }
+
+  const rawValuesOf = obj["values_of"];
+  const fValuesOf = dec.expectStr(rawValuesOf, "CheckLiveAnsProblemsShortSamplesItem.values_of");
+
+  if (!Object.hasOwn(obj, "judged")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblemsShortSamplesItem.judged");
+  }
+
+  const rawJudged = obj["judged"];
+  const fJudged = dec.expectInt(rawJudged, "CheckLiveAnsProblemsShortSamplesItem.judged");
+
+  if (!Object.hasOwn(obj, "wanted")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblemsShortSamplesItem.wanted");
+  }
+
+  const rawWanted = obj["wanted"];
+  const fWanted = dec.expectInt(rawWanted, "CheckLiveAnsProblemsShortSamplesItem.wanted");
+
+  if (!Object.hasOwn(obj, "rows_read")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblemsShortSamplesItem.rows_read");
+  }
+
+  const rawRowsRead = obj["rows_read"];
+  const fRowsRead = dec.expectInt(rawRowsRead, "CheckLiveAnsProblemsShortSamplesItem.rows_read");
+
+  return {
+    valuesOf: fValuesOf,
+    judged: fJudged,
+    wanted: fWanted,
+    rowsRead: fRowsRead,
+  };
+}
+
 function decCheckLiveAnsProblems(raw: WireJson | undefined, dec: WireDecoder): CheckLiveAnsProblems {
   const obj = dec.expectObject(raw, "CheckLiveAnsProblems");
 
@@ -44253,10 +44355,18 @@ function decCheckLiveAnsProblems(raw: WireJson | undefined, dec: WireDecoder): C
   const rawInstallation = obj["installation"];
   const fInstallation = dec.expectStr(rawInstallation, "CheckLiveAnsProblems.installation");
 
+  if (!Object.hasOwn(obj, "short_samples")) {
+    throw new WireDecodeError("missing member CheckLiveAnsProblems.short_samples");
+  }
+
+  const rawShortSamples = obj["short_samples"];
+  const fShortSamples = dec.expectArray(rawShortSamples, "CheckLiveAnsProblems.short_samples").map((item0) => decCheckLiveAnsProblemsShortSamplesItem(item0, dec));
+
   return {
     kind: "problems",
     problems: fProblems,
     installation: fInstallation,
+    shortSamples: fShortSamples,
   };
 }
 

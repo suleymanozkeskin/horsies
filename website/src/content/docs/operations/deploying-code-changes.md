@@ -75,7 +75,7 @@ The check reads each table from its newest row on. It stops when each owner has 
 the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
 ```
 
-The line does not change the exit code. The outcomes of such an owner that are older were not compared with the types of this build.
+The line does not change the exit code. The call `app.ops.check_live()` gives the same facts in `short_samples` of its answer (`shortSamples` in TypeScript). The outcomes of such an owner that are older were not compared with the types of this build.
 
 ## Workflow Versions
 

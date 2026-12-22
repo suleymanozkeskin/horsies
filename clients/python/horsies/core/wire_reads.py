@@ -1961,6 +1961,7 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
         NoSourceCause,
         NoSourceLocation,
         ProblemLocation,
+        ShortSample,
         SourceLocation,
     )
 
@@ -1978,10 +1979,17 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             case _:
                 assert_never(item.location)
 
+    def short_samples_of(
+        listed: tuple[wo.CheckLiveAnsPassedShortSamplesItem, ...] | tuple[wo.CheckLiveAnsProblemsShortSamplesItem, ...],
+    ) -> tuple[ShortSample, ...]:
+        return tuple(
+            ShortSample(values_of=s.values_of, judged=s.judged, wanted=s.wanted, rows_read=s.rows_read) for s in listed
+        )
+
     match ans:
-        case wo.CheckLiveAnsPassed(installation=installation):
-            return LiveCheckPassed(installation=installation)
-        case wo.CheckLiveAnsProblems(problems=listed, installation=installation):
+        case wo.CheckLiveAnsPassed(installation=installation, short_samples=short):
+            return LiveCheckPassed(installation=installation, short_samples=short_samples_of(short))
+        case wo.CheckLiveAnsProblems(problems=listed, installation=installation, short_samples=short):
             probs = tuple(
                 ConfigProblem(
                     code=check_problem_code_of(p.code),
@@ -1994,7 +2002,9 @@ def decode_check_live_reply(answered: bool, meta: bytes, values: bytes) -> LiveC
             )
             if not probs:
                 raise HorsiesDefect('ops.check_live', 'the core answered problems and listed none')
-            return LiveCheckFoundProblems(problems=(probs[0], *probs[1:]), installation=installation)
+            return LiveCheckFoundProblems(
+                problems=(probs[0], *probs[1:]), installation=installation, short_samples=short_samples_of(short)
+            )
         case _:
             assert_never(ans)
 

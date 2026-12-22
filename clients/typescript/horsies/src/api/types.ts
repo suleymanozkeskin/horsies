@@ -2575,14 +2575,27 @@ export interface ReplayIncomplete extends Outcome<"REPLAY_INCOMPLETE"> {
 export interface NotTested<Why extends Reason = ReplayTestReason> extends Outcome<"NOT_TESTED"> {
   readonly reason: Why;
 }
-/** The live check found no problem. `installation` is the installation id line of the database. */
+/** The live check found no problem. `installation` is the installation id line of the database.
+ * `shortSamples` lists the samples of stored values that the check could not fill in its time; they are no finding. */
 export interface LiveCheckPassed extends Outcome<"LIVE_CHECK_PASSED"> {
   readonly installation: string;
+  readonly shortSamples: readonly ShortSample[];
 }
-/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database. */
+/** The live check found problems (`severity: "PROBLEM"`) or findings (`"FINDING"`). `installation` is the installation id line of the database.
+ * `shortSamples` lists the samples of stored values that the check could not fill in its time; they are no finding. */
 export interface LiveCheckFoundProblems extends Outcome<"LIVE_CHECK_FOUND_PROBLEMS"> {
   readonly problems: readonly [ConfigProblem, ...ConfigProblem[]];
   readonly installation: string;
+  readonly shortSamples: readonly ShortSample[];
+}
+/** A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+ * before the oldest row. It judged the newest values only. `valuesOf` names a task, a workflow version, a step, or the
+ * value codec. `judged` of `wanted` values were judged, after `rowsRead` rows of the table. */
+export interface ShortSample {
+  readonly valuesOf: string;
+  readonly judged: number;
+  readonly wanted: number;
+  readonly rowsRead: number;
 }
 /** The live check did not run. */
 export interface NotChecked<Why extends Reason = CheckLiveReason> extends Outcome<"NOT_CHECKED"> {

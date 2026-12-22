@@ -244,12 +244,13 @@ fn report_live(
 ) -> CheckExitCode {
     let static_core = core_problems_of(static_findings);
     let report = match answer {
-        Ok(LiveCheckAnswer::LiveCheckPassed { installation }) => {
+        Ok(LiveCheckAnswer::LiveCheckPassed { installation, .. }) => {
             render_live_check_passed(installation, &static_core)
         }
         Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems,
             installation,
+            ..
         }) => render_live_check_found_problems(
             installation,
             &static_core,
@@ -490,6 +491,7 @@ mod tests {
             definitions,
             live: Ok(LiveCheckAnswer::LiveCheckPassed {
                 installation: "inst-1".to_owned(),
+                short_samples: Vec::new(),
             }),
             served: stopped(),
             calls: std::cell::RefCell::new(Vec::new()),
@@ -703,6 +705,7 @@ mod tests {
             app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
                 problems,
                 installation: "inst-1".to_owned(),
+                short_samples: Vec::new(),
             });
             app
         };
@@ -900,6 +903,7 @@ mod tests {
         live_findings_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems: vec![live_finding],
             installation: "inst-1".to_owned(),
+            short_samples: Vec::new(),
         });
         let (status, stdout, stderr) = ran(&live_findings_app, "check --live");
         assert_eq!(status, 1);
@@ -918,6 +922,7 @@ mod tests {
         live_problem_app.live = Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems: vec![live_problem],
             installation: "inst-1".to_owned(),
+            short_samples: Vec::new(),
         });
         let (status, stdout, stderr) = ran(&live_problem_app, "check --live");
         assert_eq!(status, 2);
