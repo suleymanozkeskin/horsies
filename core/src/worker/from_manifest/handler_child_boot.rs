@@ -39,7 +39,7 @@ use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     ChildKind, InitFrame, NoticeForwarding, StoredValueLimitBytes,
 };
-use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::notice_route::{FeedBell, NoticeRoute};
 use crate::worker::executor::supervisor::{SpawnerHandle, CHILD_KILL_WAIT};
 use crate::worker_manifest::{EventHandlers, WorkerEndedSpans};
 
@@ -99,11 +99,14 @@ impl NoticePipeline {
         }
     }
 
-    /// Where the `notice_events` frames of the children go.
-    pub(super) fn route(&self) -> NoticeRoute {
+    /// Where the `notice_events` frames of the children go, and the bell
+    /// `feed` of their `feed_written` frames.
+    pub(super) fn route(&self, feed: Arc<dyn FeedBell>) -> NoticeRoute {
         match self {
-            Self::NoHandlers => NoticeRoute::Dropped,
-            Self::Running(running) => NoticeRoute::To(Arc::clone(&running.forwarder) as _),
+            Self::NoHandlers => NoticeRoute::Bell(feed),
+            Self::Running(running) => {
+                NoticeRoute::SinkAndBell(Arc::clone(&running.forwarder) as _, feed)
+            }
         }
     }
 

@@ -10,9 +10,11 @@
 //!
 //! - The next look comes at the next poke of the notice pump of the worker: a
 //!   write of the worker, or a turn of its claim loop, which each doorbell of
-//!   a new task or workflow run starts. A write that no poke follows (of a
-//!   child process, of another process with no doorbell) waits for the look
-//!   that comes [`PENDING_READ_INTERVAL`] after the last one. Two looks are at
+//!   a new task or workflow run starts. It comes also when a child process
+//!   says that a wake-up committed ([`FeedBell`]). A write that nothing of
+//!   these follows (of a process outside the worker that rings no doorbell)
+//!   waits for the look that comes [`PENDING_READ_INTERVAL`] after the last
+//!   one. Two looks are at
 //!   least `FEED_SEQUENCE_INTERVAL_MS` apart, and after a turn that moved
 //!   groups or failed the next look comes at that distance.
 //! - A transaction here is the sequencer transaction of
@@ -57,6 +59,7 @@ use crate::feed::health::{decide_sequencer_stall, read_pending, PendingSnapshot,
 use crate::feed::packed::FeedEventKind;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::telemetry::worker::{FeedHeadRow, FeedHeaderCounts, WorkerTelemetry};
+use crate::worker::executor::supervisor::notice_route::FeedBell;
 
 /// The most sequencer transactions of one turn. A turn that reaches it
 /// starts the next turn at once, so the loop sees its stop between turns.
@@ -204,6 +207,14 @@ impl StallClock {
         };
         self.last = after;
         stalled_for
+    }
+}
+
+/// A child tells the worker that it committed: the loop looks at the pending
+/// groups soon. The child drains the notices of its writes itself.
+impl FeedBell for OpenPools {
+    fn ring(&self) {
+        self.pump().note_write_elsewhere();
     }
 }
 

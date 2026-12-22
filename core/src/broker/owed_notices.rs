@@ -369,6 +369,12 @@ impl NoticePump {
         }
     }
 
+    /// Wakes the waiter of [`NoticePump::next_poke`] and starts no drain: for
+    /// a write whose process drains its own notices.
+    pub(crate) fn note_write_elsewhere(&self) {
+        self.poked.notify_one();
+    }
+
     /// Resolves at the next poke, or at once when a poke came since the last
     /// call returned: several pokes between two calls are one. One task waits
     /// here at a time: a poke wakes one waiter.
