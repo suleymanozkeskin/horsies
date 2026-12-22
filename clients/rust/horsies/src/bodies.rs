@@ -40,7 +40,7 @@ use crate::definitions::{
     DurableFunction, Graph, HorsiesError, Task,
 };
 use crate::durable_calls::SuspendMode;
-use crate::panics::{self, RaisedDefect};
+use crate::panics::{self, DefectPayload};
 use crate::reasons::{
     FailedOutcome, Reason, ReasonSubject, ReturnedDeclaredError, ReturnedOutcome,
 };
@@ -183,7 +183,7 @@ impl<D: Task> AsyncTaskFn for AsyncBodyOf<D> {
                 Ok(Ok(output)) => result_of_output(&output),
                 Ok(Err(stop)) => result_of_stop(&stop),
                 // The child host reads the text from its panic hook record, so raise a text panic.
-                Err(defect) => std::panic::panic_any(defect.text()),
+                Err(defect) => std::panic::panic_any(defect.into_raised().text()),
             }
         })
     }
@@ -205,7 +205,7 @@ impl<D: BlockingTask> BlockingTaskFn for BlockingBodyOf<D> {
         match panics::catch_defect(|| D::run(attempt, input)) {
             Ok(Ok(output)) => result_of_output(&output),
             Ok(Err(stop)) => result_of_stop(&stop),
-            Err(defect) => std::panic::panic_any(defect.text()),
+            Err(defect) => std::panic::panic_any(defect.into_raised().text()),
         }
     }
 }
@@ -663,18 +663,31 @@ struct AsyncDurableBodyOf<D> {
     definition: PhantomData<fn() -> D>,
 }
 
-/// The end of a durable body that raised a defect: Python's `RAISED` end with
-/// the type name and message of the defect, settled by the core.
-async fn settle_raised_defect(
+/// The end of a durable body that ended by a defect: a raised error, or an unreadable recorded value. The core
+/// settles the end.
+async fn settle_body_defect(
     handle: &DurableContextHandle,
-    defect: RaisedDefect,
+    defect: DefectPayload,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    handle
-        .settle_body_end(HostBodyEnd::Raised {
-            error_type: BoundedText::new(&defect.error_type),
-            message: BoundedText::new(&defect.message),
-        })
-        .await
+    match defect {
+        DefectPayload::Raised(defect) => {
+            handle
+                .settle_body_end(HostBodyEnd::Raised {
+                    error_type: BoundedText::new(&defect.error_type),
+                    message: BoundedText::new(&defect.message),
+                })
+                .await
+        }
+        DefectPayload::RecordUnreadable(unreadable) => {
+            handle
+                .settle_body_end(HostBodyEnd::RecordUnreadable {
+                    record: unreadable.record,
+                    declared_type: BoundedText::new(&unreadable.declared_type),
+                    cause: BoundedText::new(&unreadable.cause),
+                })
+                .await
+        }
+    }
 }
 
 impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
@@ -689,7 +702,7 @@ impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
             let end_run_slot = ctx.end_run_cancelled_slot();
             match panics::caught_defect(D::run(ctx, input)).await {
                 Ok(result) => durable_result_of(result, &end_run_slot),
-                Err(defect) => settle_raised_defect(&handle, defect).await,
+                Err(defect) => settle_body_defect(&handle, defect).await,
             }
         })
     }
@@ -721,10 +734,10 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                     .await;
             match joined {
                 Ok(Ok(result)) => durable_result_of(result, &end_run_slot),
-                Ok(Err(defect)) => settle_raised_defect(&handle, defect).await,
+                Ok(Err(defect)) => settle_body_defect(&handle, defect).await,
                 Err(failed) => match failed.try_into_panic() {
-                    Ok(payload) => match panics::defect_of_payload(payload.as_ref()) {
-                        Some(defect) => settle_raised_defect(&handle, defect).await,
+                    Ok(payload) => match panics::failure_of_payload(payload.as_ref()) {
+                        Some(defect) => settle_body_defect(&handle, defect).await,
                         None => std::panic::resume_unwind(payload),
                     },
                     Err(cancelled) => {

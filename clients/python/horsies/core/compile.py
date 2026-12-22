@@ -749,20 +749,23 @@ def compile_app_code(
     value checks of the name, and a later one of the same kind and name gives none. The check of the core reports the
     repeated name (`TASK_NAME_REPEATED`), and each declaration of the name has a body of its kind, so the repeat is its
     one problem."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies._definitions import AnyWorkflow, DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies.core.client_checks.durable_scan import scan_durable_body
 
     tasks_map: dict[str, BridgeDict] = {}
     db_steps_map: dict[str, BridgeDict] = {}
     durable_list: list[BridgeDict] = []
     graph_list: list[BridgeDict] = []
     value_types: list[BridgeDict] = []
+    task_outcome_types: dict[str, object] = {}
 
     for t in definitions._tasks:
-        if t.name in (tasks_map if isinstance(t, Task) else db_steps_map):
-            continue
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             t_impl = cast('Task[Any, Any, Any]', t)
+            task_outcome_types.setdefault(t_impl.name, t_impl._ok_type)
+            if t_impl.name in tasks_map:
+                continue
             runner, is_blocking = wrap_task_body(t_impl)
             tasks_map[t_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': t_impl.name, 'check': _make_value_checker(t_impl._input_type)})
@@ -770,6 +773,9 @@ def compile_app_code(
         elif isinstance(t, DatabaseStepTask):
             # SAFETY: the isinstance above narrows to `DatabaseStepTask` with unknown type arguments; `Any` names them, and this code reads no type argument.
             db_impl = cast('DatabaseStepTask[Any, Any, Any]', t)
+            task_outcome_types.setdefault(db_impl.name, db_impl._ok_type)
+            if db_impl.name in db_steps_map:
+                continue
             runner, is_blocking = wrap_database_step_body(db_impl)
             db_steps_map[db_impl.name] = {'is_blocking': is_blocking, 'body': runner}
             value_types.append({'kind': 'TASK_INPUT', 'name': db_impl.name, 'check': _make_value_checker(db_impl._input_type)})
@@ -802,6 +808,26 @@ def compile_app_code(
                     else wrap_blocking_durable_body(df_impl, value_codec=value_codec),
                 }
             )
+            scan, _scan_problems = scan_durable_body(df_impl)
+            step_candidates: list[tuple[str, str]] = [(item['kind'], item['name']) for item in scan['step_calls']]
+            step_candidates.extend(('TASK', name) for name in scan['inline_step_tasks'])
+            step_candidates.extend(
+                ('WORKFLOW' if isinstance(target, AnyWorkflow) else 'TASK', target.name) for target in df_impl._waits_on
+            )
+            seen_steps: set[str] = set()
+            for kind, name in step_candidates:
+                if kind != 'TASK' or name in seen_steps or name not in task_outcome_types:
+                    continue
+                seen_steps.add(name)
+                value_types.append(
+                    {
+                        'kind': 'DURABLE_STEP_OUTCOME',
+                        'name': wf.name,
+                        'version': wf.version,
+                        'step': name,
+                        'check': _make_value_checker(task_outcome_types[name]),
+                    }
+                )
         elif isinstance(wf, Graph):
             # SAFETY: the isinstance above narrows to `Graph` with unknown type arguments; `Any` names them, and this code reads no type argument.
             gr_impl = cast('Graph[Any, Any]', wf)

@@ -152,7 +152,7 @@ import {
   createInTransaction,
   createDatabaseStepCallerTransaction,
 } from "./caller_tx.ts";
-import { createWorkflowContext, HorsiesSuspendSignal } from "./context.ts";
+import { createWorkflowContext, HorsiesSuspendSignal, UnreadableRecordSignal } from "./context.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
@@ -1235,6 +1235,15 @@ export function createHostCallbacks(
               return { kind: "SUSPENDED" };
             }
 
+            if (err instanceof UnreadableRecordSignal) {
+              return {
+                kind: "RECORD_UNREADABLE",
+                record: err.record,
+                declaredType: err.declaredType,
+                cause: err.cause,
+              };
+            }
+
             return {
               kind: "RAISED",
               errorType: err instanceof Error ? err.name : "Error",
@@ -1336,7 +1345,15 @@ export function createHostCallbacks(
   const typeCheckCb =
     schemaMap.size > 0
       ? wrapNativeCallback<NativeTypeCheckArg, NativeTypeCheckAnswer>((arg) => {
-          const schema = schemaMap.get(arg.ownerKey);
+          let schema = schemaMap.get(arg.ownerKey);
+
+          if (schema === undefined && arg.ownerKey.startsWith("durable_step_outcome:")) {
+            const parts: unknown = JSON.parse(arg.ownerKey.slice("durable_step_outcome:".length));
+
+            if (Array.isArray(parts) && parts.length === 3 && typeof parts[2] === "string") {
+              schema = schemaMap.get(`task_outcome:${parts[2]}`);
+            }
+          }
 
           if (schema === undefined) {
             return { ok: true };

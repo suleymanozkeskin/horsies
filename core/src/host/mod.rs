@@ -34,6 +34,7 @@ pub use crate::workflow_engine::graph_runtime::{
 };
 pub use body_end::{
     settle_by_seal, BodySeal, DurableSuspendToken, EndingFailure, HostBodyEnd, Keeping,
+    RecordUnreadablePlace,
 };
 pub use callback_bound::{
     run_bounded_host_callback, HostCallbackGate, HostCallbackTimedOut, HOST_CALLBACK_BOUND,

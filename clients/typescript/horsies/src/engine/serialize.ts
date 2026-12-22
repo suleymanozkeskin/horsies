@@ -882,6 +882,18 @@ export function serializeDefinitions(
         sent_calls: [],
         inline_step_tasks: [...new Set(scannedInlineTasks)],
       });
+
+      for (const target of stepDefs) {
+        if (target.kind === "TASK") {
+          valueTypeOwners.push({
+            kind: "DURABLE_STEP_OUTCOME",
+            owner_key: `durable_step_outcome:${JSON.stringify([durDef.name, durDef.version, target.name])}`,
+            name: durDef.name,
+            version: durDef.version,
+            step: target.name,
+          });
+        }
+      }
     } else {
       // SAFETY: public branded handle was constructed by this package with its internal metadata.
       const graphDef = def as GraphDefinitionInternal<unknown, unknown>;

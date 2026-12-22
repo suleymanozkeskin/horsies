@@ -850,9 +850,10 @@ impl WaitMember<EndRequested> {
 fn decode_signal<P: Value, R>(signal: ReceivedSignal) -> SignalReceived<P, R> {
     match serde_json::from_slice::<P>(&signal.payload) {
         Ok(payload) => SignalReceived::of_core(payload, signal),
-        Err(cause) => crate::link::defect(
-            "signal".to_owned(),
-            format!("the payload of a received signal does not read as its type: {cause}"),
+        Err(cause) => crate::link::unreadable_record(
+            horsies_core::host::UnreadableRecord::WaitAnswer,
+            std::any::type_name::<P>(),
+            format!("the stored payload of a signal does not decode: {cause}"),
         ),
     }
 }

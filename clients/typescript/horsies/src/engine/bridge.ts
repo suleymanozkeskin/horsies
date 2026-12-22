@@ -266,6 +266,10 @@ export interface NativeTaskAnswer {
   readonly outcome?: string | null;
   /** The reason code of the returned outcome of a `FAILED_OUTCOME_RETURNED` end. */
   readonly reasonCode?: string | null;
+  /** The record and declared type of a kind `RECORD_UNREADABLE`, and its decode cause. */
+  readonly record?: string | null;
+  readonly declaredType?: string | null;
+  readonly cause?: string | null;
 }
 
 export interface NativeDurableInvocation {

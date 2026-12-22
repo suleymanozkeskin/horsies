@@ -9,6 +9,7 @@ use crate::refusal::DefectCause;
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableSuspendReason, InvalidDurableCall,
 };
+use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::is_transient_wake_up_db_error;
 
 fn signal() -> DurableSuspendSignal {
@@ -31,6 +32,21 @@ fn raised() -> HostBodyEnd {
     }
 }
 
+fn place() -> RecordUnreadablePlace {
+    RecordUnreadablePlace {
+        workflow_run_id: uuid::Uuid::from_u128(7),
+        step_seq: 2,
+    }
+}
+
+fn record_unreadable() -> HostBodyEnd {
+    HostBodyEnd::RecordUnreadable {
+        record: UnreadableRecord::StepOutcome,
+        declared_type: BoundedText::new("ChangedDone"),
+        cause: BoundedText::new("missing required member 'extra'"),
+    }
+}
+
 fn armed() -> BodySeal {
     BodySeal::Suspended {
         signal: signal(),
@@ -49,7 +65,7 @@ fn swallowed_by_return_detail() -> QuarantineDetail {
 #[test]
 fn a_returned_body_over_an_open_cursor_gives_its_result() {
     assert_eq!(
-        settle_by_seal(HostBodyEnd::Returned(completed()), BodySeal::Open).ok(),
+        settle_by_seal(HostBodyEnd::Returned(completed()), BodySeal::Open, place()).ok(),
         Some(completed())
     );
 }
@@ -58,7 +74,7 @@ fn a_returned_body_over_an_open_cursor_gives_its_result() {
 /// with the body's return as the next call.
 #[test]
 fn a_returned_body_over_an_armed_suspend_quarantines_as_swallowed() {
-    match settle_by_seal(HostBodyEnd::Returned(completed()), armed()) {
+    match settle_by_seal(HostBodyEnd::Returned(completed()), armed(), place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail, swallowed_by_return_detail());
             assert_eq!(detail.reason(), QuarantineReason::DurableSuspendSwallowed);
@@ -73,7 +89,8 @@ fn a_returned_body_over_a_stop_takes_the_stop_path() {
     assert!(matches!(
         settle_by_seal(
             HostBodyEnd::Returned(completed()),
-            BodySeal::Stopped { step_seq: 6 }
+            BodySeal::Stopped { step_seq: 6 },
+            place(),
         ),
         Err(DurableBodyError::WakeUpTimeLimit { step_seq: 6 })
     ));
@@ -82,7 +99,7 @@ fn a_returned_body_over_a_stop_takes_the_stop_path() {
 /// Suspended, armed, no call after it: the suspend of the cursor.
 #[test]
 fn a_suspended_body_over_an_armed_suspend_suspends() {
-    match settle_by_seal(HostBodyEnd::Suspended, armed()) {
+    match settle_by_seal(HostBodyEnd::Suspended, armed(), place()) {
         Err(DurableBodyError::Suspend(given)) => assert_eq!(given, signal()),
         other => panic!("the body suspends: {other:?}"),
     }
@@ -100,7 +117,7 @@ fn a_suspended_body_that_called_after_its_suspend_quarantines_as_swallowed() {
         signal: signal(),
         swallowed: Some(after.clone()),
     };
-    match settle_by_seal(HostBodyEnd::Suspended, seal) {
+    match settle_by_seal(HostBodyEnd::Suspended, seal, place()) {
         Err(DurableBodyError::Quarantine(detail)) => assert_eq!(detail, after),
         other => panic!("a call after the suspend quarantines: {other:?}"),
     }
@@ -110,7 +127,11 @@ fn a_suspended_body_that_called_after_its_suspend_quarantines_as_swallowed() {
 #[test]
 fn a_suspended_body_over_a_stop_takes_the_stop_path() {
     assert!(matches!(
-        settle_by_seal(HostBodyEnd::Suspended, BodySeal::Stopped { step_seq: 2 }),
+        settle_by_seal(
+            HostBodyEnd::Suspended,
+            BodySeal::Stopped { step_seq: 2 },
+            place()
+        ),
         Err(DurableBodyError::WakeUpTimeLimit { step_seq: 2 })
     ));
 }
@@ -120,7 +141,7 @@ fn a_suspended_body_over_a_stop_takes_the_stop_path() {
 #[test]
 fn a_suspended_body_with_no_suspend_armed_raises_the_defect() {
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        settle_by_seal(HostBodyEnd::Suspended, BodySeal::Open)
+        settle_by_seal(HostBodyEnd::Suspended, BodySeal::Open, place())
     }));
     let defect = unwound
         .expect_err("the rule raises")
@@ -133,7 +154,7 @@ fn a_suspended_body_with_no_suspend_armed_raises_the_defect() {
 /// another error; the quarantine is a swallowed suspend, not a raised error.
 #[test]
 fn a_raised_error_over_an_armed_suspend_quarantines_as_swallowed() {
-    match settle_by_seal(raised(), armed()) {
+    match settle_by_seal(raised(), armed(), place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail, swallowed_by_return_detail());
         }
@@ -145,7 +166,7 @@ fn a_raised_error_over_an_armed_suspend_quarantines_as_swallowed() {
 #[test]
 fn a_raised_error_over_a_stop_takes_the_stop_path() {
     assert!(matches!(
-        settle_by_seal(raised(), BodySeal::Stopped { step_seq: 3 }),
+        settle_by_seal(raised(), BodySeal::Stopped { step_seq: 3 }, place()),
         Err(DurableBodyError::WakeUpTimeLimit { step_seq: 3 })
     ));
 }
@@ -154,7 +175,7 @@ fn a_raised_error_over_a_stop_takes_the_stop_path() {
 /// with the type and the message of the host's error.
 #[test]
 fn a_raised_error_over_an_open_cursor_quarantines_as_code_raised() {
-    match settle_by_seal(raised(), BodySeal::Open) {
+    match settle_by_seal(raised(), BodySeal::Open, place()) {
         Err(DurableBodyError::Quarantine(detail)) => {
             assert_eq!(detail.reason(), QuarantineReason::WorkflowCodeRaised);
             let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
@@ -164,11 +185,30 @@ fn a_raised_error_over_an_open_cursor_quarantines_as_code_raised() {
     }
 }
 
+/// An unreadable record report of the host quarantines the run with
+/// `RECORD_UNREADABLE`, naming the run, the step, the declared type and the
+/// cause; it is never the code raise of the body.
+#[test]
+fn a_record_unreadable_end_quarantines_with_the_run_step_type_and_cause() {
+    match settle_by_seal(record_unreadable(), BodySeal::Open, place()) {
+        Err(DurableBodyError::Quarantine(detail)) => {
+            assert_eq!(detail.reason(), QuarantineReason::RecordUnreadable);
+            let text = crate::workflow_engine::quarantine::render_quarantine_detail(&detail);
+            assert!(text.contains("7"), "{text}");
+            assert!(text.contains("step 2"), "{text}");
+            assert!(text.contains("ChangedDone"), "{text}");
+            assert!(text.contains("missing required member 'extra'"), "{text}");
+        }
+        other => panic!("an unreadable record quarantines: {other:?}"),
+    }
+}
+
 fn every_end() -> Vec<HostBodyEnd> {
     vec![
         HostBodyEnd::Returned(completed()),
         HostBodyEnd::Suspended,
         raised(),
+        record_unreadable(),
     ]
 }
 
@@ -198,7 +238,7 @@ fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() 
         for end in every_end() {
             let failure = ending_failures().remove(index);
             let expected = format!("{:?}", failure.reply_for_body());
-            let settled = settle_by_seal(end.clone(), BodySeal::Failed(failure));
+            let settled = settle_by_seal(end.clone(), BodySeal::Failed(failure), place());
             let Err(error) = settled else {
                 panic!("failure {index} over {end:?} must fail");
             };
@@ -257,7 +297,7 @@ fn broker_error_of_settled(failure: BrokerError, end: HostBodyEnd) -> BrokerErro
     let Keeping::Kept(kept) = EndingFailure::keep(DurableBodyError::Broker(failure)) else {
         panic!("a broker failure ends the wake-up");
     };
-    match settle_by_seal(end, BodySeal::Failed(kept)) {
+    match settle_by_seal(end, BodySeal::Failed(kept), place()) {
         Err(DurableBodyError::Broker(error)) => error,
         other => panic!("the wake-up ends with the broker failure: {other:?}"),
     }

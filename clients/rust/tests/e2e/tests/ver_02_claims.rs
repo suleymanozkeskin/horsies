@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use horsies::{
-    CommandOutcome, Quarantine, QuarantineReason, ReasonCode, ReplayAnswer, RunDeadline,
-    RunEndKind, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause,
-    StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
+    CheckProblemCode, CommandOutcome, LiveCheckAnswer, Quarantine, QuarantineReason, ReasonCode,
+    ReplayAnswer, RunDeadline, RunEndKind, RunningSteps, SignalDelivery, SignalOutcome,
+    StartOutcome, StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId,
+    WorkflowRunEvent,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_body_keys};
@@ -744,6 +745,195 @@ async fn early_return(mode: Mode) {
     scenario.finish().expect("the scenario finishes clean");
 }
 
+async fn changed_outcome_check_live(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_outcome_live")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let app_changed = producer(
+        claim_flow::definitions(mode, Build::ClaimChangedOutput),
+        &url,
+    )
+    .expect("the changed-output producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("the build1 worker starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _w1_id = live_worker_id(&app, w1_pid).await;
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "R7".to_owned(),
+        },
+    );
+    let started = when_range_open(async || app.start(call.clone()).await).await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim R7: {other:?}"),
+    };
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "R7 waiting for its decision",
+    )
+    .await;
+    wait_body_keys(&url, "assess", &["R7"], 1).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimChangedOutput,
+            },
+            "build6",
+            &[],
+        )
+        .expect("the build6 worker starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let _w2_id = live_worker_id(&app, w2_pid).await;
+    let live = app_changed
+        .ops()
+        .check_live()
+        .await
+        .expect("check_live of the changed-output build");
+    let problem = match &live {
+        LiveCheckAnswer::LiveCheckFoundProblems { problems, .. } => problems
+            .iter()
+            .find(|problem| problem.code == CheckProblemCode::StoredOutcomeTypeChanged),
+        LiveCheckAnswer::LiveCheckPassed { .. } => None,
+    };
+    let problem = problem.unwrap_or_else(|| panic!("no stored outcome finding: {live:?}"));
+    assert_eq!(
+        problem.subject.text,
+        "workflow ver02_claim_flow version 1 step ver02_assess"
+    );
+    let cancelled = app
+        .cancel(&run, RunningSteps::StopRunningSteps, "scenario end")
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    match app.wait(&run, END_BOUND).await {
+        Err(WaitError::NotCompleted(_)) => {}
+        other => panic!("R7 wait after cancel: {other:?}"),
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    app_changed.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+async fn changed_outcome_quarantines(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "ver02_outcome_unread")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(claim_flow::definitions(mode, Build::ClaimFirst), &url)
+        .expect("the first producer");
+    let w1 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimFirst,
+            },
+            "build1",
+            &[],
+        )
+        .expect("the build1 worker starts");
+    let w1_pid = scenario.workers.pid(w1);
+    let _w1_id = live_worker_id(&app, w1_pid).await;
+    let call = claim_flow::claim_flow_call(
+        mode,
+        Build::ClaimFirst,
+        Claim {
+            claim_id: "R7".to_owned(),
+        },
+    );
+    let started = when_range_open(async || app.start(call.clone()).await).await;
+    let run = match started {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start claim R7: {other:?}"),
+    };
+    wait_suspended_in(
+        &app,
+        &run,
+        StepKind::WaitForFirst,
+        "R7 waiting for its decision",
+    )
+    .await;
+    wait_body_keys(&url, "assess", &["R7"], 1).await;
+    let _exit = scenario.workers.get(w1).terminate().expect("build 1 stops");
+    let w2 = scenario
+        .workers
+        .start(
+            Selection {
+                program: Program::ClaimFlow,
+                mode,
+                build: Build::ClaimChangedOutput,
+            },
+            "build6",
+            &[],
+        )
+        .expect("the build6 worker starts");
+    let w2_pid = scenario.workers.pid(w2);
+    let _w2_id = live_worker_id(&app, w2_pid).await;
+    let sent = app
+        .signal(
+            &run,
+            DECISION
+                .with(Decision {
+                    adjuster: "changed".to_owned(),
+                })
+                .match_key("R7"),
+        )
+        .await;
+    assert!(
+        matches!(&sent, SignalOutcome::Signaled(_)),
+        "signal to R7: {sent:?}"
+    );
+    let held = wait_quarantined(
+        &app,
+        &run,
+        "R7 quarantined by the changed stored outcome type",
+    )
+    .await;
+    assert_eq!(held.reason, QuarantineReason::RecordUnreadable, "{held:?}");
+    assert!(held.detail.contains("ChangedDone"), "{}", held.detail);
+    assert!(held.detail.contains("extra"), "{}", held.detail);
+    let cancelled = app
+        .cancel(&run, RunningSteps::StopRunningSteps, "scenario end")
+        .await;
+    assert!(
+        matches!(&cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    match app.wait(&run, END_BOUND).await {
+        Err(WaitError::NotCompleted(_)) => {}
+        other => panic!("R7 wait after cancel: {other:?}"),
+    }
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
 scenario_per_mode!(
     scenario,
     [Isolated => ver_02_isolated, SharedAsync => ver_02_shared_async]
@@ -752,4 +942,14 @@ scenario_per_mode!(
 scenario_per_mode!(
     early_return,
     [Isolated => ver_02_early_return_isolated, SharedAsync => ver_02_early_return_shared_async]
+);
+
+scenario_per_mode!(
+    changed_outcome_check_live,
+    [Isolated => ver_02_changed_outcome_check_live_isolated, SharedAsync => ver_02_changed_outcome_check_live_shared_async]
+);
+
+scenario_per_mode!(
+    changed_outcome_quarantines,
+    [Isolated => ver_02_changed_outcome_unreadable_isolated, SharedAsync => ver_02_changed_outcome_unreadable_shared_async]
 );

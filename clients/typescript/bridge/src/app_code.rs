@@ -22,7 +22,8 @@ use horsies_core::host::{
     HostBodyEnd, NamedChildStartHook, OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks,
     ReturnedFailedOutcome, RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError,
     TaskErrorCode, TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry,
-    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, WorkflowCode, WorkflowCodeKey,
+    TextGraphBuilder, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord,
+    WorkflowCode, WorkflowCodeKey,
 };
 use horsies_core::refusal::{BoundedText, RegisteredName};
 use horsies_core::testing::{
@@ -109,6 +110,13 @@ pub enum ValueTypeOwnerDto {
         name: String,
         version: WideNumber,
     },
+    #[serde(rename = "DURABLE_STEP_OUTCOME")]
+    DurableStepOutcome {
+        owner_key: String,
+        name: String,
+        version: WideNumber,
+        step: String,
+    },
 }
 
 /// Argument passed to JS for a task body or stand-in invocation (Rust -> JS only).
@@ -171,6 +179,10 @@ pub struct NativeTaskAnswer {
     /// The reason code of the returned outcome of a kind `FAILED_OUTCOME_RETURNED`. Absent for every
     /// other kind.
     pub reason_code: Option<String>,
+    /// The record of a kind `RECORD_UNREADABLE`, the declared type and the decode cause.
+    pub record: Option<String>,
+    pub declared_type: Option<String>,
+    pub cause: Option<String>,
 }
 
 /// Argument passed to JS for a durable function wake-up (Rust -> JS only).
@@ -214,6 +226,10 @@ pub struct NativeDurableAnswer {
     /// The reason code of the returned outcome of a kind `FAILED_OUTCOME_RETURNED`. Absent for every
     /// other kind.
     pub reason_code: Option<String>,
+    /// The record of a kind `RECORD_UNREADABLE`, the declared type and the decode cause.
+    pub record: Option<String>,
+    pub declared_type: Option<String>,
+    pub cause: Option<String>,
 }
 
 /// Argument passed to JS for a graph builder invocation.
@@ -655,6 +671,23 @@ fn convert_value_type_owner(dto: ValueTypeOwnerDto) -> Option<(StoredValueOwner,
                 },
                 owner_key,
             )
+        }),
+        ValueTypeOwnerDto::DurableStepOutcome {
+            owner_key,
+            name,
+            version,
+            step,
+        } => workflow_code_key(&name, &version).and_then(|key| {
+            RegisteredName::new(step).ok().map(|step| {
+                (
+                    StoredValueOwner::DurableStepOutcome {
+                        function: key.name,
+                        version: key.version,
+                        step,
+                    },
+                    owner_key,
+                )
+            })
         }),
     }
 }
@@ -1224,6 +1257,30 @@ fn decode_durable_answer(ans: NativeDurableAnswer) -> HostBodyEnd {
                 "message",
             )),
         },
+        "RECORD_UNREADABLE" => {
+            let record_text = answer_text(ans.record, "durable answer RECORD_UNREADABLE", "record");
+            let Some(record) = UnreadableRecord::from_name(&record_text) else {
+                return HostBodyEnd::Raised {
+                    error_type: BoundedText::new("ValueError"),
+                    message: BoundedText::new(&format!(
+                        "durable answer RECORD_UNREADABLE names an unknown record {record_text:?}"
+                    )),
+                };
+            };
+            HostBodyEnd::RecordUnreadable {
+                record,
+                declared_type: BoundedText::new(&answer_text(
+                    ans.declared_type,
+                    "durable answer RECORD_UNREADABLE",
+                    "declaredType",
+                )),
+                cause: BoundedText::new(&answer_text(
+                    ans.cause,
+                    "durable answer RECORD_UNREADABLE",
+                    "cause",
+                )),
+            }
+        }
         "COMPLETED" => HostBodyEnd::Returned(DurableBodyResult::Completed(answer_bytes(
             ans.output,
             "durable answer COMPLETED",
@@ -1339,6 +1396,9 @@ mod tests {
             call: None,
             outcome: None,
             reason_code: None,
+            record: None,
+            declared_type: None,
+            cause: None,
         }
     }
 
@@ -1357,6 +1417,9 @@ mod tests {
             call: None,
             outcome: None,
             reason_code: None,
+            record: None,
+            declared_type: None,
+            cause: None,
         }
     }
 
