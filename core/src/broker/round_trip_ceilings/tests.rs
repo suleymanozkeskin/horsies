@@ -52,7 +52,7 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
-use crate::operations::reads::{ExpectedDefinition, WaitTaskRun, WaitWorkflowRun};
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm, WaitTaskRun, WaitWorkflowRun};
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -505,6 +505,7 @@ fn typed_workflow_wait(run: Uuid) -> WaitWorkflowRun {
     WaitWorkflowRun {
         run: WorkflowRunId::new(run),
         expected: ExpectedDefinition::Named(named("wf.main")),
+        form: ExpectedForm::Any,
         max_wait: crate::operations::wire::families::reads::MaxWait::new(FIRST_READ_ONLY)
             .expect("the first read-only wait is inside the wait bound"),
     }

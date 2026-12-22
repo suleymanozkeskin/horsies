@@ -23,9 +23,9 @@ use crate::operations::reads::public_state::{
     PublicTaskAttempts, PublicWorkflowRunState, PublicWorkflowStep,
 };
 use crate::operations::reads::{
-    ExpectedDefinition, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep, ReadSteps,
-    ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange, WaitOutput,
-    WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
+    ExpectedDefinition, ExpectedForm, OutputStart, OutputWaitAnswer, Page, ReadAttempts, ReadStep,
+    ReadSteps, ReadTaskState, ReadWorkflowState, StateChangeAnswer, TaskWaitAnswer, WaitChange,
+    WaitOutput, WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::wire::run::encode_answer;
@@ -140,6 +140,7 @@ async fn the_state_of_a_workflow_run_holds_no_fact_that_exists_only_in_the_datab
         ReadWorkflowState {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
         },
     )
     .await
@@ -260,6 +261,7 @@ async fn the_waits_of_a_workflow_run_hold_no_fact_that_exists_only_in_the_databa
         WaitChange {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             max_wait: MaxWait(Duration::from_secs(5)),
         },
     )
@@ -276,6 +278,7 @@ async fn the_waits_of_a_workflow_run_hold_no_fact_that_exists_only_in_the_databa
         WaitWorkflowRun {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             max_wait: MaxWait(Duration::from_secs(5)),
         },
     )

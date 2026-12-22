@@ -18,28 +18,44 @@ function severityOf(native: NativeCheckProblem, subject: string): ConfigProblem[
   }
 }
 
-const NO_SOURCE_CAUSES: ReadonlySet<string> = new Set([
-  "SERVER_SETTING",
-  "RUNTIME_STATE",
-  "REMOVED_FROM_THIS_BUILD",
-  "BUILD_SETTING",
-  "NOT_CAPTURED",
-]);
-
-function locationOf(native: NativeCheckProblem, subject: string): ConfigProblem["location"] {
-  if (native.locationKind === "AT_SOURCE" && native.locationFile != null && native.locationLine != null && native.locationColumn != null) {
-    return { file: native.locationFile, line: native.locationLine, column: native.locationColumn };
-  }
-
-  if (native.locationKind === "NO_SOURCE" && native.locationCause != null) {
-    if (!NO_SOURCE_CAUSES.has(native.locationCause)) {
+/** Why a problem of the core has no place in the source. Defect: a text that is not one of the five causes. Pure. */
+function noSourceCauseOf(native: NativeCheckProblem, subject: string): NoSourceCause {
+  switch (native.locationCause) {
+    case "SERVER_SETTING":
+    case "RUNTIME_STATE":
+    case "REMOVED_FROM_THIS_BUILD":
+    case "BUILD_SETTING":
+    case "NOT_CAPTURED":
+      return native.locationCause;
+    case null:
+    case undefined:
+    default:
       throw new HorsiesDefect(subject, `the core gave the problem ${native.code} the no-source cause ${JSON.stringify(native.locationCause)}`);
+  }
+}
+
+/** The place of a problem of the core. A problem that names no kind of place has none that the client can read. Defect:
+ * another kind than the two of the core, and a place in the source with no file, line or column. Pure. */
+function locationOf(native: NativeCheckProblem, subject: string): ConfigProblem["location"] {
+  switch (native.locationKind) {
+    case "AT_SOURCE": {
+      const { locationFile: file, locationLine: line, locationColumn: column } = native;
+
+      if (file == null || line == null || column == null) {
+        throw new HorsiesDefect(subject, `the core gave the problem ${native.code} a place in the source with no file, line or column`);
+      }
+
+      return { file, line, column };
     }
 
-    return { cause: /* SAFETY: the check above proved the cause is one of the five no-source causes. */ native.locationCause as NoSourceCause };
+    case "NO_SOURCE":
+      return { cause: noSourceCauseOf(native, subject) };
+    case null:
+    case undefined:
+      return { cause: "NOT_CAPTURED" };
+    default:
+      throw new HorsiesDefect(subject, `the core gave the problem ${native.code} the kind of place ${JSON.stringify(native.locationKind)}`);
   }
-
-  return { cause: "NOT_CAPTURED" };
 }
 
 /** One problem of the core as a `ConfigProblem`. `subject`: the call that asked the core, for a defect. Pure. */
@@ -51,6 +67,18 @@ export function configProblemOf(native: NativeCheckProblem, subject: string): Co
     detail: native.detail,
     location: locationOf(native, subject),
   };
+}
+
+/** `problem` as the addon takes it for a report, with its place: the reverse of `configProblemOf`. Pure. */
+export function nativeProblemOf(problem: ConfigProblem): NativeCheckProblem {
+  const { code, severity, detail, location } = problem;
+
+  const place =
+    "file" in location
+      ? { locationKind: "AT_SOURCE", locationFile: location.file, locationLine: location.line, locationColumn: location.column }
+      : { locationKind: "NO_SOURCE", locationCause: location.cause };
+
+  return { code, severity, subject: problem.subject.text, detail, ...place };
 }
 
 /** The problems of a check that the core refused, as a non-empty list. `subject`: the call that asked the core.

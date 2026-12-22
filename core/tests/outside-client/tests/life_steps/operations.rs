@@ -12,8 +12,8 @@ use horsies_core::operations::commands::queues::{
 };
 use horsies_core::operations::commands::types::OperatorReason;
 use horsies_core::operations::reads::{
-    DecodedValue, ExpectedDefinition, PublicWorkflowRunEnd, ReadTaskState, TaskWaitAnswer,
-    WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
+    DecodedValue, ExpectedDefinition, ExpectedForm, PublicWorkflowRunEnd, ReadTaskState,
+    TaskWaitAnswer, WaitTaskRun, WaitWorkflowRun, WorkflowWaitAnswer,
 };
 use horsies_core::operations::sends::task_send::{SendItemOutcome, SendTask};
 use horsies_core::operations::sends::workflow_start::{StartWorkflow, StartWorkflowItemOutcome};
@@ -311,6 +311,7 @@ pub(super) async fn wait_completed(
     let request = WaitWorkflowRun {
         run,
         expected: ExpectedDefinition::Named(name(workflow)?),
+        form: ExpectedForm::Any,
         max_wait: MaxWait::new(END_WAIT)?,
     };
     let wait = client

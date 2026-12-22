@@ -263,8 +263,7 @@ const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "app_outbox_insert_notify",
     "caller_transaction_abort",
     "enqueue_admit_id_ranges",
-    "enqueue_caller_insert_attempt_queue",
-    "enqueue_caller_insert_task_runs_and_feed",
+    "enqueue_caller_insert_task_runs_queue_and_feed",
     "enqueue_caller_owe_notices",
     "enqueue_load_attempt_routes",
     "enqueue_load_queues_by_name",
@@ -279,8 +278,7 @@ const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "signal_held_resolve_class_ranges",
     "signal_held_resolve_range",
     "wf_start_admit_id_ranges",
-    "wf_start_insert_wake_up_queue",
-    "wf_start_insert_workflow_runs_and_feed",
+    "wf_start_insert_runs_wake_ups_and_feed",
     "wf_start_load_retention_classes",
     "wf_start_load_workflow_version",
     "wf_start_owe_arrival_notice",
@@ -338,7 +336,7 @@ async fn every_caller_statement_declares_its_prepared_columns_in_order() {
         })
         .sum();
     assert_eq!(
-        sites, 27,
+        sites, 25,
         "each caller statement construction site of the core has a row in this test"
     );
     for statement in &statements {

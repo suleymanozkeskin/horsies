@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import pathlib
 import sys
@@ -73,7 +74,20 @@ def shared_thread_facts(attempt: horsies.Attempt, label: str) -> horsies.TaskRes
     return horsies.Ok(_facts())
 
 
-DEFINITIONS = horsies.Definitions(tasks=(isolated_facts, shared_async_facts, shared_thread_facts))
+@horsies.task(
+    'sp_shared_async_wait',
+    execution=horsies.Execution.SHARED,
+    timeout=timedelta(seconds=30),
+    cancel_grace=timedelta(milliseconds=500),
+    retention=horsies.Retention.days(1),
+)
+async def shared_async_wait(attempt: horsies.AsyncAttempt, seconds: float) -> horsies.TaskResult[float]:
+    _ = attempt
+    await asyncio.sleep(seconds)
+    return horsies.Ok(seconds)
+
+
+DEFINITIONS = horsies.Definitions(tasks=(isolated_facts, shared_async_facts, shared_thread_facts, shared_async_wait))
 
 
 def build_worker() -> horsies.Worker:

@@ -71,10 +71,21 @@ function parsedRun(text: string): WorkflowRunId {
   return (parsed as { readonly value: WorkflowRunId }).value;
 }
 
-function refusalOf(outcome: { readonly kind: string; readonly reason?: unknown }): string {
-  const reason = outcome.reason as { readonly kind?: string; readonly code?: string; readonly field?: string } | undefined;
+interface RefusalFacts {
+  readonly kind?: string;
+  readonly code?: string;
+  readonly field?: string;
+  readonly item?: number;
+  readonly cause?: RefusalFacts;
+}
 
-  return `${outcome.kind}/${reason?.kind}/${reason?.code}/${reason?.field}`;
+/** The kind of a refused call, and the kind, the code and the field of its reason. A refused item of a batch gives the
+ * index of the item and the reason of its check. */
+function refusalOf(outcome: { readonly kind: string; readonly reason?: unknown }): string {
+  const reason = outcome.reason as RefusalFacts | undefined;
+  const [place, check] = reason?.kind === "BATCH_ITEM_REFUSED" ? [`item ${reason.item}/`, reason.cause] : ["", reason];
+
+  return `${outcome.kind}/${place}${check?.kind}/${check?.code}/${check?.field}`;
 }
 
 const DEFINITIONS = Definitions({
@@ -118,8 +129,8 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
 
       assert.equal(refusalOf(sent), "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/key");
       assert.equal(refusalOf(started), "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/key");
-      assert.equal(refusalOf(sentBatch), "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/items");
-      assert.equal(refusalOf(startedBatch), "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/items");
+      assert.equal(refusalOf(sentBatch), "NOT_SENT/item 0/INVALID_CALL/TEXT_NOT_UTF8/key");
+      assert.equal(refusalOf(startedBatch), "NOT_STARTED/item 0/INVALID_CALL/TEXT_NOT_UTF8/key");
       assert.equal(refusalOf(signaled), "NOT_SIGNALED/INVALID_CALL/TEXT_NOT_UTF8/dedupKey");
       assert.equal(refusalOf(signalOrStart), "NOT_SIGNALED_OR_STARTED/INVALID_CALL/TEXT_NOT_UTF8/key");
 
@@ -176,8 +187,8 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
         assert.deepEqual(seen, [
           "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/key",
           "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/key",
-          "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/items",
-          "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/items",
+          "NOT_SENT/item 0/INVALID_CALL/TEXT_NOT_UTF8/key",
+          "NOT_STARTED/item 0/INVALID_CALL/TEXT_NOT_UTF8/key",
         ]);
       } finally {
         await pg.end();

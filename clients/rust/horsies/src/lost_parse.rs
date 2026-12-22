@@ -1,10 +1,11 @@
 //! Reads the stored text of a lost write back into its `Maybe…` (`parse_lost_send`, `parse_lost_start`,
 //! `parse_lost_call`). The text is the core's text of the lost call; the run ids come from the core's record of it.
 
+use horsies_core::catalog::InvalidCallCode as CoreInvalidCallCode;
 use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::caller::RunDefinition;
 use horsies_core::operations::repeat::{LostCallUnreadable, Repeat, RepeatedCall};
-use horsies_core::text_forms::{LostCallRuns, TextFormError, runs_of_text};
+use horsies_core::text_forms::{LostCallRuns, runs_of_text};
 
 use crate::code_sets::{ParseInvalid, ParseLostInvalid};
 use crate::definitions::{HorsiesError, Value};
@@ -13,23 +14,23 @@ use crate::outcomes::{
     MaybeSignaled, MaybeStarted,
 };
 use crate::reasons::RunId;
-use crate::reasons::{CallName, InvalidCall, LostReply, ReasonSubject, RetryCondition};
+use crate::reasons::{
+    CallName, CodeSet, InvalidCall, InvalidCallCode, LostReply, ReasonSubject, RetryCondition,
+};
 use crate::runs::{DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
 
-fn code_of(error: &LostCallUnreadable) -> ParseLostInvalid {
-    match error {
-        // The code set of the parse calls has no size code: a text above the bound is not a text of ours.
-        LostCallUnreadable::TextForm(TextFormError::TooLarge { .. })
-        | LostCallUnreadable::TextForm(TextFormError::Malformed { .. })
-        | LostCallUnreadable::CommandRecord(_)
-        | LostCallUnreadable::RequestNotBuilt { .. } => ParseLostInvalid::TextFormMalformed,
-        LostCallUnreadable::TextForm(TextFormError::WrongKind { .. }) => {
-            ParseLostInvalid::TextOfAnotherKind
+/// The `InvalidCall` of a text that is no lost call that `repeat` can run, in the code set `C` of its parse call.
+fn unreadable<C>(error: &LostCallUnreadable) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    let code = match error {
+        LostCallUnreadable::TextForm(refused) => refused.invalid_call_code(),
+        LostCallUnreadable::CommandRecord(_) | LostCallUnreadable::RequestNotBuilt { .. } => {
+            CoreInvalidCallCode::TextFormMalformed
         }
-        LostCallUnreadable::TextForm(TextFormError::NewerFormat { .. }) => {
-            ParseLostInvalid::TextFromNewerFormat
-        }
-    }
+    };
+    crate::link::refused_parse(code, error.to_string())
 }
 
 fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInvalid> {
@@ -45,7 +46,7 @@ fn invalid(code: ParseLostInvalid, detail: String) -> InvalidCall<ParseLostInval
 }
 
 fn read(text: &str) -> Result<Repeat, InvalidCall<ParseLostInvalid>> {
-    Repeat::of_text(text).map_err(|error| invalid(code_of(&error), error.to_string()))
+    Repeat::of_text(text).map_err(|error| unreadable(&error))
 }
 
 fn new_runs(repeat: &Repeat) -> Vec<RunId> {
@@ -68,7 +69,7 @@ fn lost_reply(call: CallName, detail: String, text: &str) -> LostReply {
 fn first_task_run(repeat: &Repeat) -> TaskRunId {
     match new_runs(repeat).into_iter().next() {
         Some(RunId::Task(id)) => id,
-        _ => crate::link::defect(
+        Some(RunId::Workflow(_)) | None => crate::link::defect(
             "parse_lost_send".to_owned(),
             "the lost send names no task run".to_owned(),
         ),
@@ -91,7 +92,7 @@ fn task_runs(repeat: &Repeat) -> Vec<TaskRunId> {
 fn first_workflow_run(repeat: &Repeat) -> WorkflowRunId {
     match new_runs(repeat).into_iter().next() {
         Some(RunId::Workflow(id)) => id,
-        _ => crate::link::defect(
+        Some(RunId::Task(_)) | None => crate::link::defect(
             "parse_lost_start".to_owned(),
             "the lost start names no workflow run".to_owned(),
         ),
@@ -122,7 +123,15 @@ fn recorded_workflow(text: &str) -> Result<RecordedWorkflow, InvalidCall<ParseLo
                 .map_err(|_| malformed(format!("the lost call records the version {version}")))?,
             form,
         }),
-        other => Err(malformed(format!(
+        other @ (LostCallRuns::Task { .. }
+        | LostCallRuns::Workflow {
+            definition:
+                RunDefinition::Task { .. }
+                | RunDefinition::SignalTarget
+                | RunDefinition::TaskById
+                | RunDefinition::WorkflowById { .. },
+            ..
+        }) => Err(malformed(format!(
             "the lost call records no workflow definition: {other:?}"
         ))),
     }
@@ -150,7 +159,32 @@ pub(crate) fn parse_lost_task_send<In: Value, T: Value, E: HorsiesError>(
                 send.task_name()
             ),
         )),
-        _ => Err(invalid(
+        RepeatedCall::TaskSendBatch(_)
+        | RepeatedCall::WorkflowStart(_)
+        | RepeatedCall::WorkflowStartBatch(_)
+        | RepeatedCall::Signal(_)
+        | RepeatedCall::SignalOrStart(_)
+        | RepeatedCall::TaskRerun(_)
+        | RepeatedCall::WorkflowRerun(_)
+        | RepeatedCall::CancelTaskRun(_)
+        | RepeatedCall::CancelWorkflowRun(_)
+        | RepeatedCall::PauseWorkflowRun(_)
+        | RepeatedCall::ResumeWorkflowRun(_)
+        | RepeatedCall::UnblockWorkflowRun(_)
+        | RepeatedCall::FailWorkflowRun(_)
+        | RepeatedCall::RequestWorkflowEnd(_)
+        | RepeatedCall::MoveWorkflowToVersion(_)
+        | RepeatedCall::CreateSchedule(_)
+        | RepeatedCall::ChangeSchedule(_)
+        | RepeatedCall::RemoveSchedule(_)
+        | RepeatedCall::PauseSchedule(_)
+        | RepeatedCall::ResumeSchedule(_)
+        | RepeatedCall::FireSchedule(_)
+        | RepeatedCall::PauseQueue(_)
+        | RepeatedCall::ResumeQueue(_)
+        | RepeatedCall::SetMaxOpen(_)
+        | RepeatedCall::DrainWorker(_)
+        | RepeatedCall::CommandWithoutRequest { .. } => Err(invalid(
             ParseLostInvalid::TextOfAnotherKind,
             "lost call text is not a single task send".to_owned(),
         )),
@@ -200,7 +234,32 @@ pub(crate) fn parse_lost_workflow_start<R>(
                 ),
             })
         }
-        _ => Err(invalid(
+        RepeatedCall::TaskSend(_)
+        | RepeatedCall::TaskSendBatch(_)
+        | RepeatedCall::WorkflowStartBatch(_)
+        | RepeatedCall::Signal(_)
+        | RepeatedCall::SignalOrStart(_)
+        | RepeatedCall::TaskRerun(_)
+        | RepeatedCall::WorkflowRerun(_)
+        | RepeatedCall::CancelTaskRun(_)
+        | RepeatedCall::CancelWorkflowRun(_)
+        | RepeatedCall::PauseWorkflowRun(_)
+        | RepeatedCall::ResumeWorkflowRun(_)
+        | RepeatedCall::UnblockWorkflowRun(_)
+        | RepeatedCall::FailWorkflowRun(_)
+        | RepeatedCall::RequestWorkflowEnd(_)
+        | RepeatedCall::MoveWorkflowToVersion(_)
+        | RepeatedCall::CreateSchedule(_)
+        | RepeatedCall::ChangeSchedule(_)
+        | RepeatedCall::RemoveSchedule(_)
+        | RepeatedCall::PauseSchedule(_)
+        | RepeatedCall::ResumeSchedule(_)
+        | RepeatedCall::FireSchedule(_)
+        | RepeatedCall::PauseQueue(_)
+        | RepeatedCall::ResumeQueue(_)
+        | RepeatedCall::SetMaxOpen(_)
+        | RepeatedCall::DrainWorker(_)
+        | RepeatedCall::CommandWithoutRequest { .. } => Err(invalid(
             ParseLostInvalid::TextOfAnotherKind,
             "lost call text is not a single workflow start".to_owned(),
         )),
@@ -235,26 +294,7 @@ pub(crate) fn parse_lost_graph_start<In: Value, T: Value>(
 
 /// Reads the text of any lost call that `repeat` takes, with its values encoded.
 pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<ParseInvalid>> {
-    let repeat = Repeat::of_text(text).map_err(|error| {
-        let code = match code_of(&error) {
-            ParseLostInvalid::TextFormMalformed => ParseInvalid::TextFormMalformed,
-            ParseLostInvalid::TextOfAnotherKind => ParseInvalid::TextOfAnotherKind,
-            ParseLostInvalid::TextFromNewerFormat => ParseInvalid::TextFromNewerFormat,
-            ParseLostInvalid::TextOfAnotherDefinition => crate::link::defect(
-                "parse_lost_call".to_owned(),
-                "an unreadable text has no definition".to_owned(),
-            ),
-        };
-        InvalidCall {
-            code,
-            field: "text".to_owned(),
-            subject: ReasonSubject {
-                call: CallName::Parse,
-                target: None,
-            },
-            detail: error.to_string(),
-        }
-    })?;
+    let repeat = Repeat::of_text(text).map_err(|error| unreadable::<ParseInvalid>(&error))?;
     let found = runs_of_text(text).map_err(|error| InvalidCall {
         code: ParseInvalid::TextFormMalformed,
         field: "text".to_owned(),
@@ -375,7 +415,36 @@ pub(crate) fn parse_lost_encoded(text: &str) -> Result<LostCall, InvalidCall<Par
         }
         // A lost `signal_or_start` is a call with a key: the same call again repairs it, so it is no variant of
         // `LostCall`.
-        (other, _) => Err(InvalidCall {
+        (
+            other @ (RepeatedCall::TaskSend(_)
+            | RepeatedCall::TaskSendBatch(_)
+            | RepeatedCall::WorkflowStart(_)
+            | RepeatedCall::WorkflowStartBatch(_)
+            | RepeatedCall::Signal(_)
+            | RepeatedCall::SignalOrStart(_)
+            | RepeatedCall::TaskRerun(_)
+            | RepeatedCall::WorkflowRerun(_)
+            | RepeatedCall::CancelTaskRun(_)
+            | RepeatedCall::CancelWorkflowRun(_)
+            | RepeatedCall::PauseWorkflowRun(_)
+            | RepeatedCall::ResumeWorkflowRun(_)
+            | RepeatedCall::UnblockWorkflowRun(_)
+            | RepeatedCall::FailWorkflowRun(_)
+            | RepeatedCall::RequestWorkflowEnd(_)
+            | RepeatedCall::MoveWorkflowToVersion(_)
+            | RepeatedCall::CreateSchedule(_)
+            | RepeatedCall::ChangeSchedule(_)
+            | RepeatedCall::RemoveSchedule(_)
+            | RepeatedCall::PauseSchedule(_)
+            | RepeatedCall::ResumeSchedule(_)
+            | RepeatedCall::FireSchedule(_)
+            | RepeatedCall::PauseQueue(_)
+            | RepeatedCall::ResumeQueue(_)
+            | RepeatedCall::SetMaxOpen(_)
+            | RepeatedCall::DrainWorker(_)
+            | RepeatedCall::CommandWithoutRequest { .. }),
+            LostCallRuns::Task { .. } | LostCallRuns::Workflow { .. },
+        ) => Err(InvalidCall {
             code: ParseInvalid::TextOfAnotherKind,
             field: "text".to_owned(),
             subject: ReasonSubject {

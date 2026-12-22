@@ -19,7 +19,6 @@ from horsies._definitions import (
     EndHook,
     Graph,
     PublishedValue,
-    Retention,
     Signal,
     Task,
 )
@@ -59,7 +58,6 @@ from horsies._runs import (
     WorkflowRunId,
 )
 from horsies.core.codec import NodeBindingPlaceholder
-from horsies.core.durable import retention_of_ref
 from horsies.core.graph import GraphBuildState
 from horsies.core.graph_mistake import GraphBuildMistake, GraphBuildMistakeCode
 
@@ -143,7 +141,6 @@ class _ChangeMember[A](WaitAllMember[A]):
         '_after',
         '_sent',
         '_published_name',
-        '_retention',
     )
     _kind: Literal['END', 'STATE', 'PUBLISHED', 'REPLY']
     _is_workflow: bool
@@ -156,7 +153,6 @@ class _ChangeMember[A](WaitAllMember[A]):
     _after: ChangeToken | None
     _sent: SignalAwaitingReply[Any] | None
     _published_name: str | None
-    _retention: Retention | None
 
     def __init__(
         self,
@@ -173,7 +169,6 @@ class _ChangeMember[A](WaitAllMember[A]):
         after: ChangeToken | None = None,
         sent: SignalAwaitingReply[Any] | None = None,
         published_name: str | None = None,
-        retention: Retention | None = None,
     ) -> None:
         self._kind = kind
         self._is_workflow = is_workflow
@@ -186,7 +181,6 @@ class _ChangeMember[A](WaitAllMember[A]):
         self._after = after
         self._sent = sent
         self._published_name = published_name
-        self._retention = retention
 
 
 @final
@@ -411,7 +405,6 @@ class ChangeOf:
                 value_type=ok_tp,
                 error_map=err_map,
                 return_encoded=defn is None,
-                retention=retention_of_ref(run),
             )
         return _ChangeMember(
             kind='END',
@@ -422,7 +415,6 @@ class ChangeOf:
             value_type=ok_tp,
             error_map=err_map,
             return_encoded=defn is None,
-            retention=retention_of_ref(run),
         )
 
     @staticmethod
@@ -436,7 +428,6 @@ class ChangeOf:
             def_name=run._workflow_name or '',
             def_version=run._workflow_version or 0,
             after=after,
-            retention=retention_of_ref(run),
         )
 
     @staticmethod
@@ -453,7 +444,6 @@ class ChangeOf:
                 value_type=published._value_type,
                 after=after,
                 published_name=published.name,
-                retention=retention_of_ref(run),
             )
         return _ChangeMember(
             kind='PUBLISHED',
@@ -464,7 +454,6 @@ class ChangeOf:
             value_type=published._value_type,
             after=after,
             published_name=published.name,
-            retention=retention_of_ref(run),
         )
 
     @staticmethod

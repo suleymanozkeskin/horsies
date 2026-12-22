@@ -26,11 +26,10 @@ use crate::broker::ops::database_time::read_database_time;
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
 use crate::broker::workflow_reads::{
-    locate_workflow_run, read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
-    WorkflowRunLocation,
+    locate_workflow_run, read_workflow_run_definition, WorkflowAbsenceReason, WorkflowReadOutcome,
+    WorkflowRunDefinition, WorkflowRunLocation,
 };
 use crate::catalog::DeployCode;
-use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{
     DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying, SendValidationError,
@@ -44,8 +43,7 @@ use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf, StoredWhat, WorkflowRunId,
+    CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf, StoredWhat, WorkflowRunId,
 };
 use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
@@ -689,35 +687,42 @@ pub(crate) async fn workflow_location(
 }
 
 /// The workflow, version and form of the workflow run at `location`: what a
-/// rerun of it is a run of.
+/// rerun of it is a run of. The read decodes no value of the run, so a value
+/// that no codec reads does not fail it.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention` or
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 pub(crate) async fn workflow_definition(
-    on: &Connected,
+    pool: &crate::db::CorePool,
+    log: StatementLog,
     call: CallName,
-    location: &WorkflowRunLocation,
+    location: WorkflowRunLocation,
 ) -> Result<WorkflowDefinition, Failure> {
-    let site = build_site(call);
-    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-    let found = read_workflow_run(
-        pools.main(),
-        on.statement_log(),
-        location.workflow_run_id,
-        Some(location.retention_class_id),
-        None,
-    )
-    .await
-    .map_err(|error| error.failure(&site))?;
+    let run = location.workflow_run_id;
+    let class = Some(location.retention_class_id);
+    let found = read_workflow_run_definition(pool, log, run, class)
+        .await
+        .map_err(|error| error.failure(&build_site(call)))?;
+    definition_of_read(found, run)
+}
+
+/// What the workflow run `run` is a run of, from the read `found`. Pure.
+///
+/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// `RunNotFoundMayStillCommit` for an absent run.
+pub(crate) fn definition_of_read(
+    found: WorkflowReadOutcome<WorkflowRunDefinition>,
+    run: Uuid,
+) -> Result<WorkflowDefinition, Failure> {
     match found {
-        WorkflowReadOutcome::Found(detail) => Ok(WorkflowDefinition {
-            workflow_name: detail.run.workflow_name,
-            version: detail.run.version,
-            form: detail.run.form,
+        WorkflowReadOutcome::Found(found) => Ok(WorkflowDefinition {
+            workflow_name: found.workflow_name,
+            version: found.version,
+            form: found.form,
         }),
         WorkflowReadOutcome::Absent(reason) => {
-            let detail = format!("no workflow run {} is found", location.workflow_run_id);
+            let detail = format!("no workflow run {run} is found");
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
@@ -749,7 +754,7 @@ pub(crate) async fn id_source(
     context: &BuildContext<'_>,
     call: CallName,
 ) -> Result<IdSource, Failure> {
-    match context.ids {
+    match context.facts.ids {
         IdClock::Wall => Ok(IdSource::Wall),
         IdClock::DatabaseClock => {
             let site = build_site(call);
@@ -798,36 +803,22 @@ pub(crate) fn mint_failure(error: Uuid7Error, call: CallName) -> Failure {
     SendValidationError::IdGenerationFailed(error).failure(&build_site(call))
 }
 
-/// The stored value limit of the checked definitions, in bytes.
-pub(crate) fn stored_value_limit(checked: &CheckedClient) -> usize {
-    let limit = checked.definitions().cluster_settings.stored_value_limit;
-    match usize::try_from(limit) {
-        Ok(bytes) => bytes,
-        Err(_) => HorsiesDefect {
-            subject: DefectSubject::Component(CoreComponent::Dispatch),
-            cause: DefectCause::ContractBroken {
-                what: ContractDefect::ConstantOutsideItsBound,
-            },
-        }
-        .raise(),
-    }
-}
-
-/// Whether the client runs the creating calls.
-fn sends_and_starts_enabled(checked: &CheckedClient) -> bool {
-    match checked.config().sends_and_starts() {
+/// Whether an app with the setting `sends_and_starts` runs the creating calls.
+/// Pure.
+const fn sends_and_starts_enabled(sends_and_starts: SendsAndStarts) -> bool {
+    match sends_and_starts {
         SendsAndStarts::Allowed => true,
         SendsAndStarts::TurnedOff => false,
     }
 }
 
-/// The settings of the prepare step of a task send: the codec of the client,
-/// the stored value limit and the sends and starts rule of its check.
+/// The settings of the prepare step of a task send: the codec of the app, its
+/// stored value limit and its sends and starts rule.
 pub(crate) fn send_config<'a>(context: &'a BuildContext<'a>) -> PrepareSendConfig<'a> {
     PrepareSendConfig {
         codec: Some(context.connected.codec().as_ref()),
-        stored_value_limit: stored_value_limit(context.checked),
-        sends_and_starts_enabled: sends_and_starts_enabled(context.checked),
+        stored_value_limit: context.facts.stored_value_limit_length(),
+        sends_and_starts_enabled: sends_and_starts_enabled(context.facts.sends_and_starts),
     }
 }
 
@@ -835,7 +826,7 @@ pub(crate) fn send_config<'a>(context: &'a BuildContext<'a>) -> PrepareSendConfi
 pub(crate) fn start_config<'a>(context: &'a BuildContext<'a>) -> PrepareWorkflowStartConfig<'a> {
     PrepareWorkflowStartConfig {
         codec: Some(context.connected.codec().as_ref()),
-        stored_value_limit: stored_value_limit(context.checked),
-        sends_and_starts_enabled: sends_and_starts_enabled(context.checked),
+        stored_value_limit: context.facts.stored_value_limit_length(),
+        sends_and_starts_enabled: sends_and_starts_enabled(context.facts.sends_and_starts),
     }
 }

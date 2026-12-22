@@ -16,7 +16,8 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from horsies._catalog.catalog import CheckProblemCode
-from horsies.core.client_checks.body_read import parse_function_tree
+from horsies._sites import class_site
+from horsies.core.client_checks.body_read import body_place, parse_function_tree
 from horsies.core.client_checks.names import dotted_name, resolve_name
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 
@@ -38,6 +39,7 @@ def scan_discarded_outcomes(function: Callable[..., object], subject: HostSubjec
     fn_ast = parse_function_tree(function)
     if fn_ast is None:
         return []
+    place = body_place(function)
     parameters = list(inspect.signature(function).parameters)
     roots: set[str] = {parameters[0]} if parameters else set[str]()
     findings: list[HostProblem] = []
@@ -63,7 +65,8 @@ def scan_discarded_outcomes(function: Callable[..., object], subject: HostSubjec
                 host_problem(
                     CheckProblemCode.OUTCOME_DISCARDED_WITHOUT_IGNORE,
                     subject,
-                    f'line {node.lineno}: `_ = {path}(...)` drops the outcome; use `ignore(...)` to discard it on purpose',
+                    f'`_ = {path}(...)` drops the outcome; use `ignore(...)` to discard it on purpose',
+                    None if place is None else place.site_of(node),
                 )
             )
     return findings
@@ -77,6 +80,7 @@ def scan_declared_errors_final(error_map: Mapping[str, type], subject: HostSubje
             CheckProblemCode.DECLARED_ERROR_IS_FINAL,
             subject,
             f'declared error {error_class.__name__} (code {code}) is marked final; remove `@final`',
+            class_site(error_class),
         )
         for code, error_class in sorted(error_map.items())
         if getattr(error_class, '__final__', False) is True

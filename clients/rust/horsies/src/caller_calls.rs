@@ -24,7 +24,7 @@ use crate::client::CallerConnection;
 use crate::definitions::{HorsiesError, Once, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::CallName;
 use crate::reasons::RunId;
-use crate::refusal_map::{FromAnyRefusal, refusal_of};
+use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any, refusal_of};
 use crate::runs::{RunRef, TaskRunId, TaskRunRef, WorkflowRef, WorkflowRunId};
 use crate::wire;
 
@@ -78,6 +78,37 @@ impl<C: CallerConnection> Route<'_, C> {
             Route::Step { requests, .. } => requests.run_caller::<O>(request).await,
         }
     }
+
+    /// The request `request` that the client built for the call `call`, or the reason of the refusal that the client
+    /// made itself. A call that the client refuses leaves the transaction able only to roll back, as a call that the
+    /// core refuses.
+    async fn accepted<R, E, N>(&mut self, call: CallName, request: Result<R, E>) -> Result<R, N>
+    where
+        AnyRefusal: From<E>,
+        N: FromAnyRefusal,
+    {
+        match request {
+            Ok(request) => Ok(request),
+            Err(refused) => {
+                self.end_refused_call(call).await;
+                Err(from_any(AnyRefusal::from(refused)))
+            }
+        }
+    }
+
+    /// Makes the transaction able only to roll back, because the client refused `call` itself.
+    async fn end_refused_call(&mut self, call: CallName) {
+        match self {
+            Route::Client { shared, connection } => {
+                let mut adapter = crate::caller_adapter::ConnectionAdapter(&mut **connection);
+                shared
+                    .link
+                    .end_call_refused_by_client(call, &mut adapter)
+                    .await;
+            }
+            Route::Step { requests, .. } => requests.refuse_commit().await,
+        }
+    }
 }
 
 fn deferred_text(record: &DeferredCallRecord) -> String {
@@ -127,8 +158,8 @@ pub(crate) async fn send_written<
     route: &mut Route<'_, C>,
     call: &TaskCall<In, T, E>,
 ) -> Result<TaskRunRef<In, T, E>, N> {
-    let request = wire::send_task_request(route.specs(), call, None, CallName::Send)
-        .map_err(reason_of_invalid::<N>)?;
+    let request = wire::send_task_request(route.specs(), call, None, CallName::Send);
+    let request = route.accepted::<_, _, N>(CallName::Send, request).await?;
     match route
         .run::<SendTaskInCaller>(InCaller {
             database: CallerDatabaseWire::Horsies,
@@ -160,8 +191,8 @@ pub(crate) async fn send_held<
     call: &TaskCall<In, T, E>,
     key: Option<&Once>,
 ) -> Result<(TaskRunRef<In, T, E>, String), N> {
-    let request = wire::send_task_request(route.specs(), call, key, CallName::Send)
-        .map_err(reason_of_invalid::<N>)?;
+    let request = wire::send_task_request(route.specs(), call, key, CallName::Send);
+    let request = route.accepted::<_, _, N>(CallName::Send, request).await?;
     match route
         .run::<SendTaskInCaller>(InCaller {
             database,
@@ -191,8 +222,10 @@ pub(crate) async fn send_batch_written<
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
 ) -> Result<Vec<TaskRunRef<In, T, E>>, N> {
     let name = calls.first().map_or("", |(call, _)| call.task_name());
-    let request =
-        wire::send_task_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
+    let request = wire::send_task_batch_request(route.specs(), calls);
+    let request = route
+        .accepted::<_, _, N>(CallName::SendBatch, request)
+        .await?;
     match route
         .run::<SendTaskBatchInCaller>(InCaller {
             database: CallerDatabaseWire::Horsies,
@@ -226,8 +259,10 @@ pub(crate) async fn send_batch_held<
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
 ) -> Result<(Vec<TaskRunRef<In, T, E>>, String), N> {
     let name = calls.first().map_or("", |(call, _)| call.task_name());
-    let request =
-        wire::send_task_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
+    let request = wire::send_task_batch_request(route.specs(), calls);
+    let request = route
+        .accepted::<_, _, N>(CallName::SendBatch, request)
+        .await?;
     match route
         .run::<SendTaskBatchInCaller>(InCaller {
             database,
@@ -259,8 +294,8 @@ pub(crate) async fn start_held<C: CallerConnection, S: StartCall, N: FromAnyRefu
     call: &S,
     key: Option<&Once>,
 ) -> Result<(S::Run, String), N> {
-    let request = wire::start_workflow_request(route.specs(), call, key, CallName::Start)
-        .map_err(reason_of_invalid::<N>)?;
+    let request = wire::start_workflow_request(route.specs(), call, key, CallName::Start);
+    let request = route.accepted::<_, _, N>(CallName::Start, request).await?;
     match route
         .run::<StartWorkflowInCaller>(InCaller {
             database,
@@ -283,6 +318,11 @@ pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromA
     database: CallerDatabaseWire,
     calls: &[(&S, Option<&Once>)],
 ) -> Result<(Vec<S::Run>, String), N> {
+    // The request refuses an empty batch before the first item is read.
+    let request = wire::start_workflow_batch_request(route.specs(), calls);
+    let request = route
+        .accepted::<_, _, N>(CallName::StartBatch, request)
+        .await?;
     let first = match calls.first() {
         Some((first, _)) => *first,
         None => crate::link::defect(
@@ -290,8 +330,6 @@ pub(crate) async fn start_batch_held<C: CallerConnection, S: StartCall, N: FromA
             "a batch request was built from no item".to_owned(),
         ),
     };
-    let request =
-        wire::start_workflow_batch_request(route.specs(), calls).map_err(reason_of_invalid::<N>)?;
     match route
         .run::<StartWorkflowBatchInCaller>(InCaller {
             database,
@@ -325,8 +363,8 @@ pub(crate) async fn signal_held<
     run: &W,
     signal: SignalCall<P, R, K>,
 ) -> Result<String, N> {
-    let request = wire::signal_workflow_request(run.id(), run.definition_name(), signal)
-        .map_err(reason_of_invalid::<N>)?;
+    let request = wire::signal_workflow_request(run.id(), run.definition_name(), signal);
+    let request = route.accepted::<_, _, N>(CallName::Signal, request).await?;
     match route
         .run::<SignalWorkflowInCaller>(InCaller {
             database,
@@ -355,8 +393,10 @@ pub(crate) async fn signal_or_start_held<
     key: &Once,
     signal: SignalCall<P, R, K>,
 ) -> Result<(S::Run, String), N> {
-    let request = wire::signal_or_start_request(route.specs(), call, key, signal)
-        .map_err(reason_of_invalid::<N>)?;
+    let request = wire::signal_or_start_request(route.specs(), call, key, signal);
+    let request = route
+        .accepted::<_, _, N>(CallName::SignalOrStart, request)
+        .await?;
     match route
         .run::<SignalOrStartWorkflowInCaller>(InCaller {
             database,
@@ -388,8 +428,8 @@ pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefu
 ) -> Result<R, N> {
     match source.to_run_id() {
         RunId::Task(id) => {
-            let request = wire::rerun_task_request(&id, None, reason, source.rerun_task_name())
-                .map_err(reason_of_invalid::<N>)?;
+            let request = wire::rerun_task_request(&id, None, reason, source.rerun_task_name());
+            let request = route.accepted::<_, _, N>(CallName::Rerun, request).await?;
             match route
                 .run::<RerunTaskRunInCaller>(InCaller {
                     database: CallerDatabaseWire::Horsies,
@@ -416,8 +456,8 @@ pub(crate) async fn rerun_written<C: CallerConnection, R: RunRef, N: FromAnyRefu
                 reason,
                 source.rerun_workflow_target(),
                 source.rerun_workflow_form(),
-            )
-            .map_err(reason_of_invalid::<N>)?;
+            );
+            let request = route.accepted::<_, _, N>(CallName::Rerun, request).await?;
             match route
                 .run::<RerunWorkflowRunInCaller>(InCaller {
                     database: CallerDatabaseWire::Horsies,
@@ -450,8 +490,8 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
 ) -> Result<(R, String), N> {
     match source.to_run_id() {
         RunId::Task(id) => {
-            let request = wire::rerun_task_request(&id, key, reason, source.rerun_task_name())
-                .map_err(reason_of_invalid::<N>)?;
+            let request = wire::rerun_task_request(&id, key, reason, source.rerun_task_name());
+            let request = route.accepted::<_, _, N>(CallName::Rerun, request).await?;
             match route
                 .run::<RerunTaskRunInCaller>(InCaller {
                     database,
@@ -486,8 +526,8 @@ pub(crate) async fn rerun_held<C: CallerConnection, R: RunRef, N: FromAnyRefusal
                 reason,
                 source.rerun_workflow_target(),
                 source.rerun_workflow_form(),
-            )
-            .map_err(reason_of_invalid::<N>)?;
+            );
+            let request = route.accepted::<_, _, N>(CallName::Rerun, request).await?;
             match route
                 .run::<RerunWorkflowRunInCaller>(InCaller {
                     database,

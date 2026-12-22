@@ -4,8 +4,9 @@ required literal field with different values keeps them apart."""
 from __future__ import annotations
 
 import dataclasses
+import enum
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 import pydantic
 
@@ -60,6 +61,31 @@ class _TagB:
     x: int
 
 
+class _Color(enum.Enum):
+    RED = 'red'
+
+
+@dataclasses.dataclass(frozen=True)
+class _TagOfAnEnum:
+    kind: Literal[_Color.RED]
+    x: int
+
+
+@dataclasses.dataclass(frozen=True)
+class _TagOfAText:
+    kind: Literal['red']
+    x: int
+
+
+class _WithNote(TypedDict):
+    x: int
+    note: NotRequired[str]
+
+
+class _Bare(TypedDict):
+    x: int
+
+
 class _ModelA(pydantic.BaseModel):
     x: int
 
@@ -110,6 +136,19 @@ def test_a_union_whose_members_have_different_required_fields_is_accepted() -> N
 
 def test_a_union_of_records_with_a_required_literal_field_of_different_values_is_accepted() -> None:
     assert isinstance(_create(_TagA | _TagB), horsies.Ok)
+
+
+def test_an_enum_member_and_its_text_in_a_literal_field_do_not_tell_two_records_apart() -> None:
+    # Both records are written as `{"kind": "red", "x": 1}`.
+    checked = horsies.check(horsies.Definitions(tasks=(_task(_TagOfAnEnum | _TagOfAText),)))
+    assert isinstance(checked, horsies.Err), checked
+    assert [problem.code for problem in checked.error.problems] == [horsies.CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP]
+
+
+def test_a_member_that_a_typed_dict_can_leave_out_does_not_tell_two_records_apart() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_task(_WithNote | _Bare),)))
+    assert isinstance(checked, horsies.Err), checked
+    assert [problem.code for problem in checked.error.problems] == [horsies.CheckProblemCode.RECORD_UNION_MEMBERS_OVERLAP]
 
 
 def test_a_union_of_two_pydantic_models_that_accept_the_same_fields_is_refused() -> None:

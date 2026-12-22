@@ -12,7 +12,9 @@
 )]
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 
 use super::*;
 use crate::check::CheckText;
@@ -104,6 +106,28 @@ fn a_second_context_call_while_one_runs_is_refused_and_the_latch_releases_at_the
     drop(first);
     assert!(!latch.is_held());
     assert!(latch.begin_call().is_ok());
+}
+
+#[tokio::test]
+async fn a_wait_for_the_end_of_a_call_ends_when_the_call_releases_the_latch() {
+    let latch = CallLatch::new();
+    let call = latch.begin_call().expect("no call holds the latch");
+    let mut released = Box::pin(latch.released());
+    let first = std::future::poll_fn(|cx| Poll::Ready(released.as_mut().poll(cx))).await;
+    assert!(first.is_pending(), "the call runs");
+    drop(call);
+    released.await;
+    assert!(!latch.is_held());
+}
+
+#[tokio::test]
+async fn a_wait_for_the_end_of_a_call_sees_an_end_before_its_first_poll() {
+    let latch = CallLatch::new();
+    let call = latch.begin_call().expect("no call holds the latch");
+    let released = latch.released();
+    drop(call);
+    released.await;
+    assert!(!latch.is_held());
 }
 
 #[test]

@@ -19,11 +19,19 @@
 //!   is dropped when the cancel grace of its task passed, as the body of a task
 //!   run is. The grace ends before the time limit of the wake-up, and a wake-up
 //!   that has no time left gives none ([`run_body_in`]).
-//! - No attempt starts beside the work of the attempt before it. The drop of a
-//!   body asks its work to stop. The end of a stopped attempt, and an end that
-//!   starts another attempt, are written when nothing of the attempt runs any
-//!   more ([`InlineAttemptScope::all_ended`]). Work that does not stop makes
-//!   its wake-up a stuck occupant of its seat.
+//! - No attempt starts beside the work of the attempt before it. The end of a
+//!   stopped attempt says that the attempt stopped, so it is written when
+//!   nothing of the attempt runs any more ([`InlineAttemptScope::all_ended`]).
+//!   The end of a body that ended by itself is written at once: work that the
+//!   body left never holds back its result. The next attempt runs in a later
+//!   wake-up, and this wake-up suspends when nothing of its code and of the work
+//!   that the code left runs any more ([`WakeUpBodyScope::all_ended`]). So the
+//!   next attempt begins at the later of its retry time and the end of that
+//!   work. Work that does not stop makes its wake-up a stuck occupant of its
+//!   seat.
+//! - No attempt begins in a wake-up that is over: its time limit passed, or its
+//!   worker stops. The begin writes nothing, and the next wake-up begins the
+//!   attempt, as for a database step.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -41,7 +49,7 @@
 //!   verbatim without re-running the closure.
 
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
-use crate::workflow_engine::durable::step_definitions::{require_step_listed_on, StepDefinition};
+use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -52,7 +60,7 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
+    checkout_batch, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -66,8 +74,8 @@ use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::core::lifecycle::ExitFacts;
 use crate::core::task::error::ErrorCodeText;
 use crate::core::task::{
-    AttemptLineage, AttemptOrigin, AttemptPlace, ClaimedPlace, RerunEpoch, RootOrigin, TaskAttempt,
-    TaskRunOrigin,
+    AttemptLineage, AttemptOrigin, AttemptPlace, BuiltInTaskCode, ClaimedPlace, RerunEpoch,
+    RootOrigin, TaskAttempt, TaskRunOrigin,
 };
 use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -77,7 +85,7 @@ use crate::db::{
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
-use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope};
+use crate::worker::executor::child_host::{CancelCause, Fire, InlineAttemptScope, WakeUpBodyScope};
 use crate::worker::executor::protocol::{WakeUpPhase, STUCK_REPORT_DELAY};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::worker::retry::{
@@ -97,9 +105,7 @@ use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{
-    DetailTarget, QuarantineDetail, StepDefinitionMiss, UnreadableRecord,
-};
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_inline_lock_workflow_run_excl",
@@ -124,15 +130,6 @@ pub(crate) fn step_attempt_claimed_at(
         _ => began_at,
     }
 }
-
-static LOOKUP_TASK_NAME_META: TypedStatement = TypedStatement::new(
-    "durable_inline_lookup_task_name",
-    "SELECT t.task_name_id, t.options_id, o.options \
-     FROM horsies.horsies_task_names t \
-     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
-     WHERE t.name = $1",
-    &[ParameterType::Text],
-);
 
 static INSERT_DIRECT_STEP_TASK_RUN_WITH_FEED: TypedStatement = TypedStatement::new(
     "durable_inline_insert_task_run_with_feed",
@@ -264,6 +261,15 @@ pub enum InlineStepBodyError {
         error_data: Option<Vec<u8>>,
         retryable: bool,
     },
+    /// The body ended with a built-in code (a returned failed outcome, an
+    /// output that does not encode): the step ends with that code, as the
+    /// attempt of a queued task run does.
+    BuiltIn {
+        error_code: BuiltInTaskCode,
+        error_message: Option<String>,
+        error_data: Option<Vec<u8>>,
+        retryable: bool,
+    },
     /// Unhandled runtime failure (`TASK_EXCEPTION`).
     Unhandled { message: String, retryable: bool },
 }
@@ -375,25 +381,35 @@ fn checked_step_attempt_facts(
     })
 }
 
+/// What an inline step uses of the wake-up that runs it.
+pub(crate) struct WakeUpOfInlineStep<'a> {
+    pub(crate) phase: &'a WakeUpPhaseTracker,
+    /// The time limit of the wake-up.
+    pub(crate) deadline: Instant,
+    /// The stop of the wake-up.
+    pub(crate) cancel: &'a CancellationToken,
+    /// The scope of the body that makes the call. It makes the scope of each
+    /// attempt, so the wake-up waits for the work that the attempt leaves.
+    pub(crate) work: &'a WakeUpBodyScope,
+}
+
 /// Executes a durable inline step (`kind = 2`, `invocation = 2`) under
 /// `WakeUpPhase::InlineStep`, persisting the live begin facts BEFORE executing
 /// the body and writing the attempt end exclusively through
 /// `horsies_end_task_run_batch`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_inline_step<F, Fut>(
     pool: &CorePool,
     log: StatementLog,
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
-    phase: &WakeUpPhaseTracker,
-    wake_up_deadline: Instant,
-    cancel: &CancellationToken,
+    wake_up: &WakeUpOfInlineStep<'_>,
     mut body: F,
 ) -> Result<InlineStepOutcome, DurableBodyError>
 where
     F: FnMut(InlineAttemptFacts, Vec<u8>) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send,
 {
+    let phase = wake_up.phase;
     let max_attempts = req.config.retry.max_attempts();
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
@@ -441,45 +457,31 @@ where
         meta,
     )?;
 
-    // Resolve registered task name (quarantine if undeclared).
-    let tn_rows = crate::broker::core_rows::query_on(
-        &mut conn,
-        log,
-        &LOOKUP_TASK_NAME_META.bind().value(&req.task_name).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(tn_row) = tn_rows.first() else {
-        return Err(DurableBodyError::Quarantine(
-            QuarantineDetail::StepNotInDefinitions {
-                step_seq: req.step_seq,
-                target: DetailTarget::task(&req.task_name),
-                miss: StepDefinitionMiss::NotRegistered,
-            },
-        ));
-    };
-    let task_name_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "task_name_id")?;
-    let options_id: i32 = column(tn_row, &LOOKUP_TASK_NAME_META, "options_id")?;
-    let stored_options: Vec<u8> = column(tn_row, &LOOKUP_TASK_NAME_META, "options")?;
-    require_step_listed_on(
+    let ListedTask {
+        task_name_id,
+        options_id,
+        stored_options,
+    } = listed_task_on(
         &mut conn,
         log,
         req.workflow_version_id,
         req.step_seq,
-        StepDefinition::Task {
-            task_name_id,
-            name: &req.task_name,
-        },
+        &req.task_name,
         deadline,
     )
     .await?;
     drop(conn);
 
     {
+        let time = WakeUpTimeLeft {
+            limit: wake_up.deadline,
+            stop: wake_up.cancel,
+        };
         // 1. Synchronous fenced begin transaction (writes inline_attempt_* live facts
         //    + horsies_task_runs + horsies_feed_pending before running body).
         let begin_res = {
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
+            time.for_a_new_attempt(req)?;
             begin_inline_attempt_tx(
                 pool,
                 log,
@@ -492,6 +494,7 @@ where
                 options_id,
                 max_attempts,
                 &encoded_input,
+                &time,
                 deadline,
             )
             .await?
@@ -511,15 +514,12 @@ where
 
         // 2. Run body under WakeUpPhase::InlineStep bounded by wake-up remaining time
         //    and optional per-attempt timeout.
-        let time = WakeUpTimeLeft {
-            limit: wake_up_deadline,
-            stop: cancel,
-        };
-        let work = InlineAttemptScope::new(attempt_facts_of(req, task_run_id, attempt)?);
         let bounds = InlineAttemptBounds {
             timeout: req.config.attempt_timeout,
             cancel_grace: cancel_grace_of(&stored_options),
         };
+        let facts = attempt_facts_of(req, task_run_id, attempt)?;
+        let work = wake_up.work.attempt(facts, bounds.cancel_grace);
         let ended_body = if time.is_over() {
             bounds.ended_with(BodyRunOutcome::WakeUpTimeLimitHit(LimitFiredAt::BeforeBody))
         } else {
@@ -555,10 +555,11 @@ where
         };
         let _end_phase = phase.enter(end_phase);
         let end = attempt_end_of(codec, req, attempt, body_outcome)?;
-        if end.follows_the_end_of_all_work() {
+        if end.says_that_the_attempt_stopped() {
             // A time limit that passes in this wait passed in the step's own code.
             let _inline_phase = phase.enter(WakeUpPhase::InlineStep);
-            work.all_ended(grace_left).await;
+            work.all_ended(wake_up.work.time_to_the_later_rounds(grace_left))
+                .await;
         }
         let begun = BegunInlineAttempt {
             req,
@@ -745,8 +746,8 @@ where
 /// Where the wake-up time limit fired for an inline step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LimitFiredAt {
-    /// Before the inline body started, during `begin_inline_attempt_tx`
-    /// (a Horsies DB call).
+    /// Before the inline body started, while the begin of its attempt was
+    /// committed (a Horsies DB call).
     BeforeBody,
     /// While the inline body ran under `WakeUpPhase::InlineStep`.
     InBody,
@@ -771,19 +772,17 @@ enum InlineAttemptEnd {
 }
 
 impl InlineAttemptEnd {
-    /// Whether this end is written only when nothing of its attempt runs any
-    /// more: the end of a stopped attempt, because it says that the attempt
-    /// stopped, and an end that starts another attempt, because no attempt
-    /// starts beside the work of the one before it. The end of a body that
-    /// ended, and that no attempt follows, waits for nothing: work that does
-    /// not stop never costs the result of its attempt. Pure.
-    fn follows_the_end_of_all_work(&self) -> bool {
+    /// Whether this is the end of a stopped attempt. It says that the attempt
+    /// stopped, so it is written when nothing of the attempt runs any more. The
+    /// end of a body that ended by itself is written at once, also when another
+    /// attempt follows: its retry delay counts from that end, and the wake-up
+    /// waits for the work that the body left before it suspends. Pure.
+    fn says_that_the_attempt_stopped(&self) -> bool {
         match self {
             Self::Succeeded(_) => false,
-            Self::Failed(failure) => match (failure.cause, failure.after) {
-                (InlineFailureCause::AttemptTimeout | InlineFailureCause::WakeUpStopped, _)
-                | (InlineFailureCause::BodyEnded, AfterFailure::RetryAfter(_)) => true,
-                (InlineFailureCause::BodyEnded, AfterFailure::EndStep) => false,
+            Self::Failed(failure) => match failure.cause {
+                InlineFailureCause::AttemptTimeout | InlineFailureCause::WakeUpStopped => true,
+                InlineFailureCause::BodyEnded => false,
             },
         }
     }
@@ -881,6 +880,18 @@ fn attempt_end_of(
             error_message,
             error_data: error_data.and_then(|plain| recorded_error_data(codec, req, plain)),
             after: after_declared_failure(retry, attempt, &error_code, retryable),
+        },
+        BodyRunOutcome::Err(InlineStepBodyError::BuiltIn {
+            error_code,
+            error_message,
+            error_data,
+            retryable,
+        }) => InlineFailure {
+            cause: InlineFailureCause::BodyEnded,
+            error_code: ErrorCodeText::engine_written(error_code.as_str()),
+            error_message,
+            error_data: error_data.and_then(|plain| recorded_error_data(codec, req, plain)),
+            after: after_declared_failure(retry, attempt, error_code.as_str(), retryable),
         },
         BodyRunOutcome::Err(InlineStepBodyError::Unhandled { message, retryable }) => {
             let code = BuiltInCode::UnhandledException;
@@ -995,14 +1006,28 @@ enum NextEndWrite {
 }
 
 impl WakeUpTimeLeft<'_> {
-    /// The time up to the time limit; zero when it passed.
+    /// The time up to the time limit; zero when it passed. It reads the clock of
+    /// the timers that stop the body.
     fn left(&self) -> Duration {
-        self.limit.saturating_duration_since(Instant::now())
+        self.limit
+            .saturating_duration_since(tokio::time::Instant::now().into_std())
     }
 
     /// Whether the wake-up passed its time limit, or was stopped.
     fn is_over(&self) -> bool {
         self.stop.is_cancelled() || self.left().is_zero()
+    }
+
+    /// Whether an attempt of the step `req` may begin now.
+    ///
+    /// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over.
+    fn for_a_new_attempt(&self, req: &InlineStepRequest) -> Result<(), DurableBodyError> {
+        match self.is_over() {
+            false => Ok(()),
+            true => Err(DurableBodyError::WakeUpTimeLimit {
+                step_seq: req.step_seq,
+            }),
+        }
     }
 
     /// Waits for `wait`, or for the time left when that is shorter, before the
@@ -1080,6 +1105,13 @@ enum InlineBeginStatus {
     RunAbsent,
 }
 
+/// Writes the begin of the next attempt of the step `req` in one transaction.
+/// It is not committed when the time `time` of the wake-up is over by then.
+///
+/// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over: the
+/// transaction is rolled back, and the next wake-up begins the attempt.
+/// [`DurableBodyError::RunNotActive`] for a run that is paused or in its ending,
+/// and a failed statement.
 #[allow(clippy::too_many_arguments)]
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
@@ -1093,6 +1125,7 @@ async fn begin_inline_attempt_tx(
     options_id: i32,
     max_attempts: i16,
     encoded_input: &[u8],
+    time: &WakeUpTimeLeft<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -1344,6 +1377,7 @@ async fn begin_inline_attempt_tx(
             .await?;
         }
 
+        time.for_a_new_attempt(req)?;
         Ok(InlineBeginStatus::Begun { attempt, began_at })
     }
     .await;

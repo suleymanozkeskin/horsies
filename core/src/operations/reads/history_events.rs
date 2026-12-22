@@ -35,7 +35,8 @@ use crate::core::value_codec::{
 };
 use crate::feed::decode::{failed_end_cause_of_code, workflow_end_cause_of_stored};
 use crate::feed::event::{
-    RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    EndRequestReason, RunOrigin, SignalDelivery, WakeUpEndFacts, WorkflowRunEndCause,
+    WorkflowRunEvent,
 };
 use crate::feed::packed::{FeedEventKind, PackedEvent};
 use crate::workflow_engine::hooks::end_cause::ending_event_cause;
@@ -56,8 +57,6 @@ pub enum HistoryBuildError {
     EndRequestPayload(String),
     #[error("the value codec refuses the end request payload: {0}")]
     EndRequestCodecRefused(String),
-    #[error("the end request payload is erased by the key of the run")]
-    EndRequestErased(crate::core::value_codec::ValueErased),
 }
 
 /// One event of the history before its names are decoded.
@@ -397,6 +396,56 @@ fn stored_event(
     )))
 }
 
+/// The end request of the run, from its stored payload. A payload that the
+/// value codec erased leaves the reason unknown; the run row still holds the
+/// end of the window, which the same transaction wrote.
+fn end_request_event(
+    detail: &WorkflowRunDetail,
+    row: &SignalRow,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowRunEvent, HistoryBuildError> {
+    let run = detail.run.workflow_run_id;
+    let context = CodecContext::new(
+        CodecRole::SignalPayload,
+        CodecRoot::workflow_run(detail.run.root_workflow_run_id),
+    );
+    match decode_stored_bytes(codec, &row.payload, &context) {
+        Ok(plain) => {
+            let requested =
+                decode_end_request_payload(&plain).map_err(HistoryBuildError::EndRequestPayload)?;
+            Ok(WorkflowRunEvent::EndRequested {
+                run,
+                window_ends_at: requested.window_ends_at,
+                reason: EndRequestReason::Given(requested.reason),
+            })
+        }
+        Err(ValueCodecError::Erased(_)) => {
+            let window_ends_at = detail.run.end_window_ends_at.ok_or_else(|| {
+                HistoryBuildError::Shape(
+                    "a run with an accepted end request holds no end of its window".to_owned(),
+                )
+            })?;
+            Ok(WorkflowRunEvent::EndRequested {
+                run,
+                window_ends_at,
+                reason: EndRequestReason::Erased,
+            })
+        }
+        Err(
+            refused @ (ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }),
+        ) => Err(HistoryBuildError::EndRequestCodecRefused(
+            refused.to_string(),
+        )),
+        Err(
+            other @ (ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }),
+        ) => Err(HistoryBuildError::EndRequestPayload(other.to_string())),
+    }
+}
+
 /// The event of an accepted signal: the signal, or the end request.
 fn signal_event(
     detail: &WorkflowRunDetail,
@@ -405,37 +454,7 @@ fn signal_event(
 ) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = detail.run.workflow_run_id;
     if row.name == crate::broker::registries::RESERVED_END_REQUEST_SIGNAL {
-        let context = CodecContext::new(
-            CodecRole::SignalPayload,
-            CodecRoot::workflow_run(detail.run.root_workflow_run_id),
-        );
-        let plain = match decode_stored_bytes(codec, &row.payload, &context) {
-            Ok(plain) => plain,
-            Err(ValueCodecError::Erased(erased)) => {
-                return Err(HistoryBuildError::EndRequestErased(erased))
-            }
-            Err(
-                refused @ (ValueCodecError::CodecPanicked { .. }
-                | ValueCodecError::CodecMissingForEncodedValue { .. }
-                | ValueCodecError::MalformedHeader { .. }),
-            ) => {
-                return Err(HistoryBuildError::EndRequestCodecRefused(
-                    refused.to_string(),
-                ))
-            }
-            Err(
-                other @ (ValueCodecError::StoredSizeExceeded { .. }
-                | ValueCodecError::KeyTextTooLong { .. }
-                | ValueCodecError::RecordedValueTooLarge { .. }),
-            ) => return Err(HistoryBuildError::EndRequestPayload(other.to_string())),
-        };
-        let requested =
-            decode_end_request_payload(&plain).map_err(HistoryBuildError::EndRequestPayload)?;
-        return Ok(WorkflowRunEvent::EndRequested {
-            run,
-            window_ends_at: requested.window_ends_at,
-            reason: requested.reason,
-        });
+        return end_request_event(detail, row, codec);
     }
     let delivery = match row.accept_answer {
         1 => SignalDelivery::Delivered,

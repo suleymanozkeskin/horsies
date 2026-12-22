@@ -188,7 +188,9 @@ def test_the_replay_report_has_no_groups_field() -> None:
 def test_a_child_boot_failure_chooses_the_core_cause_and_encodes_its_frame() -> None:
     assert child_main._boot_failure_cause(OSError(errno.EMFILE, 'too many files')) == ('RESOURCE_SHORTAGE', 'EMFILE')
     assert child_main._boot_failure_cause(OSError(errno.EINVAL, 'bad')) == ('TASK_LOOP_CREATE_FAILED', None)
-    frame = core.encode_boot_failed_frame('RESOURCE_SHORTAGE', 'EMFILE', 'OSError', 'OSError: too many files')
+    assert child_main._boot_failure_cause(OSError(errno.EMFILE, 'too many files'), 'APP_LOAD_FAILED') == ('RESOURCE_SHORTAGE', 'EMFILE')
+    assert child_main._boot_failure_cause(ImportError('no module'), 'APP_LOAD_FAILED') == ('APP_LOAD_FAILED', None)
+    frame = core.encode_boot_failed_frame('RESOURCE_SHORTAGE', 'EMFILE', 'OSError', 'too many files')
     assert isinstance(frame, bytes) and len(frame) > 0
     with pytest.raises(ValueError, match='unknown boot failure cause'):
         core.encode_boot_failed_frame('NOT_A_CAUSE', None, 'E', 'd')

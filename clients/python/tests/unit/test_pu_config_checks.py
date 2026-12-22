@@ -5,13 +5,16 @@ configuration in one `InvalidConfig`."""
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from collections.abc import Callable
-from typing import Any
+from pathlib import Path
+from typing import Any, TypedDict, cast
 
 import pytest
 
 import horsies
+from horsies.core.client_checks.bounds import WIRE_COUNT_FIELDS
 from tests.flow_support import Num, ok_task
 
 DEFINITIONS = horsies.Definitions(tasks=(ok_task,))
@@ -594,3 +597,172 @@ def test_a_queue_priority_outside_the_signed_16_bit_wire_range_is_an_invalid_con
         horsies.Definitions(tasks=(pu_priority_wire,)), database=horsies.Database(url=URL)
     )
     assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+
+
+# --- the values of the settings that the bridge cannot read ------------------------------------------------------
+
+ABOVE_32_BITS = 2**32
+LONE_SURROGATE = 'a\ud800b'
+
+
+class Settings(TypedDict, total=False):
+    database: horsies.Database
+    worker: horsies.Worker
+    app_databases: tuple[horsies.AppDatabase, ...]
+    telemetry: horsies.Telemetry
+
+
+def _create_with(settings: Settings) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
+    return horsies.AsyncHorsies.create(
+        horsies.Definitions(),
+        database=settings.get('database', horsies.Database(url=URL)),
+        worker=settings.get('worker'),
+        app_databases=settings.get('app_databases', ()),
+        telemetry=settings.get('telemetry', horsies.Telemetry()),
+    )
+
+
+def _isolated(
+    *, count: int = 1, recycle_after_count: int | None = None, prefetch_buffer: int | None = None,
+    workflows: horsies.WorkflowPolicy | None = None,
+) -> Settings:
+    group = horsies.IsolatedProcesses(count=count, recycle_after_count=recycle_after_count)
+    return {'worker': horsies.Worker('w', isolated=group, prefetch_buffer=prefetch_buffer, workflows=workflows)}
+
+
+def _shared_async(
+    *, count: int = 1, seats_per_process: int = 1, database_step_connections: int = 0,
+    recycle_after_count: int | None = None,
+) -> Settings:
+    group = horsies.SharedAsyncProcesses(
+        count=count,
+        seats_per_process=seats_per_process,
+        max_drain_time=SECONDS,
+        database_step_connections=database_step_connections,
+        recycle_after_count=recycle_after_count,
+    )
+    return {'worker': horsies.Worker('w', shared_async=group)}
+
+
+def _shared_thread(
+    *, count: int = 1, seats_per_process: int = 1, database_step_connections: int = 0,
+    recycle_after_count: int | None = None,
+) -> Settings:
+    group = horsies.SharedThreadProcesses(
+        count=count,
+        seats_per_process=seats_per_process,
+        max_drain_time=SECONDS,
+        database_step_connections=database_step_connections,
+        recycle_after_count=recycle_after_count,
+    )
+    return {'worker': horsies.Worker('w', shared_thread=group)}
+
+
+LISTEN = horsies.RelayWake.listen_on_database_url()
+
+
+def _app_database(
+    *, name: str = 'ledger', url: str = URL, relay_wake: horsies.RelayWake = LISTEN, schema: str = 'public'
+) -> Settings:
+    return {'app_databases': (horsies.AppDatabase(name, url=url, relay_wake=relay_wake, schema=schema),)}
+
+
+UNREADABLE_COUNTS: dict[str, Settings] = {
+    'database.pool_size': {'database': horsies.Database(url=URL, pool_size=ABOVE_32_BITS)},
+    'worker.isolated.count': _isolated(count=ABOVE_32_BITS),
+    'worker.isolated.recycle_after_count': _isolated(recycle_after_count=ABOVE_32_BITS),
+    'worker.shared_async.count': _shared_async(count=ABOVE_32_BITS),
+    'worker.shared_async.seats_per_process': _shared_async(seats_per_process=ABOVE_32_BITS),
+    'worker.shared_async.database_step_connections': _shared_async(database_step_connections=ABOVE_32_BITS),
+    'worker.shared_async.recycle_after_count': _shared_async(recycle_after_count=ABOVE_32_BITS),
+    'worker.shared_thread.count': _shared_thread(count=ABOVE_32_BITS),
+    'worker.shared_thread.seats_per_process': _shared_thread(seats_per_process=ABOVE_32_BITS),
+    'worker.shared_thread.database_step_connections': _shared_thread(database_step_connections=ABOVE_32_BITS),
+    'worker.shared_thread.recycle_after_count': _shared_thread(recycle_after_count=ABOVE_32_BITS),
+    'worker.workflows.wake_up_crash_limit': _isolated(
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=ABOVE_32_BITS)
+    ),
+    'worker.prefetch_buffer': _isolated(prefetch_buffer=ABOVE_32_BITS),
+}
+
+
+@pytest.mark.parametrize('path', UNREADABLE_COUNTS)
+def test_a_count_above_32_bits_is_a_problem_of_its_setting_and_not_a_raise(path: str) -> None:
+    code, subject, detail = _only_problem(_create_with(UNREADABLE_COUNTS[path]))
+    assert (code, subject) == (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, f'config {path}')
+    assert detail == f'{path} is 4294967296; it is 0 to 4294967295'
+
+
+def test_the_counts_of_the_settings_are_the_numbers_that_the_bridge_reads_with_32_bits() -> None:
+    source = (Path(__file__).parents[2] / 'bridge' / 'src' / 'parse_config.rs').read_text(encoding='utf-8')
+    read_with_32_bits = set(re.findall(r'(?:req|opt)_u32\(&?\w+, "(\w+)"\)', source))
+    assert read_with_32_bits - {'line', 'column'} == WIRE_COUNT_FIELDS
+    assert {path.rsplit('.', 1)[-1] for path in UNREADABLE_COUNTS} == WIRE_COUNT_FIELDS
+
+
+UNREADABLE_TEXTS: dict[str, tuple[horsies.CheckProblemCode, Settings]] = {
+    'database.url': (
+        horsies.CheckProblemCode.DATABASE_URL_MALFORMED,
+        {'database': horsies.Database(url=LONE_SURROGATE)},
+    ),
+    'database.pooler_session_url': (
+        horsies.CheckProblemCode.DATABASE_URL_MALFORMED,
+        {'database': horsies.Database(url=URL, pooler_session_url=LONE_SURROGATE)},
+    ),
+    'app_databases.ledger.url': (
+        horsies.CheckProblemCode.DATABASE_URL_MALFORMED,
+        _app_database(url=LONE_SURROGATE),
+    ),
+    'app_databases.ledger.relay_wake.session_url': (
+        horsies.CheckProblemCode.DATABASE_URL_MALFORMED,
+        _app_database(relay_wake=horsies.RelayWake.listen_on_session_url(LONE_SURROGATE)),
+    ),
+    'app_databases.ledger.schema': (
+        horsies.CheckProblemCode.TEXT_NOT_UTF8,
+        _app_database(schema=LONE_SURROGATE),
+    ),
+    'app_databases.a\\ud800b': (horsies.CheckProblemCode.TEXT_NOT_UTF8, _app_database(name=LONE_SURROGATE)),
+    'worker.name': (
+        horsies.CheckProblemCode.TEXT_NOT_UTF8,
+        {'worker': horsies.Worker(LONE_SURROGATE, isolated=horsies.IsolatedProcesses(count=1))},
+    ),
+    'telemetry.otlp_trace': (
+        horsies.CheckProblemCode.TEXT_NOT_UTF8,
+        {'telemetry': horsies.Telemetry(otlp_trace_endpoint=LONE_SURROGATE)},
+    ),
+}
+
+
+@pytest.mark.parametrize('path', UNREADABLE_TEXTS)
+def test_a_setting_text_that_utf_8_cannot_encode_is_a_problem_of_its_setting_and_not_a_raise(path: str) -> None:
+    expected, settings = UNREADABLE_TEXTS[path]
+    code, subject, detail = _only_problem(_create_with(settings))
+    assert (code, subject) == (expected, f'config {path}')
+    assert 'UTF-8 cannot encode' in detail
+    assert (subject + detail).encode('utf-8')
+
+
+def test_a_parent_cpu_outside_its_enum_is_a_problem_of_its_setting_and_not_a_raise() -> None:
+    # SAFETY: an untyped caller can pass a text in the place of the enum member; the test does the same.
+    given = cast('horsies.ParentCpu', 'ONE_CORE')
+    worker = horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=1), parent_cpu=given)
+    assert _only_problem(_create_with({'worker': worker})) == (
+        horsies.CheckProblemCode.VALUE_OUT_OF_BOUND,
+        'config worker.parent_cpu',
+        "parent_cpu is 'ONE_CORE'; it is one of SHARED, OWN_CORE",
+    )
+
+
+def test_every_unreadable_setting_of_one_app_database_with_an_unreadable_name_is_listed() -> None:
+    entry = horsies.AppDatabase(
+        LONE_SURROGATE, url=LONE_SURROGATE, relay_wake=horsies.RelayWake.poll(timedelta(milliseconds=1)), schema=''
+    )
+    created = _create_with({'app_databases': (entry, entry)})
+    name = 'config app_databases.a\\ud800b'
+    assert {(code, subject) for code, subject, _ in _problems(created)} == {
+        (horsies.CheckProblemCode.TEXT_NOT_UTF8, name),
+        (horsies.CheckProblemCode.APP_DATABASE_NAME_REPEATED, name),
+        (horsies.CheckProblemCode.DATABASE_URL_MALFORMED, f'{name}.url'),
+        (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, f'{name}.schema'),
+        (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, f'{name}.relay_wake.every_micros'),
+    }

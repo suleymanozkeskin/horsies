@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reviveFailedStep } from "../../horsies/src/engine/schema.ts";
+import { defineError } from "../../horsies/src/engine/definitions.ts";
+import { h, reviveFailedStep } from "../../horsies/src/engine/schema.ts";
 
 const ENDED_AT = new Date("2026-12-19T08:00:00.000Z");
 const FACTS = { endedAt: ENDED_AT, cancelCause: undefined, deadlineCause: undefined };
@@ -50,5 +51,27 @@ describe("reviveFailedStep", () => {
 
   it("a failure cause of a workflow run and a built-in code are SystemFailure", () => {
     assert.deepEqual([reasonOf("FAILED_BY_OPERATOR")["kind"], reasonOf("UNHANDLED_EXCEPTION")["kind"]], ["SYSTEM_FAILURE", "SYSTEM_FAILURE"]);
+  });
+
+  for (const [members, sku] of [
+    ["needed", h.string()],
+    ["optional", h.optional(h.string())],
+  ] as const) {
+    it(`a declared error whose data is not stored does not read, also when its members are ${members}`, () => {
+      const declared = defineError("OUT_OF_STOCK", h.object({ sku }));
+      const revived = reviveFailedStep("test", "OUT_OF_STOCK", undefined, undefined, [declared], FACTS);
+
+      assert.ok(!revived.ok, JSON.stringify(revived));
+      assert.equal(revived.error.kind, "ERROR_DATA_NOT_STORED");
+      assert.match(revived.error.message, /the data of the error 'OUT_OF_STOCK' is not stored/u);
+    });
+  }
+
+  it("a declared error whose optional members were left out reads with no member", () => {
+    const declared = defineError("OUT_OF_STOCK", h.object({ sku: h.optional(h.string()) }));
+    const revived = reviveFailedStep("test", "OUT_OF_STOCK", undefined, {}, [declared], FACTS);
+
+    assert.ok(revived.ok, JSON.stringify(revived));
+    assert.deepEqual(revived.value, { kind: "OUT_OF_STOCK" });
   });
 });

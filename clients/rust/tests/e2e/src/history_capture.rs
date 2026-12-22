@@ -56,6 +56,14 @@ fn end_cause_text(cause: &Option<horsies::WorkflowRunEndCause>) -> Option<String
     })
 }
 
+/// The reason of an end request: its text, or the marker of an erased one.
+pub(crate) fn end_request_reason_json(reason: &horsies::EndRequestReason) -> Value {
+    match reason {
+        horsies::EndRequestReason::Given(text) => json!(text),
+        horsies::EndRequestReason::Erased(_) => json!({"kind": "END_REQUEST_REASON_ERASED"}),
+    }
+}
+
 fn event_json(event: &WorkflowRunEvent) -> Value {
     match event {
         WorkflowRunEvent::Started {
@@ -137,7 +145,7 @@ fn event_json(event: &WorkflowRunEvent) -> Value {
         WorkflowRunEvent::EndRequested { run, reason, .. } => json!({
             "event": "EndRequested",
             "run": run_id_text(run),
-            "reason": reason,
+            "reason": end_request_reason_json(reason),
         }),
         WorkflowRunEvent::EndHookNotStarted {
             run,

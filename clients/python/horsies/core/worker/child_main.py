@@ -9,13 +9,15 @@ Execution:
 - Installs signal handlers before importing user code.
 - Starts an `asyncio` event loop on the main thread with a 100 ms `CoreHostLoop.turned()`
   ticker while `horsies._core.serve_child_blocking(...)` runs in a background thread.
-- Exits via `os._exit(exit_code)` so core controls child shutdown and exit codes.
+- Exits via `os._exit(exit_code)` so core controls child shutdown and exit codes, after the last output of the child
+  (`end_child`).
 """
 
 from __future__ import annotations
 # pyright: reportPrivateUsage=false
 
 import asyncio
+import atexit
 import errno
 import os
 import signal
@@ -28,8 +30,11 @@ from typing import TYPE_CHECKING, Final, Literal, NoReturn
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
 from horsies.core.compile import compile_app_code
+from horsies.core.exception_text import exception_message
+from horsies.core.settings import forget_app_locator
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
+from horsies.core.worker.child_loop import set_executor_and_task_factory
 
 if TYPE_CHECKING:
     from horsies._app import ValueCodec, Worker
@@ -85,9 +90,16 @@ def extract_app_parts(app_obj: object) -> AppParts:
     )
 
 
-def _boot_failure_cause(error: BaseException) -> tuple[str, str | None]:
+type RepeatingBootCause = Literal['APP_LOAD_FAILED', 'TASK_LOOP_CREATE_FAILED']
+"""The core boot failure causes that the next boot of the same code meets again: the app, or the program of the worker,
+raised before it could serve; the event loop of the bodies could not be created."""
+
+
+def _boot_failure_cause(
+    error: BaseException, repeating: RepeatingBootCause = 'TASK_LOOP_CREATE_FAILED'
+) -> tuple[str, str | None]:
     """The core boot failure cause of an error before the child host starts: a resource shortage for EMFILE,
-    ENFILE, ENOMEM or EAGAIN, else the event loop creation failure."""
+    ENFILE, ENOMEM or EAGAIN, which can clear, else `repeating`."""
     if isinstance(error, OSError) and error.errno is not None:
         shortage = {
             errno.EMFILE: 'EMFILE',
@@ -97,7 +109,7 @@ def _boot_failure_cause(error: BaseException) -> tuple[str, str | None]:
         }.get(error.errno)
         if shortage is not None:
             return ('RESOURCE_SHORTAGE', shortage)
-    return ('TASK_LOOP_CREATE_FAILED', None)
+    return (repeating, None)
 
 
 def _write_frame(socket_fd: int, frame: bytes) -> OSError | None:
@@ -115,19 +127,38 @@ def _write_frame(socket_fd: int, frame: bytes) -> OSError | None:
     return None
 
 
-def _report_boot_failure(socket_fd: int, error: BaseException) -> NoReturn:
-    """Write the core's `boot_failed` frame of an error before the child host starts, then exit with the boot
-    failed exit code."""
-    cause, shortage = _boot_failure_cause(error)
-    error_name = type(error).__name__
-    detail = f'{error_name}: {error}'
-    frame = _core.encode_boot_failed_frame(cause, shortage, error_name, detail)
+def report_boot_failure(socket_fd: int, error: BaseException, repeating: RepeatingBootCause) -> NoReturn:
+    """Tell the worker why this child cannot serve, then end the child with the boot failed exit code: write the core's
+    `boot_failed` frame of `error` on `socket_fd`. Call it only before the child host starts, which owns the socket."""
+    cause, shortage = _boot_failure_cause(error, repeating)
+    # A path in the text of an import error can hold bytes that are no UTF-8 (lone surrogates): the frame escapes them.
+    detail = exception_message(error).encode('utf-8', 'backslashreplace').decode('utf-8')
+    # The worker writes the name of the error before its text.
+    frame = _core.encode_boot_failed_frame(cause, shortage, type(error).__name__, detail)
     # The worker also learns the failure from the exit code below, so a failed write is reported on stderr and stops there.
     failure = _write_frame(socket_fd, frame)
     if failure is not None:
         sys.stderr.write(f'horsies child: cannot write the boot_failed frame: {failure}\n')
-        sys.stderr.flush()
-    os._exit(_core.protocol_numbers().boot_failed_exit_code)
+    end_child(_core.protocol_numbers().boot_failed_exit_code)
+
+
+def run_loop_until(host_ended: threading.Event, loop: asyncio.AbstractEventLoop) -> None:
+    """Run `loop` until the core host set `host_ended` and stopped the loop.
+
+    The core alone ends a child: every run of the child lives on the loop. Code of the app can stop the loop before
+    that, with `loop.stop()`, or with a `SystemExit` or a `KeyboardInterrupt` that leaves a callback or a task that a
+    body started (asyncio raises both out of the loop). The loop then runs again. The exit request of a task stays the
+    exception of that task; one line on stderr names it. No failure exits.
+    """
+    while not host_ended.is_set():
+        try:
+            loop.run_forever()
+        except (SystemExit, KeyboardInterrupt) as request:
+            sys.stderr.write(
+                f'horsies child: {type(request).__name__} left a callback or a task on the event loop of the task bodies; '
+                'the child goes on, because only the worker ends it\n'
+            )
+            sys.stderr.flush()
 
 
 # SAFETY: `app_obj` is the object that the locator names, of any type; `extract_app_parts` refuses anything but `AsyncHorsies` or `Horsies`.
@@ -142,8 +173,9 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     try:
         loop = asyncio.new_event_loop()
     except BaseException as error:
-        _report_boot_failure(socket_fd, error)
+        report_boot_failure(socket_fd, error, 'TASK_LOOP_CREATE_FAILED')
     asyncio.set_event_loop(loop)
+    set_executor_and_task_factory(loop)
     code_dict = compile_app_code(
         definitions,
         worker=worker,
@@ -203,7 +235,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
             pass
     ticker_task = loop.create_task(_heartbeat())
     try:
-        loop.run_forever()
+        run_loop_until(done_event, loop)
     finally:
         ticker_task.cancel()
         try:
@@ -218,6 +250,33 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
     return result_box[0]
+
+
+def _flush_output() -> None:
+    """Flush the standard streams, which `os._exit` does not do. A process with no stream has nothing to flush."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            stream.flush()
+        # kein-slop: ignore[no-swallowed-failure] -- the app closed the stream, or its reader is gone: the process ends either way
+        except (OSError, ValueError):
+            continue
+
+
+def end_child(exit_code: int) -> NoReturn:
+    """End this child process with `exit_code`, after its last output.
+
+    A child that stopped in order (code 0) runs its `atexit` handlers first, as every program that ends does: `logging`
+    flushes its handlers, and a tracing or an error library sends its last data. A handler that raises is reported by
+    `atexit`, and one that does not end is cut by the worker, which kills a child that has not ended in its stop time.
+    Every child then flushes the standard streams. The teardown of the interpreter is skipped: a thread that still runs
+    is cut.
+    """
+    if exit_code == 0:
+        atexit._run_exitfuncs()
+    _flush_output()
+    os._exit(exit_code)
 
 
 def write_bad_arguments_line(cause: str) -> None:
@@ -239,14 +298,13 @@ def main(argv: list[str] | None = None) -> None:
         sys.stderr.write('horsies child: bad arguments: no app locator (--app or HORSIES_APP_LOCATOR)\n')
         sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
+    forget_app_locator()
     try:
         app_obj = load_app_object(app_locator)
     except BaseException as exc:
-        sys.stderr.write(f'horsies child boot failed loading {app_locator!r}: {exc}\n')
-        sys.stderr.flush()
-        os._exit(nums.boot_failed_exit_code)
-    exit_code = run_child_with_app(socket_fd, worker_pid, app_obj)
-    os._exit(exit_code)
+        sys.stderr.write(f'horsies child boot failed loading {app_locator!r}: {exception_message(exc)}\n')
+        report_boot_failure(socket_fd, exc, 'APP_LOAD_FAILED')
+    end_child(run_child_with_app(socket_fd, worker_pid, app_obj))
 
 
 if __name__ == '__main__':

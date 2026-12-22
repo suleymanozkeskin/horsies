@@ -62,6 +62,13 @@ def _refusal(built: object, field: str) -> None:
     assert refusal.field == field
 
 
+# SAFETY: `built` is the call that a batch builder made, or the refusal of one item; the first assertion below reads which one it is.
+def _item_refusal(built: object, *, item: int, field: str) -> None:
+    assert isinstance(built, horsies.BatchItemRefused), built
+    assert built.item == item
+    _refusal(built.cause, field)
+
+
 def test_a_send_key_that_utf8_cannot_encode_is_refused() -> None:
     built = wire_sends.build_send_task_call(
         _task, 1, key=_once(_BAD), deadline=None, delay=None, priority=None, retention=None, queue=None
@@ -77,13 +84,13 @@ def test_a_start_key_that_utf8_cannot_encode_is_refused() -> None:
 
 
 def test_a_send_batch_item_key_that_utf8_cannot_encode_is_refused() -> None:
-    items: list[Any] = [horsies.KeyedSendItem(1, key=_once(_BAD))]
-    _refusal(wire_sends.build_send_batch_call(_task, items), 'items')
+    items: list[Any] = [horsies.KeyedSendItem(1, key=_once('good')), horsies.KeyedSendItem(1, key=_once(_BAD))]
+    _item_refusal(wire_sends.build_send_batch_call(_task, items), item=1, field='key')
 
 
 def test_a_start_batch_item_key_that_utf8_cannot_encode_is_refused() -> None:
-    items: list[Any] = [horsies.KeyedStartItem(1, key=_once(_BAD))]
-    _refusal(wire_sends.build_start_batch_call(_flow, items), 'items')
+    items: list[Any] = [horsies.KeyedStartItem(1, key=_once('good')), horsies.KeyedStartItem(1, key=_once(_BAD))]
+    _item_refusal(wire_sends.build_start_batch_call(_flow, items), item=1, field='key')
 
 
 @pytest.mark.parametrize('field', ['match_key', 'dedup_key'])
@@ -121,7 +128,7 @@ def _unreachable_app() -> horsies.Horsies:
 
 def _a_task_run_ref() -> horsies.AnyTaskRunRef:
     # SAFETY: `_from_uuid` is the private constructor of a run id; a test has no public way to make a run id of a run that never existed
-    return _task.ref(horsies.TaskRunId._from_uuid(uuid.uuid4()))  # pyright: ignore[reportPrivateUsage]
+    return _task.ref(horsies.TaskRunId(uuid.uuid4()))
 
 
 def test_a_rerun_key_or_reason_that_utf8_cannot_encode_is_refused_with_not_rerun() -> None:
@@ -148,7 +155,7 @@ def test_the_caller_transaction_builders_refuse_a_key_that_utf8_cannot_encode() 
         ),
         'key',
     )
-    _refusal(wire_sends.build_send_batch_in_caller_call(None, _task, items), 'items')
+    _item_refusal(wire_sends.build_send_batch_in_caller_call(None, _task, items), item=0, field='key')
     _refusal(
         wire_sends.build_start_in_caller_call(
             None, _flow, 1, key=_once(_BAD), deadline=None, delay=None, priority=None, retention=None
@@ -186,7 +193,7 @@ def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], t
     from datetime import datetime, timezone
 
     # SAFETY: `_from_parts` is the private constructor of a feed position; a test has no public way to make one from fixed parts
-    position = horsies.FeedPosition._from_parts('EVENT', 1, 9)  # pyright: ignore[reportPrivateUsage]
+    position = horsies.FeedPosition('EVENT', 1, 9)
     return [
         ('schedules.remove', lambda: app.schedules.remove(_BAD, reason='r'), horsies.NotApplied, 'name'),
         ('schedules.pause reason', lambda: app.schedules.pause('ok', reason=_BAD), horsies.NotApplied, 'reason'),
@@ -211,10 +218,42 @@ def _name_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], t
     ]
 
 
+def _reason_calls(app: horsies.Horsies) -> list[tuple[str, Callable[[], object], type, str]]:
+    """Each command of the app on a run or a worker, and the outbox install: the call, the outcome class of its refusal
+    and the refused field."""
+    task_run = _a_task_run_ref()
+    run = _flow.ref(horsies.WorkflowRunId(uuid.uuid4()))
+    quarantine = horsies.QuarantineId(1)
+    worker = horsies.WorkerId(1)
+    stop = horsies.RunningSteps.STOP_RUNNING_STEPS
+    return [
+        (
+            'cancel task run',
+            lambda: app.cancel(task_run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason=_BAD),
+            horsies.NotApplied,
+            'reason',
+        ),
+        ('cancel workflow run', lambda: app.cancel(run, running_steps=stop, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('pause', lambda: app.pause(run, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('resume', lambda: app.resume(run, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('unblock', lambda: app.unblock(run, quarantine=quarantine, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('fail', lambda: app.fail(run, running_steps=stop, reason=_BAD), horsies.NotApplied, 'reason'),
+        (
+            'request_end',
+            lambda: app.request_end(run, window=timedelta(minutes=1), reason=_BAD),
+            horsies.NotApplied,
+            'reason',
+        ),
+        ('move_to_version', lambda: app.move_to_version(run, version=2, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('ops.drain_worker', lambda: app.ops.drain_worker(worker, reason=_BAD), horsies.NotApplied, 'reason'),
+        ('ops.install_outbox', lambda: app.ops.install_outbox(_BAD), horsies.OutboxNotInstalled, 'database'),
+    ]
+
+
 def test_a_name_or_reason_that_utf8_cannot_encode_is_refused_by_every_call_that_takes_one() -> None:
     with _unreachable_app() as app:
-        calls = _name_calls(app)
-        assert len(calls) >= 14
+        calls = _name_calls(app) + _reason_calls(app)
+        assert len(calls) >= 24
         for label, call, failure, field in calls:
             outcome = call()
             assert isinstance(outcome, failure), (label, outcome)
@@ -239,6 +278,27 @@ def test_the_schedule_create_and_change_refuse_a_name_that_utf8_cannot_encode() 
             )
             assert isinstance(outcome, failure), outcome
             _refusal(outcome.reason, 'name')
+
+
+def test_the_schedule_create_and_change_refuse_an_input_that_does_not_read_back_as_the_input_of_the_target() -> None:
+    from zoneinfo import ZoneInfo
+
+    # SAFETY: the input breaks the declared type on purpose; the call must refuse it and write nothing
+    misfit = cast('int', 'no number')
+    with _unreachable_app() as app:
+        for call, failure in ((app.schedules.create, horsies.NotCreated), (app.schedules.change, horsies.NotApplied)):
+            outcome = call(
+                'nightly',
+                _task,
+                misfit,
+                pattern=horsies.SchedulePattern.daily(hour=3, minute=0),
+                timezone=ZoneInfo('UTC'),
+                catch_up=1,
+                reason='r',
+            )
+            assert isinstance(outcome, failure), outcome
+            assert isinstance(outcome.reason, horsies.InvalidCall), outcome
+            assert (outcome.reason.code, outcome.reason.field) == (horsies.InvalidCallCode.INPUT_REFUSED, 'input'), outcome
 
 
 def test_the_feed_register_refuses_a_name_that_utf8_cannot_encode() -> None:

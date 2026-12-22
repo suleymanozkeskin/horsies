@@ -265,7 +265,9 @@ impl CoreClient {
                         Box::pin(client.run_caller_wire(call, &mut tx, CallForm::Async)).await
                     }
                     ClientTarget::TestRuntime(slot) => {
-                        let guard_rt = slot.read().await;
+                        let guard_rt = slot
+                            .try_read()
+                            .unwrap_or_else(|_| test_runtime_closed_defect());
                         let Some(rt) = guard_rt.as_ref() else {
                             test_runtime_closed_defect()
                         };
@@ -291,7 +293,7 @@ impl CoreClient {
                 }
                 .raise()
             };
-            let cb = match JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer, 256>::register(
+            let cb = match JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer>::register(
                 &handler,
             ) {
                 Ok(cb) => Arc::new(cb),
@@ -345,7 +347,9 @@ async fn dispatch_wire_on_target(
     match target {
         ClientTarget::Standalone(client) => Box::pin(client.run_wire(call, form)).await,
         ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
+            let guard_rt = slot
+                .try_read()
+                .unwrap_or_else(|_| test_runtime_closed_defect());
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
@@ -361,7 +365,9 @@ async fn serve_on_target(
     match target {
         ClientTarget::Standalone(client) => Box::pin(client.serve(token)).await,
         ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
+            let guard_rt = slot
+                .try_read()
+                .unwrap_or_else(|_| test_runtime_closed_defect());
             let Some(rt) = guard_rt.as_ref() else {
                 test_runtime_closed_defect()
             };
@@ -374,7 +380,9 @@ async fn close_on_target(target: ClientTarget) -> &'static str {
     match target {
         ClientTarget::Standalone(client) => close_outcome_str(client.close().await),
         ClientTarget::TestRuntime(slot) => {
-            let guard_rt = slot.read().await;
+            let Ok(guard_rt) = slot.try_read() else {
+                return "ALREADY_CLOSED";
+            };
             match guard_rt.as_ref() {
                 Some(rt) => close_outcome_str(rt.app().close().await),
                 None => "ALREADY_CLOSED",

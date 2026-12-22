@@ -32,6 +32,12 @@ import {
   Schedule,
   SchedulePattern,
 } from "../../horsies/src/index.ts";
+import type { GraphBody, GraphDefinition } from "../../horsies/src/index.ts";
+import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
+
+/** The latest time that a `Date` holds (ECMAScript: 100,000,000 days after 1970), in the year 275760. The core ends in the
+ * year 262142. */
+const LATEST_DATE_MILLISECONDS = 8.64e15;
 
 const defaultQueue = Queue("default", { priority: 1 });
 const slowQueue = Queue("slow", { priority: 5, cap: Cap.atMost(4) });
@@ -405,6 +411,53 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     assert.equal(zeroLimit.kind, "ERR");
     assert.equal(zeroLimit.error.kind, "INVALID_CALL");
     assert.equal(zeroLimit.error.code, "COUNT_OUT_OF_RANGE");
+  });
+
+  for (const argument of ["start", "end"] as const) {
+    it(`names ${argument} as the refused argument of fireTimes when it is past the last year of the core`, () => {
+      const refused = SchedulePattern.daily({ hour: 9, minute: 0 }).fireTimes({
+        timezone: "UTC",
+        start: new Date("2026-06-01T00:00:00.000Z"),
+        end: new Date("2026-06-02T00:00:00.000Z"),
+        limit: 5,
+        [argument]: new Date(LATEST_DATE_MILLISECONDS),
+      });
+
+      assert.equal(refused.kind, "ERR");
+      assert.equal(refused.error.code, "DURATION_OUT_OF_RANGE");
+      assert.equal(refused.error.field, argument);
+    });
+  }
+
+  for (const [what, pattern] of [
+    ["a daily time at half past nine as a number", SchedulePattern.daily({ hour: 9.5, minute: 0 })],
+    ["a minute with a part", SchedulePattern.weekly({ days: ["MONDAY"], hour: 9, minute: 30.25 })],
+    ["an hour that is no number", SchedulePattern.monthly({ day: 1, hour: Number.NaN, minute: 0 })],
+    ["an interval below zero", SchedulePattern.interval(Duration.seconds(-5))],
+  ] as const) {
+    it(`refuses ${what}: the pattern holds the number as given`, () => {
+      const times = pattern.fireTimes({
+        timezone: "UTC",
+        start: new Date("2026-06-01T00:00:00.000Z"),
+        end: new Date("2026-06-08T00:00:00.000Z"),
+        limit: 5,
+      });
+
+      assert.ok(times.kind === "ERR", "the pattern was accepted");
+      assert.equal(times.error.code, "TEXT_FORM_MALFORMED");
+    });
+  }
+
+  it("says that an interval below zero has a sign", () => {
+    const times = SchedulePattern.interval(Duration.seconds(-5)).fireTimes({
+      timezone: "UTC",
+      start: new Date("2026-06-01T00:00:00.000Z"),
+      end: new Date("2026-06-02T00:00:00.000Z"),
+      limit: 5,
+    });
+
+    assert.ok(times.kind === "ERR");
+    assert.match(times.error.detail, /'-PT5S' has a sign/u);
   });
 });
 
@@ -853,6 +906,39 @@ describe("check(definitions) static verification", () => {
     void taskDef;
   });
 
+  it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when the build throws a value with no readable text", () => {
+    const { impl: taskImpl } = makeBaseTask("graph_step_no_text");
+
+    const badGraph = defineGraph({
+      name: "throwing_no_text",
+      version: 1,
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const res = check(
+      Definitions({
+        tasks: [taskImpl],
+        workflows: [
+          implement(badGraph, {
+            checkInputs: [{ id: "boom" }],
+            build() {
+              throw Object.create(null); // oxlint-disable-line no-throw-literal -- the test throws a value that has no text
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(res.kind, "ERR");
+    assert.deepEqual(
+      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.detail),
+      ["a thrown value with no readable text"],
+    );
+  });
+
   it("reports GRAPH_CHECK_INPUT_DOES_NOT_ENCODE, not a builder error, when a checkInput does not encode", () => {
     const { impl: taskImpl } = makeBaseTask("graph_step_encode");
 
@@ -885,6 +971,110 @@ describe("check(definitions) static verification", () => {
       res.error.problems.map((p) => [p.code, p.subject.text]),
       [["GRAPH_CHECK_INPUT_DOES_NOT_ENCODE", "workflow unencodable_graph version 1 check input 0"]],
     );
+  });
+
+  describe("a graph that an end hook starts", () => {
+    const signature = { input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }) };
+
+    const common = {
+      version: 1,
+      execution: "SHARED_ASYNC",
+      queue: defaultQueue,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    } as const;
+
+    const { def: charge, impl: chargeImpl } = makeBaseTask("charge");
+    const afterRun = defineGraph({ ...common, name: "after_run", input: h.runEndHookInput(signature), output: signature.output });
+    const flow = defineDurableFunction({ ...common, ...signature, name: "hooked_flow", endHooks: [EndHook.workflow(afterRun)] });
+    const flowImpl = implement(flow, async () => ok({ done: true }));
+
+    /** How a run or a step ended, as a sample for a check input. */
+    const ended = { input: { id: "o1" }, end: { kind: "COMPLETED", value: { done: true } }, endKind: "COMPLETED" } as const;
+    const runId = () => makeWorkflowRunIdFromUuid("0192f6b0-0000-7000-8000-000000000001");
+
+    it("is built on its check input, for the end of a run and for the end of a step", () => {
+      const afterStep = defineGraph({ ...common, name: "after_step", input: h.stepEndHookInput(charge), output: signature.output });
+      const steps = defineGraph({ ...common, ...signature, name: "hooked_steps" });
+
+      const res = check(
+        Definitions({
+          tasks: [chargeImpl],
+          workflows: [
+            flowImpl,
+            implement(steps, {
+              checkInputs: [{ id: "o1" }],
+              build(g, input) {
+                const node = g.task("charge", charge, input, { endHooks: [EndHook.workflow(afterStep)] });
+
+                return g.end({ output: node, completesWhen: AllOf([node]) });
+              },
+            }),
+            implement(afterRun, {
+              checkInputs: [{ run: flow.ref(runId()), ...ended }],
+              build(g, hook) {
+                const node = g.task("charge", charge, hook.input);
+
+                return g.end({ output: node, completesWhen: AllOf([node]) });
+              },
+            }),
+            implement(afterStep, {
+              checkInputs: [{ run: runId(), step: 1, ...ended }],
+              build(g, hook) {
+                const node = g.task("charge", charge, hook.input);
+
+                return g.end({ output: node, completesWhen: AllOf([node]) });
+              },
+            }),
+          ],
+        }),
+      );
+
+      assert.equal(res.kind, "OK", res.kind === "OK" ? "" : JSON.stringify(res.error.problems));
+      assert.equal(res.value.buildersRun, 3);
+    });
+
+    it("is followed to its child graphs: CHILD_NESTING_CANNOT_END names its check input", () => {
+      type Single = GraphDefinition<{ readonly id: string }, { readonly done: boolean }>;
+
+      const left: Single = defineGraph({ ...common, ...signature, name: "left" });
+      const right: Single = defineGraph({ ...common, ...signature, name: "right" });
+
+      /** Ends for its own check input. For another id it starts `other` with the same id. */
+      const startsUnlessEnds = (other: Single): GraphBody<{ readonly id: string }, { readonly done: boolean }> => ({
+        checkInputs: [{ id: "ends" }],
+        build(g, input) {
+          const node = input.id === "ends" ? g.task("charge", charge, input) : g.child("other", other, input);
+
+          return g.end({ output: node, completesWhen: AllOf([node]) });
+        },
+      });
+
+      const res = check(
+        Definitions({
+          tasks: [chargeImpl],
+          workflows: [
+            flowImpl,
+            implement(left, startsUnlessEnds(right)),
+            implement(right, startsUnlessEnds(left)),
+            implement(afterRun, {
+              checkInputs: [{ run: flow.ref(runId()), ...ended }],
+              build(g, hook) {
+                const node = g.child("left", left, hook.input);
+
+                return g.end({ output: node, completesWhen: AllOf([node]) });
+              },
+            }),
+          ],
+        }),
+      );
+
+      assert.equal(res.kind, "ERR");
+      assert.deepEqual(
+        res.error.problems.map((problem) => [problem.code, problem.subject.text]),
+        [["CHILD_NESTING_CANNOT_END", "workflow after_run version 1 check input 0"]],
+      );
+    });
   });
 
   it("reports RUN_LIMIT_WAIT_CYCLE when a workflow waits on a task sharing the same WAIT run limit", () => {

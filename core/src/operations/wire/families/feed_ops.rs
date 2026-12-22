@@ -236,8 +236,8 @@ impl WireOperation for ReplayTest {
             .max_runs()
             .map(|max_runs| {
                 ReplayTest::new(
-                    Arc::clone(context.checked.code()),
-                    Arc::clone(context.checked.definitions()),
+                    Arc::clone(context.checked().code()),
+                    Arc::clone(context.checked().definitions()),
                     max_runs,
                 )
             })
@@ -259,7 +259,7 @@ impl WireOperation for CheckLive {
     /// The check compares the definitions, the code and the settings of the
     /// client with its database.
     fn build<'a>(_request: NoArguments, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
-        built(CheckLive::of_client(context.checked))
+        built(CheckLive::of_client(context.checked()))
     }
 }
 
@@ -278,7 +278,7 @@ impl WireOperation for InstallOutbox {
         request: InstallOutboxRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
-        let operation = InstallOutbox::of_client(context.checked, request.database.as_str())
+        let operation = InstallOutbox::of_client(context.checked(), request.database.as_str())
             .map_err(BuildFailure::Failed);
         Box::pin(std::future::ready(operation))
     }

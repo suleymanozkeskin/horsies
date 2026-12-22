@@ -55,6 +55,7 @@ pub async fn send_with_the_order(
 - An unkeyed send batch and an unkeyed rerun are also written in the caller's transaction.
 - Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
+- The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
 ## Separate App Database and Outbox
 

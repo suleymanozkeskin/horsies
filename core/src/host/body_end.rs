@@ -15,10 +15,11 @@
 )]
 
 use crate::broker::error::BrokerError;
+use crate::host::call_name::{ContextCallName, RefusalOfCall};
 use crate::refusal::{BoundedText, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableBodyError, DurableBodyResult, DurableSuspendSignal, HeldRunNotActive,
-    MoveDifference,
+    InvalidDurableCall, MoveDifference,
 };
 use crate::workflow_engine::quarantine::{CodePlace, NextCall, QuarantineDetail, UnreadableRecord};
 
@@ -102,13 +103,14 @@ pub enum Keeping {
 }
 
 impl EndingFailure {
-    /// Whether the seal keeps `error`. The errors that the seal keeps in
-    /// other forms (`Suspend`, a swallowed suspend, the time limit) and the
-    /// errors that the body handles (`NewSegment`, `WorkflowFailed`,
-    /// `InvalidCall`) are not failures of this kind. A database failure that
-    /// the body already saw (`DatabaseFailureOfCall`) is not kept again: the
-    /// seal holds its original. Pure.
-    pub fn keep(error: DurableBodyError) -> Keeping {
+    /// Whether the seal keeps `error`, the failure of the call `call`. The
+    /// errors that the seal keeps in other forms (`Suspend`, a swallowed
+    /// suspend, the time limit) and the errors that the body handles
+    /// (`NewSegment`, `WorkflowFailed`, an `InvalidCall` that is an answer of
+    /// its call) are not failures of this kind. A database failure that the
+    /// body already saw (`DatabaseFailureOfCall`) is not kept again: the seal
+    /// holds its original. Pure.
+    pub fn keep(call: ContextCallName, error: DurableBodyError) -> Keeping {
         match error {
             DurableBodyError::LostClaim => Keeping::Kept(Self::LostClaim),
             DurableBodyError::RunNotActive { state } => Keeping::Kept(Self::RunNotActive { state }),
@@ -127,12 +129,27 @@ impl EndingFailure {
             }
             DurableBodyError::VersionMoveSuperseded => Keeping::Kept(Self::VersionMoveSuperseded),
             DurableBodyError::Broker(error) => Keeping::Kept(Self::Broker(error)),
+            DurableBodyError::InvalidCall(cause) => Self::keep_refusal(call, cause),
             not_kept @ (DurableBodyError::Suspend(_)
             | DurableBodyError::NewSegment(_)
             | DurableBodyError::WorkflowFailed { .. }
-            | DurableBodyError::InvalidCall(_)
             | DurableBodyError::WakeUpTimeLimit { .. }
             | DurableBodyError::DatabaseFailureOfCall { .. }) => Keeping::NotKept(not_kept),
+        }
+    }
+
+    /// Whether the seal keeps the refusal of the call `call`: it keeps a
+    /// refusal that is a defect of the code, whatever its cause. The refused
+    /// call has no record, so the next replay, after an unblock, makes it again
+    /// at the same place. Pure.
+    fn keep_refusal(call: ContextCallName, cause: InvalidDurableCall) -> Keeping {
+        match call.refusal() {
+            RefusalOfCall::AnswerOfTheCall => {
+                Keeping::NotKept(DurableBodyError::InvalidCall(cause))
+            }
+            RefusalOfCall::DefectOfTheCode => {
+                Keeping::Kept(Self::Quarantine(refused_call_detail(call, &cause)))
+            }
         }
     }
 
@@ -178,6 +195,17 @@ impl EndingFailure {
     }
 }
 
+/// The quarantine of a refused call that is a defect of the code. The text
+/// names the call, and ends with the code of the refusal. A refusal of the
+/// value codec is a value that did not encode for storage. Pure.
+fn refused_call_detail(call: ContextCallName, cause: &InvalidDurableCall) -> QuarantineDetail {
+    let text = call.refused_text(&cause.text_with_code());
+    match cause.is_codec_refusal() {
+        true => QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, &text),
+        false => QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &text),
+    }
+}
+
 /// What the core knows of the context when the body ended.
 #[derive(Debug)]
 pub enum BodySeal {
@@ -217,17 +245,12 @@ pub fn settle_by_seal(
                 cause,
             },
             BodySeal::Open | BodySeal::Suspended { .. },
-        ) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                record,
-                &format!(
-                    "{} does not decode into its declared type {}: {}",
-                    unreadable_subject(record, place),
-                    declared_type.as_str(),
-                    cause.as_str()
-                ),
-            ),
-        )),
+        ) => Err(DurableBodyError::Quarantine(unreadable_record_detail(
+            record,
+            place,
+            &declared_type,
+            &cause,
+        ))),
         (HostBodyEnd::Returned(result), BodySeal::Open) => Ok(result),
         (
             HostBodyEnd::Returned(_) | HostBodyEnd::Raised { .. },
@@ -260,6 +283,25 @@ pub fn settle_by_seal(
             &format!("{}: {}", error_type.as_str(), message.as_str()),
         ))),
     }
+}
+
+/// The quarantine of a record that does not decode into its declared type.
+/// Pure.
+pub(crate) fn unreadable_record_detail(
+    record: UnreadableRecord,
+    place: RecordUnreadablePlace,
+    declared_type: &BoundedText,
+    cause: &BoundedText,
+) -> QuarantineDetail {
+    QuarantineDetail::record_unreadable(
+        record,
+        &format!(
+            "{} does not decode into its declared type {}: {}",
+            unreadable_subject(record, place),
+            declared_type.as_str(),
+            cause.as_str()
+        ),
+    )
 }
 
 /// The record that did not read, in words: the stored input belongs to the

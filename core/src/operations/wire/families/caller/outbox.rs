@@ -60,7 +60,7 @@ use crate::operations::wire::families::sends::requests::{
 };
 use crate::operations::wire::families::sends::resolve::build_site;
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, send_config, start_config, stored_value_limit,
+    max_attempts_of_options, send_config, start_config,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
@@ -296,7 +296,7 @@ fn raw_task_item(
     let declared_run_limit = item
         .run_limit
         .as_ref()
-        .map(|limit| limit.declared(context.creating_run));
+        .map(|limit| limit.declared(context.creating_run()));
     check_run_limit(defs, declared_run_limit.as_ref(), CallField::Task)?;
     let priority = task_priority(
         defs,
@@ -362,7 +362,7 @@ pub(crate) fn send(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked.definitions();
+    let defs = context.checked().definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let (raw, retention) = raw_task_item(
         defs,
@@ -397,7 +397,7 @@ pub(crate) fn send_batch(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked.definitions();
+    let defs = context.checked().definitions();
     let trace: Option<TaskSendTrace> = request.trace.as_ref().map(task_trace);
     let mut raw_items = Vec::with_capacity(request.items.0.len());
     let mut retentions = Vec::with_capacity(request.items.0.len());
@@ -485,11 +485,11 @@ fn prepare_start(
     contract: CallContract,
 ) -> Result<(PreparedWorkflowStart, OutboxRetention), BuildFailure> {
     let (raw, retention) = raw_start_item(
-        context.checked.definitions(),
+        context.checked().definitions(),
         target,
         item,
         trace,
-        context.creating_run,
+        context.creating_run(),
     )?;
     let prepared = prepare_workflow_start(&raw, &start_config(context)).map_err(|error| {
         contract.refused(
@@ -568,7 +568,7 @@ pub(crate) fn start_batch(
 ) -> Result<OutboxRow, BuildFailure> {
     let trace = request.trace.as_ref().map(workflow_trace);
     let contract = contract_of::<StartWorkflowBatchInCaller>();
-    let defs = context.checked.definitions();
+    let defs = context.checked().definitions();
     let mut raw_items = Vec::with_capacity(request.items.0.len());
     let mut retentions = Vec::with_capacity(request.items.0.len());
     for item in &request.items.0 {
@@ -577,7 +577,7 @@ pub(crate) fn start_batch(
             &request.workflow,
             item,
             trace.as_ref(),
-            context.creating_run,
+            context.creating_run(),
         )?;
         raw_items.push(raw);
         retentions.push(retention);
@@ -674,7 +674,7 @@ pub(crate) fn task_rerun(
     context: &BuildContext<'_>,
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
-    let defs = context.checked.definitions();
+    let defs = context.checked().definitions();
     let (source_name, definition) = match request.task.as_ref() {
         Some(name) => {
             let _task = task_declaration(defs, name.as_str())?;
@@ -783,7 +783,7 @@ pub(crate) fn workflow_rerun(
         target,
         form,
         definition,
-    } = workflow_rerun_target_of(context.checked.definitions(), request)?;
+    } = workflow_rerun_target_of(context.checked().definitions(), request)?;
     let reason_bytes = request.reason.0.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&reason_bytes) {
         return Err(BuildFailure::Failed(
@@ -856,7 +856,7 @@ pub(crate) fn signal(
         .into());
     };
     check_signal(
-        context.checked.definitions(),
+        context.checked().definitions(),
         workflow.as_str(),
         request.signal.name.0.as_str(),
     )?;
@@ -885,7 +885,7 @@ pub(crate) fn signal(
     .map_err(BuildFailure::Refused)?;
     let signal = operation.into_prepared();
     let bound = PayloadBound::Registered {
-        limit_bytes: stored_value_limit(context.checked),
+        limit_bytes: context.facts.stored_value_limit_length(),
     };
     let values = encode_held_values(
         Some(context.connected.codec().as_ref()),
@@ -921,7 +921,7 @@ pub(crate) fn signal_or_start(
     outbox: &AppOutbox,
 ) -> Result<OutboxRow, BuildFailure> {
     check_signal(
-        context.checked.definitions(),
+        context.checked().definitions(),
         request.workflow.name.as_str(),
         request.signal.name.0.as_str(),
     )?;
@@ -945,7 +945,7 @@ pub(crate) fn signal_or_start(
     };
     let prepared = SignalOrStartWorkflow::prepared_of(call).map_err(BuildFailure::Refused)?;
     let bound = PayloadBound::Registered {
-        limit_bytes: stored_value_limit(context.checked),
+        limit_bytes: context.facts.stored_value_limit_length(),
     };
     let command_id = start_item.workflow_run_id;
     let values = encode_held_values(

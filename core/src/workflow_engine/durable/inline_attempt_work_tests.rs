@@ -1,8 +1,9 @@
 //! Tests of the work of an inline step attempt: its body, the work that the
 //! body started, and the code of a host program, which the drop of the body
-//! does not end. A timed-out body has the cancel grace of its task, no attempt
-//! starts beside the work of the attempt before it, and a wake-up does not end
-//! while a stopped step of it runs. Each test runs the engine's production path
+//! does not end. A timed-out body has the cancel grace of its task. The end of a
+//! body that ended by itself is written beside the code that it left. No attempt
+//! starts beside the work of the attempt before it, and a wake-up is not over
+//! while code of its steps runs. Each test runs the engine's production path
 //! (`run_durable_wake_up`) on PostgreSQL.
 
 #![deny(
@@ -18,11 +19,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use uuid::Uuid;
+
 use super::step_attempt_tests::{
     assert_timeout_recorded, long_wake_up, store_inline_task_options, turn,
 };
 use super::tests::DurableFixture;
 use super::*;
+use crate::catalog::WorkflowRunState;
 use crate::test_support::pass_time;
 use crate::worker::executor::child_host::{
     current_run, run_cancel_signal, run_cancel_state, spawn_in_run, CancelCause, HostWork,
@@ -42,6 +46,10 @@ const CANCEL_GRACE: Duration = Duration::from_secs(30);
 
 /// How long a wake-up that must not end is watched after its stop.
 const WATCHED_AFTER_THE_STOP: Duration = Duration::from_secs(1);
+
+/// How long host code goes on that a body left, also after a cancel: longer than
+/// the retry delay of [`RETRIED_ONCE`].
+const HOST_CODE_GOES_ON: Duration = Duration::from_secs(2);
 
 /// Stored options that retry a timeout and the code `FLAKY` once, one second
 /// later.
@@ -299,13 +307,22 @@ async fn a_timed_out_inline_body_takes_its_work_with_it() {
     );
 }
 
-/// A body ended and no attempt follows: its end does not wait for host code
-/// that never stops, so that code does not cost the result of the attempt.
+/// Waits until the run `run` is completed in the database.
+async fn run_is_completed(fx: &DurableFixture, run: Uuid) {
+    let completed = WorkflowRunState::Completed.to_db_code();
+    while fx.read_run_state_and_quarantine(run).await.0 != completed {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A body ended by itself, and no attempt follows: the end of the step and the
+/// end of the run are written beside host code that never stops, so that code
+/// does not cost the result. The wake-up is over when the code ended.
 #[tokio::test]
-async fn the_last_attempt_of_an_inline_step_keeps_its_end_beside_host_code_that_does_not_stop() {
+async fn an_inline_step_and_its_run_end_beside_host_code_that_does_not_stop() {
     for result in [Ok(b"\"done\"".to_vec()), Err(failure_with("NOT_RETRIED"))] {
         let fx = DurableFixture::new().await;
-        let _run = fx.start_parent(b"{}").await;
+        let run = fx.start_parent(b"{}").await;
         let options = long_wake_up(&fx);
         let endless: Arc<Mutex<Vec<HostWork>>> = Arc::new(Mutex::new(Vec::new()));
         let (kept, ended) = (Arc::clone(&endless), result.clone());
@@ -325,13 +342,166 @@ async fn the_last_attempt_of_an_inline_step_keeps_its_end_beside_host_code_that_
                 Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
             })
         });
+        tokio::pin!(step);
+        let completes = tokio::time::timeout(WAKE_UP_ENDS_WITHIN, run_is_completed(&fx, run));
+        tokio::select! {
+            early = &mut step => {
+                panic!("{result:?}: the wake-up is over while its host code runs: {early:?}")
+            }
+            completed = completes => completed.expect("the run completes beside the host code"),
+        }
+        endless.lock().expect("the host code").clear();
         let outcome = tokio::time::timeout(WAKE_UP_ENDS_WITHIN, step).await;
         assert!(
             matches!(outcome, Ok(Ok(DurableTurnOutcome::Completed { .. }))),
             "{result:?}: {outcome:?}"
         );
-        drop(endless);
     }
+}
+
+/// What the database says of the only inline step of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StepNow {
+    step_is_ended: bool,
+    /// The attempts that ended and that another attempt follows.
+    superseded_attempts: i64,
+    /// Whether the wake-up holds its claim.
+    is_claimed: bool,
+}
+
+impl StepNow {
+    async fn read(url: &str, run: Uuid) -> Self {
+        let client = crate::test_support::connect(url).await;
+        let row = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_steps s \
+                                WHERE s.workflow_run_id = $1 AND s.step_seq = 1 \
+                                  AND s.ended_at IS NOT NULL), \
+                     (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
+                      JOIN horsies.horsies_task_runs t ON t.id = a.task_run_id \
+                      WHERE t.workflow_run_id = $1), \
+                     EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue q \
+                             WHERE q.workflow_run_id = $1 AND q.state = 2)",
+                &[&run],
+            )
+            .await
+            .expect("read the step");
+        Self {
+            step_is_ended: row.get(0),
+            superseded_attempts: row.get(1),
+            is_claimed: row.get(2),
+        }
+    }
+}
+
+/// Runs a wake-up whose inline step ends its first attempt by itself with
+/// `result` and leaves host code, and whose function then runs a queued step.
+/// The code goes on for [`HOST_CODE_GOES_ON`]. Gives what the database said when
+/// the code ended, and the end of the wake-up.
+async fn suspend_after_a_step_that_leaves_code(
+    fx: &DurableFixture,
+    run: Uuid,
+    result: Result<Vec<u8>, InlineStepBodyError>,
+) -> (Option<StepNow>, Result<DurableTurnOutcome, BrokerError>) {
+    let at_its_end = Arc::new(Mutex::new(None));
+    let (note, url) = (Arc::clone(&at_its_end), fx.db.url().to_owned());
+    let outcome = turn(fx, &long_wake_up(fx), move |ctx| {
+        Box::pin(async move {
+            let config = InlineStepConfig {
+                retry: StepRetry::from_stored_options(RETRIED_ONCE),
+                ..InlineStepConfig::default()
+            };
+            let input = b"{}".to_vec();
+            let _ended = ctx
+                .inline_step("work.inline", input, config, &[], move |_input| {
+                    let (note, url, result) = (Arc::clone(&note), url.clone(), result.clone());
+                    async move {
+                        let piece = host_code();
+                        let _code = tokio::spawn(async move {
+                            tokio::time::sleep(HOST_CODE_GOES_ON).await;
+                            let now = StepNow::read(&url, run).await;
+                            *note.lock().expect("the note") = Some(now);
+                            piece.end();
+                        });
+                        result
+                    }
+                })
+                .await?;
+            let echo = DurableTaskRequest::new("work.echo", b"1".to_vec());
+            let _outcome = ctx.run_task(echo).await?;
+            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+        })
+    })
+    .await;
+    let noted = *at_its_end.lock().expect("the note");
+    (noted, outcome)
+}
+
+/// An inline step succeeds and leaves host code, and the function suspends: the
+/// step has its end beside that code, and the wake-up holds its claim until the
+/// code ended.
+#[tokio::test]
+async fn a_suspend_is_written_after_the_host_code_that_an_inline_step_left() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let done = Ok(b"\"done\"".to_vec());
+    let (at_the_end_of_the_code, outcome) =
+        suspend_after_a_step_that_leaves_code(&fx, run, done).await;
+    assert!(
+        matches!(outcome, Ok(DurableTurnOutcome::Suspend { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        at_the_end_of_the_code,
+        Some(StepNow {
+            step_is_ended: true,
+            superseded_attempts: 0,
+            is_claimed: true,
+        })
+    );
+}
+
+/// An attempt fails and leaves host code, and another attempt follows. The end of
+/// the attempt is written beside that code, so the retry delay counts from it.
+/// The wake-up holds its claim until the code ended: the next attempt starts at
+/// the later of the two.
+#[tokio::test]
+async fn the_retry_delay_of_an_inline_attempt_counts_beside_the_host_code_that_it_left() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let failed = Err(failure_with("FLAKY"));
+    let (at_the_end_of_the_code, outcome) =
+        suspend_after_a_step_that_leaves_code(&fx, run, failed).await;
+    let Ok(DurableTurnOutcome::Suspend {
+        next_due_at: Some(next_due_at),
+        ..
+    }) = outcome
+    else {
+        panic!("the function waits for the next attempt: {outcome:?}")
+    };
+    assert_eq!(
+        at_the_end_of_the_code,
+        Some(StepNow {
+            step_is_ended: false,
+            superseded_attempts: 1,
+            is_claimed: true,
+        })
+    );
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT a.ended_at, a.retry_due_at \
+             FROM horsies.horsies_task_run_superseded_attempts a \
+             JOIN horsies.horsies_task_runs t ON t.id = a.task_run_id \
+             WHERE t.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the failed attempt");
+    let (ended_at, retry_due_at): (DateTime<Utc>, DateTime<Utc>) = (row.get(0), row.get(1));
+    assert_eq!(retry_due_at - ended_at, chrono::TimeDelta::seconds(1));
+    assert_eq!(next_due_at, retry_due_at);
 }
 
 /// A wake-up is stopped in its inline step, whose host code does not stop: the

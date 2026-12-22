@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -782,12 +782,6 @@ def test_codec_decodes_a_returned_outcome_whose_code_is_one_of_the_codes_that_sp
     assert cause.detail == 'the cause of the refusal'
 
 
-def test_codec_decode_error_outcome_unknown_code_is_a_defect() -> None:
-    """An error code outside the catalog and with no declaring class is a core fact defect, not a fallback."""
-    with pytest.raises(HorsiesDefect, match='UNKNOWN_CODE_FALLBACK'):
-        _outcome('UNKNOWN_CODE_FALLBACK', 'unexpected', None, {}, ended_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
-
-
 @pytest.mark.parametrize(
     ('end_kind', 'end_cause', 'outcome', 'expected_end'),
     [
@@ -825,6 +819,7 @@ def test_codec_run_end_hook_input_decode(
         'run_id': str(_SAMPLE_UUID),
         'workflow_name': 'order',
         'workflow_version': 1,
+        'form': 'DURABLE_FUNCTION',
         'end_kind': end_kind,
         'end_cause': end_cause,
         'outcome': outcome,
@@ -930,6 +925,11 @@ def test_codec_check_wire_type(tp: object, expect_ok: bool) -> None:
         assert problems == []
     else:
         assert len(problems) >= 1
+
+
+def test_a_type_with_no_wire_form_is_one_problem_and_its_arguments_are_not_read() -> None:
+    problems = check_wire_type(Callable[[int], int], subject='task t.input')
+    assert [subject for subject, _ in problems] == ['task t.input'], problems
 
 
 def test_codec_check_wire_type_rejects_plain_class() -> None:
@@ -1055,6 +1055,7 @@ def test_codec_hook_input_without_ended_at_is_a_defect(hook: str) -> None:
             'run_id': run_id,
             'workflow_name': 'wf',
             'workflow_version': 1,
+            'form': 'DURABLE_FUNCTION',
             'end_kind': 'CANCELLED',
             'input': 1,
             'end_cause': {'kind': 'CANCEL', 'code': 'CANCELLED_BY_OPERATOR'},
@@ -1081,6 +1082,109 @@ def test_a_node_that_has_not_ended_decodes_as_node_not_ended_and_names_the_node(
     decoded = _dec_parsed({'kind': 'not_ended', 'node_id': 'slow'}, tp)
     assert decoded == horsies.NodeNotEnded(node='slow')
     assert _dec_parsed({'kind': 'ok', 'value': 3}, tp) == Completed(3)
+
+
+@dataclass(frozen=True)
+class _ErrMessage:
+    kind: Literal['err']
+    reason: str
+
+
+@dataclass(frozen=True)
+class _ErrCodeMessage:
+    kind: Literal['err']
+    code: str
+
+
+@dataclass(frozen=True)
+class _ReleasedMessage:
+    kind: Literal['released']
+    sku: str
+
+
+@dataclass(frozen=True)
+class _CancelledMessage:
+    kind: Literal['cancelled']
+    deadline_cause: str
+
+
+@dataclass(frozen=True)
+class _OkMessage:
+    kind: Literal['ok']
+    value: str
+
+
+@pytest.mark.parametrize(
+    'message',
+    [
+        _ErrMessage(kind='err', reason='late'),
+        _ErrCodeMessage(kind='err', code='E1'),
+        _ReleasedMessage(kind='released', sku='s'),
+        _CancelledMessage(kind='cancelled', deadline_cause='x'),
+        _OkMessage(kind='ok', value='v'),
+    ],
+    ids=['err', 'err_with_a_code', 'released', 'cancelled', 'ok'],
+)
+def test_a_union_of_the_author_with_the_kind_of_a_node_outcome_decodes_as_the_union(
+    message: _ErrMessage | _ErrCodeMessage | _ReleasedMessage | _CancelledMessage | _OkMessage,
+) -> None:
+    tp = type(message) | int
+    assert decode_bytes(_enc(message), tp) == Ok(message)
+
+
+def test_a_node_outcome_with_an_error_code_that_no_member_declares_is_refused() -> None:
+    result = decode_parsed({'kind': 'err', 'code': 'OF_AN_EARLIER_BUILD', 'data': {}}, horsies.NodeOutcome[int, _PaymentDeclined])
+    assert isinstance(result, Err), result
+    assert 'OF_AN_EARLIER_BUILD' in result.error.message, result
+
+
+@pytest.mark.parametrize(
+    ('step_state', 'end_cause', 'expected'),
+    [
+        ('FAILED', {'kind': 'CANCEL', 'code': 'CANCELLED_BY_OPERATOR'}, StepEndKind.CANCELLED),
+        ('CANCELLED', {'kind': 'CANCEL', 'code': 'STOPPED_BY_WORKFLOW_CODE'}, StepEndKind.CANCELLED),
+        ('FAILED', {'kind': 'DEADLINE', 'code': 'WORKFLOW_RUN_DEADLINE_PASSED'}, StepEndKind.DEADLINE_PASSED),
+    ],
+    ids=['cancelled_child', 'stopped_step', 'child_past_its_deadline'],
+)
+def test_the_end_kind_of_a_step_hook_agrees_with_its_end(
+    step_state: str, end_cause: Mapping[str, str], expected: StepEndKind
+) -> None:
+    decoded = _dec_parsed(
+        {
+            'run_id': str(_SAMPLE_UUID),
+            'step_seq': 1,
+            'step_state': step_state,
+            'input': 1,
+            'end_cause': end_cause,
+            'outcome': {'kind': 'ERROR', 'code': end_cause['code']},
+            'ended_at': _SAMPLE_DT_UTC.isoformat(),
+        },
+        StepEndHookInput[int, int, Never],
+        error_map={},
+    )
+    assert isinstance(decoded, StepEndHookInput)
+    # SAFETY: the decoded value is the step end hook input with the types that the decoder was given
+    step_input = cast('StepEndHookInput[int, int, Never]', decoded)
+    assert step_input.end_kind is expected
+    assert isinstance(step_input.end, NotCompleted), step_input.end
+    assert step_input.end.reason.code.value == end_cause['code']
+
+
+@pytest.mark.parametrize(
+    'ended_at',
+    [
+        datetime(2026, 12, 15, 12, 0, 0, 1, tzinfo=timezone.utc),
+        datetime(2041, 3, 28, 8, 29, 32, 217_497, tzinfo=timezone.utc),
+        datetime(1974, 5, 25, 20, 11, 53, 873_224, tzinfo=timezone.utc),
+    ],
+    ids=['near', 'late', 'early'],
+)
+def test_a_returned_failed_outcome_keeps_the_microseconds_of_its_end(ended_at: datetime) -> None:
+    data = encode_failed_outcome_error_data(cancelled_end(CancelCause.CANCELLED_BY_OPERATOR, ended_at))
+    assert data is not None
+    micros = json.loads(data)['ended_at_micros']
+    assert datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=micros) == ended_at
 
 
 def test_a_not_ended_node_with_no_node_name_is_refused_as_a_missing_member() -> None:
@@ -1294,3 +1398,36 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
     assert isinstance(wrong_standalone, Ok), wrong_standalone
     assert isinstance(decode_bytes(wrong_standalone.value, Completed[int]), Err)
     assert decode_bytes(encoded_ok.value, Completed[int]) == Ok(Completed(7))
+
+
+def test_an_error_whose_data_the_core_dropped_does_not_read_with_the_defaults_of_its_class() -> None:
+    class _Throttled(horsies.Error, code='CODEC_THROTTLED'):
+        wait_seconds: int = 30
+        note: str = ''
+
+    class _Closed(horsies.Error, code='CODEC_CLOSED'):
+        """An error with no fields: it has no data that can be too large."""
+
+    dropped = decode_error_outcome('CODEC_THROTTLED', None, None, {'CODEC_THROTTLED': _Throttled})
+    assert isinstance(dropped, Err), dropped
+    assert 'the data of the error CODEC_THROTTLED is not stored' in dropped.error.message
+    assert decode_error_outcome('CODEC_CLOSED', None, None, {'CODEC_CLOSED': _Closed}) == Ok(_Closed())
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        pytest.param(None, id='no detail'),
+        pytest.param([], id='no object'),
+        pytest.param({'total_not_completed': 3}, id='no list of node ids'),
+        pytest.param({'not_completed_node_ids': ['n2']}, id='no count'),
+        pytest.param({'not_completed_node_ids': ['n2'], 'total_not_completed': '3'}, id='a count that is a text'),
+    ],
+)
+# SAFETY: each case is a JSON value that is not the detail that the core stores
+def test_an_unmet_end_join_whose_stored_detail_does_not_read_is_refused_and_no_count_is_made_up(stored: object) -> None:
+    data = None if stored is None else _enc(stored)
+    ended_at = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    refused = decode_error_outcome(WorkflowFailureCause.END_JOIN_NOT_MET.value, None, data, {}, ended_at=ended_at)
+    assert isinstance(refused, Err) and isinstance(refused.error, ValueRefused), refused
+    assert 'not_completed_node_ids' in refused.error.message and 'total_not_completed' in refused.error.message

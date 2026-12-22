@@ -49,6 +49,7 @@ fn state_of(id: Uuid) -> ReadWorkflowState {
     ReadWorkflowState {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
     }
 }
 
@@ -223,6 +224,7 @@ async fn an_erased_end_join_detail_refuses_wait_and_step_with_value_erased_and_r
         WaitWorkflowRun {
             run: run_id(child_id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             max_wait: MaxWait(Duration::from_millis(500)),
         },
     )
@@ -233,6 +235,7 @@ async fn an_erased_end_join_detail_refuses_wait_and_step_with_value_erased_and_r
         ReadStep {
             run: run_id(parent_id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             step: StepAddress::number(1),
             definition: StepDefinition::workflow(
                 RegisteredName::new("wf.child".to_owned()).expect("name"),
@@ -253,6 +256,7 @@ async fn the_steps_of_a_failed_graph_hold_no_fact_that_exists_only_in_the_databa
         ReadSteps {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             page: PageAsked {
                 size: PageSize(10),
                 after: None,
@@ -288,6 +292,7 @@ async fn the_steps_of_a_failed_graph_read_back_their_typed_outcomes_and_end_kind
         ReadSteps {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             page: PageAsked {
                 size: PageSize(10),
                 after: None,
@@ -345,6 +350,7 @@ async fn the_record_time_of_a_step_is_on_the_clock_of_the_engine() {
         ReadSteps {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             page: PageAsked {
                 size: PageSize(10),
                 after: None,

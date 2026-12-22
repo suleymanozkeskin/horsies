@@ -35,6 +35,7 @@ mod encode;
 mod errors;
 mod frames;
 mod logging;
+mod loop_occupant;
 mod parse_config;
 mod parse_definitions;
 mod process_core;
@@ -125,6 +126,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<durable_context::CoreDurableContext>()?;
     module.add_class::<durable_context::CoreStepTx>()?;
     module.add_class::<child::CoreHostLoop>()?;
+    module.add_class::<loop_occupant::LoopOccupant>()?;
     module.add_class::<test_runtime::CoreTestRuntime>()?;
     module.add_class::<web_handler::RouteAccess>()?;
     module.add_class::<web_handler::AccessGrant>()?;
@@ -151,6 +153,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(client::render_live_check_report, module)?)?;
     module.add_function(wrap_pyfunction!(client::schedule_pattern_problems, module)?)?;
     module.add_function(wrap_pyfunction!(client::stored_step_options, module)?)?;
+    module.add_function(wrap_pyfunction!(loop_occupant::loop_occupant, module)?)?;
     module.add_function(wrap_pyfunction!(child::serve_child_blocking, module)?)?;
 
     Ok(())

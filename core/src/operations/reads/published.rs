@@ -27,7 +27,7 @@ use crate::operations::reads::convert::{
 };
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
-    check_workflow_definition, task_detail, ExpectedDefinition,
+    check_workflow_definition, task_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
@@ -50,6 +50,7 @@ pub struct ReadTaskPublished {
 pub struct ReadWorkflowPublished {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub value: RegisteredName,
 }
 
@@ -124,7 +125,11 @@ async fn read_workflow_published(
 ) -> Result<PublishedRead, Failure> {
     let call = CallName::Published;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    check_workflow_definition(&ctx, call, op.run, expected).await?;
     let id = op.run.uuid().to_string();
     let located = locate_workflow_run(ctx.pool(), ctx.log(), op.run.uuid())
         .await

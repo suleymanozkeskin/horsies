@@ -6,8 +6,10 @@
 //!   of the worker, or by a panic of the engine.
 //! - The body is dropped, and its drop confirmed, before the final commit
 //!   starts.
-//! - A body that goes on after the time limit for longer than its cancel
-//!   grace ends the turn with the stuck frame, and nothing is committed.
+//! - A body, or work that the body left, that goes on after the time limit for
+//!   longer than the cancel grace ends the turn with the stuck frame. The host
+//!   commits nothing then. The engine can have committed the end of the run
+//!   before: the worker then finds the wake-up over.
 //! - A cancel of the worker asks the body to stop and makes no body stuck
 //!   sooner: the host waits for it as long as without the cancel. The worker
 //!   holds the bound of its own stop: at its drain deadline it kills the
@@ -236,7 +238,7 @@ impl<'a> Turn<'a> {
             phase: self.phase.clone(),
             cancel: cancel.clone(),
             wake_up_deadline: self.deadline,
-            linger: linger_window_of(&self.hosted.policy, self.started.elapsed()),
+            linger: linger_window_of(&self.hosted.policy, self.started),
             steps_recorded_before: self.steps_recorded,
         };
         let raw_future = body_factory(context);
@@ -459,6 +461,7 @@ impl<'a> Turn<'a> {
     ) -> RunEnd {
         self.steps_recorded = self.steps_recorded.max(steps_of(&decision));
         let current = self.phase.current();
+        let ended_how = decision.seat_end();
         match decision {
             WakeUpBodyDecision::Suspend {
                 next_due_at,
@@ -468,32 +471,14 @@ impl<'a> Turn<'a> {
                 self.suspend(next_due_at, linger, pending, body_dropped, control_rx)
                     .await
             }
-            WakeUpBodyDecision::ReArm { next_due_at, .. } => ends(
-                SeatEndCode::ReArmed,
-                current,
-                Some(next_due_at),
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::Yield { .. } => {
-                ends(SeatEndCode::Yielded, current, None, false, body_dropped)
+            WakeUpBodyDecision::ReArm { next_due_at, .. } => {
+                ends(ended_how, current, Some(next_due_at), false, body_dropped)
             }
-            WakeUpBodyDecision::WorkflowRunEnded { .. } => ends(
-                SeatEndCode::WorkflowRunEnded,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::QuarantinedWorkflowRun { .. } => ends(
-                SeatEndCode::QuarantinedWorkflowRun,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::NewSegment { .. } => {
-                ends(SeatEndCode::NewSegment, current, None, false, body_dropped)
+            WakeUpBodyDecision::Yield { .. }
+            | WakeUpBodyDecision::WorkflowRunEnded { .. }
+            | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
+            | WakeUpBodyDecision::NewSegment { .. } => {
+                ends(ended_how, current, None, false, body_dropped)
             }
             WakeUpBodyDecision::TransientDbFailure { retry_due_at, .. } => {
                 ends_by_database_failure(retry_due_at, body_dropped)

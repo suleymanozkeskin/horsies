@@ -122,6 +122,6 @@ export const RUN_UNTIL_IDLE_STEPS_MINIMUM = 1;
 
 export const RUN_UNTIL_IDLE_STEPS_MAXIMUM = 1_000_000;
 
-export const EVENT_CONTRACT_VERSION = 24;
+export const EVENT_CONTRACT_VERSION = 25;
 
-export const PROTOCOL_VERSION = 21;
+export const PROTOCOL_VERSION = 22;

@@ -941,7 +941,7 @@ pub(crate) fn build_workflow_run_by_id_sql(leaf_name: &str) -> String {
 /// value.
 pub(crate) fn build_workflow_run_definition_by_id_sql(leaf_name: &str) -> String {
     format!(
-        "SELECT wf.name AS workflow_name \
+        "SELECT wf.name AS workflow_name, wv.version, w.form \
          FROM horsies.{leaf_name} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -1640,31 +1640,16 @@ pub(crate) async fn locate_workflow_run_in(
             retention_class_id,
         }));
     }
-    let bound = PROBE_WORKFLOW_COVERING_RANGES
-        .bind()
-        .value(&probe.class_hint)
-        .value(&workflow_run_id)
-        .finish();
-    let rows = query_in(tx, log, &bound, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let mut observations = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let retention_class_id: i16 =
-            column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
-                .map_err(BrokerError::from)?;
-        observations.push(RangeAbsenceObservation {
-            retention_class_id,
-            state: column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state")
-                .map_err(BrokerError::from)?,
-            purged_at: column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at")
-                .map_err(BrokerError::from)?,
-            leaf_missing_42p01: probe.missing_leaf_classes.contains(&retention_class_id),
-        });
-    }
-    Ok(WorkflowReadOutcome::Absent(
-        classify_covering_ranges(&observations).into(),
-    ))
+    let reason = classify_workflow_absence_in(
+        tx,
+        log,
+        workflow_run_id,
+        probe.class_hint,
+        &probe.missing_leaf_classes,
+        deadline,
+    )
+    .await?;
+    Ok(WorkflowReadOutcome::Absent(reason))
 }
 
 /// Reads and `ValueCodec`-decodes the stored input payload of a workflow run.
@@ -2555,9 +2540,98 @@ pub(crate) fn is_valid_workflow_uuid(id: Uuid) -> bool {
     is_client_uuid7(id) || is_engine_uuid8(id)
 }
 
-/// Reads the name of the workflow of a workflow run, and nothing else: no
+/// The definition that a workflow run is a run of: the name and the form of
+/// its workflow, and its current version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowRunDefinition {
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+}
+
+/// The statement label of [`read_workflow_run_definition`].
+const DEFINITION_READ: &str = "workflow_reads_definition_by_id";
+
+fn decode_workflow_run_definition(row: &Row) -> Result<WorkflowRunDefinition, WorkflowReadError> {
+    let form_code: i16 = row_col(row, DEFINITION_READ, "form")?;
+    let form = WorkflowForm::from_i16(form_code).map_err(|_| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
+            statement: DEFINITION_READ,
+            reason: format!("unknown workflow form code {form_code}"),
+        })
+    })?;
+    Ok(WorkflowRunDefinition {
+        workflow_name: row_col(row, DEFINITION_READ, "workflow_name")?,
+        version: row_col(row, DEFINITION_READ, "version")?,
+        form,
+    })
+}
+
+/// What a look for the definition of a workflow run in the leaves of its
+/// candidate classes found.
+enum DefinitionLook {
+    Found(WorkflowRunDefinition),
+    /// No candidate class holds the run.
+    NotFound {
+        /// The class that the caller or the live wake-up of the run names.
+        class_hint: Option<i16>,
+        /// The classes whose leaf does not exist.
+        missing_leaf_classes: HashSet<i16>,
+    },
+}
+
+/// Looks for the definition of a workflow run in `tx`: in the class
+/// `known_retention_class_id`, or, when the caller does not know the class, in
+/// the class of its live wake-up or in each workflow class.
+async fn look_for_definition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    deadline: WorkDeadline,
+) -> Result<DefinitionLook, WorkflowReadError> {
+    let class_hint = match known_retention_class_id {
+        Some(class_id) => Some(class_id),
+        None => probe_wake_up_queue_in(tx, log, workflow_run_id, deadline)
+            .await?
+            .map(|(class_id, _live)| class_id),
+    };
+    let classes = load_workflow_classes_in(tx, log, class_hint, deadline).await?;
+    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
+    for (class_id, meta) in &classes {
+        let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
+        let sql = build_workflow_run_definition_by_id_sql(&leaf);
+        let probe = query_leaf_with_savepoint(
+            tx,
+            log,
+            DEFINITION_READ,
+            &sql,
+            workflow_run_id,
+            *class_id,
+            deadline,
+        )
+        .await?;
+        match probe {
+            LeafProbe::MissingTable => {
+                missing_leaf_classes.insert(*class_id);
+            }
+            LeafProbe::Rows(rows) => {
+                if let Some(row) = rows.first() {
+                    return decode_workflow_run_definition(row).map(DefinitionLook::Found);
+                }
+            }
+        }
+    }
+    Ok(DefinitionLook::NotFound {
+        class_hint,
+        missing_leaf_classes,
+    })
+}
+
+/// Reads the definition that a workflow run is a run of, and nothing else: no
 /// value of the run is read or decoded, so a stored value that no codec reads
-/// does not fail the read. The run is absent for the reasons that
+/// does not fail the read. `known_retention_class_id` is the class of the run
+/// when the caller knows it. The run is absent for the reasons that
 /// [`read_workflow_run`] gives.
 ///
 /// Errors: the failure of the read. The read writes nothing.
@@ -2565,8 +2639,8 @@ pub async fn read_workflow_run_definition(
     pool: &CorePool,
     log: StatementLog,
     workflow_run_id: Uuid,
-) -> Result<WorkflowReadOutcome<String>, WorkflowReadError> {
-    const LABEL: &str = "workflow_reads_definition_by_id";
+    known_retention_class_id: Option<i16>,
+) -> Result<WorkflowReadOutcome<WorkflowRunDefinition>, WorkflowReadError> {
     if !is_valid_workflow_uuid(workflow_run_id) {
         return Ok(WorkflowReadOutcome::Absent(
             WorkflowAbsenceReason::RunNotFound,
@@ -2578,53 +2652,65 @@ pub async fn read_workflow_run_definition(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
-    let hint = live_row.as_ref().map(|(class_id, _)| *class_id);
-    let classes = load_workflow_classes_in(&mut tx, log, hint, deadline).await?;
-    let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
-    for (class_id, meta) in &classes {
-        let leaf = retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
-        let sql = build_workflow_run_definition_by_id_sql(&leaf);
-        match query_leaf_with_savepoint(
-            &mut tx,
-            log,
-            LABEL,
-            &sql,
-            workflow_run_id,
-            *class_id,
-            deadline,
-        )
-        .await?
-        {
-            LeafProbe::MissingTable => {
-                missing_leaf_classes.insert(*class_id);
-            }
-            LeafProbe::Rows(rows) => {
-                if let Some(row) = rows.first() {
-                    let name: String = row.try_get("workflow_name").map_err(|cause| {
-                        BrokerError::RowDecode(RowDecodeError::Column {
-                            statement: LABEL,
-                            column: "workflow_name",
-                            cause,
-                        })
-                    })?;
-                    roll_back(tx, deadline).await?;
-                    return Ok(WorkflowReadOutcome::Found(name));
-                }
-            }
+    let known = known_retention_class_id;
+    let found = look_for_definition_in(&mut tx, log, workflow_run_id, known, deadline).await?;
+    roll_back(tx, deadline).await?;
+    match found {
+        DefinitionLook::Found(definition) => Ok(WorkflowReadOutcome::Found(definition)),
+        DefinitionLook::NotFound {
+            class_hint,
+            missing_leaf_classes,
+        } => {
+            let reason = classify_workflow_absence(
+                &mut conn,
+                log,
+                workflow_run_id,
+                class_hint,
+                &missing_leaf_classes,
+                deadline,
+            )
+            .await?;
+            Ok(WorkflowReadOutcome::Absent(reason))
         }
     }
-    roll_back(tx, deadline).await?;
-    let reason = classify_workflow_absence(
-        &mut conn,
-        log,
-        workflow_run_id,
-        hint,
-        &missing_leaf_classes,
-        deadline,
-    )
-    .await?;
-    Ok(WorkflowReadOutcome::Absent(reason))
+}
+
+/// [`read_workflow_run_definition`] in the open transaction `tx`, for a caller
+/// that holds a connection of its pool (a database step). Reads only, and does
+/// not end `tx`.
+///
+/// Errors: the failure of the read. After a failed statement `tx` is aborted.
+pub(crate) async fn read_workflow_run_definition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    known_retention_class_id: Option<i16>,
+    deadline: WorkDeadline,
+) -> Result<WorkflowReadOutcome<WorkflowRunDefinition>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let known = known_retention_class_id;
+    match look_for_definition_in(tx, log, workflow_run_id, known, deadline).await? {
+        DefinitionLook::Found(definition) => Ok(WorkflowReadOutcome::Found(definition)),
+        DefinitionLook::NotFound {
+            class_hint,
+            missing_leaf_classes,
+        } => {
+            let reason = classify_workflow_absence_in(
+                tx,
+                log,
+                workflow_run_id,
+                class_hint,
+                &missing_leaf_classes,
+                deadline,
+            )
+            .await?;
+            Ok(WorkflowReadOutcome::Absent(reason))
+        }
+    }
 }
 
 enum LeafProbe {
@@ -3518,8 +3604,39 @@ async fn classify_workflow_absence(
     .await
     .map_err(BrokerError::from)?;
 
-    let mut obs = Vec::with_capacity(rows.len());
-    for row in &rows {
+    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+}
+
+/// [`classify_workflow_absence`] in the open transaction `tx`, in a statement
+/// after the looks at the leaves.
+async fn classify_workflow_absence_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    class_hint: Option<i16>,
+    missing_leaf_classes: &HashSet<i16>,
+    deadline: WorkDeadline,
+) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
+    let bound = PROBE_WORKFLOW_COVERING_RANGES
+        .bind()
+        .value(&class_hint)
+        .value(&workflow_run_id)
+        .finish();
+    let rows = query_in(tx, log, &bound, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    absence_of_workflow_ranges(&rows, missing_leaf_classes)
+}
+
+/// Why a workflow run has no row, from the rows of
+/// [`PROBE_WORKFLOW_COVERING_RANGES`] and the classes whose leaf does not
+/// exist.
+fn absence_of_workflow_ranges(
+    rows: &[Row],
+    missing_leaf_classes: &HashSet<i16>,
+) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in rows {
         let retention_class_id: i16 =
             column(row, &PROBE_WORKFLOW_COVERING_RANGES, "retention_class_id")
                 .map_err(BrokerError::from)?;
@@ -3527,14 +3644,14 @@ async fn classify_workflow_absence(
             column(row, &PROBE_WORKFLOW_COVERING_RANGES, "state").map_err(BrokerError::from)?;
         let purged_at: Option<DateTime<Utc>> =
             column(row, &PROBE_WORKFLOW_COVERING_RANGES, "purged_at").map_err(BrokerError::from)?;
-        obs.push(RangeAbsenceObservation {
+        observations.push(RangeAbsenceObservation {
             retention_class_id,
             state,
             purged_at,
             leaf_missing_42p01: missing_leaf_classes.contains(&retention_class_id),
         });
     }
-    Ok(classify_covering_ranges(&obs).into())
+    Ok(classify_covering_ranges(&observations).into())
 }
 
 fn decode_value_with_erasure(

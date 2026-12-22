@@ -31,7 +31,7 @@ use super::PROTOCOL_VERSION;
 use crate::broker::registries::SegmentStepLimit;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
-use crate::client::config::OtlpEndpointText;
+use crate::client::config::{OtlpEndpointText, SendsAndStarts};
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
@@ -274,6 +274,10 @@ pub struct InitFrame {
     /// The registered stored value limit of the cluster: the largest value
     /// that the child sends to be stored.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the client that serves the worker runs the creating calls. A
+    /// child that runs a wake-up refuses the creating calls of its inline
+    /// steps by it. The creating calls of a task run in the worker parent.
+    pub sends_and_starts: SendsAndStarts,
     /// Whether the child sends the feed events that it commits to the
     /// parent, for the handlers of the app.
     pub notice_forwarding: NoticeForwarding,
@@ -727,6 +731,7 @@ enum ParentWire<'a> {
         child_kind: ChildKindWire,
         start_hook: StartHookWire,
         stored_value_limit_bytes: u64,
+        sends_and_starts: &'static str,
         notice_forwarding: &'static str,
         ended_spans: EndedSpansWire<'a>,
     },
@@ -1148,6 +1153,14 @@ fn workflow_wire(workflow: RunWorkflow) -> WorkflowWire {
     }
 }
 
+/// The wire text of the sends and starts setting. Pure.
+const fn sends_and_starts_text(setting: SendsAndStarts) -> &'static str {
+    match setting {
+        SendsAndStarts::Allowed => "allowed",
+        SendsAndStarts::TurnedOff => "turned_off",
+    }
+}
+
 fn ended_spans_wire(spans: &WorkerEndedSpans) -> EndedSpansWire<'_> {
     match spans {
         WorkerEndedSpans::MakeSpans { endpoint } => EndedSpansWire::MakeSpans {
@@ -1256,6 +1269,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 child_kind: child_kind_wire(init.child_kind),
                 start_hook: start_hook_wire(init.start_hook),
                 stored_value_limit_bytes: init.stored_value_limit.get(),
+                sends_and_starts: sends_and_starts_text(init.sends_and_starts),
                 notice_forwarding: init.notice_forwarding.as_str(),
                 ended_spans: ended_spans_wire(&init.ended_spans),
             },
@@ -1638,6 +1652,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "child_kind",
         "start_hook",
         "stored_value_limit_bytes",
+        "sends_and_starts",
         "notice_forwarding",
         "ended_spans",
     ])?;
@@ -1653,6 +1668,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
         start_hook: decode_start_hook(&fields.object("start_hook")?)?,
         stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
+        sends_and_starts: decode_sends_and_starts(fields)?,
         notice_forwarding: decode_notice_forwarding(fields)?,
         ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
     })
@@ -1692,6 +1708,14 @@ fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedF
             Ok(WorkerEndedSpans::NoSpans)
         }
         other => Err(spans.unknown_kind(other)),
+    }
+}
+
+fn decode_sends_and_starts(fields: &Fields<'_>) -> Result<SendsAndStarts, MalformedFrame> {
+    match fields.text("sends_and_starts")? {
+        "allowed" => Ok(SendsAndStarts::Allowed),
+        "turned_off" => Ok(SendsAndStarts::TurnedOff),
+        _ => Err(fields.broken_rule("sends_and_starts", "is not one of allowed, turned_off")),
     }
 }
 

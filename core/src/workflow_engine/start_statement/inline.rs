@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use super::engine::form_of;
-use super::insert::{insert_statements, owe_arrival_statement, owe_notices_statement, started_of};
+use super::insert::{insert_statement, owe_arrival_statement, owe_notices_statement, started_of};
 use super::resolve::{
     closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
     resolve_timings, stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta,
@@ -340,11 +340,11 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
         .collect()
 }
 
-/// Writes the run, its feed event and its wake-up entry, then owes the notice
-/// of the run: the doorbell of its route, or the arrival of a limited run
-/// that is due at once. Gives what the caller's transaction owes at its
-/// commit: nothing for a limited run that is due later, else the notice under
-/// the id of the transaction.
+/// Writes the run, its feed event and its wake-up entry in one statement, then
+/// owes the notice of the run: the doorbell of its route, or the arrival of a
+/// limited run that is due at once. Gives what the caller's transaction owes
+/// at its commit: nothing for a limited run that is due later, else the notice
+/// under the id of the transaction.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],
@@ -353,10 +353,8 @@ async fn write_rows<T: CallerTransaction>(
     lineage: StartLineage,
     (routes, arrival): (&[i32], RunsToArrive),
 ) -> Result<OwedAtCommit, InlineStartError> {
-    let statements =
-        insert_statements(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
-    run.execute(&statements.runs).await?;
-    run.execute(&statements.wake_ups).await?;
+    let insert = insert_statement(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
+    let _feed_rows = run.execute(&insert).await?;
     let owe = match (routes.is_empty(), arrival) {
         (false, _) => owe_notices_statement(routes),
         (true, RunsToArrive::DueAtOnce) => owe_arrival_statement(),

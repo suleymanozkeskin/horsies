@@ -24,16 +24,19 @@ export interface NativeTaskInvocation {
   taskName: string
   attempt: CoreAttempt
   input: Uint8Array
+  place: NativeBodyPlace
 }
 
 export interface NativeDbStepInvocation {
   taskName: string
   tx: CoreStepTx
   input: Uint8Array
+  place: NativeBodyPlace
 }
 
 export interface NativeDurableInvocation {
   workflowName: string
   version: number
   context: CoreDurableContext
+  place: NativeBodyPlace
 }

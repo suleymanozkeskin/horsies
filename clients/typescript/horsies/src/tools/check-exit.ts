@@ -3,6 +3,7 @@
 // the commands that need no addon (`get-docs`, `skills`, `--version`) have run.
 
 import { getAddon, unwrapSync } from "../engine/bridge.ts";
+import type { NativeCheckProblem } from "../engine/bridge.ts";
 
 /** The variants of the core set that the command names by text. */
 type CheckExitName = "PASSED" | "APP_IMPORT_RAISED" | "USAGE_INVALID";
@@ -33,14 +34,6 @@ function named(name: CheckExitName): number {
   return unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed(name));
 }
 
-/** A problem or finding shaped for the core report renderer. */
-export interface ReportProblem {
-  readonly code: string;
-  readonly severity: "PROBLEM" | "FINDING";
-  readonly subject: string;
-  readonly detail: string;
-}
-
 /** A rendered default shaped for the core report renderer. */
 export interface ReportDefault {
   readonly subject: string;
@@ -59,7 +52,7 @@ export function renderStaticCheckReport(
   ok: boolean,
   definitions: number,
   buildersRun: number,
-  problems: readonly ReportProblem[],
+  problems: readonly NativeCheckProblem[],
   defaults: readonly ReportDefault[],
 ): RenderedCheckReport {
   return unwrapSync("renderStaticCheckReport", () =>
@@ -71,8 +64,8 @@ export function renderStaticCheckReport(
 export function renderLiveCheckReport(
   kind: "PASSED" | "FOUND_PROBLEMS" | "TRANSIENT_FAULT" | "DEPLOY_REFUSAL",
   installation: string | null,
-  staticFindings: readonly ReportProblem[],
-  liveProblems: readonly ReportProblem[],
+  staticFindings: readonly NativeCheckProblem[],
+  liveProblems: readonly NativeCheckProblem[],
   errorCode?: string,
   errorDetail?: string,
 ): RenderedCheckReport {

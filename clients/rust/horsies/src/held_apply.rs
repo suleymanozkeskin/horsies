@@ -21,7 +21,7 @@ use crate::code_sets::{
 use crate::outcomes::EncodedWorkflowRunRef;
 use crate::outcomes::*;
 use crate::reasons::{OutcomeUnknowable, RunId};
-use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
+use crate::refusal_map::{AnyRefusal, FromAnyRefusal, RefusalForm, from_any};
 use crate::runs::{DurableRunRef, GraphRunRef, TaskRunId, TaskRunRef, WorkflowRunId};
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -49,7 +49,10 @@ pub trait HeldRun: Sized + Clone + Send + Sync + 'static {
 fn task_name_of(definition: &RunDefinition, id: &RunId) -> String {
     match definition {
         RunDefinition::Task { task_name } => task_name.clone(),
-        other => crate::link::defect(
+        other @ (RunDefinition::Workflow { .. }
+        | RunDefinition::SignalTarget
+        | RunDefinition::TaskById
+        | RunDefinition::WorkflowById { .. }) => crate::link::defect(
             "call_answer".to_owned(),
             format!("the held call of the task run {id} records the definition {other:?}"),
         ),
@@ -70,7 +73,10 @@ fn workflow_of(definition: &RunDefinition, id: &RunId) -> (String, u16, Workflow
                 format!("the held call of the run {id} records the version {version}"),
             ),
         },
-        other => crate::link::defect(
+        other @ (RunDefinition::Task { .. }
+        | RunDefinition::SignalTarget
+        | RunDefinition::TaskById
+        | RunDefinition::WorkflowById { .. }) => crate::link::defect(
             "call_answer".to_owned(),
             format!("the held call of the workflow run {id} records the definition {other:?}"),
         ),
@@ -105,7 +111,12 @@ impl<In: 'static, T: 'static, E: 'static> HeldRun for TaskRunRef<In, T, E> {
                 (Some(template), _) => template.with_run_id(&id),
                 (None, RunId::Task(task)) => match definition {
                     RunDefinition::TaskById => TaskRunRef::of_id_any(task.clone()),
-                    _ => TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id)),
+                    RunDefinition::Task { .. }
+                    | RunDefinition::Workflow { .. }
+                    | RunDefinition::SignalTarget
+                    | RunDefinition::WorkflowById { .. } => {
+                        TaskRunRef::of_parts(task.clone(), task_name_of(definition, &id))
+                    }
                 },
                 (None, RunId::Workflow(_)) => no_template("call_answer", &id),
             }
@@ -123,7 +134,10 @@ fn recorded_workflow(
 ) -> (WorkflowRunId, Option<(String, u16)>) {
     let (name_version, recorded_form) = match definition {
         RunDefinition::WorkflowById { form } => (None, *form),
-        other => {
+        other @ (RunDefinition::Task { .. }
+        | RunDefinition::Workflow { .. }
+        | RunDefinition::SignalTarget
+        | RunDefinition::TaskById) => {
             let (name, version, form) = workflow_of(other, id);
             (Some((name, version)), form)
         }
@@ -209,7 +223,10 @@ impl HeldRun for EncodedWorkflowRunRef {
                             }
                         }
                     }
-                    other => {
+                    other @ (RunDefinition::Task { .. }
+                    | RunDefinition::Workflow { .. }
+                    | RunDefinition::SignalTarget
+                    | RunDefinition::TaskById) => {
                         let (name, version, form) = workflow_of(other, &id);
                         let form = located_form.unwrap_or(form);
                         let run = workflow_run_id_of(&id);
@@ -257,10 +274,16 @@ enum Failure<N> {
 }
 
 fn failure_of<N: FromAnyRefusal>(refusal: AnyRefusal) -> Failure<N> {
-    match refusal {
-        AnyRefusal::KeyConflict { existing } => Failure::KeyConflict(existing),
-        AnyRefusal::OutcomeUnknowable(unknowable) => Failure::Unknowable(unknowable),
-        other => Failure::Reason(from_any(other)),
+    match refusal.form() {
+        RefusalForm::KeyConflict { existing } => Failure::KeyConflict(existing),
+        RefusalForm::Reason(AnyRefusal::OutcomeUnknowable(unknowable)) => {
+            Failure::Unknowable(unknowable)
+        }
+        other @ (RefusalForm::ScheduleNameTaken
+        | RefusalForm::LostReplyRepeatable { .. }
+        | RefusalForm::LostReplySameCall(_)
+        | RefusalForm::CoreOnly(_)
+        | RefusalForm::Reason(_)) => Failure::Reason(from_any(other.into())),
     }
 }
 
@@ -542,7 +565,19 @@ impl<R: HeldRun> Decode<'_, R> {
                 },
                 true,
             ) => (workflow_id(*workflow_run_id), true, Some(*form)),
-            (other, _) => unexpected("call_answer", other),
+            (
+                other @ (AppliedCommandOutcome::TaskSent { .. }
+                | AppliedCommandOutcome::TaskKeyReplayed { .. }
+                | AppliedCommandOutcome::TaskBatchApplied { .. }
+                | AppliedCommandOutcome::WorkflowStarted { .. }
+                | AppliedCommandOutcome::WorkflowKeyReplayed { .. }
+                | AppliedCommandOutcome::WorkflowRerunKeyReplayed { .. }
+                | AppliedCommandOutcome::WorkflowBatchApplied { .. }
+                | AppliedCommandOutcome::SignalSent { .. }
+                | AppliedCommandOutcome::RunStartedWithSignal { .. }
+                | AppliedCommandOutcome::SignaledOpenRun { .. }),
+                _,
+            ) => unexpected("call_answer", other),
         }
     }
 
@@ -953,6 +988,65 @@ mod tests {
             "{}",
             defect.cause
         );
+    }
+
+    fn subject() -> ReasonSubject {
+        ReasonSubject {
+            call: CallName::CallAnswer,
+            target: None,
+        }
+    }
+
+    /// The answer of a held rerun, and of a held send, for a refusal that the relay stored; the text of the defect
+    /// when the client gives no answer.
+    async fn answered_with(refusal: AnyRefusal, verb: &'static str) -> String {
+        let answered = tokio::spawn(async move {
+            let template = a_template();
+            let decode = Decode {
+                template: Some(&template),
+                definition: &a_definition(),
+                pre_assigned: &[run_id(5)],
+            };
+            let refused = AppliedOrRefused::Refused(refusal);
+            match verb {
+                "rerun" => {
+                    let answer = decode.rerun(refused).await;
+                    format!("{answer:?}")
+                }
+                _ => {
+                    let answer = decode.send(refused).await;
+                    format!("{answer:?}")
+                }
+            }
+        });
+        match answered.await {
+            Ok(answer) => answer,
+            Err(ended) => crate::panics::payload_text(ended.into_panic().as_ref()),
+        }
+    }
+
+    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held rerun do not list it.
+    #[tokio::test]
+    #[should_panic(expected = "the core answered RUN_NOT_FOUND_MAY_STILL_COMMIT")]
+    async fn a_held_rerun_of_a_run_that_may_still_commit_is_not_rerun() {
+        let refusal = AnyRefusal::RunNotFoundMayStillCommit(crate::RunNotFoundMayStillCommit {
+            subject: subject(),
+            detail: "the source run is not there yet".to_owned(),
+        });
+        let answer = answered_with(refusal, "rerun").await;
+        assert!(answer.starts_with("NotRerun("), "{answer}");
+    }
+
+    /// Expected failure: the relay of an app outbox stores this code, and the reasons of a held send do not list it.
+    #[tokio::test]
+    #[should_panic(expected = "the core answered VALUE_ERASED")]
+    async fn a_held_send_whose_input_was_erased_is_not_sent() {
+        let refusal = AnyRefusal::ValueErased(crate::ValueErased {
+            subject: subject(),
+            detail: "the key of the values is deleted".to_owned(),
+        });
+        let answer = answered_with(refusal, "send").await;
+        assert!(answer.starts_with("NotSent("), "{answer}");
     }
 
     #[tokio::test]

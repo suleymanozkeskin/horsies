@@ -2,6 +2,7 @@
 // The test starts it through the `startWorker` part of `createSeatRunner` and adds `workerData.fixtureMode`:
 //
 // - `HOLD`: the body of `hold` never returns, so the seat stays busy.
+// - `RETURN`: the body returns at once.
 // - `RETURN_THEN_FAIL_RESULT_POST`: the body returns at once, and the post of its result throws.
 
 import { parentPort, workerData } from "node:worker_threads";

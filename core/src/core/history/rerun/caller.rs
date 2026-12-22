@@ -27,7 +27,7 @@ use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
-    TypedStatement, UnknownOutcomeCause, WorkDeadline,
+    TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -893,11 +893,12 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
 }
 
 /// The SQLSTATE of a statement failure that carries a server error; a lost,
-/// closed or discarded connection is `ConnectionLost`. The
-/// `NotSentCause::TransactionAborted` and `NotSentCause::Checkout` arms are
-/// `NotADatabaseError` by design: a transaction that is open and running
-/// this statement has passed its checkout and is not yet aborted, so they
-/// do not occur mid-transaction.
+/// closed or discarded connection is `ConnectionLost`. A statement that the
+/// core did not send because the transaction is aborted has the SQLSTATE that
+/// the server gives such a statement: the body of a database step can go on
+/// after a failed statement or a refused call. The `NotSentCause::Checkout`
+/// arm is `NotADatabaseError` by design: a transaction that runs this
+/// statement has passed its checkout.
 fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
     let database = |code: &str| SqlStateOf::of_database_error_code(Some(code));
     match failure {
@@ -923,6 +924,10 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             cause: NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded,
             ..
         } => SqlStateOf::ConnectionLost,
+        StatementFailure::NotSent {
+            cause: NotSentCause::TransactionAborted { .. },
+            ..
+        } => database(IN_FAILED_SQL_TRANSACTION),
         StatementFailure::OutcomeUnknown {
             cause:
                 UnknownOutcomeCause::DriverFailed(_)
@@ -931,7 +936,7 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             ..
         }
         | StatementFailure::NotSent {
-            cause: NotSentCause::Checkout(_) | NotSentCause::TransactionAborted { .. },
+            cause: NotSentCause::Checkout(_),
             ..
         } => SqlStateOf::NotADatabaseError,
     }
@@ -1226,6 +1231,7 @@ impl<T> CallerCommit<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::AbortedBy;
 
     /// A SQLSTATE is five digits or uppercase letters; anything else is
     /// refused, and the class is the first two characters.
@@ -1295,6 +1301,27 @@ mod tests {
             assert_eq!(
                 <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
                 SqlStateOf::ConnectionLost
+            );
+        }
+    }
+
+    /// The transaction of a database step: a statement that the core does not
+    /// send because the transaction is aborted answers as PostgreSQL answers a
+    /// statement of an aborted transaction.
+    #[test]
+    fn own_transaction_aborted_before_has_the_sqlstate_of_the_server() {
+        let refused_statement = AbortedBy::Statement {
+            name: "earlier",
+            state: SqlStateOf::of_database_error_code(Some("23505")),
+        };
+        for by in [refused_statement, AbortedBy::RefusedCall] {
+            let error = OwnTransactionError::Statement(StatementFailure::NotSent {
+                statement: "s",
+                cause: NotSentCause::TransactionAborted { by },
+            });
+            assert_eq!(
+                <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+                SqlStateOf::of_database_error_code(Some("25P02"))
             );
         }
     }

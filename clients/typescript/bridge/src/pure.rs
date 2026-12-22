@@ -18,6 +18,7 @@ use horsies_core::host::{
     TaskRegistry, WorkflowCode,
 };
 use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
+use horsies_core::operations::reads::{ChangeSeen, ChangeToken};
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
 };
@@ -96,12 +97,36 @@ pub struct NativeFeedPosition {
     pub detail: Option<String>,
 }
 
+/// What a change token names. `kind` is the wait that made it: `"STATE"` (`position` is the state change number that
+/// the wait saw) or `"PUBLISHED"` (`position` is the publish count that the wait saw). `run_uuid` is the hyphenated
+/// UUID text of the run.
+#[napi(object)]
+pub struct NativeChangeTokenFacts {
+    pub ok: bool,
+    pub kind: Option<String>,
+    pub run_uuid: Option<String>,
+    pub position: Option<i32>,
+    pub code: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// An instant of a `schedule_fire_times` call, by the name of its argument.
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FireTimesInstant {
+    Start,
+    End,
+}
+
 #[napi(object)]
 pub struct NativeFireTimesOutcome {
     pub ok: bool,
     pub times_us: Option<Vec<BigInt>>,
     pub code: Option<String>,
     pub detail: Option<String>,
+    /// The instant that the core cannot hold. Only a refusal with the code
+    /// `DURATION_OUT_OF_RANGE` has it.
+    pub field: Option<FireTimesInstant>,
 }
 
 /// The runs that a lost call text names, and what they are runs of. `form`
@@ -369,6 +394,83 @@ pub fn parse_change_token(text: String) -> Envelope<NativeTextOutcome> {
     })
 }
 
+/// The facts that the text `text` of a change token names. A text whose bytes are no token answers `ok: false`.
+#[napi(ts_return_type = "NativeEnvelope<NativeChangeTokenFacts>")]
+pub fn change_token_facts(text: String) -> Envelope<NativeChangeTokenFacts> {
+    sync_call("change_token_facts", || {
+        let refused = |code: &str, detail: String| {
+            Envelope::Value(NativeChangeTokenFacts {
+                ok: false,
+                kind: None,
+                run_uuid: None,
+                position: None,
+                code: Some(code.to_owned()),
+                detail: Some(detail),
+            })
+        };
+        let parsed = match ChangeTokenText::parse(&text) {
+            Ok(parsed) => parsed,
+            Err(err) => return refused(err.invalid_call_code().as_str(), err.to_string()),
+        };
+        let token = match ChangeToken::from_bytes(&parsed.0) {
+            Ok(token) => token,
+            Err(err) => return refused("TEXT_FORM_MALFORMED", err.to_string()),
+        };
+        let (kind, position) = match token.seen() {
+            ChangeSeen::StateChangeSeq(seq) => ("STATE", seq),
+            ChangeSeen::Published { publish_count, .. } => ("PUBLISHED", publish_count),
+        };
+        Envelope::Value(NativeChangeTokenFacts {
+            ok: true,
+            kind: Some(kind.to_owned()),
+            run_uuid: Some(token.workflow_run_id().to_string()),
+            position: Some(position),
+            code: None,
+            detail: None,
+        })
+    })
+}
+
+/// The text of `token`.
+fn change_token_text(token: ChangeToken) -> Envelope<NativeTextOutcome> {
+    match ChangeTokenText(token.to_bytes().to_vec()).to_text() {
+        Ok(text) => text_ok(text),
+        Err(err) => text_err(err.invalid_call_code().as_str(), err.to_string()),
+    }
+}
+
+/// The text of the token of a state wait that saw the state change number `state_change_seq` of the run `run_uuid`.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn format_state_change_token(
+    run_uuid: String,
+    state_change_seq: i32,
+) -> Envelope<NativeTextOutcome> {
+    sync_call("format_state_change_token", || {
+        match Uuid::parse_str(&run_uuid) {
+            Ok(run) => change_token_text(ChangeToken::of_state_change_seq(run, state_change_seq)),
+            Err(err) => text_err("TEXT_FORM_MALFORMED", err.to_string()),
+        }
+    })
+}
+
+/// The text of the token of a wait that saw the publish number `publish_count` of the value `value_name_id` of the run
+/// `run_uuid`.
+#[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
+pub fn format_published_change_token(
+    run_uuid: String,
+    value_name_id: i32,
+    publish_count: i32,
+) -> Envelope<NativeTextOutcome> {
+    sync_call("format_published_change_token", || {
+        match Uuid::parse_str(&run_uuid) {
+            Ok(run) => {
+                change_token_text(ChangeToken::of_published(run, value_name_id, publish_count))
+            }
+            Err(err) => text_err("TEXT_FORM_MALFORMED", err.to_string()),
+        }
+    })
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeTextOutcome>")]
 pub fn parse_page_cursor(text: String) -> Envelope<NativeTextOutcome> {
     sync_call("parse_page_cursor", || {
@@ -548,6 +650,41 @@ pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
     })
 }
 
+/// The instant of `micros` epoch microseconds; `None` for one that the core
+/// cannot hold (a `Date` reaches more years). Pure.
+fn instant_of(micros: &BigInt) -> Option<DateTime<Utc>> {
+    i64_of_bigint("instant", micros)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_micros)
+}
+
+fn fire_times_refused(
+    code: &str,
+    detail: String,
+    field: Option<FireTimesInstant>,
+) -> Envelope<NativeFireTimesOutcome> {
+    Envelope::Value(NativeFireTimesOutcome {
+        ok: false,
+        times_us: None,
+        code: Some(code.to_owned()),
+        detail: Some(detail),
+        field,
+    })
+}
+
+/// The refusal of the instant `field`, which the core cannot hold.
+fn instant_refused(field: FireTimesInstant) -> Envelope<NativeFireTimesOutcome> {
+    let name = match field {
+        FireTimesInstant::Start => "start",
+        FireTimesInstant::End => "end",
+    };
+    fire_times_refused(
+        "DURATION_OUT_OF_RANGE",
+        format!("{name} out of timestamp range"),
+        Some(field),
+    )
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeFireTimesOutcome>")]
 pub fn schedule_fire_times(
     pattern_json: String,
@@ -560,45 +697,15 @@ pub fn schedule_fire_times(
         let pattern = match parse_schedule_pattern(&pattern_json) {
             Ok(p) => p,
             Err(err) => {
-                return Envelope::Value(NativeFireTimesOutcome {
-                    ok: false,
-                    times_us: None,
-                    code: Some("TEXT_FORM_MALFORMED".to_owned()),
-                    detail: Some(format!("invalid pattern: {err}")),
-                });
+                let detail = format!("invalid pattern: {err}");
+                return fire_times_refused("TEXT_FORM_MALFORMED", detail, None);
             }
         };
-        let Ok(start_i64) = i64_of_bigint("start_us", &start_us) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("start_us out of i64 range".to_owned()),
-            });
+        let Some(start) = instant_of(&start_us) else {
+            return instant_refused(FireTimesInstant::Start);
         };
-        let Ok(end_i64) = i64_of_bigint("end_us", &end_us) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("end_us out of i64 range".to_owned()),
-            });
-        };
-        let Some(start) = DateTime::<Utc>::from_timestamp_micros(start_i64) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("start out of timestamp range".to_owned()),
-            });
-        };
-        let Some(end) = DateTime::<Utc>::from_timestamp_micros(end_i64) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("end out of timestamp range".to_owned()),
-            });
+        let Some(end) = instant_of(&end_us) else {
+            return instant_refused(FireTimesInstant::End);
         };
         match fire_times_between(&pattern, &time_zone, start, end, limit as usize) {
             Ok(times) => Envelope::Value(NativeFireTimesOutcome {
@@ -611,13 +718,9 @@ pub fn schedule_fire_times(
                 ),
                 code: None,
                 detail: None,
+                field: None,
             }),
-            Err(err) => Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some(err.invalid_call_code().as_str().to_owned()),
-                detail: Some(err.to_string()),
-            }),
+            Err(err) => fire_times_refused(err.invalid_call_code().as_str(), err.to_string(), None),
         }
     })
 }

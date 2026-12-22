@@ -26,6 +26,8 @@ pub mod database;
 pub(crate) mod outbox;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod step_rerun_tests;
 pub(crate) mod step_tx;
 
 #[cfg(test)]
@@ -115,7 +117,7 @@ fn database_of(
     context: &BuildContext<'_>,
     wire: &CallerDatabaseWire,
 ) -> Result<ResolvedDatabase, BuildFailure> {
-    resolve_database(context.checked, wire).map_err(BuildFailure::Failed)
+    resolve_database(context.checked(), wire).map_err(BuildFailure::Failed)
 }
 
 impl WireCallerOperation for SendTaskInCaller {
@@ -358,7 +360,7 @@ impl WireCallerOperation for RerunWorkflowRunInCaller {
             let on = database_of(context, &request.database)?;
             match &on.database {
                 CallerDatabase::Horsies => {
-                    let rerun =
+                    let (rerun, _definition) =
                         build::workflow_rerun(request.call, context, contract_of::<Self>()).await?;
                     Ok(RerunWorkflowRunInCaller::new(
                         rerun,

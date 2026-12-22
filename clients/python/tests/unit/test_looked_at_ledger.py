@@ -123,6 +123,29 @@ def test_a_class_pattern_of_the_declared_error_marks_it_as_looked_at() -> None:
         end_ledger(token)
 
 
+def test_a_declared_error_that_the_body_returns_in_an_err_counts_as_looked_at() -> None:
+    (ledger, token), error = _tracked_declared_error()
+    try:
+        assert isinstance(judge_body_end(horsies.Err(error), ledger), BodyEndClean)
+        assert isinstance(judge_body_end(horsies.Err(_Declined(reason='another')), ledger), UnhandledFailedOutcome)
+    finally:
+        end_ledger(token)
+
+
+@pytest.mark.parametrize('answer', [horsies.First, horsies.Second, horsies.Eighth])
+def test_ignore_of_a_numbered_answer_discards_the_failed_outcome_in_it(
+    answer: type[horsies.First[_Declined]] | type[horsies.Second[_Declined]] | type[horsies.Eighth[_Declined]],
+) -> None:
+    ledger, token = begin_ledger()
+    try:
+        came_first = track_if_failed(answer(_Declined(reason='no funds')), 'WAIT')
+        assert isinstance(judge_body_end(None, ledger), UnhandledFailedOutcome)
+        horsies.ignore(came_first)
+        assert isinstance(judge_body_end(None, ledger), BodyEndClean)
+    finally:
+        end_ledger(token)
+
+
 def test_a_declared_error_keeps_its_class_name_code_and_equality() -> None:
     first = _Declined(reason='x')
     assert type(first).__name__ == '_Declined'

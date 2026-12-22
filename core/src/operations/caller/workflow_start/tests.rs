@@ -388,11 +388,11 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let mut driver = ConflictingDriver {
         inner: TestCallerTransaction::begin(h.db.url()).await,
-        failing: "wf_start_insert_wake_up_queue",
+        failing: "wf_start_owe_route_notices",
     };
     let refusal = dispatch_caller(&on, op, &mut driver, &FaultSeam::Production)
         .await
-        .expect_err("the wake-up insert conflicts");
+        .expect_err("the statement after the insert conflicts");
     assert_eq!(
         refusal.kind,
         RefusalKind::CallerTransactionFailed {

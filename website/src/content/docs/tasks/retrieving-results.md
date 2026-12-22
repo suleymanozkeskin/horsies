@@ -242,7 +242,7 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. Chunk numbers start at 1 in every attempt.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. Writes that a body starts at once are appended one after the other.
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk.
 
@@ -265,6 +265,8 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Signal and end request:** `app.signal`, `ctx.signal`, `app.request_end`, `ctx.request_end`
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.move_to_version`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerun_keyed`, and caller-transaction `tx.rerun` / `tx.rerun_keyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
+
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
 
 Inside a durable function, location-bearing calls send `not_known` as the target retention so the core resolves the run's real retention class. Replays of recorded reads check the journal before locating the target, so a replay stays valid even after the target's partition is purged.
 

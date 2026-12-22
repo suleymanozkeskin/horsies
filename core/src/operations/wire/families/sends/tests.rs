@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::test_support::{
-    call, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot, task,
-    task_item, task_runs_of, whole,
+    assert_batch_item_refused, call, class_code_field, client_on, client_with, failed_task_run,
+    key, refused_item_members, run_of, slot, task, task_item, task_runs_of, whole, with_members,
+    DUE_MICROS,
 };
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
@@ -251,6 +252,26 @@ async fn a_wire_send_batch_above_the_batch_maximum_is_refused_on_the_items() {
     assert_refused(&record, "InvalidCall", "COUNT_OUT_OF_RANGE", "items");
 }
 
+#[tokio::test]
+async fn a_wire_send_batch_with_a_refused_item_names_the_item_and_its_check_and_writes_nothing() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let deadline = json!({ "kind": "at", "at": DUE_MICROS, "scope": "first_attempt" });
+    for (members, code, field) in refused_item_members(&deadline) {
+        let good = task_item(whole(input));
+        let bad = with_members(good.clone(), &members);
+        let args = json!({ "task": task("plain_task"), "items": [good, bad] });
+        let record = refused(call(&client, "send_task_batch", args, input).await);
+        assert_batch_item_refused(&record, 1, code, field);
+    }
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the runs");
+    assert_eq!(runs, 0);
+}
+
 fn rerun_args(source: Uuid) -> Value {
     json!({
         "source": source.to_string(),
@@ -267,6 +288,22 @@ async fn a_wire_rerun_of_a_failed_task_run_answers_enqueued_from_its_source() {
     assert_eq!(answer["kind"], "enqueued");
     assert_eq!(answer["source"], source.to_string());
     assert_eq!(task_runs_of(&fixture, run_of(&answer)).await, 1);
+}
+
+#[tokio::test]
+async fn a_wire_rerun_that_names_another_task_is_refused_and_names_the_task_of_its_source() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let mut args = rerun_args(source);
+    args["task"] = json!("another_task");
+    let record = refused(call(&client, "rerun_task_run", args, &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], "plain_task", "{record}");
+    let mut args = rerun_args(source);
+    args["task"] = json!("plain_task");
+    let (answer, _) = answered(call(&client, "rerun_task_run", args, &[]).await);
+    assert_eq!(answer["kind"], "enqueued", "{answer}");
 }
 
 #[tokio::test]

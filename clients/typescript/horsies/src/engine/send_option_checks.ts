@@ -1,8 +1,11 @@
-// The options of a send that the wire cannot carry: a number that must be whole, and a due time that is not a safe
-// number of microseconds. The core refuses the bounds of a number; these two cases never reach it as a number.
+// The options of a send or a start that the wire cannot carry: a count that is no whole number, and a time that is not
+// a safe number of microseconds. The core refuses the bounds of a count and of a time; these cases never reach it.
 
+import { firstRefusedArgument } from "./call_arguments.ts";
 import type { RetentionInternal } from "./definitions.ts";
-import type { SendOptions } from "./types.ts";
+import type { Deadline, Duration, Once, Retention } from "./types.ts";
+import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
+import { dateToMicros } from "./wire_convert.ts";
 
 export interface SendOptionRefusal {
   readonly code: "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
@@ -10,26 +13,53 @@ export interface SendOptionRefusal {
   readonly message: string;
 }
 
-/** The first send option that the wire cannot carry, or `undefined`. Pure. */
-export function firstSendOptionRefusal(options: Pick<SendOptions, "priority" | "retention" | "delay"> | undefined): SendOptionRefusal | undefined {
+/** The options of a send, a start and a signal-or-start that this check reads. The deadline of a workflow is a length. */
+interface CheckedOptions {
+  readonly priority?: number | undefined;
+  readonly retention?: Retention | undefined;
+  readonly delay?: Duration | Date | undefined;
+  readonly deadline?: Deadline | Duration | Date | undefined;
+}
+
+/** The first option that the wire cannot carry, or `undefined`. Pure. */
+export function firstSendOptionRefusal(options: CheckedOptions | undefined): SendOptionRefusal | undefined {
   if (options === undefined) {
     return undefined;
   }
 
-  if (options.priority !== undefined && !Number.isInteger(options.priority)) {
-    return { code: "COUNT_OUT_OF_RANGE", field: "priority", message: `priority ${String(options.priority)} is not a whole number` };
-  }
-
   // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
   const retention = options.retention as unknown as RetentionInternal | undefined;
+  const count = firstRefusedArgument({ counts: { priority: options.priority, retention: retention?._days } });
 
-  if (retention?._days !== undefined && !Number.isInteger(retention._days)) {
-    return { code: "COUNT_OUT_OF_RANGE", field: "retention", message: `retention of ${String(retention._days)} days is not a whole number` };
+  if (count !== undefined) {
+    return { code: "COUNT_OUT_OF_RANGE", field: count.field, message: count.message };
   }
 
-  if (options.delay instanceof Date && !Number.isSafeInteger(options.delay.getTime() * 1_000)) {
-    return { code: "DUE_TIME_OVER_MAXIMUM", field: "delay", message: "the delay names a time that is not a safe number of microseconds" };
+  return timeRefusal("delay", options.delay) ?? timeRefusal("deadline", timeOfDeadline(options.deadline));
+}
+
+/** The first argument of a batch item that the wire cannot carry: its key text, else one of its options. Pure. */
+export function firstItemRefusal(
+  item: CheckedOptions & { readonly key?: Once | undefined },
+): SendOptionRefusal | { readonly code: "TEXT_NOT_UTF8"; readonly field: string; readonly message: string } | undefined {
+  const notUtf8 = firstTextNotUtf8({ key: onceKeyText(item.key) });
+
+  return notUtf8 !== undefined ? { code: "TEXT_NOT_UTF8", ...notUtf8 } : firstSendOptionRefusal(item);
+}
+
+/** The time that a deadline names, or `undefined` for a deadline that is a length, or for none. */
+function timeOfDeadline(deadline: Deadline | Duration | Date | undefined): Date | undefined {
+  if (deadline === undefined || deadline instanceof Date) {
+    return deadline;
   }
 
-  return undefined;
+  // `Deadline` keeps the time that it names in `_instant`. A deadline that is a length, and a `Duration`, name none.
+  return "_instant" in deadline && deadline._instant instanceof Date ? deadline._instant : undefined;
+}
+
+/** The refusal of a time that is no valid `Date`, or whose microseconds are past the safe range. */
+function timeRefusal(field: string, time: Duration | Date | undefined): SendOptionRefusal | undefined {
+  return time instanceof Date && !Number.isSafeInteger(dateToMicros(time))
+    ? { code: "DUE_TIME_OVER_MAXIMUM", field, message: `the ${field} names a time that is not a safe number of microseconds` }
+    : undefined;
 }

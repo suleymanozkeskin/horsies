@@ -4,9 +4,8 @@
 # command again is safe, and `called_again` states what it answers.
 # The no-wait app (attempt.app) adds CommandOnOwnRun. A durable body's commands are recorded: the replay handles
 # transient and deployment faults, so they list neither, and they have no Maybe.
-# request_end and move_to_version take a DurableRunRef only: a graph run there is a type error, so
-# GraphRunRefusesEndRequest and
-# VersionMoveOfGraphRun are gone.
+# request_end and move_to_version take a DurableRunRef only: a GraphRunRef there is a type error. A DurableRunRef made
+# from an id alone can name a graph run: the two calls answer RunOfAnotherDefinition, and `found` names the graph.
 
 [reason_group]
 READ = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition"]

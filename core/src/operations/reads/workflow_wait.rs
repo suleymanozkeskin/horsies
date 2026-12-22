@@ -35,7 +35,9 @@ use crate::operations::reads::context::{
 use crate::operations::reads::convert::{plain_of_published, workflow_absent_failure};
 use crate::operations::reads::public_state::{PublicWorkflowRunEnd, PublicWorkflowRunState};
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
-use crate::operations::reads::target::{workflow_detail, ExpectedDefinition};
+use crate::operations::reads::target::{
+    check_workflow_definition, workflow_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+};
 use crate::operations::wire::families::reads::MaxWait;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
@@ -50,6 +52,7 @@ use crate::refusal::{
 pub struct WaitWorkflowRun {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub max_wait: MaxWait,
 }
 
@@ -58,6 +61,7 @@ pub struct WaitWorkflowRun {
 pub struct WaitChange {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub max_wait: MaxWait,
 }
 
@@ -66,6 +70,7 @@ pub struct WaitChange {
 pub struct WaitChangeAfter {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub after: ChangeToken,
     pub max_wait: MaxWait,
 }
@@ -76,6 +81,7 @@ pub struct WaitChangeAfter {
 pub struct WaitWorkflowPublished {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub value: RegisteredName,
     pub max_wait: MaxWait,
 }
@@ -86,6 +92,7 @@ pub struct WaitWorkflowPublished {
 pub struct WaitWorkflowPublishedAfter {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub value: RegisteredName,
     pub after: ChangeToken,
     pub max_wait: MaxWait,
@@ -96,6 +103,7 @@ pub struct WaitWorkflowPublishedAfter {
 struct PublishedWorkflowWait {
     run: WorkflowRunId,
     expected: ExpectedDefinition,
+    form: ExpectedForm,
     value: RegisteredName,
     after: ChangeAfter,
     max_wait: Duration,
@@ -106,6 +114,7 @@ impl From<WaitWorkflowPublished> for PublishedWorkflowWait {
         Self {
             run: op.run,
             expected: op.expected,
+            form: op.form,
             value: op.value,
             after: ChangeAfter::NotSeenYet,
             max_wait: op.max_wait.get(),
@@ -118,6 +127,7 @@ impl From<WaitWorkflowPublishedAfter> for PublishedWorkflowWait {
         Self {
             run: op.run,
             expected: op.expected,
+            form: op.form,
             value: op.value,
             after: ChangeAfter::Token(op.after),
             max_wait: op.max_wait.get(),
@@ -211,6 +221,15 @@ async fn wait_workflow_run(
 ) -> Result<WorkflowWaitAnswer, Failure> {
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
+    if let ExpectedDefinition::Any = op.expected {
+        // The wait compares a name at its first read. A ref with no name is
+        // checked by its form before the wait.
+        let expected = ExpectedWorkflow {
+            definition: &op.expected,
+            form: op.form,
+        };
+        check_workflow_definition(&ctx, call, op.run, expected).await?;
+    }
     let options = WorkflowWaitOptions {
         max_wait: Some(op.max_wait.get()),
         expected_workflow_name: match &op.expected {
@@ -253,7 +272,7 @@ async fn wait_workflow_run(
 struct ChangeAsked<'a> {
     call: CallName,
     run: WorkflowRunId,
-    expected: &'a ExpectedDefinition,
+    expected: ExpectedWorkflow<'a>,
     fact: ChangeWaitedFact<'a>,
     after: ChangeAfter,
     max_wait: Duration,
@@ -266,8 +285,13 @@ async fn change_wait(
     ctx: &ReadContext,
     asked: &ChangeAsked<'_>,
 ) -> Result<ChangeWaitOutcome, Failure> {
-    if let ExpectedDefinition::Named(_) = asked.expected {
-        workflow_detail(on, ctx, asked.call, asked.run, asked.expected).await?;
+    match asked.expected.definition {
+        ExpectedDefinition::Named(_) => {
+            workflow_detail(on, ctx, asked.call, asked.run, asked.expected).await?;
+        }
+        ExpectedDefinition::Any => {
+            check_workflow_definition(ctx, asked.call, asked.run, asked.expected).await?;
+        }
     }
     let request = ChangeWaitRequest {
         workflow_run_id: asked.run.uuid(),
@@ -323,7 +347,11 @@ pub(super) async fn state_answer(
 ) -> Result<StateChangeAnswer, Failure> {
     match waited {
         ChangeWaitOutcome::StateChanged { .. } => {
-            let detail = workflow_detail(on, ctx, call, run, &ExpectedDefinition::Any).await?;
+            let expected = ExpectedWorkflow {
+                definition: &ExpectedDefinition::Any,
+                form: ExpectedForm::Any,
+            };
+            let detail = workflow_detail(on, ctx, call, run, expected).await?;
             let state =
                 PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())?;
             let seen = detail.state_change_seq;
@@ -349,7 +377,10 @@ async fn wait_change(on: &Connected, op: WaitChange) -> Result<StateChangeAnswer
     let asked = ChangeAsked {
         call,
         run: op.run,
-        expected: &op.expected,
+        expected: ExpectedWorkflow {
+            definition: &op.expected,
+            form: op.form,
+        },
         fact: ChangeWaitedFact::State,
         after,
         max_wait: op.max_wait.get(),
@@ -368,7 +399,10 @@ async fn wait_change_after(
     let asked = ChangeAsked {
         call,
         run: op.run,
-        expected: &op.expected,
+        expected: ExpectedWorkflow {
+            definition: &op.expected,
+            form: op.form,
+        },
         fact: ChangeWaitedFact::State,
         after,
         max_wait: op.max_wait.get(),
@@ -386,7 +420,10 @@ async fn wait_workflow_published(
     let asked = ChangeAsked {
         call,
         run: op.run,
-        expected: &op.expected,
+        expected: ExpectedWorkflow {
+            definition: &op.expected,
+            form: op.form,
+        },
         fact: ChangeWaitedFact::PublishedValue {
             value_name: op.value.as_str(),
         },

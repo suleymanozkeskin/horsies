@@ -1,7 +1,7 @@
 // Deterministic in-process test runtime backed by a real PostgreSQL test database.
 
 import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
-import { DEFAULT_WAKE_UP_CRASH_LIMIT } from "../_catalog/defaults.ts";
+import { DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM } from "../_catalog/defaults.ts";
 import {
   decodeTestClockAdvanceAnswer,
   decodeTestClockNowAnswer,
@@ -17,14 +17,14 @@ import {
 import { createHorsiesApp, createHostCallbacks, problemsBeforeCore, encodeTaskResultToNativeAnswer, storedInputUnreadableAnswer } from "./app.ts";
 import { problemsOfRefusedCheck } from "./native_problems.ts";
 import { createAttempt } from "./attempt.ts";
-import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeCoreTestRuntime,
   NativeDbStepInvocation,
   NativeTaskAnswer,
   NativeTaskInvocation,
 } from "./bridge.ts";
-import { createDatabaseStepCallerTransaction } from "./caller_tx.ts";
+import { inDatabaseStep } from "./caller_tx.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   TaskDefinitionInternal,
@@ -33,14 +33,14 @@ import { makeWorkflowRunIdFromWire } from "./ids.ts";
 import type { ReplayTestOutcome } from "./types.ts";
 import { makeErr, makeOutcome, OutcomeLedger } from "../api/outcomes.ts";
 import { failedOutcome } from "./subsurfaces.ts";
-import { HorsiesDefect, ok, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, makeInvalidCall, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
 import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
-import { DurationNotWholeMicroseconds, durationToMicros, wholeMicrosOrRefusal } from "./units.ts";
+import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
 import { microsToDate } from "./wire_convert.ts";
 import type {
   Attempt,
@@ -51,6 +51,8 @@ import type {
   DatabaseStepTaskDefinition,
   Definitions,
   Duration,
+  InvalidCall,
+  InvalidCallCode,
   InvalidConfig,
   Err,
   Ok,
@@ -79,6 +81,20 @@ function errOfRefusal<F>(refusal: WireRefusal, subject: string): Err<F> {
 
   // SAFETY: the profile of this call in the core catalog allows only the reasons of `F`.
   return makeErr(refusal as unknown as F, undefined, subject);
+}
+
+/** The refusal `code` of the argument `field` of a test runtime call. Pure. */
+function invalidArgument<Code extends InvalidCallCode>(code: Code, field: string, detail: string): InvalidCall<Code> {
+  return { ...makeInvalidCall(code, "TEST_RUNTIME", detail, field), code };
+}
+
+/** The refusal of `count`, the argument `field`, when it is no whole number from `minimum` to `maximum`. Pure. */
+function refusedCount(count: number, field: string, minimum: number, maximum: number): InvalidCall<"COUNT_OUT_OF_RANGE"> | undefined {
+  if (Number.isInteger(count) && count >= minimum && count <= maximum) {
+    return undefined;
+  }
+
+  return invalidArgument("COUNT_OUT_OF_RANGE", field, `${field} ${String(count)} is no whole number from ${String(minimum)} to ${String(maximum)}`);
 }
 
 function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]]): InvalidConfig {
@@ -153,7 +169,18 @@ function buildTestRuntimeInstance(
 
   const clock: TestClock = {
     async advance(by: Duration): Promise<Ok<Date> | Err<TestClockAdvanceFaults>> {
-      const call = encodeTestClockAdvance(durationToMicros(by, "by"));
+      const byMicros = wholeMicrosOrRefusal(by, "by");
+
+      if (byMicros instanceof DurationNotWholeMicroseconds) {
+        return makeErr(invalidArgument("DURATION_NOT_WHOLE_MICROSECONDS", byMicros.field, byMicros.message), undefined, "TestRuntime.clock.advance");
+      }
+
+      // The core reads a length from zero on, and refuses zero itself.
+      if (byMicros < 0) {
+        return makeErr(invalidArgument("DURATION_OUT_OF_RANGE", "by", `by of ${String(byMicros)} microseconds is not above zero`), undefined, "TestRuntime.clock.advance");
+      }
+
+      const call = encodeTestClockAdvance(byMicros);
 
       const reply = await unwrapAsync("TestClock.advance", () =>
         nativeRt.runWire(call.meta, call.values),
@@ -195,9 +222,7 @@ function buildTestRuntimeInstance(
       | ((attempt: Attempt, input: I) => Promise<TaskResult<O, E>>)
       | ((tx: CallerTransaction, input: I) => Promise<TaskResult<O, E>>),
   ): void {
-    const kindStr = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ task as unknown as { readonly kind: string }).kind;
-
-    if (kindStr === "DATABASE_STEP_TASK" || kindStr === "DATABASE_STEP") {
+    if (task.kind === "DATABASE_STEP_TASK") {
       // SAFETY: runtime check and wire contract guarantee this narrowed type.
       const def = task as unknown as DatabaseStepTaskDefinitionInternal<I, O, E>;
       // SAFETY: runtime discriminant and codec validation match the narrowed result type.
@@ -205,7 +230,6 @@ function buildTestRuntimeInstance(
 
       const wrapped = wrapNativeCallback<NativeDbStepInvocation, NativeTaskAnswer>(async (inv) => {
         const ledger = new OutcomeLedger();
-        const tx = createDatabaseStepCallerTransaction(inv.tx, { ledger });
 
         try {
           const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -214,7 +238,7 @@ function buildTestRuntimeInstance(
             return storedInputUnreadableAnswer(decodedInput.error);
           }
 
-          const result = await dbStandIn(tx, decodedInput.value);
+          const result = await inDatabaseStep(inv.tx, { ledger }, (tx) => dbStandIn(tx, decodedInput.value));
 
           return encodeTaskResultToNativeAnswer(
             result,
@@ -325,6 +349,12 @@ function buildTestRuntimeInstance(
     async runUntilIdle(options: {
       readonly maxSteps: number;
     }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>> {
+      const refused = refusedCount(options.maxSteps, "maxSteps", RUN_UNTIL_IDLE_STEPS_MINIMUM, RUN_UNTIL_IDLE_STEPS_MAXIMUM);
+
+      if (refused !== undefined) {
+        return makeErr(refused, undefined, "TestRuntime.runUntilIdle");
+      }
+
       const call = encodeTestRunUntilIdle(options.maxSteps);
 
       const reply = await unwrapAsync("TestRuntime.runUntilIdle", () =>
@@ -385,11 +415,18 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
       return makeErr(invalidConfig([problem], "TEST_RUNTIME"), undefined, "TestRuntime.create");
     }
 
+    const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
+    // The core judges the range of the limit; the client judges what the bridge cannot carry.
+    const refusedLimit = refusedCount(crashLimit, "wakeUpCrashLimit", 0, LARGEST_BRIDGE_COUNT);
+
+    if (refusedLimit !== undefined) {
+      return makeErr(refusedLimit, undefined, "TestRuntime.create");
+    }
+
     const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
 
     // The test runtime serves no child and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(definitions, LOOP_MARKS_OFF);
-    const crashLimit = options.wakeUpCrashLimit ?? DEFAULT_WAKE_UP_CRASH_LIMIT;
 
     const outcome = await unwrapAsync("createTestRuntime", () =>
       getAddon().createTestRuntime(

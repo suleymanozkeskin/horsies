@@ -1,18 +1,21 @@
-// The run marks of the host-loop watch (`horsies/src/engine/loop_marks.ts`): a task body call holds its run for its
-// synchronous part, the culprit method marks the run at each continuation of the Promises that its code made, and a
-// refused mark is a defect of the package.
+// The marks of the host-loop watch (`horsies/src/engine/loop_marks.ts`): the call of a body holds its occupant, a task run
+// or a wake-up, for its synchronous part, the culprit method marks the occupant at each continuation of the Promises that
+// its code made, and a refused mark is a defect of the package.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
+import type { NativeLoopOccupant } from "../../horsies/src/engine/bridge.ts";
 import { loopMarksOn, runtimeCulpritMethod } from "../../horsies/src/engine/loop_marks.ts";
 import type { CulpritMethod, LoopMarkNative, PromiseHookCallbacks } from "../../horsies/src/engine/loop_marks.ts";
 
-const RUN_A = "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
-const RUN_B = "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6c";
+const RUN: NativeLoopOccupant = { kind: "taskRun", taskRunId: "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b" };
+const WAKE_UP: NativeLoopOccupant = { kind: "wakeUp", workflowRunId: "0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6c" };
+const HOLD_RUN = `hold ${RUN.taskRunId}`;
+const HOLD_WAKE_UP = `hold the wake-up of ${WAKE_UP.workflowRunId}`;
 
-/** A native whose marks are recorded in order: `hold <id>` or `release`. */
+/** A native whose marks are recorded in order. */
 function recordingNative(): { readonly native: LoopMarkNative; readonly marks: string[] } {
   const marks: string[] = [];
 
@@ -21,6 +24,11 @@ function recordingNative(): { readonly native: LoopMarkNative; readonly marks: s
     native: {
       loopHold(taskId) {
         marks.push(`hold ${taskId}`);
+
+        return { kind: "value", value: undefined };
+      },
+      loopHoldWakeUp(workflowRunId) {
+        marks.push(`hold the wake-up of ${workflowRunId}`);
 
         return { kind: "value", value: undefined };
       },
@@ -54,88 +62,90 @@ function capturedHooks(): { readonly method: CulpritMethod; readonly hooks: () =
   };
 }
 
-describe("the run of a task body call", () => {
-  it("holds the run for the synchronous part of the call and puts no run back after it", () => {
-    const { native, marks } = recordingNative();
-    const loop = loopMarksOn(native, { kind: "NONE" });
-    const seen: string[] = [];
+describe("the occupant of a body call", () => {
+  for (const [name, occupant, hold] of [["a task run", RUN, HOLD_RUN], ["a wake-up", WAKE_UP, HOLD_WAKE_UP]] as const) {
+    it(`holds ${name} for the synchronous part of the call and puts no occupant back after it`, () => {
+      const { native, marks } = recordingNative();
+      const loop = loopMarksOn(native, { kind: "NONE" });
+      const seen: string[] = [];
 
-    const given = loop.heldCall(RUN_A, true, () => {
-      seen.push(...marks);
+      const given = loop.heldCall(occupant, true, () => {
+        seen.push(...marks);
 
-      return 7;
+        return 7;
+      });
+
+      assert.equal(given, 7);
+      assert.deepEqual(seen, [hold]);
+      assert.deepEqual(marks, [hold, "release"]);
     });
-
-    assert.equal(given, 7);
-    assert.deepEqual(seen, [`hold ${RUN_A}`]);
-    assert.deepEqual(marks, [`hold ${RUN_A}`, "release"]);
-  });
+  }
 
   it("puts the holder back when the call throws", () => {
     const { native, marks } = recordingNative();
     const loop = loopMarksOn(native, { kind: "NONE" });
 
     assert.throws(() =>
-      loop.heldCall(RUN_A, true, () => {
+      loop.heldCall(RUN, true, () => {
         throw new Error("boom");
       }),
     );
-    assert.deepEqual(marks, [`hold ${RUN_A}`, "release"]);
+    assert.deepEqual(marks, [HOLD_RUN, "release"]);
   });
 
-  it("a call inside a held call puts the outer run back", () => {
+  it("a call inside a held call puts the outer occupant back", () => {
     const { native, marks } = recordingNative();
     const loop = loopMarksOn(native, { kind: "NONE" });
 
-    loop.heldCall(RUN_A, true, () => loop.heldCall(RUN_B, true, () => undefined));
+    loop.heldCall(RUN, true, () => loop.heldCall(WAKE_UP, true, () => undefined));
 
-    assert.deepEqual(marks, [`hold ${RUN_A}`, `hold ${RUN_B}`, `hold ${RUN_A}`, "release"]);
+    assert.deepEqual(marks, [HOLD_RUN, HOLD_WAKE_UP, HOLD_RUN, "release"]);
   });
 
   it("a refused mark is a defect of the package", () => {
-    const loop = loopMarksOn(
-      {
-        loopHold: () => ({ kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "loop_hold", rule: "before the serve" } }),
-        loopRelease: () => ({ kind: "value", value: undefined }),
-      },
-      { kind: "NONE" },
-    );
+    const refused = () => ({ kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "loop_hold", rule: "before the serve" } }) as const;
+    const loop = loopMarksOn({ loopHold: refused, loopHoldWakeUp: refused, loopRelease: () => ({ kind: "value", value: undefined }) }, { kind: "NONE" });
 
-    assert.throws(() => loop.heldCall(RUN_A, true, () => undefined), HorsiesDefect);
+    assert.throws(() => loop.heldCall(RUN, true, () => undefined), HorsiesDefect);
+    assert.throws(() => loop.heldCall(WAKE_UP, true, () => undefined), HorsiesDefect);
   });
 });
 
 describe("the culprit method", () => {
-  it("starts at the first call of a shared async task, not of an isolated one", () => {
+  it("starts at the first call of a shared async body, not of an isolated one", () => {
     const { native } = recordingNative();
     const { method, hooks } = capturedHooks();
     const loop = loopMarksOn(native, method);
 
-    loop.heldCall(RUN_A, false, () => undefined);
+    loop.heldCall(RUN, false, () => undefined);
     assert.throws(() => hooks());
-    loop.heldCall(RUN_A, true, () => undefined);
+    loop.heldCall(RUN, true, () => undefined);
     assert.ok(hooks() !== undefined);
   });
 
-  it("marks the run of a Promise that code of the run made at each continuation, and no run for another Promise", () => {
+  it("marks the occupant whose code made a Promise at each continuation, and no occupant for another Promise", () => {
     const { native, marks } = recordingNative();
     const { method, hooks } = capturedHooks();
     const loop = loopMarksOn(native, method);
-    const owned = Promise.resolve(1);
-    const foreign = Promise.resolve(2);
+    const ofTheRun = Promise.resolve(1);
+    const ofTheWakeUp = Promise.resolve(2);
+    const foreign = Promise.resolve(3);
 
-    loop.heldCall(RUN_A, true, () => {
-      hooks().init(owned);
+    loop.heldCall(RUN, true, () => {
+      hooks().init(ofTheRun);
+    });
+    loop.heldCall(WAKE_UP, true, () => {
+      hooks().init(ofTheWakeUp);
     });
     hooks().init(foreign);
     marks.length = 0;
 
-    hooks().before(owned);
-    hooks().after(owned);
-    hooks().before(foreign);
-    hooks().after(foreign);
+    for (const promise of [ofTheRun, ofTheWakeUp, foreign]) {
+      hooks().before(promise);
+      hooks().after(promise);
+    }
 
-    assert.deepEqual(marks, [`hold ${RUN_A}`, "release"]);
+    assert.deepEqual(marks, [HOLD_RUN, "release", HOLD_WAKE_UP, "release"]);
   });
 });
 

@@ -214,7 +214,7 @@ fn client_parts(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases,
+        app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -233,7 +233,7 @@ fn client_parts(
     ClientCore::create_with(
         CheckedClient::for_test(
             ClientFamily::Rust,
-            ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
+            ClientConfig::of_checked(data, connect, app_databases, CheckedWorker::NoWorker),
             definitions,
             app_code(),
         ),
@@ -358,6 +358,71 @@ pub(crate) fn key(key: &str) -> Value {
 pub(crate) fn class_code_field(record: &Value) -> (String, String, String) {
     let text = |name: &str| record[name].as_str().unwrap_or("").to_owned();
     (text("class"), text("code"), text("field"))
+}
+
+/// Asserts that `record` refuses a batch for its item `item`, whose argument
+/// `field` fails the check `code`.
+pub(crate) fn assert_batch_item_refused(record: &Value, item: u16, code: &str, field: &str) {
+    let refused = json!({
+        "class": record["class"],
+        "code": record["code"],
+        "item": record["item"],
+        "cause": record["cause"],
+    });
+    assert_eq!(
+        refused,
+        json!({
+            "class": "BatchItemRefused",
+            "code": "BATCH_ITEM_REFUSED",
+            "item": item,
+            "cause": { "class": "InvalidCall", "code": code, "field": field },
+        }),
+        "{record}"
+    );
+}
+
+/// A due time in the year 2100, in microseconds.
+pub(crate) const DUE_MICROS: i64 = 4_102_444_800_000_000;
+
+/// The members that make an item of a batch refused, each with the code and
+/// the field of the check: a value outside its bound, and `deadline`, which is
+/// at the due time [`DUE_MICROS`] and so not after it.
+pub(crate) fn refused_item_members(deadline: &Value) -> [(Value, &'static str, &'static str); 5] {
+    [
+        (json!({ "priority": 0 }), "COUNT_OUT_OF_RANGE", "priority"),
+        (
+            json!({ "retention": { "kind": "days", "days": 0 } }),
+            "COUNT_OUT_OF_RANGE",
+            "retention",
+        ),
+        (
+            json!({ "key": { "key": "", "keep": { "kind": "forever" } } }),
+            "TEXT_SIZE_OUT_OF_RANGE",
+            "key",
+        ),
+        (
+            json!({ "key": { "key": "k", "keep": { "kind": "window", "keep": -1 } } }),
+            "DURATION_OUT_OF_RANGE",
+            "key.keep",
+        ),
+        (
+            json!({
+                "due": { "kind": "at", "at": DUE_MICROS },
+                "deadline": deadline,
+            }),
+            "DEADLINE_NOT_AFTER_DUE_TIME",
+            "deadline",
+        ),
+    ]
+}
+
+/// `item` with the members of `changed` in place of its own.
+pub(crate) fn with_members(mut item: Value, changed: &Value) -> Value {
+    let members = changed.as_object().expect("the changed members");
+    for (name, value) in members {
+        item[name] = value.clone();
+    }
+    item
 }
 
 /// The id of the run in the member `run` of `value`.

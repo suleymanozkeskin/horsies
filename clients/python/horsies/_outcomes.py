@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Never, cast, final
 
-from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, record_looked_at
+from horsies._outcome_support import FailedOutcomeKind, MaybeOutcomeKind, discard_outcome
 from horsies._reasons import HorsiesDefect
 
 
@@ -104,8 +104,8 @@ class MaybeSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=Maybe
     reason: M
     run: R
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
@@ -141,8 +141,8 @@ class MaybeBatchSent[R = AnyTaskRunRef, M: MaybeReason = MaybeReason](metaclass=
     reason: M
     runs: tuple[R, ...]
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, '_text', _text)
@@ -180,8 +180,8 @@ class MaybeStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](metaclas
     reason: M
     run: R
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
@@ -208,8 +208,8 @@ class MaybeBatchStarted[R = AnyWorkflowRunRef, M: MaybeReason = MaybeReason](met
     reason: M
     runs: tuple[R, ...]
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, runs: tuple[R, ...], _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'runs', runs)
         object.__setattr__(self, '_text', _text)
@@ -244,8 +244,8 @@ class MaybeSignaled[S = SignalSent, M: MaybeReason = MaybeReason](metaclass=Mayb
     __match_args__ = ('reason',)
     reason: M
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, '_text', _text)
         object.__setattr__(self, '_decoder', _decoder)
@@ -332,8 +332,8 @@ class MaybeRerun[R = AnyRunRef, M: MaybeReason = MaybeReason]:
     reason: M
     run: R
     _text: str | None = field(default=None, repr=False, compare=False)
-    _decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)
-    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object, bool], Any] | None = None) -> None:
+    _decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)
+    def __init__(self, reason: M, run: R, _text: str | None = None, _decoder: Callable[[object], Any] | None = None) -> None:
         object.__setattr__(self, 'reason', reason)
         object.__setattr__(self, 'run', run)
         object.__setattr__(self, '_text', _text)
@@ -1477,7 +1477,7 @@ def ignore(outcome: AnyOutcome | Error) -> None:
     """The one deliberate discard of an outcome: it counts as looked at, so a failure there does not end the body.
     `_ = <horsies call>` is not a discard: horsies cannot see it, and `horsies check` names the line
     (`OUTCOME_DISCARDED_WITHOUT_IGNORE`)."""
-    record_looked_at(outcome)
+    discard_outcome(outcome)
 
 
 # The names that the type aliases above read when the codec expands them at run time.

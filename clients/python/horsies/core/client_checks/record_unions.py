@@ -2,8 +2,9 @@
 
 A record is a dataclass, a pydantic model or a `TypedDict`. A union declaration holds its record members in
 declaration order; the core rule refuses a pair whose required fields fit one object unless a required literal field
-with different values tells them apart. A field literal carries a kind prefix (`s:` text, `i:` integer, `b:` bool,
-`f:` float, `e:` enum member, `n:` null) so the tokens `i:1` and `s:1` differ.
+with different values tells them apart. The token of a literal value is its JSON form with a kind prefix (`s:` text, `i:`
+integer, `b:` bool, `f:` float, `n:` null), so the tokens `i:1` and `s:1` differ. An enum member has the token of its value:
+the decoder reads the JSON form, which does not name the class of the member.
 """
 # pyright: reportPrivateUsage=false
 
@@ -18,12 +19,13 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast, get_args, get_o
 
 from horsies.core.codec import (
     _is_pydantic_model_class,
-    _pydantic_input_keys,
-    _safe_type_hints,
-    _substitute_type_params,
-    _validation_alias_keys,
-    is_never_type,
+    fields_of_record,
     is_none_type,
+    pydantic_fields,
+    required_members,
+    type_has_no_end,
+    type_key,
+    union_members,
     unwrap_type,
 )
 
@@ -55,10 +57,7 @@ def _literal_token(value: object) -> str | None:
     if value is None:
         return 'n'
     if isinstance(value, enum.Enum):
-        inner = _literal_token(value.value)
-        if inner is None:
-            return None
-        return f'e:{type(value).__qualname__}.{value.name}:{inner}'
+        return _literal_token(value.value)
     if isinstance(value, bool):
         return 'b:true' if value else 'b:false'
     if isinstance(value, int):
@@ -86,8 +85,7 @@ def _literal_tokens(tp: object) -> list[str] | None:
         return sorted(tokens)
     if origin in (typing.Union, types.UnionType):
         tokens = set()
-        for member in args:
-            mu = unwrap_type(member)
+        for mu in union_members(u):
             if is_none_type(mu):
                 tokens.add('n')
                 continue
@@ -100,10 +98,10 @@ def _literal_tokens(tp: object) -> list[str] | None:
 
 
 # SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `unwrap_type`, `get_origin` and `get_args`.
-def _record_origin(tp: object) -> type[object] | None:
-    """The record class that `tp` is, or `None` when `tp` is not a record. A declared error (a `horsies.Error`
-    subclass) is no record: the decoder selects an error class by its code, so two errors with the same fields in one
-    union (the `E` of a `NodeOutcome`) are told apart."""
+def record_of_the_program(tp: object) -> type[object] | None:
+    """The record class of the program that `tp` is, or `None`: `tp` is no record, or a class of horsies. A declared error (a
+    `horsies.Error` subclass) is no record: the decoder selects an error class by its code, so two errors with the same
+    fields in one union (the `E` of a `NodeOutcome`) are told apart."""
     from horsies._errors import Error
 
     u = unwrap_type(tp)
@@ -120,142 +118,91 @@ def _record_origin(tp: object) -> type[object] | None:
     return None
 
 
-# SAFETY: the field types of a record are Python type expressions, which the standard library has no type for; the functions read them only through `get_origin`, `get_args` and `isinstance` checks.
-def _substitute_fields(
-    hints: Mapping[str, object],
-    params: Sequence[object],
-    args: tuple[object, ...],
-) -> dict[str, object]:
-    if not params or not args:
-        return dict(hints)
-    mapping = dict(zip(params, args, strict=False))
-    return {name: _substitute_type_params(hint, mapping) for name, hint in hints.items()}
+# SAFETY: the values are type expressions, which the standard library has no type for.
+type _TypesByMember = dict[str, object]
+"""The type of each member of the JSON object of a record. A pydantic field has a member for each of its places."""
 
 
-# SAFETY: the field types of a record are Python type expressions, which the standard library has no type for; the function reads them only through `_literal_tokens`.
-def _pydantic_shape(record: type[object]) -> tuple[dict[str, object], list[str], list[str], dict[str, list[str]]]:
-    # SAFETY: `record` is a pydantic model class (the caller checked `_is_pydantic_model_class`); the function reads `model_config` and `model_fields` of it, which `Any` gives without a pydantic import.
-    model = cast('Any', record)
-    _ = _pydantic_input_keys(model)
-    hints = _safe_type_hints(record)
-    reads_by_name = model.model_config.get('validate_by_name') is True or model.model_config.get('populate_by_name') is True
-    reads_by_alias = model.model_config.get('validate_by_alias') is not False
-    # SAFETY: a field name to its type expression: the standard library has no type for a type expression.
-    field_types: dict[str, object] = {}
-    required: list[str] = []
-    literals: dict[str, list[str]] = {}
-    # SAFETY: `model_fields` of a pydantic model class maps each field name to its `FieldInfo`; the loop reads `validation_alias`, `annotation` and `is_required` of it by `getattr`.
-    for name, info in cast('Mapping[str, Any]', model.model_fields).items():
-        keys: set[str] = set()
-        alias_keys = _validation_alias_keys(getattr(info, 'validation_alias', None))
-        if not alias_keys or reads_by_name:
-            keys.add(name)
-        if reads_by_alias:
-            keys.update(alias_keys)
-        if not keys:
-            continue
-        field_type = hints.get(name, getattr(info, 'annotation', object))
-        field_types[name] = field_type
-        is_required = getattr(info, 'is_required', None)
-        if callable(is_required) and bool(is_required()):
-            required.append(name if name in keys else sorted(keys)[0])
-        tokens = _literal_tokens(field_type)
-        if tokens is not None:
-            for key in keys:
-                literals[key] = tokens
-    fields = sorted(_pydantic_input_keys(model))
-    return field_types, fields, sorted(set(required)), literals
+# SAFETY: `declared` is a record type, plain or with type arguments: a type expression, which the standard library has no type for.
+def _members_of_record(record: type[object], declared: object) -> tuple[_TypesByMember, list[str]]:
+    """The members of the JSON object of the record, and the ones that each object has, sorted by name."""
+    if _is_pydantic_model_class(record):
+        fields = pydantic_fields(record)
+        types_by_member = {place.key: field.field_type for field in fields for place in field.places if not place.path}
+        members_inside_others = {place.key: object for field in fields for place in field.places if place.path}
+        required: list[str] = []
+        for field in fields:
+            keys = [place.key for place in field.places]
+            if field.is_required and keys:
+                # The object that the encoder writes has the name of the field, if the model reads it.
+                required.append(field.name if field.name in keys else min(keys))
+        return {**members_inside_others, **types_by_member}, sorted(set(required))
+    types_by_member = dict(fields_of_record(declared))
+    if typing.is_typeddict(record):
+        return types_by_member, sorted(required_members(record))
+    # SAFETY: a record that is no pydantic model and no `TypedDict` is a dataclass; `dataclasses.fields` takes its argument as `Any`.
+    declared_fields = dataclasses.fields(cast('Any', record))
+    without_default = [
+        field.name
+        for field in declared_fields
+        if field.init and field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING
+    ]
+    return {field.name: types_by_member.get(field.name, object) for field in declared_fields}, sorted(without_default)
 
 
-# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union), and the field types of the result are type expressions too: the standard library has no type for them.
-def _record_details(record: type[object], tp: object) -> tuple[RecordMemberWire, dict[str, object]]:
-    """The wire shape of one record member and the field types to walk for nested unions."""
-    origin = get_origin(unwrap_type(tp))
-    # SAFETY: `__parameters__` of a generic class is a tuple of its type parameters.
-    params = tuple(cast('Sequence[object]', getattr(origin if isinstance(origin, type) else record, '__parameters__', ())))
-    args = get_args(unwrap_type(tp))
-    hints = _substitute_fields(_safe_type_hints(record), params, args)
-    literals: dict[str, list[str]] = {}
-    if dataclasses.is_dataclass(record):
-        # SAFETY: the `is_dataclass` check above proves a dataclass; `dataclasses.fields` takes its argument as `Any`.
-        record_fields = dataclasses.fields(cast('Any', record))
-        fields = [field.name for field in record_fields]
-        required = sorted(
-            field.name
-            for field in record_fields
-            if field.init and field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING
-        )
-        # SAFETY: a field name to its type expression: the standard library has no type for a type expression.
-        field_types: dict[str, object] = {name: hints.get(name, object) for name in fields}
-    elif typing.is_typeddict(record):
-        field_types = dict(hints)
-        fields = sorted(field_types)
-        no_required: frozenset[str] = frozenset()
-        # SAFETY: `__required_keys__` of a `TypedDict` class is a frozenset of key names.
-        required = sorted(cast('frozenset[str]', getattr(record, '__required_keys__', no_required)))
-    elif _is_pydantic_model_class(record):
-        field_types, fields, required, literals = _pydantic_shape(record)
-    else:
-        return {'name': record.__name__, 'fields': [], 'required': [], 'literals': []}, {}
-    if not _is_pydantic_model_class(record):
-        for name, field_type in field_types.items():
-            tokens = _literal_tokens(field_type)
-            if tokens is not None:
-                literals[name] = tokens
-    shape: RecordMemberWire = {
+# SAFETY: `declared` is a record type, plain or with type arguments: a type expression, which the standard library has no type for.
+def _record_member(record: type[object], declared: object) -> RecordMemberWire:
+    """The wire shape of one record member of a union."""
+    types_by_member, required = _members_of_record(record, declared)
+    tokens = {name: _literal_tokens(member) for name, member in types_by_member.items()}
+    return {
         'name': record.__name__,
-        'fields': fields,
+        'fields': list(types_by_member),
         'required': required,
-        'literals': [{'name': name, 'values': literals[name]} for name in sorted(literals)],
+        'literals': [{'name': name, 'values': values} for name, values in sorted(tokens.items()) if values is not None],
     }
-    return shape, field_types
 
 
-# SAFETY: `tp` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `unwrap_type`, `get_origin` and `get_args`.
-def _walk_type(tp: object, path: str, subject: str, seen: set[int], out: list[RecordUnionWire]) -> None:
-    u = unwrap_type(tp)
-    if u is Any or u is object or is_none_type(u) or is_never_type(u) or isinstance(u, typing.TypeVar):
-        return
-    if id(u) in seen:
-        return
-    origin = get_origin(u)
-    args = get_args(u)
-    if origin is Literal:
-        return
+# SAFETY: `declared` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `unwrap_type`, `get_origin` and `get_args`.
+def _record_unions_inside(declared: object, label: str, subject: str) -> list[RecordUnionWire]:
+    """The record unions inside `declared`, each with its location: `label`, then `.field`, `[]`, `[0]` or `{}` for each step.
+
+    The walk reads each type once. It leaves out a type with no end, which `check_wire_type` refuses."""
+    found: list[RecordUnionWire] = []
+    # Each type expression by its key: a key that is an id stays valid while its expression is alive.
+    read: dict[object, object] = {}
+    waiting: list[tuple[str, object]] = [(label, declared)]
+    while waiting:
+        location, current = waiting.pop()
+        part = unwrap_type(current)
+        if type_has_no_end(part) or type_key(part) in read:
+            continue
+        read[type_key(part)] = part
+        if get_origin(part) in (typing.Union, types.UnionType):
+            records = [(record, member) for member in union_members(part) if (record := record_of_the_program(member)) is not None]
+            if len(records) > 1:
+                members = [_record_member(record, member) for record, member in records]
+                found.append({'subject': subject, 'location': location, 'members': members})
+        waiting.extend(reversed(_parts_inside(part, location)))
+    return found
+
+
+# SAFETY: `part` is a type expression and so is each part inside it: the standard library has no type for them.
+def _parts_inside(part: object, location: str) -> list[tuple[str, object]]:
+    """The types directly inside `part`, each with its location."""
+    origin, args = get_origin(part), get_args(part)
     if origin in (typing.Union, types.UnionType):
-        seen.add(id(u))
-        members = list(args)
-        record_members = [member for member in members if _record_origin(member) is not None]
-        if len(record_members) > 1:
-            shapes = [_record_details(_record_origin(member) or object, member)[0] for member in record_members]
-            out.append({'subject': subject, 'location': path, 'members': shapes})
-        for member in members:
-            _walk_type(member, path, subject, seen, out)
-        return
-    if origin in (list, Sequence, typing.Sequence, frozenset, set):
-        seen.add(id(u))
-        _walk_type(args[0] if args else object, f'{path}[]', subject, seen, out)
-        return
+        return [(location, member) for member in union_members(part)]
+    if origin in (list, Sequence, frozenset, set) or (origin is tuple and args[-1:] == (Ellipsis,)):
+        return [(f'{location}[]', item) for item in args[:1]]
     if origin is tuple:
-        seen.add(id(u))
-        if args and args[-1] is Ellipsis:
-            _walk_type(args[0], f'{path}[]', subject, seen, out)
-        else:
-            for index, arg in enumerate(args):
-                _walk_type(arg, f'{path}[{index}]', subject, seen, out)
-        return
-    if origin in (dict, Mapping, typing.Mapping):
-        seen.add(id(u))
-        value_type = args[-1] if args else object
-        _walk_type(value_type, f'{path}{{}}', subject, seen, out)
-        return
-    record = _record_origin(u)
-    if record is not None:
-        seen.add(id(u))
-        _, field_types = _record_details(record, u)
-        for name, field_type in field_types.items():
-            _walk_type(field_type, f'{path}.{name}', subject, seen, out)
-        return
+        return [(f'{location}[{index}]', place) for index, place in enumerate(args)]
+    if origin in (dict, Mapping):
+        return [(f'{location}{{}}', member) for member in args[1:]]
+    record = record_of_the_program(part)
+    if record is None:
+        return []
+    return [(f'{location}.{name}', field) for name, field in fields_of_record(part)]
 
 
 def read_record_unions(definitions: Definitions) -> list[RecordUnionWire]:
@@ -282,7 +229,7 @@ def read_record_unions(definitions: Definitions) -> list[RecordUnionWire]:
         else:
             continue
         for label, tp in entries:
-            _walk_type(tp, label, subject, set(), out)
+            out.extend(_record_unions_inside(tp, label, subject))
     for workflow in definitions._workflows:
         subject = f'workflow {workflow.name} version {workflow.version}'
         if isinstance(workflow, (DurableFunction, Graph)):
@@ -295,5 +242,5 @@ def read_record_unions(definitions: Definitions) -> list[RecordUnionWire]:
         else:
             continue
         for label, tp in entries:
-            _walk_type(tp, label, subject, set(), out)
+            out.extend(_record_unions_inside(tp, label, subject))
     return out

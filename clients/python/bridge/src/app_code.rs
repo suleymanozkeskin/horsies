@@ -21,27 +21,27 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use horsies_core::check::{CheckText, DeclaredNumber};
-use horsies_core::client::{AttemptHandle, ClientFamily};
+use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::events::{encode_event, AnyEvent, FeedNotice};
 use horsies_core::host::step_statements::run_step_statement;
 use horsies_core::host::HostLoop;
 use horsies_core::host::{
-    current_attempt, run_cancel_signal, run_stop_request, run_task_attempt,
-    with_host_callback_mark, AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure,
-    ChildStartFacts, ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody,
-    DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture,
-    DurableBodyResult, DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet,
-    GraphBuildContext, GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder,
-    GraphTextFailure, GraphTextFuture, HandlerError, HostBodyEnd, NamedChildStartHook,
-    OperationalCode, RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome,
-    RunStopRequest, StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode,
-    TaskErrorKind, TaskMetadata, TaskRegistrationRefused, TaskRegistry, TextGraphBuilder,
-    TypeMismatch, UnhandledFailedOutcome, UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode,
-    WorkflowCodeKey, WorkflowVersionNumber,
+    current_attempt, current_run, run_cancel_signal, run_task_attempt, with_host_callback_mark,
+    AppCodeParts, AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartFacts,
+    ChildStartFuture, ChildStartHook, CustomCode, DatabaseStepBody, DatabaseStepBodyError,
+    DatabaseStepFuture, DatabaseStepTx, DurableBody, DurableBodyFuture, DurableBodyResult,
+    DurableContextHandle, EndRunCancelled, EventHandlerRefused, EventHandlerSet, GraphBuildContext,
+    GraphBuildUserError, GraphInputUnreadable, GraphTextBuilder, GraphTextFailure, GraphTextFuture,
+    HandlerError, HostBodyEnd, HostWork, HostWorkRefused, NamedChildStartHook, OperationalCode,
+    RawTaskResult, RegisteredTask, ResultBlocks, ReturnedFailedOutcome, RunHandleRefused,
+    StoredValueOwner, StoredValueTypeCheck, TaskError, TaskErrorCode, TaskErrorKind, TaskMetadata,
+    TaskRegistrationRefused, TaskRegistry, TextGraphBuilder, TypeMismatch, UnhandledFailedOutcome,
+    UnhandledMaybeOutcome, UnreadableRecord, WorkflowCode, WorkflowCodeKey, WorkflowVersionNumber,
 };
+use horsies_core::operations::CallOrigin;
 use horsies_core::refusal::{BoundedText, RegisteredName, RegisteredNameRefused};
 use horsies_core::testing::{
     AsyncStandIn, AttemptView, BlockingStandIn, DatabaseStepStandIn, StandInFailure, StandInResult,
@@ -49,27 +49,17 @@ use horsies_core::testing::{
 use horsies_core::values::JsonText;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::attempt::{CoreAttempt, StopSlot};
+use crate::attempt::CoreAttempt;
 use crate::durable_context::{CoreDurableContext, CoreStepTx, StepTxMsg};
+use crate::loop_occupant::{mark_context, LoopHolder, LoopOccupant, LoopWatch};
 use crate::parse_config::{req_bool, req_dict, req_item, req_list, req_str};
 use crate::parse_definitions::req_number;
-use crate::run_tasks::RunTasks;
+use crate::run_tasks::{cancel_on_loop, Piece, RunTasks};
 use crate::value_codec::PyValueCodec;
-
-/// Whether the core watches the `asyncio` event loop of the host.
-#[derive(Clone, Default)]
-pub enum LoopWatch {
-    /// The core watches the loop: each step of a task coroutine marks its
-    /// run as the holder of the loop.
-    Watched(Arc<HostLoop>),
-    /// No watch (a test runtime).
-    #[default]
-    NotWatched,
-}
 
 /// Shared slot holding the active `asyncio` event loop of the host thread.
 #[derive(Clone, Default)]
@@ -94,26 +84,9 @@ impl EventLoopSlot {
         }
     }
 
-    /// The coroutine of the task run `task_id`, as the loop must drive it:
-    /// a watched loop gets a coroutine that holds the loop for the run
-    /// during each step; an unwatched loop gets `coroutine` itself.
-    pub fn coroutine_of_run<'py>(
-        &self,
-        coroutine: Bound<'py, PyAny>,
-        task_id: Uuid,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        match &self.watch {
-            LoopWatch::NotWatched => Ok(coroutine),
-            LoopWatch::Watched(host_loop) => Ok(Bound::new(
-                coroutine.py(),
-                HeldCoroutine {
-                    coroutine: coroutine.unbind(),
-                    host_loop: Arc::clone(host_loop),
-                    task_id,
-                },
-            )?
-            .into_any()),
-        }
+    /// Whether the core watches the loop of the slot.
+    fn watch(&self) -> LoopWatch {
+        self.watch.clone()
     }
 
     pub fn set(&self, py: Python<'_>, event_loop: &Bound<'_, PyAny>) {
@@ -545,70 +518,31 @@ fn run_child_start_hook(
     })
 }
 
-/// A coroutine whose every step holds the host loop for one run. The loop
-/// of the host runs the steps of all its coroutines on one thread; the core
-/// names the run that holds the loop when the loop does not turn.
-#[pyclass(module = "horsies._core", name = "_HeldCoroutine", frozen)]
-struct HeldCoroutine {
-    coroutine: Py<PyAny>,
-    host_loop: Arc<HostLoop>,
-    task_id: Uuid,
-}
-
-impl HeldCoroutine {
-    /// One step of the inner coroutine, held for the run; released also
-    /// when the step raises.
-    fn step<'py>(
-        &self,
-        py: Python<'py>,
-        method: &str,
-        arguments: Bound<'py, PyTuple>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        self.host_loop.hold(self.task_id);
-        let stepped = self.coroutine.bind(py).call_method1(method, arguments);
-        self.host_loop.release();
-        stepped
-    }
-}
-
-#[pymethods]
-impl HeldCoroutine {
-    fn send<'py>(&self, py: Python<'py>, value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "send", PyTuple::new(py, [value])?)
-    }
-
-    #[pyo3(signature = (*arguments))]
-    fn throw<'py>(
-        &self,
-        py: Python<'py>,
-        arguments: Bound<'py, PyTuple>,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "throw", arguments)
-    }
-
-    fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.step(py, "close", PyTuple::empty(py))
-    }
-
-    fn __await__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
-    }
-
-    #[getter]
-    fn __name__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__name__")
-    }
-
-    #[getter]
-    fn __qualname__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coroutine.bind(py).getattr("__qualname__")
-    }
-}
-
 struct PyAsyncTask {
     task_name: String,
     callable: Py<PyAny>,
     loop_slot: EventLoopSlot,
+}
+
+impl PyAsyncTask {
+    /// Whose code the body of `attempt` is on the loop: the run of the task,
+    /// or, for an inline step, the wake-up that runs it. `None` for a body
+    /// outside a run.
+    fn occupant(
+        &self,
+        attempt: &AttemptHandle,
+        task_run_id: Option<Uuid>,
+        run_tasks: Option<&Arc<RunTasks>>,
+    ) -> Option<LoopOccupant> {
+        let holder = match attempt.fence() {
+            HeldFence::Here(CallOrigin::InlineStep(step)) => {
+                LoopHolder::WakeUp(step.workflow_run.uuid())
+            }
+            HeldFence::Here(CallOrigin::Attempt(_) | CallOrigin::App)
+            | HeldFence::InWorkerParent => LoopHolder::Run(task_run_id?),
+        };
+        Some(LoopOccupant::new(holder, self.loop_slot.watch(), run_tasks))
+    }
 }
 
 impl AsyncTaskFn for PyAsyncTask {
@@ -620,47 +554,34 @@ impl AsyncTaskFn for PyAsyncTask {
                 Err(err) => panic!("client defect: no AttemptHandle in task scope: {err}"),
             };
             let scope = run_task_attempt().ok();
-            let held_run = scope.as_ref().map(|attempt| attempt.task_id());
-            let cancel_signal = run_cancel_signal().ok();
-            let stop_slot = StopSlot::default();
+            let run_tasks = RunTasks::of_current_run();
+            let occupant = self.occupant(
+                &attempt_handle,
+                scope.as_ref().map(|attempt| attempt.task_id()),
+                run_tasks.as_ref(),
+            );
             let attempt = CoreAttempt::from_scope(
                 attempt_handle,
                 self.task_name.clone(),
                 scope,
-                cancel_signal.clone(),
-                stop_slot.clone(),
+                run_cancel_signal().ok(),
+                run_tasks.clone(),
             );
             let Some(callable) = Python::try_attach(|py| self.callable.clone_ref(py)) else {
                 return task_unhandled("Python interpreter shutting down");
             };
-            let loop_slot = self.loop_slot.clone();
-            let mut body_fut = Box::pin(run_py_coro_on_loop_of_run(
+            let outcome = run_body_on_loop(
                 &self.loop_slot,
                 move |py| {
                     let py_attempt = Py::new(py, attempt)?;
                     let py_input = PyBytes::new(py, &input);
-                    let coroutine = callable.bind(py).call1((py_attempt, py_input))?;
-                    match held_run {
-                        Some(task_id) => loop_slot.coroutine_of_run(coroutine, task_id),
-                        None => Ok(coroutine),
-                    }
+                    callable.bind(py).call1((py_attempt, py_input))
                 },
-                RunTasks::of_current_run(),
-            ));
-            let outcome = match cancel_signal {
-                Some(sig) => {
-                    tokio::select! {
-                        res = &mut body_fut => res,
-                        () = sig.cancelled() => {
-                            if let RunStopRequest::Requested { cause, requested_at } = run_stop_request() {
-                                stop_slot.record(cause, requested_at.timestamp_micros());
-                            }
-                            body_fut.await
-                        }
-                    }
-                }
-                None => body_fut.await,
-            };
+                occupant,
+                run_tasks,
+                &self.task_name,
+            )
+            .await;
             match outcome {
                 Ok(obj) => Python::try_attach(|py| decode_raw_task_result(py, &obj))
                     .unwrap_or_else(|| task_unhandled("Python interpreter shutting down")),
@@ -681,14 +602,12 @@ impl BlockingTaskFn for PyBlockingTask {
             Ok(handle) => handle,
             Err(err) => panic!("client defect: no AttemptHandle in blocking task scope: {err}"),
         };
-        let scope = run_task_attempt().ok();
-        let cancel_signal = run_cancel_signal().ok();
         let attempt = CoreAttempt::from_scope(
             attempt_handle,
             self.task_name.clone(),
-            scope,
-            cancel_signal,
-            StopSlot::default(),
+            run_task_attempt().ok(),
+            run_cancel_signal().ok(),
+            None,
         );
         Python::try_attach(|py| {
             let Ok(py_attempt) = Py::new(py, attempt) else {
@@ -719,6 +638,7 @@ impl DatabaseStepBody for PyDatabaseStepBody {
         let callable = Python::try_attach(|py| self.callable.clone_ref(py));
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
+        let workflow_run_id = tx.workflow_run_id();
         Box::pin(async move {
             let Some(callable) = callable else {
                 return Err(DatabaseStepBodyError::Unhandled(
@@ -749,11 +669,16 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                         }
                     })
                 } else {
-                    Box::pin(run_py_coro_on_loop(&loop_slot, move |py| {
-                        let py_tx = Py::new(py, step_tx)?;
-                        let py_input = PyBytes::new(py, &plain_input);
-                        callable.bind(py).call1((py_tx, py_input))
-                    }))
+                    Box::pin(run_wake_up_code_on_loop(
+                        &loop_slot,
+                        workflow_run_id,
+                        DATABASE_STEP_BODY,
+                        move |py| {
+                            let py_tx = Py::new(py, step_tx)?;
+                            let py_input = PyBytes::new(py, &plain_input);
+                            callable.bind(py).call1((py_tx, py_input))
+                        },
+                    ))
                 };
             let mut host_fut = host_fut;
             let raw_outcome = loop {
@@ -774,17 +699,23 @@ impl DatabaseStepBody for PyDatabaseStepBody {
                     }
                 }
             };
-            match raw_outcome {
-                Ok(obj) => {
-                    Python::try_attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
-                        Err(DatabaseStepBodyError::Unhandled(
-                            "Python interpreter shutting down".to_owned(),
-                        ))
-                    })
-                }
-                Err(msg) => Err(DatabaseStepBodyError::Unhandled(msg)),
-            }
+            database_step_end(raw_outcome)
         })
+    }
+}
+
+/// The end of a database step whose Python body ended with `raw_outcome`: the
+/// decoded result, or the failure that the call of the body gave.
+fn database_step_end(
+    raw_outcome: Result<Py<PyAny>, String>,
+) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    match raw_outcome {
+        Ok(obj) => Python::try_attach(|py| decode_db_step_result(py, &obj)).unwrap_or_else(|| {
+            Err(DatabaseStepBodyError::Unhandled(
+                "Python interpreter shutting down".to_owned(),
+            ))
+        }),
+        Err(msg) => Err(DatabaseStepBodyError::Unhandled(msg)),
     }
 }
 
@@ -800,62 +731,111 @@ impl DurableBody for PyDurableBody {
         let is_blocking = self.is_blocking;
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
-            let Some(callable) = callable else {
-                return context
-                    .settle_body_end(HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new("Python interpreter shutting down"),
-                    })
-                    .await;
-            };
             let py_ctx = CoreDurableContext::new(context.clone());
-            let end = if is_blocking {
-                let joined = tokio::task::spawn_blocking(move || {
-                    Python::try_attach(|py| {
-                        let Ok(ctx_obj) = Py::new(py, py_ctx) else {
-                            return HostBodyEnd::Raised {
-                                error_type: BoundedText::new("RuntimeError"),
-                                message: BoundedText::new("failed to allocate CoreDurableContext"),
-                            };
-                        };
-                        match callable.bind(py).call1((ctx_obj,)) {
-                            Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
-                            Err(err) => classify_durable_py_err(py, &err),
-                        }
-                    })
-                    .unwrap_or_else(|| HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new("Python interpreter shutting down"),
-                    })
-                })
-                .await;
-                match joined {
-                    Ok(end) => end,
-                    Err(e) => HostBodyEnd::Raised {
-                        error_type: BoundedText::new("RuntimeError"),
-                        message: BoundedText::new(&e.to_string()),
-                    },
+            let end = match (callable, is_blocking) {
+                (None, _) => {
+                    durable_body_not_run("RuntimeError", "Python interpreter shutting down")
                 }
-            } else {
-                match run_py_coro_on_loop(&loop_slot, move |py| {
-                    let ctx_obj = Py::new(py, py_ctx)?;
-                    callable.bind(py).call1((ctx_obj,))
-                })
-                .await
-                {
-                    Ok(obj) => Python::try_attach(|py| decode_durable_body_end(py, &obj))
-                        .unwrap_or_else(|| HostBodyEnd::Raised {
-                            error_type: BoundedText::new("RuntimeError"),
-                            message: BoundedText::new("Python interpreter shutting down"),
-                        }),
-                    Err(msg) => HostBodyEnd::Raised {
-                        error_type: BoundedText::new("Exception"),
-                        message: BoundedText::new(&msg),
-                    },
+                (Some(callable), true) => end_of_blocking_durable_body(callable, py_ctx).await,
+                (Some(callable), false) => {
+                    end_of_async_durable_body(
+                        callable,
+                        py_ctx,
+                        &loop_slot,
+                        context.workflow_run_id(),
+                    )
+                    .await
                 }
             };
             context.settle_body_end(end).await
         })
+    }
+}
+
+/// The name of a durable body in the reports of the work of its wake-up.
+const DURABLE_BODY: &str = "durable body";
+/// The name of the body of a database step in the same reports.
+const DATABASE_STEP_BODY: &str = "database step body";
+
+/// Runs the blocking durable body `callable` on a thread of the runtime, and
+/// gives its end. The thread is work of the wake-up until the body returned:
+/// nothing can stop it, and a drop of this future leaves it running.
+async fn end_of_blocking_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+) -> HostBodyEnd {
+    let held = match hold_blocking_code(DURABLE_BODY) {
+        Ok(held) => held,
+        Err(refused) => {
+            return durable_body_not_run(
+                "RuntimeError",
+                &format!("the durable body did not start: {refused}"),
+            )
+        }
+    };
+    let joined = tokio::task::spawn_blocking(move || {
+        // Ends with the body, also when its call panics.
+        let _held = held;
+        Python::try_attach(|py| {
+            let Ok(ctx_obj) = Py::new(py, py_ctx) else {
+                return durable_body_not_run(
+                    "RuntimeError",
+                    "failed to allocate CoreDurableContext",
+                );
+            };
+            match callable.bind(py).call1((ctx_obj,)) {
+                Ok(obj) => decode_durable_body_end(py, &obj.unbind()),
+                Err(err) => classify_durable_py_err(py, &err),
+            }
+        })
+        .unwrap_or_else(|| durable_body_not_run("RuntimeError", "Python interpreter shutting down"))
+    })
+    .await;
+    joined.unwrap_or_else(|failed| durable_body_not_run("RuntimeError", &failed.to_string()))
+}
+
+/// Runs the async durable body `callable` on the event loop of the child, in
+/// the wake-up of the workflow run `workflow_run_id`, and gives its end.
+async fn end_of_async_durable_body(
+    callable: Py<PyAny>,
+    py_ctx: CoreDurableContext,
+    loop_slot: &EventLoopSlot,
+    workflow_run_id: Uuid,
+) -> HostBodyEnd {
+    let answer = run_wake_up_code_on_loop(loop_slot, workflow_run_id, DURABLE_BODY, move |py| {
+        let ctx_obj = Py::new(py, py_ctx)?;
+        callable.bind(py).call1((ctx_obj,))
+    })
+    .await;
+    match answer {
+        Ok(obj) => {
+            Python::try_attach(|py| decode_durable_body_end(py, &obj)).unwrap_or_else(|| {
+                durable_body_not_run("RuntimeError", "Python interpreter shutting down")
+            })
+        }
+        Err(msg) => durable_body_not_run("Exception", &msg),
+    }
+}
+
+/// The end of a durable body that gave none: its call failed with the error
+/// `error_type` and the text `message`. Pure.
+fn durable_body_not_run(error_type: &str, message: &str) -> HostBodyEnd {
+    HostBodyEnd::Raised {
+        error_type: BoundedText::new(error_type),
+        message: BoundedText::new(message),
+    }
+}
+
+/// Enters blocking code that starts now into the work of the scope around it,
+/// named `name` in the reports: the scope is over only when the returned piece
+/// is dropped. `None` outside a scope of the core (a test runtime).
+///
+/// Errors: the refusal of the core; nothing is entered, and the code must not
+/// start.
+fn hold_blocking_code(name: &str) -> Result<Option<HostWork>, HostWorkRefused> {
+    match current_run() {
+        Ok(scope) => scope.register_host_work(name).map(Some),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
     }
 }
 
@@ -869,6 +849,8 @@ impl GraphTextBuilder for PyGraphTextBuilder {
         let plain_input = ctx.plain_input.clone();
         let workflow_name = ctx.workflow_name.clone();
         let version = ctx.version;
+        let origin = ctx.origin.clone();
+        let root_origin = ctx.root_origin.clone();
         let callable = Python::try_attach(|py| self.callable.clone_ref(py));
         let loop_slot = self.loop_slot.clone();
         Box::pin(async move {
@@ -884,10 +866,14 @@ impl GraphTextBuilder for PyGraphTextBuilder {
             let joined = tokio::task::spawn_blocking(move || {
                 Python::try_attach(|py| {
                     let py_input = PyBytes::new(py, &plain_bytes);
+                    let raised = |e: PyErr| GraphBuildUserError::new(format_py_err(py, &e));
+                    let origin_to_py = crate::durable_context::workflow_origin_to_py;
+                    let py_origin = origin_to_py(py, &origin).map_err(raised)?;
+                    let py_root_origin = origin_to_py(py, &root_origin).map_err(raised)?;
                     let answer = callable
                         .bind(py)
-                        .call1((workflow_name, version, py_input))
-                        .map_err(|e| GraphBuildUserError::new(format_py_err(py, &e)))?;
+                        .call1((workflow_name, version, py_input, py_origin, py_root_origin))
+                        .map_err(raised)?;
                     decode_graph_answer(&answer)
                 })
                 .unwrap_or_else(|| {
@@ -913,7 +899,7 @@ fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFai
     };
     let kind = required_text(d, "kind", "graph builder result");
     match kind.as_str() {
-        "BLUEPRINT" => Ok(required_text(d, "text", "graph builder result BLUEPRINT")),
+        "BLUEPRINT" => blueprint_text(d),
         "INPUT_UNREADABLE" => {
             const SUBJECT: &str = "graph builder result INPUT_UNREADABLE";
             Err(GraphTextFailure::InputUnreadable(GraphInputUnreadable {
@@ -925,6 +911,28 @@ fn decode_graph_answer(answer: &Bound<'_, PyAny>) -> Result<String, GraphTextFai
             "graph builder result of unknown kind {other:?}"
         ))
         .into()),
+    }
+}
+
+/// The blueprint text of an answer of the kind `BLUEPRINT`. It takes no escape
+/// for a code point that UTF-8 cannot encode ([`wire_text`] writes one): in a
+/// JSON text the escape is another text.
+///
+/// Errors: a failed build with the error of Python for such a code point. The
+/// code of the builder gave it, for example in the id of a node.
+fn blueprint_text(answer: &Bound<'_, PyDict>) -> Result<String, GraphTextFailure> {
+    const SUBJECT: &str = "graph builder result BLUEPRINT";
+    let text = match answer.get_item("text") {
+        Ok(Some(value)) => value,
+        Ok(None) => panic!("client defect: {SUBJECT} names no text"),
+        Err(err) => panic!("client defect: cannot read {SUBJECT}.text: {err}"),
+    };
+    let Ok(text) = text.cast::<PyString>() else {
+        panic!("client defect: {SUBJECT}.text is not text");
+    };
+    match text.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(refused) => Err(GraphBuildUserError::new(format_py_err(answer.py(), &refused)).into()),
     }
 }
 
@@ -963,26 +971,54 @@ impl StoredValueTypeCheck for PyStoredValueTypeCheck {
     }
 }
 
-type PyReplySlot = Arc<Mutex<Option<oneshot::Sender<Result<Py<PyAny>, String>>>>>;
+/// What a coroutine gave: its value, or the text of its failure.
+type CoroAnswer = Result<Py<PyAny>, String>;
+type PyReplySlot = Arc<Mutex<Option<oneshot::Sender<CoroAnswer>>>>;
 type CoroFactory = Box<dyn for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send>;
+
+/// Where the coroutine of one host call is on the loop.
+enum CoroPlace {
+    /// The loop has not started it.
+    NotStarted,
+    /// Its asyncio task.
+    Started(Py<PyAny>),
+    /// The Rust future that waited for it is gone: the loop starts nothing.
+    Abandoned,
+}
+
+/// The place of a coroutine, shared by its starter on the loop and the Rust
+/// future that waits for it.
+type SharedPlace = Arc<Mutex<CoroPlace>>;
+
+fn lock_place(place: &SharedPlace) -> std::sync::MutexGuard<'_, CoroPlace> {
+    // A poisoned lock means a panic while it was held; the place is a valid value.
+    place.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The left work of the run whose body a coroutine is, and the piece of the
+/// body itself, which the Rust future or its watcher holds.
+#[derive(Clone)]
+struct BodyRun {
+    tasks: Arc<RunTasks>,
+    piece: Weak<HostWork>,
+}
 
 /// Bridge task completion callback for Python coroutines scheduled onto the host loop.
 #[pyclass(module = "horsies._core", name = "_PyCoroDone", frozen)]
 struct PyCoroDone {
     reply: PyReplySlot,
-    /// The left work of the run, when the coroutine is the body of an async
-    /// run: the tasks it left are registered with the core before the
-    /// answer is sent.
-    run_tasks: Option<Arc<RunTasks>>,
+    /// The run whose body the coroutine is: the tasks that the body left are
+    /// registered with the core before the answer is sent.
+    body_run: Option<BodyRun>,
 }
 
 #[pymethods]
 impl PyCoroDone {
     fn __call__(&self, py: Python<'_>, task: &Bound<'_, PyAny>) -> PyResult<()> {
-        if let Some(run_tasks) = &self.run_tasks {
+        if let Some(BodyRun { tasks, piece }) = &self.body_run {
             if let Err(error) = task
                 .call_method0("get_loop")
-                .and_then(|event_loop| run_tasks.adopt_alive(py, &event_loop))
+                .and_then(|event_loop| tasks.adopt_alive(py, &event_loop, piece))
             {
                 error.write_unraisable(py, Some(task));
             }
@@ -1032,9 +1068,11 @@ impl PyCoroDone {
 struct PyCoroStart {
     event_loop: Py<PyAny>,
     make_coro: Mutex<Option<CoroFactory>>,
-    task_holder: Arc<Mutex<Option<Py<PyAny>>>>,
+    /// Whose code the coroutine is, when the core can name it.
+    occupant: Option<Py<LoopOccupant>>,
+    place: SharedPlace,
     reply: PyReplySlot,
-    run_tasks: Option<Arc<RunTasks>>,
+    body_run: Option<BodyRun>,
 }
 
 #[pymethods]
@@ -1066,166 +1104,240 @@ impl PyCoroStart {
 
 impl PyCoroStart {
     /// The body of [`PyCoroStart::__call__`]: every failure is answered on
-    /// the reply slot.
+    /// the reply slot. A coroutine whose waiter is gone does not start: the
+    /// loop was busy, and the core has ended the call since.
     fn start(&self, py: Python<'_>) {
+        if matches!(*lock_place(&self.place), CoroPlace::Abandoned) {
+            return;
+        }
+        let task = match self.create_task(py) {
+            Ok(Some(task)) => task,
+            Ok(None) => return,
+            Err(err) => {
+                finish_coro_err(&self.reply, format_py_err(py, &err));
+                return;
+            }
+        };
+        let done = PyCoroDone {
+            reply: Arc::clone(&self.reply),
+            body_run: self.body_run.clone(),
+        };
+        if let Err(err) = task.call_method1("add_done_callback", (done,)) {
+            finish_coro_err(&self.reply, format_py_err(py, &err));
+        }
+        if self.is_abandoned_with(&task) {
+            // The waiter left while the task was made: the task ends before
+            // its first step. A failed cancel leaves it as the loop has it.
+            if let Err(err) = task.call_method0("cancel") {
+                err.write_unraisable(py, Some(&task));
+            }
+        }
+    }
+
+    /// The asyncio task of the coroutine, in a fresh context that carries the
+    /// mark of its occupant; `None` when the coroutine was started before.
+    fn create_task<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         let Some(make) = self
             .make_coro
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         else {
-            return;
+            return Ok(None);
         };
-        let coro = match make(py) {
-            Ok(c) => c,
-            Err(err) => {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
-                return;
+        let coro = make(py)?;
+        let fresh_ctx = py.import("contextvars")?.call_method0("copy_context")?;
+        let coro = match &self.occupant {
+            Some(occupant) => {
+                let occupant = occupant.bind(py);
+                mark_context(&fresh_ctx, occupant)?;
+                occupant.get().steps_of(coro)?
             }
+            None => coro,
         };
-        let ctx_mod = match py.import("contextvars") {
-            Ok(m) => m,
-            Err(err) => {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
-                return;
-            }
-        };
-        let fresh_ctx = match ctx_mod.call_method0("copy_context") {
-            Ok(c) => c,
-            Err(err) => {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
-                return;
-            }
-        };
-        if let Some(run_tasks) = &self.run_tasks {
-            if let Err(err) = run_tasks.mark_context(py, &fresh_ctx) {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
-                return;
-            }
-        }
         let kwargs = PyDict::new(py);
-        if let Err(err) = kwargs.set_item("context", fresh_ctx) {
-            finish_coro_err(&self.reply, format_py_err(py, &err));
-            return;
-        }
-        let task = match self
+        kwargs.set_item("context", fresh_ctx)?;
+        let task = self
             .event_loop
             .bind(py)
-            .call_method("create_task", (coro,), Some(&kwargs))
-        {
-            Ok(t) => t,
-            Err(err) => {
-                finish_coro_err(&self.reply, format_py_err(py, &err));
-                return;
+            .call_method("create_task", (coro,), Some(&kwargs))?;
+        Ok(Some(task))
+    }
+
+    /// Give `task` to the waiter of the coroutine; `true` when the waiter is
+    /// gone, so nobody else cancels the task.
+    fn is_abandoned_with(&self, task: &Bound<'_, PyAny>) -> bool {
+        let mut place = lock_place(&self.place);
+        match *place {
+            CoroPlace::Abandoned => true,
+            CoroPlace::NotStarted | CoroPlace::Started(_) => {
+                *place = CoroPlace::Started(task.clone().unbind());
+                false
             }
-        };
-        *self
-            .task_holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(task.clone().unbind());
-        let done = PyCoroDone {
-            reply: Arc::clone(&self.reply),
-            run_tasks: self.run_tasks.clone(),
-        };
-        if let Err(err) = task.call_method1("add_done_callback", (done,)) {
-            finish_coro_err(&self.reply, format_py_err(py, &err));
         }
     }
 }
 
-/// Cancels an in-flight asyncio Task if the Rust future driving it is dropped.
-struct TaskCancelGuard {
-    event_loop: Option<Py<PyAny>>,
-    task_holder: Arc<Mutex<Option<Py<PyAny>>>>,
-    done: bool,
+/// The wait of a Rust future for a coroutine on the host loop.
+///
+/// A drop before the answer (the core dropped the call) abandons the
+/// coroutine: one that the loop has not started never starts, and one that
+/// runs is cancelled at its current `await`. The coroutine of a run's body
+/// stays work of its run until it ended ([`RunTasks::stop_body`]).
+struct CoroWait {
+    open: Option<OpenWait>,
 }
 
-impl Drop for TaskCancelGuard {
+struct OpenWait {
+    event_loop: Py<PyAny>,
+    place: SharedPlace,
+    answer: oneshot::Receiver<CoroAnswer>,
+    /// The run and the piece of the body, when the coroutine is a body.
+    body: Option<(Arc<RunTasks>, Piece)>,
+}
+
+impl CoroWait {
+    /// The answer of the coroutine. The piece of a body ends before the
+    /// answer goes on, so the run sees no work of a body that returned.
+    async fn answered(mut self) -> CoroAnswer {
+        let Some(open) = self.open.as_mut() else {
+            unreachable!("a wait is open until it is answered or dropped")
+        };
+        let answer = (&mut open.answer).await;
+        self.open = None;
+        answer.unwrap_or_else(|_callbacks_gone| {
+            Err("asyncio task channel dropped without result".to_owned())
+        })
+    }
+}
+
+impl Drop for CoroWait {
     fn drop(&mut self) {
-        if self.done {
-            return;
-        }
-        let Some(event_loop) = self.event_loop.take() else {
+        let Some(open) = self.open.take() else {
             return;
         };
-        let task = self
-            .task_holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(task) = task {
-            let _ = Python::try_attach(|py| {
-                if let Ok(cancel_fn) = task.bind(py).getattr("cancel") {
-                    let _ = event_loop
-                        .bind(py)
-                        .call_method1("call_soon_threadsafe", (cancel_fn,));
-                }
-            });
+        let OpenWait {
+            event_loop,
+            place,
+            answer,
+            body,
+        } = open;
+        let before = std::mem::replace(&mut *lock_place(&place), CoroPlace::Abandoned);
+        match (before, body) {
+            (CoroPlace::Started(task), Some((tasks, piece))) => {
+                tasks.stop_body(piece, task, event_loop, answer);
+            }
+            (CoroPlace::Started(task), None) => cancel_on_loop(&task, &event_loop),
+            // The starter finds the place abandoned and starts nothing.
+            (CoroPlace::NotStarted | CoroPlace::Abandoned, _) => {}
         }
     }
 }
 
 /// Schedule a coroutine factory onto `loop_slot`'s asyncio event loop inside a
 /// fresh `contextvars.copy_context()` and await its outcome.
-async fn run_py_coro_on_loop<F>(
-    loop_slot: &EventLoopSlot,
-    make_coro: F,
-) -> Result<Py<PyAny>, String>
+async fn run_py_coro_on_loop<F>(loop_slot: &EventLoopSlot, make_coro: F) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
-    run_py_coro_on_loop_of_run(loop_slot, make_coro, None).await
+    run_on_loop(loop_slot, Box::new(make_coro), None, None).await
 }
 
-/// [`run_py_coro_on_loop`] for the body of an async run: with `run_tasks`,
-/// the coroutine runs in a context that carries the run's mark, and the
-/// asyncio tasks that it leaves are registered with the core as left work
-/// when it ends.
-async fn run_py_coro_on_loop_of_run<F>(
+/// [`run_body_on_loop`] for code that runs inside the wake-up of the workflow
+/// run `workflow_run_id`: its durable body, or the body of a database step. The
+/// core names the wake-up when the code blocks the loop. The code is work of
+/// the wake-up when the core polls this future in the scope of the wake-up.
+async fn run_wake_up_code_on_loop<F>(
     loop_slot: &EventLoopSlot,
+    workflow_run_id: Uuid,
+    code_name: &str,
     make_coro: F,
-    run_tasks: Option<Arc<RunTasks>>,
-) -> Result<Py<PyAny>, String>
+) -> CoroAnswer
 where
     F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
 {
-    let (tx, rx) = oneshot::channel();
-    let reply = Arc::new(Mutex::new(Some(tx)));
-    let task_holder = Arc::new(Mutex::new(None));
-    let mut cancel_guard = TaskCancelGuard {
-        event_loop: None,
-        task_holder: Arc::clone(&task_holder),
-        done: false,
+    let run_tasks = RunTasks::of_current_run();
+    let occupant = LoopOccupant::new(
+        LoopHolder::WakeUp(workflow_run_id),
+        loop_slot.watch(),
+        run_tasks.as_ref(),
+    );
+    run_body_on_loop(loop_slot, make_coro, Some(occupant), run_tasks, code_name).await
+}
+
+/// [`run_py_coro_on_loop`] for the body of an async run, or of a wake-up, named
+/// `body_name`, which is the code of `occupant`: with `run_tasks`, the coroutine
+/// is work of its run from before its start to its end, and the asyncio tasks
+/// that it leaves are registered with the core when it ends.
+async fn run_body_on_loop<F>(
+    loop_slot: &EventLoopSlot,
+    make_coro: F,
+    occupant: Option<LoopOccupant>,
+    run_tasks: Option<Arc<RunTasks>>,
+    body_name: &str,
+) -> CoroAnswer
+where
+    F: for<'py> FnOnce(Python<'py>) -> PyResult<Bound<'py, PyAny>> + Send + 'static,
+{
+    let body = match run_tasks {
+        None => None,
+        Some(tasks) => match tasks.hold_body(body_name) {
+            Ok(piece) => Some((tasks, piece)),
+            // The run ended before its body started: the core drops this future.
+            Err(refused) => return Err(format!("the body did not start: {refused}")),
+        },
     };
+    run_on_loop(loop_slot, Box::new(make_coro), occupant, body).await
+}
+
+async fn run_on_loop(
+    loop_slot: &EventLoopSlot,
+    make_coro: CoroFactory,
+    occupant: Option<LoopOccupant>,
+    body: Option<(Arc<RunTasks>, Piece)>,
+) -> CoroAnswer {
+    let (tx, rx) = oneshot::channel();
+    let place: SharedPlace = Arc::new(Mutex::new(CoroPlace::NotStarted));
+    let body_run = body.as_ref().map(|(tasks, piece)| BodyRun {
+        tasks: Arc::clone(tasks),
+        piece: Arc::downgrade(piece),
+    });
+    let starter_place = Arc::clone(&place);
+    // The starter holds the only sender: when it, or the done callback, ends
+    // without an answer, the sender is dropped and the wait ends.
     let scheduled = Python::try_attach(|py| -> Result<Option<Py<PyAny>>, String> {
         let Some(ev_loop) = loop_slot.get(py) else {
             return Ok(None);
         };
-        let ev_copy = ev_loop.clone_ref(py);
+        let occupant = occupant
+            .map(|occupant| Py::new(py, occupant))
+            .transpose()
+            .map_err(|e| format_py_err(py, &e))?;
         let starter = PyCoroStart {
             event_loop: ev_loop.clone_ref(py),
-            make_coro: Mutex::new(Some(Box::new(make_coro))),
-            task_holder: Arc::clone(&task_holder),
-            reply: Arc::clone(&reply),
-            run_tasks,
+            make_coro: Mutex::new(Some(make_coro)),
+            occupant,
+            place: starter_place,
+            reply: Arc::new(Mutex::new(Some(tx))),
+            body_run,
         };
         ev_loop
             .bind(py)
             .call_method1("call_soon_threadsafe", (starter,))
             .map_err(|e| format_py_err(py, &e))?;
-        Ok(Some(ev_copy))
+        Ok(Some(ev_loop))
     });
-    // The callbacks hold the only senders from here: when one of them ends
-    // without an answer, the sender is dropped and the wait below ends.
-    drop(reply);
     match scheduled {
-        Some(Ok(Some(ev_loop))) => {
-            cancel_guard.event_loop = Some(ev_loop);
-            let res = rx
-                .await
-                .unwrap_or_else(|_| Err("asyncio task channel dropped without result".to_owned()));
-            cancel_guard.done = true;
-            res
+        Some(Ok(Some(event_loop))) => {
+            let wait = CoroWait {
+                open: Some(OpenWait {
+                    event_loop,
+                    place,
+                    answer: rx,
+                    body,
+                }),
+            };
+            wait.answered().await
         }
         Some(Ok(None)) => Err("no asyncio event loop registered for async host body".to_owned()),
         Some(Err(msg)) => Err(msg),
@@ -1307,25 +1419,17 @@ fn wire_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     }
 }
 
-/// The `message` of an `UNHANDLED` wrapper, with bad code points escaped. A missing or non-text member is a client
-/// defect, never a generic text.
-fn unhandled_message(d: &Bound<'_, PyDict>, subject: &str) -> String {
-    match d.get_item("message") {
+/// A required text of a Python body answer, with bad code points escaped ([`wire_text`]). A missing member, a null or
+/// a member that is no text is a client defect, not an empty text.
+fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
+    match d.get_item(key) {
         Ok(Some(value)) if !value.is_none() => match wire_text(&value) {
             Ok(text) => text,
-            Err(err) => panic!("client defect: {subject}.message is not text: {err}"),
+            Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
         },
-        Ok(Some(_)) => panic!("client defect: {subject}.message is null"),
-        Ok(None) => panic!("client defect: {subject} names no message"),
-        Err(err) => panic!("client defect: cannot read {subject}.message: {err}"),
-    }
-}
-
-/// A required text of a Python body answer. A missing member is a client defect, not an empty text.
-fn required_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> String {
-    match req_str(d, key) {
-        Ok(text) => text,
-        Err(err) => panic!("client defect: {subject} names no {key} ({err})"),
+        Ok(Some(_)) => panic!("client defect: {subject}.{key} is null"),
+        Ok(None) => panic!("client defect: {subject} names no {key}"),
+        Err(err) => panic!("client defect: cannot read {subject}.{key}: {err}"),
     }
 }
 
@@ -1354,12 +1458,13 @@ fn optional_bytes(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<Vec
     }
 }
 
-/// An optional text member of a Python body answer: absent or `None` is none; another type is a defect.
+/// An optional text member of a Python body answer, with bad code points escaped ([`wire_text`]): absent or `None` is
+/// none; another type is a defect.
 fn optional_text(d: &Bound<'_, PyDict>, key: &str, subject: &str) -> Option<String> {
     match d.get_item(key) {
         Ok(None) => None,
         Ok(Some(value)) if value.is_none() => None,
-        Ok(Some(value)) => match value.extract::<String>() {
+        Ok(Some(value)) => match wire_text(&value) {
             Ok(text) => Some(text),
             Err(err) => panic!("client defect: {subject}.{key} is not text: {err}"),
         },
@@ -1463,7 +1568,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
         }
         "STOP_REQUESTED" => RawTaskResult::StopRequested,
         "UNHANDLED" => {
-            let msg = unhandled_message(d, "task runner result UNHANDLED");
+            let msg = required_text(d, "message", "task runner result UNHANDLED");
             task_unhandled(&msg)
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
@@ -1498,7 +1603,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             error_data: optional_bytes(d, "error_data", "stand-in result DECLARED_ERROR"),
         }),
         "UNHANDLED" => {
-            let msg = unhandled_message(d, "stand-in result UNHANDLED");
+            let msg = required_text(d, "message", "stand-in result UNHANDLED");
             stand_in_unhandled(&msg)
         }
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
@@ -1511,6 +1616,7 @@ fn decode_stand_in_result(py: Python<'_>, obj: &Py<PyAny>) -> StandInResult {
             }),
             Err(refused) => stand_in_unhandled(&refused),
         },
+        "STOP_REQUESTED" => StandInResult::StopRequested,
         other => stand_in_unhandled(&format!("unknown stand-in result kind {other:?}")),
     }
 }
@@ -1547,8 +1653,9 @@ fn decode_db_step_result(
             error_message: optional_text(d, "error_message", "database step result DECLARED_ERROR"),
             error_data: optional_bytes(d, "error_data", "database step result DECLARED_ERROR"),
         }),
-        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(unhandled_message(
+        "UNHANDLED" => Err(DatabaseStepBodyError::Unhandled(required_text(
             d,
+            "message",
             "database step result UNHANDLED",
         ))),
         failed_outcome @ ("UNHANDLED_FAILED_OUTCOME"
@@ -1561,6 +1668,11 @@ fn decode_db_step_result(
             }),
             Err(refused) => Err(DatabaseStepBodyError::Unhandled(refused)),
         },
+        "STOP_REQUESTED" => Err(DatabaseStepBodyError::Unhandled(
+            "a database step body returned StopRequested: only the body of a task attempt can \
+             stop at a stop request"
+                .to_owned(),
+        )),
         other => Err(DatabaseStepBodyError::Unhandled(format!(
             "unknown database step result kind {other:?}"
         ))),

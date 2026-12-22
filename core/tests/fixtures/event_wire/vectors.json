@@ -1,5 +1,5 @@
 {
-  "contract_version": 24,
+  "contract_version": 25,
   "vectors": [
     {
       "name": "task_run_sent_by_caller",
@@ -201,7 +201,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
+            "DEADLINE_PASSED",
             [
               "Deadline",
               "DEADLINE_PASSED_BEFORE_ATTEMPT"
@@ -291,7 +291,27 @@
             "EndRequested",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1700000000123456789,
-            "maintenance"
+            [
+              "Given",
+              "maintenance"
+            ]
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "workflow_end_requested_with_an_erased_reason",
+      "wire": [
+        "FeedNotice",
+        [
+          "WorkflowRun",
+          [
+            "EndRequested",
+            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
+            1700000000123456789,
+            [
+              "Erased"
+            ]
           ]
         ]
       ]

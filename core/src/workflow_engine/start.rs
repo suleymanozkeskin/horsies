@@ -35,9 +35,6 @@ use crate::core::workflow::definition::{
 };
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
-/// Greatest nesting depth of a child workflow run (`0` = root).
-pub const MAX_SUBWORKFLOW_DEPTH: i32 = 32;
-
 /// When a workflow run's first wake-up becomes due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDue {
@@ -279,6 +276,12 @@ pub enum WorkflowStartValidationError {
     },
     #[error("failed to mint workflow UUIDv7: {0}")]
     IdGenerationFailed(#[from] Uuid7Error),
+    /// The item `item_index` of a batch, from 0, fails the check `source`.
+    #[error("item {item_index}: {source}")]
+    BatchItemRefused {
+        item_index: usize,
+        source: Box<WorkflowStartValidationError>,
+    },
 }
 
 fn prepare_single_item(
@@ -488,7 +491,12 @@ pub fn prepare_workflow_start_batch(
     let mut total_stored_bytes: usize = 0;
 
     for (idx, item) in batch.items.iter().enumerate() {
-        let prepared = prepare_single_item(item, idx, config)?;
+        let prepared = prepare_single_item(item, idx, config).map_err(|refused| {
+            WorkflowStartValidationError::BatchItemRefused {
+                item_index: idx,
+                source: Box::new(refused),
+            }
+        })?;
         if let Some(once) = &prepared.once {
             if let Some(&first_index) = seen_keys.get(&once.key_digest) {
                 return Err(WorkflowStartValidationError::KeyRepeatedInBatch {

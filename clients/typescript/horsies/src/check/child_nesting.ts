@@ -19,55 +19,65 @@ export interface NestedGraphRun {
  */
 export type ChildStarts = readonly NestedGraphRun[] | "NOT_FOLLOWED";
 
-/** The result of one walk. */
+/** The result of one walk. `levels`: how many child starts the longest chain below the run has. */
 export type NestingWalk =
-  | { readonly kind: "ENDS" }
+  | { readonly kind: "ENDS"; readonly levels: number }
   | { readonly kind: "CANNOT_END"; readonly at: NestedGraphRun };
 
 function keyOf(run: NestedGraphRun): string {
   return `${run.workflowName}@${run.version}:${run.inputJson}`;
 }
 
-function sameRun(left: NestedGraphRun, right: NestedGraphRun): boolean {
-  return keyOf(left) === keyOf(right);
-}
-
 /**
- * Follows the child starts of `root`. A child that is `root` itself is not reported (the core answers
+ * Follows the child starts of `root`. A start of `root` by `root` itself is not reported (the core answers
  * `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR` for it). Reports the first run that is already on the chain, or the first
- * start that passes `CHILD_NESTING_WALK_DEPTH_MAXIMUM`. Effects: calls `childStartsOf`. Bounded by the depth maximum.
+ * start that passes `CHILD_NESTING_WALK_DEPTH_MAXIMUM`. Effects: calls `childStartsOf`, one time for each run, however
+ * many chains reach it, and once more for the runs of a chain that is too deep. Bounded by the depth maximum.
  */
 export function walkChildNesting(root: NestedGraphRun, childStartsOf: (run: NestedGraphRun) => ChildStarts): NestingWalk {
-  return follow(root, childStartsOf, new Set([keyOf(root)]), 0);
-}
+  /** The levels below each run whose chains all end. */
+  const levelsBelow = new Map<string, number>();
+  const onChain = new Set<string>();
 
-function follow(
-  run: NestedGraphRun,
-  childStartsOf: (run: NestedGraphRun) => ChildStarts,
-  onChain: ReadonlySet<string>,
-  depth: number,
-): NestingWalk {
-  const starts = childStartsOf(run);
+  function follow(run: NestedGraphRun, depth: number): NestingWalk {
+    const key = keyOf(run);
+    const starts = childStartsOf(run);
+    let levels = 0;
 
-  if (starts === "NOT_FOLLOWED") {
-    return { kind: "ENDS" };
+    onChain.add(key);
+
+    for (const child of starts === "NOT_FOLLOWED" ? [] : starts) {
+      const childKey = keyOf(child);
+
+      if (depth === 0 && childKey === key) {
+        continue;
+      }
+
+      if (onChain.has(childKey) || depth + 1 > CHILD_NESTING_WALK_DEPTH_MAXIMUM) {
+        return { kind: "CANNOT_END", at: child };
+      }
+
+      const known = levelsBelow.get(childKey);
+
+      // A run that ended on a shorter chain is followed again when this chain is too long for it: the walk then finds the
+      // start that is too deep.
+      const walked: NestingWalk =
+        known !== undefined && depth + 1 + known <= CHILD_NESTING_WALK_DEPTH_MAXIMUM
+          ? { kind: "ENDS", levels: known }
+          : follow(child, depth + 1);
+
+      if (walked.kind === "CANNOT_END") {
+        return walked;
+      }
+
+      levels = Math.max(levels, walked.levels + 1);
+    }
+
+    onChain.delete(key);
+    levelsBelow.set(key, levels);
+
+    return { kind: "ENDS", levels };
   }
 
-  for (const child of starts) {
-    if (sameRun(child, run)) {
-      continue;
-    }
-
-    if (onChain.has(keyOf(child)) || depth + 1 > CHILD_NESTING_WALK_DEPTH_MAXIMUM) {
-      return { kind: "CANNOT_END", at: child };
-    }
-
-    const walked = follow(child, childStartsOf, new Set([...onChain, keyOf(child)]), depth + 1);
-
-    if (walked.kind === "CANNOT_END") {
-      return walked;
-    }
-  }
-
-  return { kind: "ENDS" };
+  return follow(root, 0);
 }
