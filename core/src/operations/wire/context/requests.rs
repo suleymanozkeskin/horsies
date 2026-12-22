@@ -26,9 +26,10 @@ use crate::core::defaults::{
 use crate::core::history::enqueue::{OptionSource, TaskSendItem};
 use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
 use crate::host::step_statements::StepStatement;
+use crate::operations::commands::OperatorReason;
 use crate::operations::wire::context::members::{
-    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, ReasonText,
-    ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
+    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, ReceivedSignalWire,
+    RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
     CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, HookTargetWire, OnceWire,
@@ -479,7 +480,7 @@ context_record! {
     pub struct RequestEndCall {
         target: RunLocationWire => Run,
         window: DurationMicros => Window,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 
@@ -488,7 +489,7 @@ context_record! {
     pub struct CommandCall {
         target: RunLocationWire => Run,
         action: CommandActionWire,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 
@@ -497,7 +498,7 @@ context_record! {
     pub struct CancelTaskCall {
         target: TaskLocationWire => Run,
         scope: CancelScopeWire => Scope,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 

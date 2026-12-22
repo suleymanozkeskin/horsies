@@ -959,7 +959,8 @@ pub(crate) async fn run_task_rerun(
         .await
         .map_err(refused)?;
     let source = source.run;
-    let mut rerun = TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.0);
+    let mut rerun =
+        TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.into_string());
     rerun.source_retention_class_id = Some(source.retention_class_id);
     rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
@@ -1009,7 +1010,7 @@ pub(crate) async fn run_workflow_rerun(
     let rerun = WorkflowRerunRequest {
         command_id,
         source,
-        operator_reason: request.call.reason.0,
+        operator_reason: request.call.reason.into_string(),
         key,
         trace: request.call.trace.as_ref().map(workflow_trace),
     };

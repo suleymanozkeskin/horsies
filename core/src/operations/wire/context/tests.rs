@@ -276,6 +276,25 @@ fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
     );
 }
 
+/// The reason of a command that a durable function gives is checked as the one
+/// of an app call: a NUL never reaches a statement of the wake-up.
+#[test]
+fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
+    let out = WireOut::new();
+    let members = json!({
+        "target": {
+            "task_run_id": uuid::Uuid::from_u128(1).to_string(),
+            "retention": {"kind": "days", "days": 14},
+        },
+        "scope": "ONLY_IF_NOT_RUNNING",
+        "reason": "import failed: \u{0}",
+    });
+    assert_eq!(
+        refused_field::<super::requests::CancelTaskCall>(&members, &out.into_values()),
+        Some(CallField::Reason)
+    );
+}
+
 #[test]
 fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
     let out = WireOut::new();

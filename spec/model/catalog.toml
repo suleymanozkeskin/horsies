@@ -582,6 +582,11 @@ catalog = "InvalidCallCode"
 source = "core/src/operations/wire/scalars.rs: a text argument (a reason, a key, a match key, a dedup key)"
 codes = ["TEXT_SIZE_OUT_OF_RANGE"]
 
+[family.i_reason]
+catalog = "InvalidCallCode"
+source = "core/src/operations/commands/types.rs (OperatorReason): a reason that holds the character U+0000"
+codes = ["TEXT_FORM_MALFORMED"]
+
 [family.i_time]
 catalog = "InvalidCallCode"
 source = "core/src/operations/wire/scalars.rs: a point in time"
@@ -890,7 +895,7 @@ InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due
 [profile.rerun_task]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8", "i_queue_name"]
 
 [profile.rerun_task_keyed]
 from = "rerun_task"
@@ -900,7 +905,7 @@ add_InvalidCall = ["i_duration"]
 [profile.rerun_workflow]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.rerun_workflow_keyed]
 from = "rerun_workflow"
@@ -959,7 +964,7 @@ drop = ["InvalidCall"]
 [profile.command]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.command_request_end]
 from = "command"
@@ -971,13 +976,13 @@ add_DeployError = ["d_version"]
 add_InvalidCall = ["i_count"]
 
 [profile.recorded_command]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.recorded_request_end]
-InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_duration", "i_text_utf8"]
 
 [profile.recorded_move_version]
-InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_count", "i_text_utf8"]
 
 [profile.read_state]
 TransientError = ["t_database", "t_read_completion"]
@@ -1100,7 +1105,7 @@ CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_al
 
 [profile.tx_rerun]
 DeployError = ["d_connect", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted"]
 
 [profile.tx_rerun_keyed]
@@ -1111,7 +1116,7 @@ add_InvalidCall = ["i_duration"]
 # A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
-InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name"]
+InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_reason", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name"]
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
@@ -1122,7 +1127,7 @@ InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8"]
 [profile.schedule_create]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store"]
-InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern"]
+InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_reason", "i_text_utf8", "i_pattern"]
 
 [profile.schedule_change]
 from = "schedule_create"
@@ -1131,12 +1136,12 @@ add_DeployError = ["d_schedule"]
 [profile.schedule_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.schedule_fire]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_schedule_store"]
-InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_time", "i_fire_time", "i_text_utf8"]
 
 [profile.schedule_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1155,7 +1160,7 @@ InvalidCall = ["i_name", "i_text_utf8"]
 [profile.queue_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.limit_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1169,7 +1174,7 @@ add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8"
 [profile.limit_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit"]
-InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_count", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.feed_register]
 TransientError = ["t_database"]
@@ -1198,7 +1203,7 @@ InvalidCall = ["i_name", "i_count", "i_text_utf8"]
 [profile.ops_drain]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_text", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_text_utf8"]
 
 [profile.outbox_install]
 TransientError = ["t_database", "t_app_database"]

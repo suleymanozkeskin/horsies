@@ -1184,7 +1184,7 @@ async fn command_workflow_run<N: FromAnyRefusal>(
     let wire_call = CommandCall {
         target: target.workflow_location(),
         action,
-        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
+        reason: wire::operator_reason(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     let answer = inner
         .dispatch_named(call, WireContextCall::CommandWorkflowRun(wire_call))
@@ -1309,15 +1309,6 @@ pub(crate) async fn fail<N: FromAnyRefusal>(
         .map(|answer| applied_of(call, answer))
 }
 
-/// The operator reason of a command: 1 to the maximum of the core (the same check as the commands of the app).
-fn operator_reason_text(
-    call: CallName,
-    reason: &str,
-) -> Result<horsies_core::operations::wire::context::members::ReasonText, InvalidCall> {
-    wire::operator_reason(call, reason)?;
-    wire::text(call, "reason", reason)
-}
-
 /// The window of an end request: above 0, in whole microseconds.
 fn window_wire(
     call: CallName,
@@ -1378,7 +1369,7 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
     let wire_call = RequestEndCall {
         target: target.workflow_location(),
         window: window_wire(call, window).map_err(reason_of_invalid::<N>)?,
-        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
+        reason: wire::operator_reason(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     let answer = inner
         .dispatch_named(call, WireContextCall::RequestEnd(wire_call))
@@ -1452,7 +1443,7 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
     let wire_call = CancelTaskCall {
         target: target.task_location(),
         scope,
-        reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
+        reason: wire::operator_reason(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     let subject = target.subject(call);
     let answer = inner
@@ -2008,9 +1999,9 @@ mod tests {
         assert_eq!(window.field, "window");
         assert!(window_wire(CallName::RequestWorkflowEnd, Duration::from_secs(60)).is_ok());
         let reason =
-            operator_reason_text(CallName::PauseWorkflowRun, "").expect_err("an empty reason");
+            wire::operator_reason(CallName::PauseWorkflowRun, "").expect_err("an empty reason");
         assert_eq!(reason.field, "reason");
-        assert!(operator_reason_text(CallName::PauseWorkflowRun, "for the test").is_ok());
+        assert!(wire::operator_reason(CallName::PauseWorkflowRun, "for the test").is_ok());
         let as_reason: RecordedRequestEndReason = reason_of_invalid(window);
         assert!(
             matches!(as_reason, RecordedRequestEndReason::InvalidCall(ref invalid) if invalid.code == RecordedRequestEndInvalid::DurationOutOfRange)

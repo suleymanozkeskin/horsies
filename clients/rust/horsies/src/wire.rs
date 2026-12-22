@@ -866,7 +866,7 @@ pub(crate) fn rerun_task_request(
     task: Option<&str>,
 ) -> Result<RerunTaskRunRequest, InvalidCall> {
     let call = CallName::Rerun;
-    let reason = text(call, "reason", reason)?;
+    let reason = operator_reason(call, reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
     let task = task
         .map(|name| registered_name(call, "task", name))
@@ -890,7 +890,7 @@ pub(crate) fn rerun_workflow_request(
     form: Option<horsies_core::definitions::WorkflowForm>,
 ) -> Result<RerunWorkflowRunRequest, InvalidCall> {
     let call = CallName::Rerun;
-    let reason = text(call, "reason", reason)?;
+    let reason = operator_reason(call, reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
     let workflow = match workflow {
         None => None,

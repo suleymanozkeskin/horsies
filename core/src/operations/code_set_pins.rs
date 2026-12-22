@@ -206,11 +206,11 @@ fn pinned_operations() -> Vec<PinnedOperation> {
             refusals::<SignalOrStartWorkflow>(),
             [2, 38, 35],
         ),
-        pin("app.rerun.task", refusals::<RerunTaskRun>(), [3, 37, 46]),
+        pin("app.rerun.task", refusals::<RerunTaskRun>(), [3, 37, 45]),
         pin(
             "app.rerun.workflow",
             refusals::<RerunWorkflowRun>(),
-            [3, 39, 47],
+            [3, 39, 46],
         ),
         pin("app.run_for_key", refusals::<TaskRunForKey>(), [3, 47, 47]),
         pin("app.state.task", refusals::<ReadTaskState>(), [3, 47, 0]),
