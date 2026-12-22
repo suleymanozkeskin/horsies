@@ -81,8 +81,8 @@ impl SlotPhase {
 /// exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PoolFailure {
-    /// A start hook of a child failed or hung.
-    ChildHookFailed,
+    /// A start hook of a child failed or hung; `detail` is the cause.
+    ChildHookFailed { detail: BootFailureDetail },
     /// The last counted boot attempt of a slot failed.
     BootAttemptsExhausted { attempts: u32, last: BootFailure },
     /// Slot `slot` (its board index) hit [`SLOT_DEFECT_LIMIT`] defects with
@@ -105,7 +105,9 @@ pub enum PoolFailure {
 impl std::fmt::Display for PoolFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ChildHookFailed => f.write_str("the child_process_start hook failed"),
+            Self::ChildHookFailed { detail } => {
+                write!(f, "the child_process_start hook failed: {detail}")
+            }
             Self::BootAttemptsExhausted { attempts, last } => {
                 write!(
                     f,
@@ -1023,11 +1025,16 @@ mod tests {
     use super::*;
 
     /// A child hook failure on the board names the current start hook, never
-    /// the removed `on_child_start` name.
+    /// the removed `on_child_start` name, and the cause of the hook.
     #[test]
-    fn the_board_child_hook_failure_names_the_child_process_start_hook() {
-        let displayed = PoolFailure::ChildHookFailed.to_string();
-        assert!(displayed.contains("child_process_start"), "{displayed}");
-        assert!(!displayed.contains("on_child_start"), "{displayed}");
+    fn the_board_child_hook_failure_names_the_child_process_start_hook_and_its_cause() {
+        let displayed = PoolFailure::ChildHookFailed {
+            detail: BootFailureDetail::cut("it panicked: no cache"),
+        }
+        .to_string();
+        assert_eq!(
+            displayed,
+            "the child_process_start hook failed: it panicked: no cache"
+        );
     }
 }

@@ -19,6 +19,7 @@ use crate::worker::executor::slots::board::PoolFailure;
 use crate::worker::executor::slots::start::{
     BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
 };
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::from_manifest::{RegistrationRefused, WorkerStartRefused};
 use crate::worker::scheduler::service::SchedulerConfigError;
 
@@ -27,6 +28,13 @@ fn serve_site() -> CallSite {
         call: CallName::Serve,
         access: StatementAccess::Writes,
         lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The failure of the children after a start hook of a child failed.
+fn hook_failed() -> PoolFailure {
+    PoolFailure::ChildHookFailed {
+        detail: BootFailureDetail::cut("it panicked: no cache"),
     }
 }
 
@@ -384,7 +392,7 @@ fn each_cause_of_a_failed_children_start_has_its_own_deploy_code() {
             DeployCode::WorkerThreadCpusRefused,
         ),
         (
-            ChildrenStartFailed::Pool(PoolFailure::ChildHookFailed),
+            ChildrenStartFailed::Pool(hook_failed()),
             DeployCode::ChildStartHookFailed,
         ),
     ];
@@ -393,6 +401,20 @@ fn each_cause_of_a_failed_children_start_has_its_own_deploy_code() {
             deploy_code_of(WorkerStartRefused::ChildrenStart(cause)),
             expected
         );
+    }
+}
+
+/// The refusal of a worker whose start hook failed names the cause of the
+/// hook, so the reader needs no log of the child.
+#[test]
+fn the_refusal_of_a_failed_start_hook_names_the_cause_of_the_hook() {
+    let refused = WorkerStartRefused::ChildrenStart(ChildrenStartFailed::Pool(hook_failed()));
+    match refused.failure(&serve_site()) {
+        Failure::Refused { detail, .. } => assert_eq!(
+            detail.as_str(),
+            "the child_process_start hook failed: it panicked: no cache"
+        ),
+        Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
     }
 }
 
@@ -441,7 +463,7 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
     let last = BootFailure::new(BootFailureCause::AppLoadFailed, "no module `app`");
     let cases = [
         (
-            ChildrenServeFailed::Pool(PoolFailure::ChildHookFailed),
+            ChildrenServeFailed::Pool(hook_failed()),
             DeployCode::ChildStartHookFailed,
         ),
         (

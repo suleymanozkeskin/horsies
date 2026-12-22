@@ -381,7 +381,11 @@ async fn a_failing_start_hook_of_a_shared_child_fails_the_pool() {
     let spawner = Spawner::start().unwrap();
     let (pool, board) = async_pool(&spawner, 1, shared_config(shell(&script), init));
 
-    assert_eq!(failure_of(&board).await, PoolFailure::ChildHookFailed);
+    let failure = failure_of(&board).await;
+    assert!(
+        matches!(failure, PoolFailure::ChildHookFailed { .. }),
+        "{failure:?}"
+    );
     stop_shared(pool, spawner).await;
 }
 

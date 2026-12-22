@@ -211,7 +211,9 @@ impl RefusalOf for PoolFailure {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            PoolFailure::ChildHookFailed => deploy(DeployCode::ChildStartHookFailed, &detail),
+            PoolFailure::ChildHookFailed { .. } => {
+                deploy(DeployCode::ChildStartHookFailed, &detail)
+            }
             PoolFailure::BootAttemptsExhausted { .. } => {
                 deploy(DeployCode::ChildBootAttemptsExhausted, &detail)
             }

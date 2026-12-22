@@ -11,7 +11,7 @@ use super::booting::{
 };
 use super::scripted::{
     answer_of, answer_runs, boot, boot_failed, ended, fail_boot, idle_child, input,
-    isolated_config, isolated_init, reported, result_frame, serving, shared_async_init,
+    isolated_config, isolated_init, reported, result_frame, send, serving, shared_async_init,
     shared_thread_init, shell, short_of_descriptors, start_isolated, submit_isolated, take_init,
     task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
@@ -20,6 +20,7 @@ const CHILD_PROCESS_NAME: &str = "horsies-child";
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
 };
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
     BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
     CHILD_BOOT_ATTEMPTS,
@@ -93,8 +94,45 @@ async fn a_start_hook_that_fails_at_boot_fails_the_pool_at_once() {
         isolated_config(shell(&format!("{}exit 173", take_init()))),
     );
 
-    assert_eq!(failure_of(&board).await, PoolFailure::ChildHookFailed);
+    let failure = failure_of(&board).await;
+    assert!(
+        matches!(failure, PoolFailure::ChildHookFailed { .. }),
+        "{failure:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(5));
+    stop_pool(pool, spawner).await;
+}
+
+/// A child that reports a failed start hook ends itself. The failure of the
+/// pool names the cause of the hook, the child gets the time to write its
+/// last log lines, and no other child boots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_start_hook_failure_names_its_cause_and_lets_the_child_write_its_last_lines() {
+    let dir = TestDir::new();
+    let hook_text = "it panicked: no cache";
+    let report = boot_failed(
+        ReportedBootCause::StartHookFailed,
+        "StartHookFailed",
+        hook_text,
+    );
+    let script = format!(
+        r#"{}{}{}sleep 0.5; echo written > "{}"; exit 173"#,
+        ticket(&dir),
+        take_init(),
+        send(&[report]),
+        dir.file("last_line"),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_eq!(
+        failure_of(&board).await,
+        PoolFailure::ChildHookFailed {
+            detail: BootFailureDetail::cut(hook_text),
+        }
+    );
+    assert_eq!(dir.lines("last_line"), ["written"]);
+    assert_eq!(tickets(&dir), 1);
     stop_pool(pool, spawner).await;
 }
 

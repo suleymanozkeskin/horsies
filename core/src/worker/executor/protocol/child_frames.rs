@@ -41,6 +41,12 @@ pub enum ReportedBootCause {
     TaskLoopCreateFailed,
     /// The OS refused a thread that the child starts at boot. Can clear.
     ThreadStartRefused,
+    /// A start hook of the child returned an error, panicked or ran past its
+    /// bound; the detail is the cause. The worker boots no further child for
+    /// it. After this frame the child writes its last log
+    /// lines and ends itself with
+    /// [`CHILD_HOOK_FAILED_EXIT_CODE`](super::CHILD_HOOK_FAILED_EXIT_CODE).
+    StartHookFailed,
 }
 
 /// How an already-begun run ended in its child (Protocol v11).
@@ -778,6 +784,7 @@ enum BootCauseWire {
     ResourceShortage { errno: &'static str },
     TaskLoopCreateFailed,
     ThreadStartRefused,
+    StartHookFailed,
 }
 
 /// The end of a run, a returned body or a seat. The result envelope travels
@@ -844,6 +851,7 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
         },
         ReportedBootCause::TaskLoopCreateFailed => BootCauseWire::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused => BootCauseWire::ThreadStartRefused,
+        ReportedBootCause::StartHookFailed => BootCauseWire::StartHookFailed,
     }
 }
 
@@ -1270,6 +1278,10 @@ fn decode_boot_cause(cause: &Fields<'_>) -> Result<ReportedBootCause, MalformedF
         "thread_start_refused" => {
             cause.only(&["kind"])?;
             Ok(ReportedBootCause::ThreadStartRefused)
+        }
+        "start_hook_failed" => {
+            cause.only(&["kind"])?;
+            Ok(ReportedBootCause::StartHookFailed)
         }
         "spawn_failed" => Err(cause.broken_rule("kind", "a child cannot report a spawn failure")),
         other => Err(cause.unknown_kind(other)),

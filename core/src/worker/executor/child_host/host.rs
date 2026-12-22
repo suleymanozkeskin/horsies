@@ -155,9 +155,10 @@ pub type ChildStartFuture = Pin<Box<dyn Future<Output = Result<(), ChildHookFail
 /// most the start hook time limit of the init frame of a task child
 /// ([`CHILD_START_HOOK_BOUND`] in a handler child). A hook that returns an error, panics or
 /// runs longer ends the child with exit code 173 and runs no later hook,
-/// and the worker stops with `ChildHookFailed`. The logged cause names the
-/// hook. Work that a hook starts and leaves running is not the work of any
-/// task. `Run` with an empty list runs nothing, as `NoHook`.
+/// and the worker stops with `ChildHookFailed`. The child logs the hook and
+/// its cause and reports them to the worker. Work that a hook starts and
+/// leaves running is not the work of any task. `Run` with an empty list runs
+/// nothing, as `NoHook`.
 pub enum ChildStartHook {
     NoHook,
     Run(Vec<NamedChildStartHook>),
@@ -218,7 +219,8 @@ pub enum ChildHostExit {
     /// After a `boot_failed` frame that names the cause.
     BootFailed,
     ProtocolMismatch,
-    /// The start hook failed, panicked or ran past its bound: exit 173.
+    /// The start hook failed, panicked or ran past its bound: exit 173,
+    /// after a `boot_failed` frame that names the cause.
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
     /// ([`HostCoreWatch`]); the frames queued before are written: exit 80.
@@ -502,15 +504,40 @@ pub(super) fn boot_failed(
     error_name: &str,
     detail: &str,
 ) -> ChildHostExit {
+    match write_boot_failed(socket, cause, error_name, detail) {
+        Ok(()) => ChildHostExit::BootFailed,
+        Err(_) => ChildHostExit::ParentGone,
+    }
+}
+
+/// Report the start hook that failed on the socket and end with the code of
+/// a failed start hook, whatever became of the report: a worker without the
+/// report reads the code.
+pub(super) fn start_hook_failed(socket: &UnixStream, failed: &StartHookFailed) -> ChildHostExit {
+    let _written = write_boot_failed(
+        socket,
+        ReportedBootCause::StartHookFailed,
+        "StartHookFailed",
+        &failed.to_string(),
+    );
+    ChildHostExit::ChildHookFailed
+}
+
+/// Write the `boot_failed` frame on the socket, in place of the ready frame.
+///
+/// Errors: the `io::Error` of the write; the parent is gone.
+fn write_boot_failed(
+    socket: &UnixStream,
+    cause: ReportedBootCause,
+    error_name: &str,
+    detail: &str,
+) -> io::Result<()> {
     let frame = ChildFrame::BootFailed(BootFailedFrame {
         cause,
         error_name: BootErrorName::cut(error_name),
         detail: BootDetail::cut(detail),
     });
-    match write_frame(socket, &frame) {
-        Ok(()) => ChildHostExit::BootFailed,
-        Err(_) => ChildHostExit::ParentGone,
-    }
+    write_frame(socket, &frame)
 }
 
 /// The pool of the own writes of a task child: the start, the marker and
@@ -832,18 +859,46 @@ impl AfterHookFailure {
     }
 }
 
+/// A start hook of a child that failed: its position (from 1) in the `count`
+/// hooks of the child, its name and the cause. The child reports its text to
+/// the worker ([`start_hook_failed`]). The text names the hook only when the
+/// child has more than one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StartHookFailed {
+    position: usize,
+    count: usize,
+    name: String,
+    cause: StartHookFailure,
+}
+
+impl std::fmt::Display for StartHookFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.count {
+            1 => write!(f, "{}", self.cause),
+            count => write!(
+                f,
+                "hook {} of {count} '{}': {}",
+                self.position, self.name, self.cause
+            ),
+        }
+    }
+}
+
 /// Run the start hooks on `runtime` in their order, each with `facts` and
 /// each bounded by `bound` alone (the child passes
 /// [`CHILD_START_HOOK_BOUND`]). The first failure ends the run: no later
 /// hook runs. A failure is logged with the hook's position, its name, the
-/// cause and `after`, and gives [`ChildHostExit::ChildHookFailed`].
+/// cause and `after`.
+///
+/// Errors: [`StartHookFailed`]. The caller reports it to the worker and ends
+/// the child ([`start_hook_failed`]).
 pub(super) fn run_start_hook(
     runtime: &tokio::runtime::Runtime,
     hook: ChildStartHook,
     facts: ChildStartFacts,
     bound: Duration,
     after: AfterHookFailure,
-) -> Result<(), ChildHostExit> {
+) -> Result<(), StartHookFailed> {
     let hooks = match hook {
         ChildStartHook::NoHook => return Ok(()),
         ChildStartHook::Run(hooks) => hooks,
@@ -851,21 +906,26 @@ pub(super) fn run_start_hook(
     let count = hooks.len();
     for (index, hook) in hooks.into_iter().enumerate() {
         let name = hook.name;
+        let position = index + 1;
         if let Err(cause) = run_one_start_hook(runtime, hook.start, facts, bound) {
             tracing::error!(
                 pid = std::process::id(),
-                "start hook {} of {count} '{name}' of the child failed: {cause}; {}",
-                index + 1,
+                "start hook {position} of {count} '{name}' of the child failed: {cause}; {}",
                 after.text(),
             );
-            return Err(ChildHostExit::ChildHookFailed);
+            return Err(StartHookFailed {
+                position,
+                count,
+                name,
+                cause,
+            });
         }
     }
     Ok(())
 }
 
-/// Why one start hook failed. The text is the cause that the child logs
-/// after the hook's name.
+/// Why one start hook failed. The text is the cause that the child logs and
+/// reports after the hook's name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum StartHookFailure {
     #[error("it returned an error: {0}")]
@@ -926,14 +986,14 @@ enum StartHookMismatch {
 #[derive(Debug)]
 enum TaskStartHookError {
     Mismatch(StartHookMismatch),
-    Exit(ChildHostExit),
+    Failed(StartHookFailed),
 }
 
 /// Run the start hook of a task child of `kind` for at most the time
 /// limit of its init frame `limit` ([`run_start_hook`]).
 ///
 /// Errors: [`StartHookMismatch`] when the init frame and the app disagree
-/// about the start hook (a closed boot refusal), or [`ChildHostExit`] when
+/// about the start hook (a closed boot refusal), or [`StartHookFailed`] when
 /// the hook fails.
 fn run_task_start_hook(
     runtime: &tokio::runtime::Runtime,
@@ -966,7 +1026,7 @@ fn run_task_start_hook(
         bound,
         AfterHookFailure::WorkerStops,
     )
-    .map_err(TaskStartHookError::Exit)
+    .map_err(TaskStartHookError::Failed)
 }
 
 fn boot_and_serve(
@@ -1063,7 +1123,7 @@ fn boot_and_serve_tasks(
                 &mismatch.to_string(),
             );
         }
-        Err(TaskStartHookError::Exit(exit)) => return exit,
+        Err(TaskStartHookError::Failed(failed)) => return start_hook_failed(socket, &failed),
     }
     let held_runs = HeldRuns::default();
     let (writer, relay, serving, mut frames) = match start_threads(
@@ -1225,7 +1285,8 @@ mod tests {
     }
 
     /// #1402: a hook that returns an error, one that panics, and one that
-    /// runs past its bound each end the child with 173.
+    /// runs past its bound each end the child with 173, and the report that
+    /// the worker reads names the cause.
     #[test]
     fn a_hook_that_fails_panics_or_hangs_ends_the_child_with_173() {
         let runtime = small_runtime();
@@ -1244,18 +1305,54 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
             Ok(())
         });
-        for start in [failing, panicking, hanging] {
-            let ended = run_start_hook(
+        for (start, cause) in [
+            (failing, "it returned an error: the cache did not open"),
+            (panicking, "it panicked: "),
+            (hanging, "it ran longer than 200 ms"),
+        ] {
+            let failed = run_start_hook(
                 &runtime,
                 start,
                 FACTS,
                 SHORT_BOUND,
                 AfterHookFailure::WorkerStops,
+            )
+            .expect_err("the hook fails");
+            let text = failed.to_string();
+            assert!(text.starts_with(cause), "{text}");
+            let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+            let exit = start_hook_failed(&ours, &failed);
+            assert_eq!(exit, ChildHostExit::ChildHookFailed);
+            assert_eq!(exit.exit_code(), 173);
+            drop(ours);
+            assert_eq!(
+                the_one_frame_of(&theirs),
+                ChildFrame::BootFailed(BootFailedFrame {
+                    cause: ReportedBootCause::StartHookFailed,
+                    error_name: BootErrorName::cut("StartHookFailed"),
+                    detail: BootDetail::cut(&text),
+                })
             );
-            assert_eq!(ended, Err(ChildHostExit::ChildHookFailed));
-            assert_eq!(ChildHostExit::ChildHookFailed.exit_code(), 173);
         }
         runtime.shutdown_background();
+    }
+
+    /// A worker that the report of a failed start hook does not reach reads
+    /// the exit code: the code stays the one of the hook.
+    #[test]
+    fn a_failed_start_hook_keeps_its_exit_code_when_the_report_reaches_nobody() {
+        let (gone, peer) = UnixStream::pair().expect("a socket pair");
+        drop(peer);
+        let failed = StartHookFailed {
+            position: 1,
+            count: 1,
+            name: "open_cache".to_owned(),
+            cause: StartHookFailure::NoOutcome,
+        };
+        assert_eq!(
+            start_hook_failed(&gone, &failed),
+            ChildHostExit::ChildHookFailed
+        );
     }
 
     /// An isolated task child for the tests of the start hook limit.
@@ -1288,7 +1385,10 @@ mod tests {
         });
         assert!(matches!(
             run_task_start_hook(&runtime, slow, short, isolated_task_child()),
-            Err(TaskStartHookError::Exit(ChildHostExit::ChildHookFailed))
+            Err(TaskStartHookError::Failed(StartHookFailed {
+                cause: StartHookFailure::RanPastBound(_),
+                ..
+            }))
         ));
         assert!(matches!(
             run_task_start_hook(
@@ -1386,15 +1486,17 @@ mod tests {
             failing,
             recording(&calls, "third", Duration::ZERO),
         ]);
+        let failed = run_start_hook(
+            &runtime,
+            hooks,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the second hook fails");
         assert_eq!(
-            run_start_hook(
-                &runtime,
-                hooks,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
+            failed.to_string(),
+            "hook 2 of 3 'second': it returned an error: the cache did not open"
         );
         assert_eq!(*calls.lock().expect("the test lock"), vec!["first"]);
         runtime.shutdown_background();
@@ -1464,16 +1566,15 @@ mod tests {
             std::thread::sleep(Duration::from_secs(5));
             Ok(())
         });
-        assert_eq!(
-            run_start_hook(
-                &runtime,
-                holding,
-                FACTS,
-                SHORT_BOUND,
-                AfterHookFailure::WorkerStops
-            ),
-            Err(ChildHostExit::ChildHookFailed)
-        );
+        let failed = run_start_hook(
+            &runtime,
+            holding,
+            FACTS,
+            SHORT_BOUND,
+            AfterHookFailure::WorkerStops,
+        )
+        .expect_err("the hook runs past its bound");
+        assert_eq!(failed.cause, StartHookFailure::RanPastBound(SHORT_BOUND));
         assert!(started.elapsed() < Duration::from_secs(4));
         runtime.shutdown_background();
     }
@@ -2108,6 +2209,23 @@ mod tests {
         assert!(detail.contains("seat thread 1 of 4"), "{detail}");
     }
 
+    /// The one frame that a child wrote before it closed its end of the
+    /// socket `parent`.
+    fn the_one_frame_of(mut parent: &UnixStream) -> ChildFrame {
+        let mut written = Vec::new();
+        let _read = parent.read_to_end(&mut written).expect("the frame is read");
+        let mut reader = FrameReader::new();
+        reader.read_space()[..written.len()].copy_from_slice(&written);
+        reader.arrived(written.len());
+        let raw = reader
+            .next_frame()
+            .expect("the header is inside the bounds")
+            .expect("one whole frame");
+        let frame = decode_child_frame(&raw.meta, raw.body).expect("the frame is well formed");
+        assert!(reader.next_frame().expect("no bad header").is_none());
+        frame
+    }
+
     /// The boot report is the one frame that the parent gets: it names the
     /// cause, the error name and the detail, and the child ends with the
     /// boot-failed code. A parent that is gone ends the child as parent-gone.
@@ -2122,25 +2240,14 @@ mod tests {
         );
         assert_eq!(exit, ChildHostExit::BootFailed);
         drop(ours);
-        let mut written = Vec::new();
-        let mut parent = &theirs;
-        let _read = parent.read_to_end(&mut written).expect("the frame is read");
-        let mut reader = FrameReader::new();
-        reader.read_space()[..written.len()].copy_from_slice(&written);
-        reader.arrived(written.len());
-        let raw = reader
-            .next_frame()
-            .expect("the header is inside the bounds")
-            .expect("one whole frame");
         assert_eq!(
-            decode_child_frame(&raw.meta, raw.body),
-            Ok(ChildFrame::BootFailed(BootFailedFrame {
+            the_one_frame_of(&theirs),
+            ChildFrame::BootFailed(BootFailedFrame {
                 cause: ReportedBootCause::ThreadStartRefused,
                 error_name: BootErrorName::cut("ThreadStartFailed"),
                 detail: BootDetail::cut("cannot start the task loop"),
-            }))
+            })
         );
-        assert!(reader.next_frame().expect("no bad header").is_none());
 
         let (gone, peer) = UnixStream::pair().expect("a socket pair");
         drop(peer);

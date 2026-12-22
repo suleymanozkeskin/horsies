@@ -99,18 +99,6 @@ impl BootFailureCause {
     }
 }
 
-impl From<ReportedBootCause> for BootFailureCause {
-    fn from(cause: ReportedBootCause) -> Self {
-        match cause {
-            ReportedBootCause::AppLoadFailed => Self::AppLoadFailed,
-            ReportedBootCause::ChildPoolSetupFailed => Self::ChildPoolSetupFailed,
-            ReportedBootCause::ResourceShortage(errno) => Self::ResourceShortage(errno),
-            ReportedBootCause::TaskLoopCreateFailed => Self::TaskLoopCreateFailed,
-            ReportedBootCause::ThreadStartRefused => Self::ThreadStartRefused,
-        }
-    }
-}
-
 impl fmt::Display for BootFailureCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -185,27 +173,47 @@ pub enum BootEnd {
     /// The pool decides with the restart rules.
     Failed(BootFailure),
     /// A start hook of the child failed or hung: the pool fails at once,
-    /// with no restart loop.
-    ChildHookFailed,
+    /// with no restart loop. `detail` is the cause that the child reported,
+    /// or the end of the child when no report came.
+    ChildHookFailed { detail: BootFailureDetail },
 }
 
 /// Name the cause of a boot that ended with `reply` in place of a ready
-/// frame (Python `boot_failure_of`). A child with no frame is read by its
-/// exit code: the hook code fails the pool, the reparent code is a spawn
-/// failure, the mismatch code is a protocol mismatch, and any other end is
+/// frame (Python `boot_failure_of`). A child that reports a failed start
+/// hook fails the pool. A child with no frame is read by its exit code: the
+/// hook code fails the pool, the reparent code is a spawn failure, the
+/// mismatch code is a protocol mismatch, and any other end is
 /// `LostBeforeReady`.
 pub fn boot_end_of(reply: BootReply) -> BootEnd {
     match reply {
-        BootReply::BootFailed(frame) => BootEnd::Failed(BootFailure::new(
-            frame.cause.into(),
-            &format!("{}: {}", frame.error_name, frame.detail),
-        )),
+        BootReply::BootFailed(frame) => boot_end_of_report(&frame),
         BootReply::NotReadyInTime { bound } => BootEnd::Failed(BootFailure::new(
             BootFailureCause::NotReadyInTime,
             &format!("no ready frame after {}s", bound.as_secs_f64()),
         )),
         BootReply::Lost(lost) => boot_end_of_loss(&lost),
     }
+}
+
+/// The end of a boot that the child reported. The detail of a failed start
+/// hook is the text of the report alone: its error name says nothing more.
+fn boot_end_of_report(frame: &BootFailedFrame) -> BootEnd {
+    let cause = match frame.cause {
+        ReportedBootCause::StartHookFailed => {
+            return BootEnd::ChildHookFailed {
+                detail: BoundedText::cut(frame.detail.as_str()),
+            }
+        }
+        ReportedBootCause::AppLoadFailed => BootFailureCause::AppLoadFailed,
+        ReportedBootCause::ChildPoolSetupFailed => BootFailureCause::ChildPoolSetupFailed,
+        ReportedBootCause::ResourceShortage(errno) => BootFailureCause::ResourceShortage(errno),
+        ReportedBootCause::TaskLoopCreateFailed => BootFailureCause::TaskLoopCreateFailed,
+        ReportedBootCause::ThreadStartRefused => BootFailureCause::ThreadStartRefused,
+    };
+    BootEnd::Failed(BootFailure::new(
+        cause,
+        &format!("{}: {}", frame.error_name, frame.detail),
+    ))
 }
 
 /// The detail of the failure is the text of `lost`. A forked child that did
@@ -224,7 +232,11 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
             BootFailureCause::ProtocolMismatch(MismatchSeen::ReadyNamed(received)),
             &loss,
         ),
-        (_, Some(ChildExitCode::ChildHookFailed)) => return BootEnd::ChildHookFailed,
+        (_, Some(ChildExitCode::ChildHookFailed)) => {
+            return BootEnd::ChildHookFailed {
+                detail: BoundedText::cut(&loss),
+            }
+        }
         (_, Some(ChildExitCode::ReparentFailed)) => BootFailure::new(
             BootFailureCause::SpawnFailed,
             &format!("the forked child did not reach the worker: {loss}"),

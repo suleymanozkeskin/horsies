@@ -1248,8 +1248,8 @@ impl ChildChannel {
     }
 
     /// Wait for a child that said it ends itself once its last frame is
-    /// written (its core stopped). No stop frame is sent: the child is
-    /// already ending. A child that has not exited after
+    /// written (its core stopped, or its start hook failed). No stop frame is
+    /// sent: the child is already ending. A child that has not exited after
     /// [`CHILD_STOP_TIMEOUT`] is killed. Then the session of the child is
     /// killed and the channel closed, as for a child that ended by itself
     /// ([`Self::dispose_lost`]).

@@ -10,8 +10,9 @@ use std::time::Duration;
 use super::channel::KillMark;
 use super::*;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
-    ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading, ShortageErrno,
+    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildExitCode,
+    ChildFrame, ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading,
+    ShortageErrno,
 };
 
 fn pid() -> ProcessId {
@@ -38,7 +39,7 @@ fn killed() -> ChildExit {
 fn cause_of(end: BootEnd) -> BootFailureCause {
     match end {
         BootEnd::Failed(failure) => failure.cause,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     }
 }
 
@@ -182,15 +183,35 @@ fn a_boot_failure_frame_names_its_cause() {
             assert_eq!(failure.detail.as_str(), "OSError: too many open files");
             assert_eq!(failure.cause.kind(), CauseKind::CanClear);
         }
-        BootEnd::ChildHookFailed => panic!("expected a boot failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure"),
     }
+}
+
+/// A child that reports a failed start hook ends its boot by no restart rule,
+/// and the detail is the text of the report alone.
+#[test]
+fn a_reported_start_hook_failure_is_no_boot_failure_and_names_its_cause() {
+    let text = "it panicked: no cache";
+    let end = boot_end_of(BootReply::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::new("StartHookFailed".to_owned()).unwrap(),
+        detail: BootDetail::new(text.to_owned()).unwrap(),
+    }));
+    assert_eq!(
+        end,
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut(text),
+        }
+    );
 }
 
 #[test]
 fn a_child_without_a_frame_is_read_by_its_exit() {
     assert_eq!(
         boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(173)))),
-        BootEnd::ChildHookFailed
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut("child died: exit code 173"),
+        }
     );
     assert_eq!(
         cause_of(boot_end_of(BootReply::Lost(lost(
@@ -232,7 +253,7 @@ fn a_child_without_a_frame_is_read_by_its_exit() {
 fn a_child_lost_before_ready_names_its_loss_once() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(1)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(
@@ -253,7 +274,7 @@ fn a_child_lost_before_ready_names_its_loss_once() {
 fn a_forked_child_that_did_not_reach_the_worker_names_the_reparent_failure() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(76)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(failure.cause, BootFailureCause::SpawnFailed);

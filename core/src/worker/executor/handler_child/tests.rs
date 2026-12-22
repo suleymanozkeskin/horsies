@@ -22,9 +22,9 @@ use crate::test_support::notices::{numbered_notice, numbers_of};
 use crate::test_support::telemetry::{counted_series_of, series_of};
 use crate::worker::executor::protocol::BoundedText;
 use crate::worker::executor::protocol::{
-    encode_parent_frame, ChildFrame, ChildKind, ChildLogLevel, ChildProgram, HandlerCounts,
-    HandlerCountsList, HandlerName, HandlerStatsFrame, ParentFrame, ProcessId, ReadyFrame, RssMb,
-    HEADER_BYTES,
+    encode_parent_frame, BootDetail, BootErrorName, BootFailedFrame, ChildFrame, ChildKind,
+    ChildLogLevel, ChildProgram, HandlerCounts, HandlerCountsList, HandlerName, HandlerStatsFrame,
+    ParentFrame, ProcessId, ReadyFrame, ReportedBootCause, RssMb, HEADER_BYTES,
 };
 use crate::worker::executor::slots::scripted::{
     boot_any_kind, read_bytes, send, shell, take_init, ticket, tickets, until, ScriptCount, Shown,
@@ -350,11 +350,18 @@ async fn a_child_not_ready_in_time_stays_down_and_the_worker_goes_on() {
 }
 
 /// A start hook that fails (exit code 173) leaves the child down with no
-/// second boot; the worker is not stopped.
+/// second boot, and the detail names the cause of the hook; the worker is not
+/// stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_start_hook_leaves_the_child_down_with_no_second_boot() {
     let dir = TestDir::new();
-    let script = format!("{}{}exit 173", ticket(&dir), take_init());
+    let hook_text = "it panicked: no exporter";
+    let report = ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::cut("StartHookFailed"),
+        detail: BootDetail::cut(hook_text),
+    });
+    let script = format!("{}{}{}exit 173", ticket(&dir), take_init(), send(&[report]));
     let child = Harness::start(shell(&script), bounds(), SentEventTypes::all(), 64);
 
     let settled = child.run.view().settled(STATE_WAIT).await;
@@ -362,6 +369,7 @@ async fn a_failed_start_hook_leaves_the_child_down_with_no_second_boot() {
     match settled {
         HandlerChildState::Down(down) => {
             assert_eq!(down.cause, HandlerDownCause::StartHookFailed);
+            assert_eq!(down.detail, hook_text);
             assert_eq!(down.next, AfterDown::StaysDown);
         }
         other => panic!("the child is down, not {other:?}"),
