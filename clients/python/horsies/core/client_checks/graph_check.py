@@ -19,6 +19,7 @@ from horsies.core.client_checks.durable_scan import CLOCK_CALLS
 from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err, Ok
+from horsies.core.bridge_dict import BridgeDict
 from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
 from horsies.core.codec_failures import MemberNotInType
 from horsies.core.graph import GraphBuildState, NodeTarget
@@ -37,7 +38,7 @@ class GraphBlueprint(TypedDict):
     version: int
     check_input: bytes
     blueprint_json: str
-    node_sites: dict[int, dict[str, object] | None]
+    node_sites: dict[int, BridgeDict | None]
 
 
 def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[HostProblem]:

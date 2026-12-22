@@ -22,7 +22,9 @@ KIND_IDS = [kind.name for kind in rm.KINDS]
 Body = Callable[[horsies.AsyncAttempt, Any], Awaitable[horsies.TaskResult[Any]]]
 
 
+# SAFETY: input_type and output_type are Python type expressions of the generated value kind; the annotations carry them to the core check.
 def _task(name: str, input_type: object, output_type: object, body: Body) -> horsies.AnyTask:
+    # SAFETY: the checker calls the body with the decoded value of the generated Python type, so the runner accepts Any.
     async def runner(attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         return await body(attempt, value)
 
@@ -38,6 +40,7 @@ def _task(name: str, input_type: object, output_type: object, body: Body) -> hor
 
 
 def _echo_task(kind: rm.ValueKind) -> horsies.AnyTask:
+    # SAFETY: the checker calls the body with a decoded value of the generated Python type, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         return horsies.Ok(value)
 
@@ -47,13 +50,16 @@ def _echo_task(kind: rm.ValueKind) -> horsies.AnyTask:
 def _return_task(kind: rm.ValueKind, samples: tuple[rm.InvalidSample, ...]) -> horsies.AnyTask:
     values = tuple(sample.value for sample in samples)
 
+    # SAFETY: the checker calls the body with a decoded selector of the generated type, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, selector: Any) -> horsies.TaskResult[Any]:
         return horsies.Ok(values[selector.n])
 
     return _task(f'rm_return_{kind.name.replace("-", "_")}', rm.Selector, kind.python_type, body)
 
 
+# SAFETY: output_type is a Python type expression of the generated value kind and value is one of its matrix values, passed to the core codec check.
 def _deploy_task(kind: rm.ValueKind, name: str, output_type: object, value: object) -> horsies.AnyTask:
+    # SAFETY: the checker calls the body with a decoded selector of the generated type, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, selector: Any) -> horsies.TaskResult[Any]:
         _ = selector
         return horsies.Ok(value)
@@ -61,6 +67,7 @@ def _deploy_task(kind: rm.ValueKind, name: str, output_type: object, value: obje
     return _task(name, rm.Selector, output_type, body)
 
 
+# SAFETY: check_input and static_inputs are generated matrix values of the kind's Python type, and the builder annotations carry the generated types to the core check.
 def _graph(
     name: str,
     kind: rm.ValueKind,
@@ -68,6 +75,7 @@ def _graph(
     static_inputs: tuple[object, ...],
     task: horsies.AnyTask,
 ) -> horsies.AnyWorkflow:
+    # SAFETY: data is the generated check input of the kind's Python type, read by the builder and annotated on `build` below.
     def build(g: horsies.GraphBuilder, data: object) -> object:
         _ = data
         previous = None
@@ -110,6 +118,7 @@ async def _signal_flow(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies
 
 
 def _bound_graph(name: str, kind: rm.ValueKind, task: horsies.AnyTask) -> horsies.AnyWorkflow:
+    # SAFETY: data is a generated check input of the kind's Python type, annotated on `build` below.
     def build(g: horsies.GraphBuilder, data: object) -> object:
         node = g.task('n0', task, data)
         return g.end(output=node, completes_when=horsies.AllOf(node))
@@ -126,9 +135,11 @@ def _bound_graph(name: str, kind: rm.ValueKind, task: horsies.AnyTask) -> horsie
 
 
 def _bad_signal() -> _IntSignal:
+    # SAFETY: the int signal is given a text value on purpose by the refusal matrix; the check must refuse it.
     return _IntSignal(count=cast('Any', 'not-an-int'))
 
 
+# SAFETY: input_value is a generated matrix value of the task input's Python type, passed through to the schedule input codec check.
 def _schedule(name: str, task: horsies.AnyTask, input_value: object) -> horsies.Schedule:
     return horsies.Schedule(
         name,
@@ -140,6 +151,7 @@ def _schedule(name: str, task: horsies.AnyTask, input_value: object) -> horsies.
     )
 
 
+# SAFETY: error is the Err payload of `check`, checked with isinstance before its problems are read.
 def _problem_codes(error: object) -> set[str]:
     assert isinstance(error, horsies.InvalidConfig), error
     return {problem.code.value for problem in error.problems}
@@ -508,6 +520,7 @@ async def test_a_value_above_the_registered_stored_limit_is_refused_at_send_with
 async def test_a_result_above_the_registered_stored_limit_ends_as_result_too_large_without_a_stored_result(
     database_url: str,
 ) -> None:
+    # SAFETY: the runtime calls the body with a decoded int value of the task input, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         _ = value
         return horsies.Ok('a' * 8_388_608)
@@ -565,6 +578,7 @@ async def test_a_schedule_input_with_an_unencodable_value_is_refused_at_definiti
 
 def test_a_type_that_cannot_cross_the_wire_is_refused_at_definition() -> None:
     for unsupported in (complex, int | complex, dict[int, str]):
+        # SAFETY: the body is annotated with an unsupported input type on purpose; the runtime passes a decoded value.
         async def body(_attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[int]:
             _ = value
             return horsies.Ok(1)
@@ -678,6 +692,7 @@ async def test_every_stored_outcome_of_a_changed_type_is_stored_outcome_type_cha
 
 @pytest.mark.asyncio
 async def test_a_stored_data_schedule_input_of_a_changed_target_type_is_refused_at_deploy(database_url: str) -> None:
+    # SAFETY: the runtime calls the body with a decoded int value of the task input, so the body accepts Any.
     async def body(_attempt: horsies.AsyncAttempt, value: Any) -> horsies.TaskResult[Any]:
         return horsies.Ok(value)
 

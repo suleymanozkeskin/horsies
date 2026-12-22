@@ -196,7 +196,10 @@ impl BlockingTask for ThreadNeighbour {
         _attempt: blocking::Attempt,
         input: crate::tasks::basic::TokenInput,
     ) -> Result<u32, AttemptStop<NoError>> {
-        let _ = markers::append_line(&format!("{}-neighbour", input.token), &std::process::id().to_string());
+        let _ = markers::append_line(
+            &format!("{}-neighbour", input.token),
+            &std::process::id().to_string(),
+        );
         std::thread::sleep(Duration::from_secs(5));
         Ok(std::process::id())
     }

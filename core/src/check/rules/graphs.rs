@@ -255,90 +255,112 @@ fn version_of<'a>(
 
 /// The names that the nodes of one blueprint use, against the definitions.
 fn node_problems(built: &BuiltBlueprint, facts: &NodeFacts<'_>, owner: &str, found: &mut Found) {
-    let blueprint = &built.blueprint;
-    let NodeFacts {
-        workflow,
-        version,
-        hook_rules,
-        ..
-    } = facts;
-    for node in &blueprint.nodes {
-        let node_owner = format!("{owner} node {}", node.node_id);
-        let location = node_location(built, node.step_seq);
-        match &node.kind {
-            GraphNodeKind::Task(spec) => {
-                let listed = version
-                    .step_definitions
-                    .contains(&WaitTarget::Task(spec.task_name.clone()));
-                step_listed(
-                    found,
-                    &node_owner,
-                    listed,
-                    &spec.task_name,
-                    location.clone(),
-                );
-            }
-            GraphNodeKind::ChildWorkflow(spec) => {
-                let target = WaitTarget::Workflow(spec.workflow_name.clone());
-                step_listed(
-                    found,
-                    &node_owner,
-                    version.step_definitions.contains(&target),
-                    &spec.workflow_name,
-                    location.clone(),
-                );
-            }
-            GraphNodeKind::Sleep(spec) => {
-                sleep_against_deadline(
-                    found,
-                    &node_owner,
-                    spec.target,
-                    &version.run_deadline,
-                    location.clone(),
-                );
-            }
-            GraphNodeKind::SignalWait(spec) => {
-                if !workflow
-                    .signals
-                    .iter()
-                    .any(|signal| signal.name == spec.signal_name)
-                {
-                    found.add(
-                        CheckProblemCode::SignalNotDeclared,
-                        &node_owner,
-                        &format!(
-                            "the node waits for `{}` and the workflow does not declare it",
-                            spec.signal_name
-                        ),
-                        location.clone(),
-                    );
-                }
-            }
-            GraphNodeKind::Join => {}
-        }
-        if let Some(name) = node.kind.publish_as() {
-            if !workflow
-                .published_value_names()
-                .iter()
-                .any(|declared| *declared == name)
-            {
-                found.add(
-                    CheckProblemCode::PublishedValueNotDeclared,
-                    &node_owner,
-                    &format!("the node publishes `{name}` and the workflow does not declare it"),
-                    location.clone(),
-                );
-            }
-        }
-        input_size_problem(found, &node_owner, node, facts, location.clone());
-        for hook in node.kind.end_hooks() {
-            hook_rules.check(
+    for node in &built.blueprint.nodes {
+        node_problem(built, facts, owner, node, found);
+    }
+}
+
+/// The names that one node of a blueprint uses, against the definitions.
+fn node_problem(
+    built: &BuiltBlueprint,
+    facts: &NodeFacts<'_>,
+    owner: &str,
+    node: &GraphNodeSpec,
+    found: &mut Found,
+) {
+    let node_owner = format!("{owner} node {}", node.node_id);
+    let location = node_location(built, node.step_seq);
+    kind_name_problems(found, &node_owner, node, facts, &location);
+    published_value_problem(found, &node_owner, node, facts.workflow, &location);
+    input_size_problem(found, &node_owner, node, facts, location.clone());
+    for hook in node.kind.end_hooks() {
+        facts.hook_rules.check(
+            found,
+            &node_owner,
+            &DeclaredHookTarget::from(hook),
+            location.clone(),
+        );
+    }
+}
+
+/// The names that the work of one node uses, by the kind of its work.
+fn kind_name_problems(
+    found: &mut Found,
+    node_owner: &str,
+    node: &GraphNodeSpec,
+    facts: &NodeFacts<'_>,
+    location: &ProblemLocation,
+) {
+    match &node.kind {
+        GraphNodeKind::Task(spec) => {
+            let target = WaitTarget::Task(spec.task_name.clone());
+            step_listed(
                 found,
-                &node_owner,
-                &DeclaredHookTarget::from(hook),
+                node_owner,
+                facts.version.step_definitions.contains(&target),
+                &spec.task_name,
                 location.clone(),
             );
         }
+        GraphNodeKind::ChildWorkflow(spec) => {
+            let target = WaitTarget::Workflow(spec.workflow_name.clone());
+            step_listed(
+                found,
+                node_owner,
+                facts.version.step_definitions.contains(&target),
+                &spec.workflow_name,
+                location.clone(),
+            );
+        }
+        GraphNodeKind::Sleep(spec) => {
+            sleep_against_deadline(
+                found,
+                node_owner,
+                spec.target,
+                &facts.version.run_deadline,
+                location.clone(),
+            );
+        }
+        GraphNodeKind::SignalWait(spec) => {
+            if !facts
+                .workflow
+                .signals
+                .iter()
+                .any(|signal| signal.name == spec.signal_name)
+            {
+                found.add(
+                    CheckProblemCode::SignalNotDeclared,
+                    node_owner,
+                    &format!(
+                        "the node waits for `{}` and the workflow does not declare it",
+                        spec.signal_name
+                    ),
+                    location.clone(),
+                );
+            }
+        }
+        GraphNodeKind::Join => {}
+    }
+}
+
+/// `PUBLISHED_VALUE_NOT_DECLARED` for the published value of `node`, when it has one.
+fn published_value_problem(
+    found: &mut Found,
+    node_owner: &str,
+    node: &GraphNodeSpec,
+    workflow: &DeclaredWorkflow,
+    location: &ProblemLocation,
+) {
+    let Some(name) = node.kind.publish_as() else {
+        return;
+    };
+    if !workflow.published_value_names().contains(&name) {
+        found.add(
+            CheckProblemCode::PublishedValueNotDeclared,
+            node_owner,
+            &format!("the node publishes `{name}` and the workflow does not declare it"),
+            location.clone(),
+        );
     }
 }
 

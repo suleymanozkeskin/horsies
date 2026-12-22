@@ -142,7 +142,7 @@ def _by_scenario(records: tuple[Record, ...]) -> dict[str, list[Record]]:
 
 def _evidence(record: Record) -> str:
     detail = record.detail
-    values = {field.name: getattr(detail, field.name) for field in dataclasses.fields(detail)}
+    values = dataclasses.asdict(detail)
     facts = ', '.join(f'{key}={value!r}' for key, value in values.items() if value is not None)
     return f'{record.source.value}#{record.source_order} {type(detail).__name__}({facts})'
 
@@ -335,14 +335,17 @@ def _collect_run_reads(items: list[Record]) -> RunReads:
     attempts_by_run: dict[str, list[tuple[AttemptFact, Record]]] = defaultdict(list)
     for record in items:
         detail = record.detail
-        if isinstance(detail, WaitOutcome):
-            wait_by_run[(detail.run_kind, detail.run_id)].append((detail, record))
-            if detail.run_kind == 'task':
-                workflow_ids.discard(detail.run_id)
-        elif isinstance(detail, StateOutcome):
-            state_by_run[(detail.run_kind, detail.run_id)].append((detail, record))
-        elif isinstance(detail, AttemptFact):
-            attempts_by_run[detail.task_run_id].append((detail, record))
+        match detail:
+            case WaitOutcome():
+                wait_by_run[(detail.run_kind, detail.run_id)].append((detail, record))
+                if detail.run_kind == 'task':
+                    workflow_ids.discard(detail.run_id)
+            case StateOutcome():
+                state_by_run[(detail.run_kind, detail.run_id)].append((detail, record))
+            case AttemptFact():
+                attempts_by_run[detail.task_run_id].append((detail, record))
+            case _:
+                pass
     return histories, workflow_ids, wait_by_run, state_by_run, attempts_by_run
 
 

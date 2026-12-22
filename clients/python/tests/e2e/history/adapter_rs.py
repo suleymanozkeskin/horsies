@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from tests.e2e.history.adapter import adapt_scenario
-from tests.e2e.history.form import Record, write_history_file
+from tests.e2e.history.form import RawRecord, RawValue, Record, write_history_file
 
 EVENT_NAMES: Final[dict[str, str]] = {
     'WorkflowRunStarted': 'WorkflowRunStartedEvent',
@@ -38,25 +38,25 @@ EVENT_NAMES: Final[dict[str, str]] = {
 }
 
 
-def _object(value: object, subject: str) -> dict[str, object]:
+def _object(value: RawValue, subject: str) -> RawRecord:
     if not isinstance(value, dict):
         raise ValueError(f'{subject}: expected object, got {type(value).__name__}')
     return value
 
 
-def _list(value: object, subject: str) -> list[object]:
+def _list(value: RawValue, subject: str) -> list[RawValue]:
     if not isinstance(value, list):
         raise ValueError(f'{subject}: expected list, got {type(value).__name__}')
     return value
 
 
-def _text(value: object, subject: str) -> str:
+def _text(value: RawValue, subject: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f'{subject}: expected text, got {value!r}')
     return value
 
 
-def _history_event(raw: dict[str, object]) -> dict[str, object]:
+def _history_event(raw: RawRecord) -> RawRecord:
     native = _text(raw.get('event'), 'event')
     activity = EVENT_NAMES.get(native)
     if activity is None:
@@ -143,9 +143,9 @@ def _history_event(raw: dict[str, object]) -> dict[str, object]:
     raise AssertionError(native)
 
 
-def _step(raw: dict[str, object]) -> dict[str, object]:
+def _step(raw: RawRecord) -> RawRecord:
     variant = _text(raw.get('variant'), 'step.variant')
-    entry: dict[str, object] = {
+    entry: RawRecord = {
         'variant': variant,
         'number': raw.get('number'),
         'node': raw.get('node'),
@@ -159,7 +159,7 @@ def _step(raw: dict[str, object]) -> dict[str, object]:
     return entry
 
 
-def _attempt(raw: dict[str, object]) -> dict[str, object]:
+def _attempt(raw: RawRecord) -> RawRecord:
     return {
         'number': raw.get('number'),
         'worker': _text(raw.get('worker'), 'attempt.worker'),
@@ -170,7 +170,7 @@ def _attempt(raw: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _wait(raw: object) -> dict[str, object]:
+def _wait(raw: RawValue) -> RawRecord:
     entry = _object(raw, 'wait')
     return {
         'ended': entry.get('ended'), 'end': entry.get('end'),
@@ -178,7 +178,7 @@ def _wait(raw: object) -> dict[str, object]:
     }
 
 
-def _state(raw: object) -> dict[str, object] | None:
+def _state(raw: RawValue) -> RawRecord | None:
     if raw is None:
         return None
     entry = _object(raw, 'state')
@@ -187,9 +187,9 @@ def _state(raw: object) -> dict[str, object] | None:
     return {'ended': entry.get('ended'), 'end': entry.get('end'), 'state': entry.get('state')}
 
 
-def _ledger(raw: object) -> dict[str, object]:
+def _ledger(raw: RawValue) -> RawRecord:
     ledger = _object(raw, 'ledger')
-    starts: list[dict[str, object]] = []
+    starts: list[RawRecord] = []
     for item in _list(ledger.get('starts', []), 'ledger.starts'):
         row = _object(item, 'ledger.starts item')
         starts.append({
@@ -207,7 +207,7 @@ def _ledger(raw: object) -> dict[str, object]:
         }
         for item in _list(ledger.get('effects', []), 'ledger.effects')
     ]
-    repeated: list[tuple[str, dict[str, object]]] = []
+    repeated: list[tuple[str, RawRecord]] = []
     for kind in ('repeats', 'refusals'):
         for item in _list(ledger.get(kind, []), f'ledger.{kind}'):
             row = _object(item, kind)
@@ -232,10 +232,10 @@ def _ledger(raw: object) -> dict[str, object]:
     }
 
 
-def adapt_rust_scenario(raw: dict[str, object]) -> list[Record]:
+def adapt_rust_scenario(raw: RawRecord) -> list[Record]:
     """The history records of one Rust scenario capture."""
     scenario = _text(raw.get('scenario'), 'scenario')
-    workflow_runs: dict[str, object] = {}
+    workflow_runs: RawRecord = {}
     for run_id, item in _object(raw.get('workflow_runs', {}), 'workflow_runs').items():
         run = _object(item, f'workflow_runs.{run_id}')
         workflow_runs[run_id] = {
@@ -245,7 +245,7 @@ def adapt_rust_scenario(raw: dict[str, object]) -> list[Record]:
             'wait': _wait(run.get('wait')),
             'state': _state(run.get('state')),
         }
-    task_runs: dict[str, object] = {}
+    task_runs: RawRecord = {}
     for task_id, item in _object(raw.get('task_runs', {}), 'task_runs').items():
         run = _object(item, f'task_runs.{task_id}')
         task_runs[task_id] = {
@@ -281,10 +281,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('capture', type=Path)
     parser.add_argument('history', type=Path)
     args = parser.parse_args(argv)
+    records: list[Record] = []
+    failure: str | None = None
     try:
         records = adapt_capture(args.capture)
     except (OSError, ValueError) as error:
-        print(f'adapter_rs: {error}', file=sys.stderr)
+        failure = str(error)
+    if failure is not None:
+        print(f'adapter_rs: {failure}', file=sys.stderr)
         return 1
     write_history_file(args.history, records)
     print(f'adapter_rs: {len(records)} records -> {args.history}')

@@ -12,7 +12,6 @@ import asyncio
 import dataclasses
 import inspect
 import json
-import os
 import sys
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
@@ -27,8 +26,9 @@ import pytest
 
 import horsies
 from horsies import _app_calls
+from tests import environment
+from tests.e2e.history.form import RawRecord, RawValue
 
-CAPTURE_ENV: Final = 'HORSIES_HISTORY_CAPTURE'
 PAGE_SIZE: Final = 1_000
 PAGE_BOUND: Final = 100
 NO_WAIT: Final = timedelta(0)
@@ -46,7 +46,7 @@ WRAPPED_CLASSES: Final = (
 )
 
 
-def _to_text(value: object) -> str:
+def _to_text(value: RawValue) -> str:
     convert = getattr(value, 'to_text', None)
     if callable(convert):
         result = convert()
@@ -54,7 +54,7 @@ def _to_text(value: object) -> str:
     return str(value)
 
 
-def _cause_text(value: object) -> str | None:
+def _cause_text(value: RawValue) -> str | None:
     if value is None:
         return None
     if isinstance(value, Enum):
@@ -69,12 +69,12 @@ def _cause_text(value: object) -> str | None:
     return str(value)
 
 
-def _short(value: object) -> str:
+def _short(value: RawValue) -> str:
     text = str(value)
     return text if len(text) <= 80 else text[:77] + '...'
 
 
-def _run_id_of(value: object, depth: int = 0) -> str | None:
+def _run_id_of(value: RawValue, depth: int = 0) -> str | None:
     if depth > 3 or value is None:
         return None
     identifier = getattr(value, 'id', None)
@@ -82,8 +82,14 @@ def _run_id_of(value: object, depth: int = 0) -> str | None:
         return str(identifier.to_text())
     if isinstance(value, (horsies.TaskRunRef, horsies.DurableRunRef, horsies.GraphRunRef)):
         return str(value.id.to_text())
-    for name in ('run', 'value'):
-        inner = getattr(value, name, None)
+    if hasattr(value, 'run'):
+        inner = value.run
+        if inner is not None and inner is not value:
+            found = _run_id_of(inner, depth + 1)
+            if found is not None:
+                return found
+    if hasattr(value, 'value'):
+        inner = value.value
         if inner is not None and inner is not value:
             found = _run_id_of(inner, depth + 1)
             if found is not None:
@@ -91,7 +97,7 @@ def _run_id_of(value: object, depth: int = 0) -> str | None:
     return None
 
 
-def _target_of(args: tuple[object, ...], kwargs: dict[str, object]) -> str:
+def _target_of(args: tuple[RawValue, ...], kwargs: RawRecord) -> str:
     for value in (*args, *kwargs.values()):
         if isinstance(value, str):
             return value
@@ -107,14 +113,14 @@ def _target_of(args: tuple[object, ...], kwargs: dict[str, object]) -> str:
 
 
 def _arguments_of(
-    method: str, args: tuple[object, ...], kwargs: dict[str, object]
+    method: str, args: tuple[RawValue, ...], kwargs: RawRecord
 ) -> str:
     parts = [f'arg{i}={_short(value)}' for i, value in enumerate(args[1:], start=1)]
     parts.extend(f'{key}={_short(value)}' for key, value in sorted(kwargs.items()))
     return f'{method}(' + ', '.join(parts[:6]) + ')'
 
 
-def _reason_code(result: object) -> str | None:
+def _reason_code(result: RawValue) -> str | None:
     reason = getattr(result, 'reason', None)
     if reason is not None:
         code = getattr(reason, 'code', None)
@@ -137,18 +143,18 @@ class Recorder:
     """The calls and answers of one scenario test."""
 
     def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
+        self.calls: list[RawRecord] = []
         self.sequence: int = 0
         self.next_call_id: int = 1
-        self.definitions: object | None = None
+        self.definitions: RawValue | None = None
 
     @contextmanager
     def wrap(self) -> Iterator[None]:
-        originals: list[tuple[type[object], str, object]] = []
+        originals: list[tuple[type[RawValue], str, object]] = []
         recorder = self
 
-        def make_wrapper(method_name: str, original: Callable[..., Awaitable[object]]) -> Callable[..., Awaitable[object]]:
-            async def wrapped(self_app: object, *args: object, **kwargs: object) -> object:
+        def make_wrapper(method_name: str, original: Callable[..., Awaitable[RawValue]]) -> Callable[..., Awaitable[RawValue]]:
+            async def wrapped(self_app: RawValue, *args: RawValue, **kwargs: RawValue) -> RawValue:
                 if isinstance(self_app, _app_calls.AsyncHorsies):
                     recorder.definitions = getattr(self_app, '_definitions', None)
                 call_id = recorder.next_call_id
@@ -188,15 +194,17 @@ class Recorder:
                 if name.startswith('_') or not inspect.iscoroutinefunction(value):
                     continue
                 originals.append((cls, name, value))
-                setattr(cls, name, make_wrapper(name, cast('Callable[..., Awaitable[object]]', value)))
+                # SAFETY: the method listed by `vars(cls)` is an awaitable callable with the wrapper's signature.
+                wrapped = cast('Callable[..., Awaitable[RawValue]]', value)
+                type.__setattr__(cls, name, make_wrapper(name, wrapped))
         try:
             yield
         finally:
             for cls, name, original in reversed(originals):
-                setattr(cls, name, original)
+                type.__setattr__(cls, name, original)
 
 
-def _event_raw(event: object) -> dict[str, object]:
+def _event_raw(event: RawValue) -> RawRecord:
     match event:
         case horsies.WorkflowRunStartedEvent(run=run, workflow_name=name, workflow_version=version):
             return {'event': 'WorkflowRunStartedEvent', 'run': _to_text(run), 'workflow_name': name, 'workflow_version': version}
@@ -242,20 +250,20 @@ def _event_raw(event: object) -> dict[str, object]:
             raise TypeError(f'not a workflow history event: {type(event).__name__}')
 
 
-def _linked_run(step: object) -> str | None:
+def _linked_run(step: RawValue) -> str | None:
     run_facts = getattr(step, 'run', None)
     if isinstance(run_facts, horsies.StepHasRun):
         return _to_text(run_facts.run)
     return None
 
 
-def _step_raw(step: object) -> dict[str, object]:
+def _step_raw(step: RawValue) -> RawRecord:
     variant = type(step).__name__
-    raw: dict[str, object] = {
+    raw: RawRecord = {
         'variant': variant,
-        'number': getattr(step, 'number'),
+        'number': step.number,
         'node': getattr(step, 'node', None),
-        'kind': getattr(step, 'kind').value,
+        'kind': step.kind.value,
         'state': getattr(getattr(step, 'state', None), 'value', None),
         'linked_run': _linked_run(step),
     }
@@ -265,8 +273,8 @@ def _step_raw(step: object) -> dict[str, object]:
     return raw
 
 
-def _attempt_raw(attempt: object) -> dict[str, object]:
-    worker = _to_text(getattr(attempt, 'worker'))
+def _attempt_raw(attempt: RawValue) -> RawRecord:
+    worker = _to_text(attempt.worker)
     if isinstance(attempt, horsies.AttemptOpen):
         return {
             'number': attempt.number, 'worker': worker, 'state': 'open',
@@ -295,7 +303,7 @@ def _attempt_raw(attempt: object) -> dict[str, object]:
     }
 
 
-def _end_word(outcome: object) -> str:
+def _end_word(outcome: RawValue) -> str:
     if isinstance(outcome, horsies.Completed):
         return 'COMPLETED'
     if isinstance(outcome, horsies.NotCompleted):
@@ -307,7 +315,7 @@ def _end_word(outcome: object) -> str:
     return 'FAILED'
 
 
-def _wait_raw(outcome: object) -> dict[str, object]:
+def _wait_raw(outcome: RawValue) -> RawRecord:
     if isinstance(outcome, (horsies.StillOpen, horsies.NotRead)):
         return {
             'ended': False, 'end': None, 'outcome_class': type(outcome).__name__,
@@ -321,7 +329,7 @@ def _wait_raw(outcome: object) -> dict[str, object]:
     }
 
 
-def _state_raw(outcome: object) -> dict[str, object] | None:
+def _state_raw(outcome: RawValue) -> RawRecord | None:
     if not isinstance(outcome, horsies.Found):
         return None
     state = outcome.value.state
@@ -335,8 +343,8 @@ def _state_raw(outcome: object) -> dict[str, object] | None:
     }
 
 
-async def _history_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[dict[str, object]]:
-    events: list[dict[str, object]] = []
+async def _history_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[RawRecord]:
+    events: list[RawRecord] = []
     after: horsies.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.history(ref, page_size=PAGE_SIZE, after=after)
@@ -349,8 +357,8 @@ async def _history_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef)
     raise RuntimeError(f'history read of {ref.id}: more than {PAGE_BOUND} pages')
 
 
-async def _steps_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[dict[str, object]]:
-    steps: list[dict[str, object]] = []
+async def _steps_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -> list[RawRecord]:
+    steps: list[RawRecord] = []
     after: horsies.PageCursor | None = None
     for _ in range(PAGE_BOUND):
         found = await app.steps(ref, page_size=PAGE_SIZE, after=after)
@@ -365,7 +373,7 @@ async def _steps_of(app: horsies.AsyncHorsies, ref: horsies.AnyWorkflowRunRef) -
     raise RuntimeError(f'steps read of {ref.id}: more than {PAGE_BOUND} pages')
 
 
-def _read_ledger(url: str) -> dict[str, object]:
+def _read_ledger(url: str) -> RawRecord:
     with psycopg.connect(url, autocommit=True) as connection:
         starts = connection.execute(
             'SELECT id, body, key, operation_key, attempt, fencing_token, pid, task_run_id'
@@ -405,7 +413,7 @@ def _read_ledger(url: str) -> dict[str, object]:
     }
 
 
-async def _capture_async(scenario_url: str, definitions: object | None, calls: list[dict[str, object]]) -> dict[str, object]:
+async def _capture_async(scenario_url: str, definitions: RawValue | None, calls: list[RawRecord]) -> RawRecord:
     created = horsies.AsyncHorsies.create(
         definitions if isinstance(definitions, horsies.Definitions) else horsies.Definitions(),
         database=horsies.Database(url=scenario_url),
@@ -417,7 +425,7 @@ async def _capture_async(scenario_url: str, definitions: object | None, calls: l
         with psycopg.connect(scenario_url, autocommit=True) as connection:
             workflow_rows = connection.execute('SELECT id, form FROM horsies.horsies_workflow_runs ORDER BY id').fetchall()
             task_rows = connection.execute('SELECT id FROM horsies.horsies_task_runs ORDER BY id').fetchall()
-        workflow_runs: dict[str, object] = {}
+        workflow_runs: RawRecord = {}
         for row in workflow_rows:
             run_id = horsies.WorkflowRunId(uuid.UUID(str(row[0])))
             found_ref = await app.workflow_run(run_id)
@@ -436,7 +444,7 @@ async def _capture_async(scenario_url: str, definitions: object | None, calls: l
                 'wait': _wait_raw(waited),
                 'state': _state_raw(state),
             }
-        task_runs: dict[str, object] = {}
+        task_runs: RawRecord = {}
         for row in task_rows:
             task_id = horsies.TaskRunId(uuid.UUID(str(row[0])))
             ref_task = horsies.TaskRunRef.of_id(task_id)
@@ -463,7 +471,7 @@ async def _capture_async(scenario_url: str, definitions: object | None, calls: l
 
 
 def _capture(nodeid: str, scenario_url: str, recorder: Recorder) -> None:
-    target = os.environ.get(CAPTURE_ENV)
+    target = environment.history_capture_file()
     if not target:
         return
     raw = asyncio.run(_capture_async(scenario_url, recorder.definitions, recorder.calls))
@@ -477,7 +485,7 @@ def _capture(nodeid: str, scenario_url: str, recorder: Recorder) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
-    if not os.environ.get(CAPTURE_ENV) or 'scenario' not in item.funcargs:
+    if not environment.history_capture_file() or 'scenario' not in item.funcargs:
         yield
         return
     recorder = Recorder()

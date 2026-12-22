@@ -690,11 +690,11 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         await wait_until(retired, bound=STEP_BOUND, what='no child stays DRAINING with occupants after the run ends')
 
 
-async def wait_step_task_ref(
+async def wait_step_task_ref[E](
     app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef,
-    definition: horsies.Task[ps.ClaimIn, ps.StepDone, Any], *, what: str
-) -> Any:
-    async def read() -> Any:
+    definition: horsies.Task[ps.ClaimIn, ps.StepDone, E], *, what: str
+) -> horsies.TaskRunRef[ps.ClaimIn, ps.StepDone, E]:
+    async def read() -> horsies.TaskRunRef[ps.ClaimIn, ps.StepDone, E] | None:
         for step in await inv.steps(app, run):
             if step.kind is horsies.StepKind.TASK:
                 made = await inv.step_run_id(app, run, step.number, definition)

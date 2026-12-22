@@ -95,7 +95,7 @@ impl SubWorkflowSummary {
         };
         let output = match member(&members, "output") {
             None => None,
-            Some(output) if output == "null" => None,
+            Some("null") => None,
             Some(output) => Some(JsonText::of_checked_part(output)),
         };
         Ok(Self {

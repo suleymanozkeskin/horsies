@@ -2233,6 +2233,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     }
 
     const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
+
     const pending: ChildPendingInternal<unknown, unknown> = {
       ...this.#makePending<unknown>(
         ans,

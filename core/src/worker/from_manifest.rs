@@ -586,7 +586,9 @@ pub(crate) fn log_boot_report(report: &WorkerBootReport) {
                     "worker boot: app database installation-id check: {outcome}"
                 );
             }
-            _ => {
+            crate::broker::outbox::AppDatabaseInstallationOutcome::Distinct
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
                 tracing::info!(
                     target: WORKER_BOOT,
                     database = %check.database,

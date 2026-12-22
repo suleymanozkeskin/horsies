@@ -1038,55 +1038,21 @@ mod widened_for_tests {
         pub(crate) fn widened_for_test(defs: &AppDefinitions) -> Self {
             let task_retention = widened_retention(defs, RetentionFamily::Task);
             let workflow_retention = widened_retention(defs, RetentionFamily::Workflow);
-            let cluster = &defs.cluster_settings;
-            let (cap_limit, cap_stripes) = match cluster.cluster_cap {
-                Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
-                None => (None, None),
-            };
             Self {
-                queues: defs
-                    .queues
-                    .iter()
-                    .map(|queue| DeclaredQueue {
-                        name: queue.name.clone(),
-                        priority: queue.priority.into(),
-                        cap: queue_cap_of(queue.permit_limit, queue.stripe_count),
-                        site: DefinitionSite::NotCaptured,
-                    })
-                    .collect(),
+                queues: defs.queues.iter().map(widened_queue).collect(),
                 retention_classes: defs
                     .retention_classes
                     .iter()
-                    .map(|class| DeclaredRetentionClass {
-                        family: class.family,
-                        retention: retention_of(class.kind),
-                        site: DefinitionSite::NotCaptured,
-                    })
+                    .map(widened_retention_class)
                     .collect(),
                 default_retention: Some(task_retention.clone()),
                 error_codes: defs
                     .error_codes
                     .iter()
-                    .map(|code| DeclaredErrorCode {
-                        code: code.clone(),
-                        site: DefinitionSite::NotCaptured,
-                    })
+                    .map(String::as_str)
+                    .map(widened_error_code)
                     .collect(),
-                run_limits: defs
-                    .run_limits
-                    .iter()
-                    .map(|limit| DeclaredRunLimit {
-                        name: limit.name.clone(),
-                        initial_max_open: limit.initial_max_open.into(),
-                        place_reuse_after_micros: limit
-                            .place_reuse_after
-                            .map(DeclaredNumber::microseconds_of),
-                        when_full: limit.when_full,
-                        key_field: limit.key_field.clone(),
-                        scope: limit.scope,
-                        site: DefinitionSite::NotCaptured,
-                    })
-                    .collect(),
+                run_limits: defs.run_limits.iter().map(widened_run_limit).collect(),
                 tasks: defs
                     .tasks
                     .iter()
@@ -1099,18 +1065,68 @@ mod widened_for_tests {
                     .map(|version| version_of(&workflow_retention, version))
                     .collect(),
                 code_schedules: defs.code_schedules.iter().map(schedule_of).collect(),
-                cluster_settings: DeclaredClusterSettings {
-                    stored_value_limit: cluster.stored_value_limit.into(),
-                    cluster_cap: cap_of(cap_limit, cap_stripes),
-                    worker_snapshot_days: cluster.worker_snapshot_days.into(),
-                    incident_record_days: cluster.incident_record_days.into(),
-                    request_record_days: cluster.request_record_days.into(),
-                    batches_at_once: cluster.batches_at_once.into(),
-                    lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
-                    site: DefinitionSite::NotCaptured,
-                },
+                cluster_settings: widened_cluster_settings(&defs.cluster_settings),
                 site: DefinitionSite::NotCaptured,
             }
+        }
+    }
+
+    fn widened_queue(queue: &crate::broker::registries::QueueDeclaration) -> DeclaredQueue {
+        DeclaredQueue {
+            name: queue.name.clone(),
+            priority: queue.priority.into(),
+            cap: queue_cap_of(queue.permit_limit, queue.stripe_count),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_retention_class(
+        class: &crate::broker::registries::RetentionClassDeclaration,
+    ) -> DeclaredRetentionClass {
+        DeclaredRetentionClass {
+            family: class.family,
+            retention: retention_of(class.kind),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_error_code(code: &str) -> DeclaredErrorCode {
+        DeclaredErrorCode {
+            code: code.to_owned(),
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_run_limit(
+        limit: &crate::broker::registries::RunLimitDeclaration,
+    ) -> DeclaredRunLimit {
+        DeclaredRunLimit {
+            name: limit.name.clone(),
+            initial_max_open: limit.initial_max_open.into(),
+            place_reuse_after_micros: limit.place_reuse_after.map(DeclaredNumber::microseconds_of),
+            when_full: limit.when_full,
+            key_field: limit.key_field.clone(),
+            scope: limit.scope,
+            site: DefinitionSite::NotCaptured,
+        }
+    }
+
+    fn widened_cluster_settings(
+        cluster: &crate::broker::registries::ClusterSettingsDeclaration,
+    ) -> DeclaredClusterSettings {
+        let (cap_limit, cap_stripes) = match cluster.cluster_cap {
+            Some(ClusterCapDeclaration { limit, stripes }) => (Some(limit), stripes),
+            None => (None, None),
+        };
+        DeclaredClusterSettings {
+            stored_value_limit: cluster.stored_value_limit.into(),
+            cluster_cap: cap_of(cap_limit, cap_stripes),
+            worker_snapshot_days: cluster.worker_snapshot_days.into(),
+            incident_record_days: cluster.incident_record_days.into(),
+            request_record_days: cluster.request_record_days.into(),
+            batches_at_once: cluster.batches_at_once.into(),
+            lock_entries_for_other_apps: cluster.lock_entries_for_other_apps.into(),
+            site: DefinitionSite::NotCaptured,
         }
     }
 }

@@ -15,7 +15,6 @@ import { performance } from "node:perf_hooks";
 import { Client } from "pg";
 
 import {
-  Duration,
   Retry,
   defineDurableFunction,
   defineTask,
@@ -90,8 +89,11 @@ export interface LoadDone {
 class SlotPool {
   private readonly waiters: (() => void)[] = [];
   private active = 0;
+  private readonly limit: number;
 
-  constructor(private readonly limit: number) {}
+  constructor(limit: number) {
+    this.limit = limit;
+  }
 
   async use<T>(work: () => Promise<T>): Promise<T> {
     if (this.active >= this.limit) {

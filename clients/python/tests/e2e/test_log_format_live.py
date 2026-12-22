@@ -8,10 +8,8 @@
 
 from __future__ import annotations
 
-import json
 import pathlib
 import re
-from typing import cast
 
 import pytest
 
@@ -19,6 +17,7 @@ from tests.e2e import test_task_processes_live as helpers
 from tests.e2e.serve_programs import serve_logs_script, serve_tasks
 from tests.e2e.test_serve_from_user_program_live import facts_of_each_seat, program_worker
 from tests.e2e.test_six_programs_live_worker import producer, wait_for_live_worker
+from tests.json_support import JsonObject, json_object, parse_json
 
 _PROGRAM = str(pathlib.Path(__file__).resolve().parent / 'serve_programs' / 'serve_logs_script.py')
 
@@ -57,15 +56,12 @@ def _stderr_lines(log_dir: pathlib.Path) -> list[str]:
     return (log_dir / 'err.log').read_text(encoding='utf-8').splitlines()
 
 
-def _json_lines(log_dir: pathlib.Path) -> list[dict[str, object]]:
+def _json_lines(log_dir: pathlib.Path) -> list[JsonObject]:
     """The lines of stderr that hold one JSON object, parsed."""
-    parsed: list[dict[str, object]] = []
+    parsed: list[JsonObject] = []
     for line in _stderr_lines(log_dir):
         if line.startswith('{'):
-            value = cast('object', json.loads(line))
-            assert isinstance(value, dict), line
-            # SAFETY: the keys of a JSON object are texts; each assertion reads a value with its own check.
-            parsed.append(cast('dict[str, object]', value))
+            parsed.append(json_object(parse_json(line)))
     return parsed
 
 

@@ -111,7 +111,22 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
     for refused in refusals {
         let site = match refused.field {
             WorkerSettingField::SchedulerCheckInterval => &sites.scheduler,
-            _ => &sites.worker,
+            WorkerSettingField::Isolated(_)
+            | WorkerSettingField::SharedAsync(_)
+            | WorkerSettingField::SharedThread(_)
+            | WorkerSettingField::Workflows(_)
+            | WorkerSettingField::PrefetchBuffer
+            | WorkerSettingField::ChildProcessStart
+            | WorkerSettingField::ClaimLease
+            | WorkerSettingField::BeatInterval
+            | WorkerSettingField::SelfStopAfter
+            | WorkerSettingField::LivenessMargin
+            | WorkerSettingField::ShutdownWaitLimit
+            | WorkerSettingField::Queue { .. }
+            | WorkerSettingField::LaunchCommand
+            | WorkerSettingField::PreloadCommand
+            | WorkerSettingField::Cluster(_)
+            | WorkerSettingField::MetricsPort => &sites.worker,
         };
         found.add(
             worker_setting_code(refused.cause),

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import os
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -26,6 +25,7 @@ from typing import Any, Final
 import psycopg
 
 import horsies
+from tests import environment
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.programs.common import (
     BEAT_INTERVAL,
@@ -99,7 +99,7 @@ def _db_slots() -> asyncio.Semaphore:
 
 
 async def _poll_gate(gate: str, opened: asyncio.Event) -> None:
-    url = os.environ[ledger.DATABASE_URL_VARIABLE]
+    url = environment.required_variable(ledger.DATABASE_URL_VARIABLE)
     deadline = time.monotonic() + ledger.GATE_BOUND.total_seconds()
     async with await psycopg.AsyncConnection.connect(url, autocommit=True) as connection:
         while time.monotonic() < deadline:

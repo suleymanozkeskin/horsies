@@ -21,7 +21,7 @@ import tomllib
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 
 class Color(enum.Enum):
@@ -38,6 +38,7 @@ class Record:
 class ExtraRecord:
     x: int
     name: str
+    extra: ClassVar[int]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -54,7 +55,7 @@ def _cycle() -> list[object]:
 def _extra_record() -> ExtraRecord:
     record = ExtraRecord(x=1, name='a')
     # SAFETY: the Python object gains an attribute that its dataclass does not declare; the encoder must refuse it.
-    setattr(record, 'extra', 2)
+    record.extra = 2
     return record
 
 
@@ -252,6 +253,7 @@ CATALOG: Final = REPOSITORY / 'spec/model/catalog.toml'
 
 def catalog_codes() -> frozenset[str]:
     """The code names in the model catalog under `spec/model/catalog.toml`."""
+    # SAFETY: tomllib.loads decodes a TOML table into a dict; the function checks the catalog table and its member lists below.
     data: dict[str, Any] = tomllib.loads(CATALOG.read_text())
     catalog = data.get('catalog')
     if not isinstance(catalog, dict):
@@ -265,6 +267,7 @@ def catalog_codes() -> frozenset[str]:
     return frozenset(codes)
 
 
+# SAFETY: value is a JSON-native value of the generated matrix; json.dumps reads its shape and this function encodes it as the codec does.
 def stored_bytes(value: object) -> bytes:
     """The stored form of a JSON-native value: the plain codec header and canonical UTF-8 JSON."""
     import json

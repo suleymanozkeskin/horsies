@@ -775,11 +775,13 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
         case "quarantine": {
           const workflowTarget =
             subject.target !== undefined && "kind" in subject.target && subject.target.kind === "WORKFLOW_RUN_ID"
-              ? makers.workflowRunUuid(subject.target as WorkflowRunId)
+              ? makers.workflowRunUuid(/* SAFETY: the guard above checked that the target kind is WORKFLOW_RUN_ID. */ subject.target as WorkflowRunId)
               : undefined;
+
           current = makers.quarantineIdFromParts(BigInt(recordText(rawCurrent, "quarantine_id")), workflowTarget);
           break;
         }
+
         case "no_quarantine":
           current = undefined;
           break;

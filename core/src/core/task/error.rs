@@ -984,7 +984,7 @@ fn decode_field<T: DeserializeOwned>(
 fn stored_data(members: &[(String, &str)]) -> Result<Option<JsonText>, StoredErrorRefused> {
     let data = match member(members, DATA_KEY) {
         None => return Ok(None),
-        Some(text) if text == "null" => return Ok(None),
+        Some("null") => return Ok(None),
         Some(text) => JsonText::of_checked_part(text),
     };
     check_user_value_text(&data, ERROR_DATA_DEPTH_LIMIT).map_err(|refusal| {

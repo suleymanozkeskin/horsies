@@ -74,10 +74,9 @@ def signal_site_of(cls: type) -> SourceSite | None:
         return None
     # SAFETY: a captured signal site is a `SourceSite`: a three-item tuple of file text, line and column.
     values = cast('tuple[object, ...]', site)
-    try:
-        file, line, column = values
-    except ValueError:
+    if len(values) != 3:
         return None
+    file, line, column = values
     if isinstance(file, str) and isinstance(line, int) and isinstance(column, int):
         return file, line, column
     return None

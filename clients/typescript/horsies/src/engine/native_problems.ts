@@ -30,12 +30,15 @@ function locationOf(native: NativeCheckProblem, subject: string): ConfigProblem[
   if (native.locationKind === "AT_SOURCE" && native.locationFile != null && native.locationLine != null && native.locationColumn != null) {
     return { file: native.locationFile, line: native.locationLine, column: native.locationColumn };
   }
+
   if (native.locationKind === "NO_SOURCE" && native.locationCause != null) {
     if (!NO_SOURCE_CAUSES.has(native.locationCause)) {
       throw new HorsiesDefect(subject, `the core gave the problem ${native.code} the no-source cause ${JSON.stringify(native.locationCause)}`);
     }
-    return { cause: native.locationCause as NoSourceCause };
+
+    return { cause: /* SAFETY: the check above proved the cause is one of the five no-source causes. */ native.locationCause as NoSourceCause };
   }
+
   return { cause: "NOT_CAPTURED" };
 }
 
