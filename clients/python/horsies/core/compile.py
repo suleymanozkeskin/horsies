@@ -1123,7 +1123,7 @@ def compile_test_runtime_inputs(definitions: Definitions) -> BridgeDict:
 # SAFETY: `raw_problems` is the `findings` or `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
     """The problems of a core check answer, as public problems. A passed check sends its findings here. Pure."""
-    from horsies._app import CheckSubject, ConfigProblem
+    from horsies._app import CheckSubject, ConfigProblem, NoSourceCause, NoSourceLocation
 
     # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
     items = cast('list[dict[str, str]]', raw_problems)
@@ -1133,6 +1133,7 @@ def decode_config_problems(raw_problems: object) -> tuple[ConfigProblem, ...]:
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
             subject=CheckSubject(text=p['subject']),
             detail=p['detail'],
+            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
         )
         for p in items
     )
@@ -1156,7 +1157,7 @@ def decode_defaults(raw_defaults: object) -> tuple[DefinitionDefaults, ...]:
 
 # SAFETY: `raw_problems` is the `problems` value of a core answer (a `BridgeDict` value, so `object`): a list of dicts with the string keys `code`, `severity`, `subject` and `detail`.
 def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig:
-    from horsies._app import CheckSubject, ConfigProblem, InvalidConfig
+    from horsies._app import CheckSubject, ConfigProblem, InvalidConfig, NoSourceCause, NoSourceLocation
 
     # SAFETY: the core answer lists dicts with the string keys `code`, `severity`, `subject` and `detail`.
     items = cast('list[dict[str, str]]', raw_problems)
@@ -1166,6 +1167,7 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
             severity='PROBLEM' if p['severity'] == 'PROBLEM' else 'FINDING',
             subject=CheckSubject(text=p['subject']),
             detail=p['detail'],
+            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
         )
         for p in items
     ]
@@ -1176,6 +1178,7 @@ def decode_invalid_config(raw_problems: object, call: CallName) -> InvalidConfig
                 severity='PROBLEM',
                 subject=CheckSubject(text='config'),
                 detail='configuration check failed',
+                location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
             )
         )
     return InvalidConfig(problems=(parsed[0], *parsed[1:]), call=call)
@@ -1188,7 +1191,12 @@ GIVE_UP_AFTER_MAXIMUM_MICROSECONDS: Final[int] = 18_446_744_073_709_551_615
 def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | None:
     """A `VALUE_OUT_OF_BOUND` problem when `give_up_after` is negative or above `GIVE_UP_AFTER_MAXIMUM_MICROSECONDS`.
     Zero is allowed: it means one try (the meaning of the core). `None` is the default of the core. Pure."""
-    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+    from horsies._app import (
+        CheckSubject as PublicCheckSubject,
+        ConfigProblem as PublicConfigProblem,
+        NoSourceCause,
+        NoSourceLocation,
+    )
 
     if give_up_after is None:
         return None
@@ -1205,6 +1213,7 @@ def give_up_after_problem(give_up_after: timedelta | None) -> ConfigProblem | No
         severity='PROBLEM',
         subject=PublicCheckSubject(text='give_up_after'),
         detail=detail,
+        location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
     )
 
 
@@ -1291,7 +1300,12 @@ def client_settings_of(
 def host_findings(host_problems: object) -> list[ConfigProblem]:
     """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
     `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
-    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
+    from horsies._app import (
+        CheckSubject as PublicCheckSubject,
+        ConfigProblem as PublicConfigProblem,
+        NoSourceCause,
+        NoSourceLocation,
+    )
 
     # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
     items = cast('list[HostProblem]', host_problems)
@@ -1301,6 +1315,7 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
             severity='FINDING',
             subject=PublicCheckSubject(text=str(HostSubject.of_wire(item['subject']))),
             detail=item['detail'],
+            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
         )
         for item in items
         if item['code'] in HOST_FINDING_CODES

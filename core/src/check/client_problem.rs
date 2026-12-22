@@ -17,7 +17,7 @@
 use crate::catalog::CodeEnum;
 use crate::check::declared::DeclaredNumber;
 use crate::check::problem_code::CheckProblemCode;
-use crate::check::types::{CheckProblem, CheckSeverity, CheckText};
+use crate::check::types::{CheckProblem, CheckSeverity, CheckText, NoSourceCause, ProblemLocation};
 
 /// The check problem codes that only a client produces. The members are the
 /// codes whose origin is [`crate::check::CheckOrigin::Client`]; a test pins
@@ -300,16 +300,43 @@ pub struct ClientCheckProblem {
     /// What the client found: the language construct and its source position.
     /// The parity tests do not compare it.
     pub detail: CheckText,
+    /// Where the problem is in the user's source, or why the client could not
+    /// read the site.
+    pub location: ProblemLocation,
 }
 
 impl ClientCheckProblem {
-    /// The problem `code` about `subject`, with its `detail`. Pure.
+    /// The problem `code` about `subject`, with its `detail` and a location
+    /// the client did not capture. Pure.
     pub fn new(code: ClientCheckCode, subject: CheckSubject, detail: &str) -> Self {
         Self {
             code,
             subject,
             detail: CheckText::new(detail),
+            location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
         }
+    }
+
+    /// The problem `code` about `subject`, with its `detail` and `location`.
+    /// Pure.
+    pub fn located(
+        code: ClientCheckCode,
+        subject: CheckSubject,
+        detail: &str,
+        location: ProblemLocation,
+    ) -> Self {
+        Self {
+            code,
+            subject,
+            detail: CheckText::new(detail),
+            location,
+        }
+    }
+
+    /// The same problem with `location`. Pure.
+    pub fn with_location(mut self, location: ProblemLocation) -> Self {
+        self.location = location;
+        self
     }
 
     /// The problem as the check lists it. Its severity is the severity of its
@@ -320,6 +347,7 @@ impl ClientCheckProblem {
             self.code.severity(),
             &self.subject.rendered(),
             self.detail.as_str(),
+            self.location.clone(),
         )
     }
 }

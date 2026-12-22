@@ -57,7 +57,7 @@ RUN_REFS["workflow"] = RUN_REFS["durable"] + RUN_REFS["graph"]
 CATALOGS = ("TransientCode", "DeployCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause", "CancelCause",
             "DeadlineCause", "CallerTransactionCode", "QuarantineReason", "CheckProblemCode", "ReasonCode",
             "RetryCondition")
-ENUMS = ("RunForm", "CallName", "PauseReason", "OutcomeKind", "DefaultedOption")
+ENUMS = ("RunForm", "CallName", "PauseReason", "OutcomeKind", "DefaultedOption", "NoSourceCause")
 PLAIN = "<plain>"
 BARE = "<bare>"
 DECLARED = "@declared"

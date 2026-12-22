@@ -3,15 +3,17 @@
 use horsies_core::check::{
     CheckProblem, CheckSeverity as CoreSeverity, CheckedClient, ClientInputs,
     DefaultedOption as CoreDefaultedOption, DefinitionDefaults as CoreDefinitionDefaults,
-    DefinitionInputs, InvalidConfig as CoreInvalidConfig, check_client, check_definitions,
-    merge_problems,
+    DefinitionInputs, InvalidConfig as CoreInvalidConfig, NoSourceCause as CoreNoSourceCause,
+    ProblemLocation as CoreProblemLocation, SourceLocation as CoreSourceLocation, check_client,
+    check_definitions, merge_problems,
 };
 use horsies_core::client::ClientFamily;
 use horsies_core::host::{AppCode, ChildCommand};
 
 use crate::client::{
     CheckPassed, CheckProblemCode, CheckSeverity, CheckSubject, Cluster, Config, ConfigProblem,
-    DefaultedOption, DefinitionDefaults, UsedDefault,
+    DefaultedOption, DefinitionDefaults, NoSourceCause, ProblemLocation, SourceLocation,
+    UsedDefault,
 };
 use crate::compile::compile;
 use crate::config_data::client_config_data;
@@ -39,6 +41,20 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
             text: problem.subject.as_str().to_owned(),
         },
         detail: problem.detail.as_str().to_owned(),
+        location: match &problem.location {
+            CoreProblemLocation::AtSource(source) => ProblemLocation::AtSource(SourceLocation {
+                file: source.file().to_owned(),
+                line: source.line(),
+                column: source.column(),
+            }),
+            CoreProblemLocation::NoSource(cause) => ProblemLocation::NoSource(match cause {
+                CoreNoSourceCause::ServerSetting => NoSourceCause::ServerSetting,
+                CoreNoSourceCause::RuntimeState => NoSourceCause::RuntimeState,
+                CoreNoSourceCause::RemovedFromThisBuild => NoSourceCause::RemovedFromThisBuild,
+                CoreNoSourceCause::BuildSetting => NoSourceCause::BuildSetting,
+                CoreNoSourceCause::NotCaptured => NoSourceCause::NotCaptured,
+            }),
+        },
     }
 }
 
@@ -57,7 +73,35 @@ pub(crate) fn core_problem_of(problem: &ConfigProblem) -> CheckProblem {
         CheckSeverity::Problem => CoreSeverity::Problem,
         CheckSeverity::Finding => CoreSeverity::Finding,
     };
-    CheckProblem::new(code, severity, &problem.subject.text, &problem.detail)
+    let location = match &problem.location {
+        ProblemLocation::AtSource(source) => {
+            let source = CoreSourceLocation::new(&source.file, source.line, source.column)
+                .unwrap_or_else(|cause| {
+                    crate::link::defect(
+                        "check".to_owned(),
+                        format!(
+                            "the client problem {} has an invalid source location: {cause}",
+                            problem.code.text()
+                        ),
+                    )
+                });
+            CoreProblemLocation::AtSource(source)
+        }
+        ProblemLocation::NoSource(cause) => CoreProblemLocation::NoSource(match cause {
+            NoSourceCause::ServerSetting => CoreNoSourceCause::ServerSetting,
+            NoSourceCause::RuntimeState => CoreNoSourceCause::RuntimeState,
+            NoSourceCause::RemovedFromThisBuild => CoreNoSourceCause::RemovedFromThisBuild,
+            NoSourceCause::BuildSetting => CoreNoSourceCause::BuildSetting,
+            NoSourceCause::NotCaptured => CoreNoSourceCause::NotCaptured,
+        }),
+    };
+    CheckProblem::new(
+        code,
+        severity,
+        &problem.subject.text,
+        &problem.detail,
+        location,
+    )
 }
 
 /// The defaults of one definition, as the core lists them.
@@ -142,6 +186,7 @@ fn child_command() -> Result<ChildCommand, InvalidConfig> {
                     text: "worker".to_owned(),
                 },
                 detail: format!("the path of this program is unreadable: {cause}"),
+                location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
             }],
         )
     })
@@ -202,6 +247,7 @@ pub(crate) fn check_config(
                         text: refused.subject,
                     },
                     detail: refused.detail,
+                    location: ProblemLocation::NoSource(NoSourceCause::NotCaptured),
                 }],
             ));
         }
@@ -247,6 +293,7 @@ mod tests {
             subject: "task rust_union".to_owned(),
             location: "input".to_owned(),
             members,
+            site: horsies_core::check::DefinitionSite::NotCaptured,
         }];
         let inputs = DefinitionInputs {
             family: ClientFamily::Rust,

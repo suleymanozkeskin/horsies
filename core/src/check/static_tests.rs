@@ -285,7 +285,14 @@ impl TaskFacts {
         task.timeout_micros = DeclaredNumber::Whole(
             i64::try_from(self.timeout.as_micros()).expect("a test timeout fits an i64"),
         );
-        task.declared_error_codes = self.declared_error_codes;
+        task.declared_error_codes = self
+            .declared_error_codes
+            .into_iter()
+            .map(|code| DeclaredErrorCode {
+                code,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect();
         task.retry = self.retry;
     }
 }
@@ -313,6 +320,7 @@ struct Fixture {
     database_url: String,
     session_url: Option<String>,
     scheduler: SchedulerSettings,
+    config_sites: crate::client::ConfigSites,
     host_problems: Vec<crate::check::ClientCheckProblem>,
 }
 
@@ -325,6 +333,7 @@ impl Fixture {
                 version: 1.into(),
                 check_input: Vec::new(),
                 blueprint: one_task_blueprint(),
+                node_sites: BTreeMap::new(),
             }],
             task_facts: Vec::new(),
             declared_edits: Vec::new(),
@@ -336,6 +345,7 @@ impl Fixture {
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             scheduler: SchedulerSettings::NoScheduler,
+            config_sites: crate::client::ConfigSites::not_captured(),
             host_problems: Vec::new(),
         }
     }
@@ -384,6 +394,7 @@ impl Fixture {
             sends_and_starts: SendsAndStarts::Allowed,
             process_exit: crate::process_exit::ProcessExit::default(),
             give_up_after: crate::client::GiveUpAfter::default(),
+            sites: self.config_sites.clone(),
         };
         let mut declared = DeclaredDefinitions::widened_for_test(&self.defs);
         for facts in self.task_facts {
@@ -1944,12 +1955,16 @@ fn a_graph_that_starts_another_graph_is_not_reported() {
 
 // --- the scan of a durable body ---
 
+fn scanned(target: WaitTarget) -> ScannedCall {
+    ScannedCall::new(target, DefinitionSite::NotCaptured)
+}
+
 fn scan_of(fixture: &mut Fixture) -> &mut DurableBodyScan {
     fixture.body_scans.push(DurableBodyScan {
         workflow_name: "wf.d".to_owned(),
         version: 1.into(),
         body_kind: BodyKind::Async,
-        step_calls: vec![WaitTarget::Task("t.a".to_owned())],
+        step_calls: vec![scanned(WaitTarget::Task("t.a".to_owned()))],
         observed_calls: Vec::new(),
         sent_calls: Vec::new(),
         inline_step_tasks: Vec::new(),
@@ -1960,7 +1975,7 @@ fn scan_of(fixture: &mut Fixture) -> &mut DurableBodyScan {
 #[test]
 fn a_scan_of_the_calls_that_the_version_lists_has_no_problem() {
     let mut fixture = Fixture::clean();
-    scan_of(&mut fixture).inline_step_tasks = vec!["t.a".to_owned()];
+    scan_of(&mut fixture).inline_step_tasks = vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     assert_eq!(fixture.problems(), Vec::new());
 }
 
@@ -1968,7 +1983,7 @@ rule_case!(
     a_step_call_that_the_version_does_not_list_is_step_call_not_in_definitions,
     StepCallNotInDefinitions,
     |f| {
-        scan_of(&mut f).step_calls = vec![WaitTarget::Task("t.b".to_owned())];
+        scan_of(&mut f).step_calls = vec![scanned(WaitTarget::Task("t.b".to_owned()))];
     }
 );
 
@@ -1976,7 +1991,7 @@ rule_case!(
     an_observed_run_that_the_version_does_not_list_is_observed_run_not_in_definitions,
     ObservedRunNotInDefinitions,
     |f| {
-        scan_of(&mut f).observed_calls = vec![WaitTarget::Workflow("wf.g".to_owned())];
+        scan_of(&mut f).observed_calls = vec![scanned(WaitTarget::Workflow("wf.g".to_owned()))];
     }
 );
 
@@ -1984,7 +1999,7 @@ rule_case!(
     a_sent_run_that_the_version_does_not_list_is_sent_run_not_in_definitions,
     SentRunNotInDefinitions,
     |f| {
-        scan_of(&mut f).sent_calls = vec![WaitTarget::Task("t.a".to_owned())];
+        scan_of(&mut f).sent_calls = vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     }
 );
 
@@ -2008,7 +2023,7 @@ rule_case!(
     an_inline_step_of_a_task_that_the_seat_cannot_run_is_inline_step_isolation_refused,
     InlineStepIsolationRefused,
     |f| {
-        scan_of(&mut f).inline_step_tasks = vec!["t.b".to_owned()];
+        scan_of(&mut f).inline_step_tasks = vec![scanned(WaitTarget::Task("t.b".to_owned()))];
     }
 );
 
@@ -2018,7 +2033,7 @@ rule_case!(
     |f| {
         f.defs.run_limits = vec![limit("lim", RunLimitScope::WholeLimit)];
         f.defs.tasks[0].set_run_limit(bind("lim", RunLimitScope::WholeLimit));
-        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+        scan_of(&mut f).inline_step_tasks = vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     }
 );
 
@@ -2027,7 +2042,7 @@ rule_case!(
     InlineStepTaskPublishesValue,
     |f| {
         f.defs.tasks[0].published_value_names = vec!["out".to_owned()];
-        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+        scan_of(&mut f).inline_step_tasks = vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     }
 );
 
@@ -2041,7 +2056,8 @@ rule_case!(
             declared_error_codes: Vec::new(),
             retry: DeclaredTaskRetry::NoRetry,
         }];
-        scan_of(&mut f).inline_step_tasks = vec!["t.a".to_owned()];
+        scan_of(&mut f).inline_step_tasks =
+            vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     }
 );
 
@@ -2490,6 +2506,7 @@ fn definition_number_fields() -> Vec<(&'static str, NumberEdit)> {
         }),
         ("retention days", |d, n| {
             d.retention_classes.push(DeclaredRetentionClass {
+                site: DefinitionSite::NotCaptured,
                 family: RetentionFamily::Task,
                 retention: DeclaredRetention::Days(n),
             });
@@ -3156,7 +3173,7 @@ fn a_refused_number_of_a_task_does_not_hide_the_count_of_its_waits() {
 #[test]
 fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
     let mut fixture = Fixture::clean();
-    scan_of(&mut fixture).inline_step_tasks = vec!["t.a".to_owned()];
+    scan_of(&mut fixture).inline_step_tasks = vec![scanned(WaitTarget::Task("t.a".to_owned()))];
     fixture.declared_edits.push(Box::new(|d| {
         d.tasks[0].timeout_micros = DeclaredNumber::Whole(5_000_000_000_000);
     }));
@@ -3179,6 +3196,7 @@ fn every_declared_deadline_length_is_one_problem_of_its_cause() {
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
+                site: DefinitionSite::NotCaptured,
             });
         }),
         ("run deadline", |d, n| {
@@ -3646,6 +3664,7 @@ fn a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated() {
             when_full: RunLimitWhenFull::Refuse,
             key_field: key_field.map(str::to_owned),
             scope,
+            site: DefinitionSite::NotCaptured,
         };
         d.run_limits = vec![
             declared(RunLimitScope::WholeLimit, None),
@@ -3707,5 +3726,113 @@ fn retention_and_default_retention_are_checked_against_bounds_and_retention_clas
     assert_eq!(
         codes_of(unlisted_wf),
         vec![CheckProblemCode::DefinitionReferencedNotListed]
+    );
+}
+
+fn source_location(file: &str, line: u32, column: u32) -> SourceLocation {
+    SourceLocation::new(file, line, column).expect("a source location")
+}
+
+fn problems_with_location(fixture: Fixture) -> Vec<CheckProblem> {
+    match fixture.checked() {
+        Ok(_) => Vec::new(),
+        Err(invalid) => invalid.problems.problems().to_vec(),
+    }
+}
+
+#[test]
+fn a_definition_problem_carries_the_captured_site_of_the_definition() {
+    let site = source_location("app/tasks.py", 12, 5);
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new({
+        let site = site.clone();
+        move |declared| {
+            declared.tasks[0].site = DefinitionSite::Captured(site);
+            declared.tasks[0].timeout_micros = DeclaredNumber::Whole(0);
+        }
+    }));
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::DurationNotAboveZero)
+        .expect("the task timeout is out of bound");
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn a_node_problem_carries_the_captured_site_of_the_node_making_call() {
+    let site = source_location("app/flows.ts", 21, 3);
+    let mut fixture = Fixture::clean();
+    fixture.blueprints[0].blueprint =
+        bp(vec![node(1, "a", vec![]), node(2, "a", vec![])], both_end());
+    fixture.blueprints[0]
+        .node_sites
+        .insert(2, DefinitionSite::Captured(site.clone()));
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::NodeIdRepeated)
+        .expect("the second node repeats the id");
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn a_body_scan_problem_carries_the_captured_site_of_the_call() {
+    let site = source_location("app/flows.py", 42, 9);
+    let mut fixture = Fixture::clean();
+    scan_of(&mut fixture).step_calls = vec![ScannedCall::new(
+        WaitTarget::Task("t.b".to_owned()),
+        DefinitionSite::Captured(site.clone()),
+    )];
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::StepCallNotInDefinitions)
+        .expect("the scan names a task that the version does not list");
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn a_configuration_problem_carries_the_captured_site_of_the_configuration_part() {
+    let site = source_location("app/settings.py", 8, 1);
+    let mut fixture = Fixture::clean();
+    fixture.database_url = "not a database url".to_owned();
+    fixture.config_sites.database = DefinitionSite::Captured(site.clone());
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::DatabaseUrlMalformed)
+        .expect("the database URL is refused");
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn a_live_finding_about_a_definition_carries_its_site_and_a_server_finding_names_its_cause() {
+    use crate::broker::ops::check_live::{live_problems_of, LiveFinding, LiveSites};
+    let site = source_location("app/app.py", 30, 1);
+    let mut defs = clean_definitions();
+    defs.run_limits.push(RunLimitDeclaration {
+        name: "lim".to_owned(),
+        initial_max_open: 3,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    });
+    let mut declared = DeclaredDefinitions::widened_for_test(&defs);
+    declared.run_limits[0].site = DefinitionSite::Captured(site.clone());
+    let config_sites = crate::client::ConfigSites::not_captured();
+    let sites = LiveSites::of(&declared, &config_sites);
+    let finding = LiveFinding::RunLimitMaxOpenDiffersFromSeed {
+        limit: "lim".to_owned(),
+        live_max_open: 2,
+        seed_max_open: 3,
+    };
+    let problem = live_problems_of(&finding, &sites);
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+    let server = live_problems_of(&LiveFinding::IdleTransactionTimeoutOff, &sites);
+    assert_eq!(
+        server.location,
+        ProblemLocation::no_source(NoSourceCause::ServerSetting)
     );
 }

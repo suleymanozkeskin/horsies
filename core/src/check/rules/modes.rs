@@ -19,7 +19,7 @@
 use super::found::Found;
 use crate::broker::registries::ExecutionMode;
 use crate::check::declared::DeclaredDefinitions;
-use crate::check::CheckProblemCode;
+use crate::check::{CheckProblemCode, DefinitionSite};
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker_manifest::{Isolated, Queues, SharedAsync, SharedThread, WorkerProfileManifest};
@@ -95,7 +95,13 @@ fn needs_of(defs: &DeclaredDefinitions, queues: &Queues) -> ModeNeeds {
     needs
 }
 
-fn problem_of_mode(profile_name: &str, mode: ExecutionMode, names: &[String], found: &mut Found) {
+fn problem_of_mode(
+    profile_name: &str,
+    mode: ExecutionMode,
+    names: &[String],
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
     let listed: Vec<&str> = names
         .iter()
         .take(DEFINITION_NAMES_LISTED)
@@ -116,6 +122,7 @@ fn problem_of_mode(profile_name: &str, mode: ExecutionMode, names: &[String], fo
                 format!(" and {more} more")
             },
         ),
+        worker_site.location(),
     );
 }
 
@@ -127,6 +134,7 @@ pub(super) fn mode_problems(
     profile: &WorkerProfileManifest,
     queues: &Queues,
     defs: &DeclaredDefinitions,
+    worker_site: &DefinitionSite,
     found: &mut Found,
 ) {
     let needs = needs_of(defs, queues);
@@ -137,7 +145,9 @@ pub(super) fn mode_problems(
         (ExecutionMode::SharedThread, &needs.shared_thread),
     ] {
         match (plan.route(mode), names.is_empty()) {
-            (ClaimRoute::NotServed, false) => problem_of_mode(profile_name, mode, names, found),
+            (ClaimRoute::NotServed, false) => {
+                problem_of_mode(profile_name, mode, names, worker_site, found)
+            }
             (ClaimRoute::NotServed, true) | (ClaimRoute::ServedBy(_), _) => {}
         }
     }

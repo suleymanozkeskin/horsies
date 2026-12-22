@@ -236,6 +236,50 @@ pub enum DurationSettingRefused {
     AboveMaximum { maximum: u64 },
 }
 
+/// A named configuration part and the site of its declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedSite {
+    pub name: String,
+    pub site: crate::check::DefinitionSite,
+}
+
+/// The sites of the configuration parts of a client, as it captured them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigSites {
+    pub database: crate::check::DefinitionSite,
+    pub worker: crate::check::DefinitionSite,
+    pub scheduler: crate::check::DefinitionSite,
+    pub telemetry: crate::check::DefinitionSite,
+    pub codec: crate::check::DefinitionSite,
+    pub app_databases: Vec<NamedSite>,
+}
+
+impl ConfigSites {
+    /// The sites of a client that captured none: every part is
+    /// [`crate::check::DefinitionSite::NotCaptured`]. Pure.
+    pub fn not_captured() -> Self {
+        Self {
+            database: crate::check::DefinitionSite::NotCaptured,
+            worker: crate::check::DefinitionSite::NotCaptured,
+            scheduler: crate::check::DefinitionSite::NotCaptured,
+            telemetry: crate::check::DefinitionSite::NotCaptured,
+            codec: crate::check::DefinitionSite::NotCaptured,
+            app_databases: Vec::new(),
+        }
+    }
+
+    /// The site of the app database named `name`, or not captured when the
+    /// client gave none. Pure.
+    pub fn app_database(&self, name: &str) -> crate::check::DefinitionSite {
+        self.app_databases
+            .iter()
+            .find(|entry| entry.name == name)
+            .map_or(crate::check::DefinitionSite::NotCaptured, |entry| {
+                entry.site.clone()
+            })
+    }
+}
+
 /// The v9 `Config` of a client, as boundary data. A client builds it; the
 /// check parses it.
 pub struct ClientConfigData {
@@ -254,6 +298,8 @@ pub struct ClientConfigData {
     /// How long one app call works on its retries and repairs before it
     /// answers with what it has. Default: [`GiveUpAfter::default`] (5 s).
     pub give_up_after: GiveUpAfter,
+    /// The sites of the configuration parts.
+    pub sites: ConfigSites,
 }
 
 /// Why the database settings are refused. The same settings are refused

@@ -20,7 +20,7 @@ use crate::check::declared::DeclaredRunDeadline;
 use crate::check::declared::{
     DeclaredDefinitions, DeclaredHookTarget, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
-use crate::check::{BuiltBlueprint, CheckProblemCode};
+use crate::check::{BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation};
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
@@ -133,7 +133,12 @@ pub(crate) fn blueprint_problems(
             for problem in &problems {
                 match route_of(problem) {
                     BlueprintProblemRoute::Code(code) => {
-                        found.add(code, &owner, &format!("{problem:?}"));
+                        found.add(
+                            code,
+                            &owner,
+                            &format!("{problem:?}"),
+                            blueprint_problem_location(built, defs, problem),
+                        );
                     }
                     BlueprintProblemRoute::ClientDefect => panic!(
                         "the graph builder of {owner} gave a blueprint that no builder of a \
@@ -150,15 +155,87 @@ pub(crate) fn blueprint_problems(
                     defs,
                     hook_rules: &hook_rules,
                 };
-                node_problems(&built.blueprint, &facts, &owner, found);
+                node_problems(built, &facts, &owner, found);
                 self_nesting_problems(defs, built, &owner, found);
             }
             None => found.add(
                 CheckProblemCode::DefinitionReferencedNotListed,
                 &owner,
                 "a graph builder gave a blueprint for a workflow version that the definitions do not list",
+                defs.site.location(),
             ),
         }
+    }
+}
+
+/// The site of a node of `built`, or not captured when the client gave none.
+fn node_location(built: &BuiltBlueprint, step_seq: i32) -> ProblemLocation {
+    built.node_sites.get(&step_seq).map_or(
+        ProblemLocation::no_source(crate::check::NoSourceCause::NotCaptured),
+        DefinitionSite::location,
+    )
+}
+
+/// The location of a structural blueprint problem: a graph-wide problem points
+/// at the version declaration; a node problem points at the node's call.
+fn blueprint_problem_location(
+    built: &BuiltBlueprint,
+    defs: &DeclaredDefinitions,
+    problem: &GraphValidationProblem,
+) -> ProblemLocation {
+    use GraphValidationProblem as P;
+    let version_location = || {
+        defs.workflow_version(&built.workflow_name, &built.version)
+            .map_or_else(
+                || ProblemLocation::no_source(crate::check::NoSourceCause::NotCaptured),
+                |version| version.site.location(),
+            )
+    };
+    match problem {
+        P::GraphTooManyNodes { .. } | P::BuilderDataRefused { .. } => version_location(),
+        P::InvalidNodeId { step_seq, .. }
+        | P::InvalidPriority { step_seq, .. }
+        | P::TimerDurationNotPositive { step_seq, .. }
+        | P::InvalidDeadline { step_seq }
+        | P::SignalWaitEndRequestForbidden { step_seq }
+        | P::SignalWaitNameEmpty { step_seq }
+        | P::RunLimitFieldIsNodeReference { step_seq, .. }
+        | P::NodeDefinitionNotInDefinitions { step_seq, .. }
+        | P::DuplicateInputField { step_seq, .. }
+        | P::InvalidStaticInput { step_seq, .. }
+        | P::ValueBindingNotDependency { step_seq, .. }
+        | P::ValueBindingNotGuaranteedSucceeded { step_seq, .. }
+        | P::BindingSourceNotFound { step_seq, .. }
+        | P::ValueBindingOfNodeWithoutValue { step_seq, .. }
+        | P::OutcomeBindingNotDependency { step_seq, .. } => node_location(built, *step_seq),
+        P::DuplicateNodeId {
+            second_step_seq, ..
+        } => node_location(built, *second_step_seq),
+        P::DuplicateDependency { step_seq, .. } => node_location(built, *step_seq),
+        P::SinkNodeNotInEndJoin { step_seq, .. } => node_location(built, *step_seq),
+        P::OutputNodeHasNoValue { output_step_seq }
+        | P::OutputNodeNotRequiredByEndJoin { output_step_seq } => {
+            node_location(built, *output_step_seq)
+        }
+        P::OutputNodeNotFound { .. } | P::EndJoinMemberNotFound { .. } => version_location(),
+        P::EndJoinMemberRepeated { member_step_seq } => node_location(built, *member_step_seq),
+        P::InvalidEndHooks { step_seq, .. } => node_location(built, *step_seq),
+        P::EmptyJoin { context }
+        | P::QuorumNotAboveZero { context, .. }
+        | P::QuorumAboveMemberCount { context, .. }
+        | P::JoinTreeTooDeep { context, .. }
+        | P::JoinTreeTooLarge { context, .. } => built
+            .blueprint
+            .nodes
+            .iter()
+            .find(|node| format!("join node {}", node.node_id) == *context)
+            .map_or_else(version_location, |node| node_location(built, node.step_seq)),
+        P::GraphEmpty
+        | P::CheckInputsEmpty
+        | P::InvalidStepSeq { .. }
+        | P::GraphCycleDetected
+        | P::BuilderRaised { .. }
+        | P::DependencyNotFound { .. } => version_location(),
     }
 }
 
@@ -177,12 +254,8 @@ fn version_of<'a>(
 }
 
 /// The names that the nodes of one blueprint use, against the definitions.
-fn node_problems(
-    blueprint: &GraphBlueprint,
-    facts: &NodeFacts<'_>,
-    owner: &str,
-    found: &mut Found,
-) {
+fn node_problems(built: &BuiltBlueprint, facts: &NodeFacts<'_>, owner: &str, found: &mut Found) {
+    let blueprint = &built.blueprint;
     let NodeFacts {
         workflow,
         version,
@@ -191,12 +264,19 @@ fn node_problems(
     } = facts;
     for node in &blueprint.nodes {
         let node_owner = format!("{owner} node {}", node.node_id);
+        let location = node_location(built, node.step_seq);
         match &node.kind {
             GraphNodeKind::Task(spec) => {
                 let listed = version
                     .step_definitions
                     .contains(&WaitTarget::Task(spec.task_name.clone()));
-                step_listed(found, &node_owner, listed, &spec.task_name);
+                step_listed(
+                    found,
+                    &node_owner,
+                    listed,
+                    &spec.task_name,
+                    location.clone(),
+                );
             }
             GraphNodeKind::ChildWorkflow(spec) => {
                 let target = WaitTarget::Workflow(spec.workflow_name.clone());
@@ -205,10 +285,17 @@ fn node_problems(
                     &node_owner,
                     version.step_definitions.contains(&target),
                     &spec.workflow_name,
+                    location.clone(),
                 );
             }
             GraphNodeKind::Sleep(spec) => {
-                sleep_against_deadline(found, &node_owner, spec.target, &version.run_deadline);
+                sleep_against_deadline(
+                    found,
+                    &node_owner,
+                    spec.target,
+                    &version.run_deadline,
+                    location.clone(),
+                );
             }
             GraphNodeKind::SignalWait(spec) => {
                 if !workflow
@@ -223,6 +310,7 @@ fn node_problems(
                             "the node waits for `{}` and the workflow does not declare it",
                             spec.signal_name
                         ),
+                        location.clone(),
                     );
                 }
             }
@@ -230,26 +318,38 @@ fn node_problems(
         }
         if let Some(name) = node.kind.publish_as() {
             if !workflow
-                .published_value_names
+                .published_value_names()
                 .iter()
-                .any(|declared| declared == name)
+                .any(|declared| *declared == name)
             {
                 found.add(
                     CheckProblemCode::PublishedValueNotDeclared,
                     &node_owner,
                     &format!("the node publishes `{name}` and the workflow does not declare it"),
+                    location.clone(),
                 );
             }
         }
-        input_size_problem(found, &node_owner, node, facts);
+        input_size_problem(found, &node_owner, node, facts, location.clone());
         for hook in node.kind.end_hooks() {
-            hook_rules.check(found, &node_owner, &DeclaredHookTarget::from(hook));
+            hook_rules.check(
+                found,
+                &node_owner,
+                &DeclaredHookTarget::from(hook),
+                location.clone(),
+            );
         }
     }
 }
 
 /// `NODE_INPUT_TOO_LARGE` for the static input of `node`.
-fn input_size_problem(found: &mut Found, owner: &str, node: &GraphNodeSpec, facts: &NodeFacts<'_>) {
+fn input_size_problem(
+    found: &mut Found,
+    owner: &str,
+    node: &GraphNodeSpec,
+    facts: &NodeFacts<'_>,
+    location: ProblemLocation,
+) {
     let limit = usable_stored_value_limit(facts.defs);
     let Some(input) = node.kind.static_input() else {
         return;
@@ -263,6 +363,7 @@ fn input_size_problem(found: &mut Found, owner: &str, node: &GraphNodeSpec, fact
                 input.len(),
                 facts.defs.cluster_settings.stored_value_limit
             ),
+            location,
         );
     }
 }
@@ -309,17 +410,25 @@ fn self_nesting_problems(
                 CheckProblemCode::GraphNestsItselfWithoutWaitsFor,
                 &format!("{owner} node {}", node.node_id),
                 "the node starts this graph again with the same input and waits for nothing",
+                node_location(built, node.step_seq),
             );
         }
     }
 }
 
-fn step_listed(found: &mut Found, owner: &str, listed: bool, name: &str) {
+fn step_listed(
+    found: &mut Found,
+    owner: &str,
+    listed: bool,
+    name: &str,
+    location: ProblemLocation,
+) {
     if !listed {
         found.add(
             CheckProblemCode::NodeDefinitionNotInDefinitions,
             owner,
             &format!("`{name}` is not in the step definitions of the version"),
+            location,
         );
     }
 }
@@ -331,6 +440,7 @@ fn sleep_against_deadline(
     owner: &str,
     target: GraphTimerTarget,
     deadline: &DeclaredRunDeadline,
+    location: ProblemLocation,
 ) {
     let (
         GraphTimerTarget::AfterDuration { duration_micros },
@@ -349,6 +459,7 @@ fn sleep_against_deadline(
             CheckProblemCode::SleepLongerThanDeadline,
             owner,
             &format!("the sleep lasts {duration_micros} microseconds; the run deadline is {limit_micros}"),
+            location,
         );
     }
 }

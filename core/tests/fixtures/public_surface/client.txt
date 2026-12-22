@@ -43,6 +43,7 @@ use ClientCore
 use ClientDefaults
 use ClientFamily
 use ClusterDefaults
+use ConfigSites
 use ConnectInputs
 use ConnectInputsRefused
 use ConnectWait
@@ -64,6 +65,7 @@ use IsolatedProcessesSettings
 use LogFormat
 use LostReplyArm
 use MetricsPort
+use NamedSite
 use OTLP_ENDPOINT_MAXIMUM_BYTES
 use OtlpEndpoint
 use OtlpEndpointRefused

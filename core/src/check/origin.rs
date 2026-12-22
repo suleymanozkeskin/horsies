@@ -20,14 +20,203 @@ use crate::check::problem_code::CheckProblemCode;
 pub enum CheckOrigin {
     /// The static rules of the core, over the definitions and the config.
     CoreStatic,
-    /// A check that needs the language runtime of a client; the client
+    /// A check needs the language runtime of a client; the client
     /// passes its problems to the core.
     Client,
     /// The live check of the core, against the database.
     Live,
 }
 
+/// The kind of place that a check problem of a code points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LocationKind {
+    /// The site of a declared definition: a decorator, `define*` call, macro item or constructor call.
+    Definition,
+    /// The node-making call in a graph builder.
+    Node,
+    /// A line inside a durable body, a graph builder or a `record` function.
+    Body,
+    /// The constructor call of a configuration part.
+    Configuration,
+    /// The call that builds the definitions list.
+    DefinitionsList,
+    /// The line that raised during the import of an app module.
+    Import,
+    /// A setting of the database server.
+    ServerSetting,
+    /// A fact of live workers or runs.
+    RuntimeState,
+    /// A definition that this build no longer declares.
+    RemovedFromThisBuild,
+    /// A setting of the build.
+    BuildSetting,
+}
+
 impl CheckProblemCode {
+    /// The kind of place that a problem of this code points to. Pure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each of the 152 codes of the closed catalog"
+    )]
+    pub const fn location_kind(self) -> LocationKind {
+        use CheckProblemCode as C;
+        use LocationKind as K;
+        match self {
+            C::NodeIdRepeated
+            | C::NodeIdInvalid
+            | C::NodeInputTypeMismatch
+            | C::NodeInputNotADependency
+            | C::NodeValueNotRequiredByWaitsFor
+            | C::QuorumAboveDependencyCount
+            | C::QuorumNotAboveZero
+            | C::GraphJoinTreeTooDeep
+            | C::GraphJoinTreeTooLarge
+            | C::SinkNodeNotInEndJoin
+            | C::OutputNodeNotRequiredByEndJoin
+            | C::GraphSignalWaitOfEndRequest
+            | C::SleepLongerThanDeadline
+            | C::NodeDefinitionNotInDefinitions
+            | C::GraphNestsItselfWithoutWaitsFor
+            | C::RunLimitKeyIsNodeReference
+            | C::NodeInputTooLarge
+            | C::GraphJoinWithoutMembers
+            | C::GraphJoinMemberRepeated
+            | C::OutputNodeHasNoValue
+            | C::NodeValueOfNodeWithoutValue => K::Node,
+            C::NodeValueUsedOutsideInput
+            | C::NodeOfAnotherBuilder
+            | C::GraphBuilderReadsClock
+            | C::GraphBuilderRaisedOnCheckInput
+            | C::DurableBodyReadsClock
+            | C::DurableBodyReadsRandomness
+            | C::DurableBodyCallsNetwork
+            | C::DurableBodyCallsDatabase
+            | C::DurableBodyReadsEnvironment
+            | C::DurableBodyReadsFile
+            | C::DurableBodyUnorderedIteration
+            | C::DurableBodyConcurrencyPrimitive
+            | C::DurableBodySwallowsSuspend
+            | C::InlineStepOfLimitedTask
+            | C::StepCallNotInDefinitions
+            | C::InlineStepIsolationRefused
+            | C::ObservedRunNotInDefinitions
+            | C::SentRunNotInDefinitions
+            | C::RecordFunctionCallsHorsies
+            | C::RecordFunctionDoesIo
+            | C::PatchNotDeclared
+            | C::NewSegmentOfAnotherWorkflow
+            | C::InlineStepTaskPublishesValue
+            | C::OutcomeDiscardedWithoutIgnore
+            | C::WaitTargetsNotDeclared => K::Body,
+            C::GraphTooManyNodes
+            | C::GraphTooLarge
+            | C::RunLimitKeyOfAnotherInput
+            | C::RunLimitWaitCycle
+            | C::LimitedWorkflowWithoutDeadline
+            | C::SignalNameReserved
+            | C::ErrorCodeTextInvalid
+            | C::ErrorCodeRepeated
+            | C::ErrorCodeReserved
+            | C::TypeCannotCrossWire
+            | C::RetryCodeNotDeclaredByTask
+            | C::RetryCodeNamedTwice
+            | C::RetryOnUnhandledMaybeOutcome
+            | C::ValueOutOfBound
+            | C::DurationNotWholeMicroseconds
+            | C::NameInvalid
+            | C::EndHookTargetNotQueuedTask
+            | C::ScheduleTargetNotQueuedTask
+            | C::TaskNameRepeated
+            | C::QueueNameRepeated
+            | C::SignalNameRepeated
+            | C::SignalBufferLimitConflict
+            | C::PublishedValueNameRepeated
+            | C::RunLimitNameRepeated
+            | C::ScheduleNameRepeated
+            | C::WorkflowNameRepeated
+            | C::WorkflowFormMismatch
+            | C::ScheduleInputDoesNotFit
+            | C::EndHookInputTypeMismatch
+            | C::EndHookCountAboveMaximum
+            | C::SignalNotDeclared
+            | C::PublishedValueNotDeclared
+            | C::ExecutionModeNotSupportedByClient
+            | C::ChildNestingCannotEnd
+            | C::RunLimitScopeInvalid
+            | C::DurationNotAboveZero
+            | C::ExecutionModeBodyKindMismatch
+            | C::CertainCrashRetryWithoutLossCodes
+            | C::RetryPolicyHasNoCodes
+            | C::DefinitionNotListed
+            | C::ImplementationNotListed
+            | C::BlockingDurableBodyNeedsPanicUnwind
+            | C::InlineStepTimeoutNotBelowWakeUpTimeLimit
+            | C::EndHookCycle
+            | C::RunLimitKeyOnEndHookTarget
+            | C::ScheduleInputTooLarge
+            | C::VersionDefinitionConflict
+            | C::StoredOutcomeTypeChanged
+            | C::BuilderWithPendingChildChanged
+            | C::WorkersDisagreeOnTaskMode
+            | C::WorkersDisagreeOnTaskQueueOrOptions
+            | C::RunLimitDefinitionConflict
+            | C::RunLimitLiveMaxOpenDiffersFromInitial
+            | C::TaskRunLimitConflict
+            | C::ScheduleNameOwnedByData
+            | C::ScheduleStoredInputDoesNotFit
+            | C::BodySourceNotAvailable
+            | C::BodyScanBoundReached
+            | C::GraphCheckInputDoesNotEncode
+            | C::DeclaredErrorIsFinal
+            | C::CancelGraceOnBlockingSharedTask
+            | C::TimeZoneUnknown
+            | C::CronExpressionMalformed
+            | C::DurationNotWholeSeconds
+            | C::RetryWaitCountMismatch
+            | C::ScheduleOptionNotForTarget
+            | C::TextNotUtf8
+            | C::RecordUnionMembersOverlap
+            | C::ScheduleLimitKeyInvalid => K::Definition,
+            C::DatabaseUrlMalformed
+            | C::PoolerSessionUrlEqualsDatabaseUrl
+            | C::WorkflowPolicyMissing
+            | C::WorkerHasNoChildProcesses
+            | C::WorkerServesNoQueue
+            | C::WakeUpSliceAndLingerNotBelowTimeLimit
+            | C::SelfStopNotAboveBeatInterval
+            | C::ClusterCapWithPrefetch
+            | C::AppDatabaseOutboxMissing
+            | C::AppDatabaseOutboxSchemaOld
+            | C::ConnectionsAboveServerLimit
+            | C::WorkersDisagreeOnClusterSettings
+            | C::SharedLockTableSmallForBatches
+            | C::ValueCodecCannotDecode
+            | C::AppDatabaseIsHorsiesDatabase
+            | C::AppDatabaseUnreadable
+            | C::WorkerHasNoSeatForTaskMode
+            | C::AppDatabaseNameRepeated
+            | C::DurationNotWholeDays => K::Configuration,
+            C::DefinitionReferencedNotListed
+            | C::DefinitionListAboveMaximum
+            | C::WorkflowVersionListedTwice
+            | C::EndHookTargetMaximumReached => K::DefinitionsList,
+            C::AppImportRaised => K::Import,
+            C::IdleTransactionTimeoutNotBelowWakeUpTimeLimit
+            | C::SynchronousReplicationOff
+            | C::IdleTransactionTimeoutOff
+            | C::AutovacuumNaptimeAboveOneSecond
+            | C::ServerConnectionLimitUnreadable => K::ServerSetting,
+            C::WaitingWorkOnUnservedRoute
+            | C::ChildProcessExitNotSeen
+            | C::TaskRunsWithoutLiveWorker => K::RuntimeState,
+            C::VersionWithOpenRunsRemoved
+            | C::AwaitedSignalRemoved
+            | C::ReferencedTaskRemoved
+            | C::GraphBuilderRemovedWithUnbuiltRuns => K::RemovedFromThisBuild,
+            C::PanicStrategyIsAbort => K::BuildSetting,
+        }
+    }
+
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,

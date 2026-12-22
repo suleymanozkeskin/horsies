@@ -283,6 +283,7 @@ pub(crate) fn client_config_data(
         },
         process_exit: ProcessExit::Standard,
         give_up_after: give_up_after_of(config)?,
+        sites: horsies_core::client::ConfigSites::not_captured(),
     })
 }
 

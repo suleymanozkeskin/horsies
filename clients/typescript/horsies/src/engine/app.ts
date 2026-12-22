@@ -427,6 +427,7 @@ function textProblemsOfConfig(
   if (hasLoneSurrogate(databaseUrl)) {
     found.push({
       severity: "PROBLEM",
+      location: { cause: "NOT_CAPTURED" },
       code: "DATABASE_URL_MALFORMED",
       subject: checkSubject("database.url"),
       detail: "the database URL holds a lone surrogate, which is not text",
@@ -436,6 +437,7 @@ function textProblemsOfConfig(
   if (workerName !== undefined && hasLoneSurrogate(workerName)) {
     found.push({
       severity: "PROBLEM",
+      location: { cause: "NOT_CAPTURED" },
       code: "TEXT_NOT_UTF8",
       subject: checkSubject("worker name"),
       detail: "the worker name holds a lone surrogate that UTF-8 cannot encode",
@@ -494,6 +496,7 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
       if (value < 0 && !path.endsWith("metricsPort") && Number.isInteger(value)) {
         found.push({
           severity: "PROBLEM",
+          location: { cause: "NOT_CAPTURED" },
           code: "VALUE_OUT_OF_BOUND",
           subject: checkSubject(`config ${path}`),
           detail: `config ${path} is ${String(value)}; it is 0 to 18446744073709551615`,
@@ -515,6 +518,7 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
       if (micros < 0) {
         found.push({
           severity: "PROBLEM",
+          location: { cause: "NOT_CAPTURED" },
           code: "DURATION_NOT_ABOVE_ZERO",
           subject: checkSubject(`config ${path}`),
           detail: `config ${path} is ${String(micros)}; a duration is above zero`,
@@ -550,6 +554,7 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
         repeated.add(name);
         found.push({
           severity: "PROBLEM",
+          location: { cause: "NOT_CAPTURED" },
           code: "APP_DATABASE_NAME_REPEATED",
           subject: checkSubject(`config appDatabases.${name}`),
           detail: `app database \`${name}\` is listed twice; each app database has one entry`,
@@ -584,6 +589,7 @@ function metricsPortProblems(metricsPort: number | undefined): readonly [ConfigP
   return [
     {
       severity: "PROBLEM",
+      location: { cause: "NOT_CAPTURED" },
       code: "VALUE_OUT_OF_BOUND",
       subject: checkSubject("telemetry.metricsPort"),
       detail: `telemetry.metricsPort ${String(metricsPort)} is not a TCP port from ${String(METRICS_PORT_MINIMUM)} to ${String(METRICS_PORT_MAXIMUM)}`,
@@ -607,6 +613,7 @@ function bridgeConfigProblems(config: {
     if (size === 0 || size > OTLP_ENDPOINT_MAXIMUM_BYTES) {
       found.push({
         severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
         code: "VALUE_OUT_OF_BOUND",
         subject: checkSubject("config telemetry.otlp_trace"),
         detail: `otlp_trace is ${String(size)} bytes; it is 1 to ${String(OTLP_ENDPOINT_MAXIMUM_BYTES)} bytes`,
@@ -623,6 +630,7 @@ function bridgeConfigProblems(config: {
       if (size === 0 || size > OUTBOX_SCHEMA_MAXIMUM_BYTES || schema.includes("\0")) {
         found.push({
           severity: "PROBLEM",
+          location: { cause: "NOT_CAPTURED" },
           code: "VALUE_OUT_OF_BOUND",
           subject: checkSubject(`config app_databases.${entry.name}.schema`),
           detail: `schema is ${String(size)} bytes; it is 1 to ${String(OUTBOX_SCHEMA_MAXIMUM_BYTES)} bytes with no NUL`,
@@ -636,6 +644,7 @@ function bridgeConfigProblems(config: {
       if (Number.isInteger(every) && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
         found.push({
           severity: "PROBLEM",
+          location: { cause: "NOT_CAPTURED" },
           code: "VALUE_OUT_OF_BOUND",
           subject: checkSubject(`config app_databases.${entry.name}.relay_wake.every_micros`),
           detail: `every is ${String(every)} microseconds; it is at least ${String(RELAY_POLL_EVERY_MINIMUM_MICROS)}`,

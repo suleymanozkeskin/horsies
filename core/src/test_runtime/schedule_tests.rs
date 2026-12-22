@@ -20,6 +20,7 @@ use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
+    DefinitionSite,
 };
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::core::{IntervalSchedule, SchedulePattern};
@@ -43,6 +44,7 @@ fn every_minute_schedule() -> DeclaredCodeSchedule {
         time_zone: "UTC".to_owned(),
         catch_up: 1.into(),
         input: SCHEDULE_INPUT.to_vec(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -159,6 +161,7 @@ async fn a_queue_priority_outside_1_to_100_is_refused_by_create() {
             name: "default".to_owned(),
             priority: priority.clone(),
             cap: DeclaredQueueCap::Unlimited,
+            site: DefinitionSite::NotCaptured,
         }];
         let codes = refused_codes(inputs, &database).await;
         assert_eq!(
@@ -219,6 +222,7 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
         when_full: RunLimitWhenFull::Wait,
         key_field: Some("tenant".to_owned()),
         scope: RunLimitScope::InputField,
+        site: DefinitionSite::NotCaptured,
     });
     let echo = inputs
         .definitions

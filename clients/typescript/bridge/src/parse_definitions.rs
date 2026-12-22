@@ -10,17 +10,20 @@
 //! A bundle that is not of its form is a defect of the package
 //! ([`BundleRefused`]).
 
+use std::collections::BTreeMap;
+
 use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest, DeclaredQueue,
-    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
-    DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
-    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
-    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DurableBodyScan,
-    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
+    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
+    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
+    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -498,13 +501,21 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
         queues: dto.queues.into_iter().map(convert_queue).collect(),
         retention_classes,
         default_retention: dto.default_retention.map(convert_retention),
-        error_codes: dto.error_codes,
+        error_codes: dto
+            .error_codes
+            .into_iter()
+            .map(|code| DeclaredErrorCode {
+                code,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
         run_limits,
         tasks,
         workflows,
         workflow_versions,
         code_schedules,
         cluster_settings: convert_cluster_settings(dto.cluster_settings),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -518,6 +529,7 @@ fn convert_queue(dto: QueueDto) -> DeclaredQueue {
                 DeclaredQueueCap::AtMost { limit, stripes }
             }
         },
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -552,6 +564,7 @@ fn convert_retention_class(dto: RetentionClassDto) -> Result<DeclaredRetentionCl
     Ok(DeclaredRetentionClass {
         family,
         retention: convert_retention(dto.retention),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -569,6 +582,7 @@ fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
         when_full,
         key_field: dto.key_field,
         scope,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -638,8 +652,23 @@ fn convert_task(dto: TaskDto) -> Result<DeclaredTask, String> {
         placement,
         timeout_micros: dto.timeout_micros.declared(),
         retry: convert_task_retry(dto.retry)?,
-        declared_error_codes: dto.declared_error_codes,
-        published_value_names: dto.published_value_names,
+        declared_error_codes: dto
+            .declared_error_codes
+            .into_iter()
+            .map(|code| DeclaredErrorCode {
+                code,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        published_values: dto
+            .published_value_names
+            .into_iter()
+            .map(|name| DeclaredPublishedValue {
+                name,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -722,9 +751,18 @@ fn convert_workflow(dto: WorkflowDto) -> Result<DeclaredWorkflow, String> {
             .map(|signal| DeclaredSignal {
                 name: signal.name,
                 buffer_limit: signal.buffer_limit.declared(),
+                site: DefinitionSite::NotCaptured,
             })
             .collect(),
-        published_value_names: dto.published_value_names,
+        published_values: dto
+            .published_value_names
+            .into_iter()
+            .map(|name| DeclaredPublishedValue {
+                name,
+                site: DefinitionSite::NotCaptured,
+            })
+            .collect(),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -766,6 +804,7 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowV
         run_hooks: dto.run_hooks.into_iter().map(convert_hook_target).collect(),
         step_definitions: convert_wait_targets(dto.step_definitions),
         signals: dto.signals,
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -832,6 +871,7 @@ fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, S
         time_zone: dto.time_zone,
         catch_up: dto.catch_up.declared(),
         input: dto.input_utf8.into_bytes(),
+        site: DefinitionSite::NotCaptured,
     })
 }
 
@@ -856,6 +896,7 @@ fn convert_record_union(dto: RecordUnionDto) -> RecordUnionDeclaration {
                     .collect(),
             })
             .collect(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -868,6 +909,7 @@ fn convert_cluster_settings(dto: ClusterSettingsDto) -> DeclaredClusterSettings 
         request_record_days: dto.request_record_days.declared(),
         batches_at_once: dto.batches_at_once.declared(),
         lock_entries_for_other_apps: dto.lock_entries_for_other_apps.declared(),
+        site: DefinitionSite::NotCaptured,
     }
 }
 
@@ -877,14 +919,28 @@ fn convert_body_scan(dto: BodyScanDto) -> Result<DurableBodyScan, String> {
         "BLOCKING" => BodyKind::Blocking,
         other => return Err(format!("unknown body_kind {other:?}")),
     };
+    let scanned = |target: WaitTarget| ScannedCall::new(target, DefinitionSite::NotCaptured);
     Ok(DurableBodyScan {
         workflow_name: dto.workflow_name,
         version: dto.version.declared(),
         body_kind,
-        step_calls: convert_wait_targets(dto.step_calls),
-        observed_calls: convert_wait_targets(dto.observed_calls),
-        sent_calls: convert_wait_targets(dto.sent_calls),
-        inline_step_tasks: dto.inline_step_tasks,
+        step_calls: convert_wait_targets(dto.step_calls)
+            .into_iter()
+            .map(scanned)
+            .collect(),
+        observed_calls: convert_wait_targets(dto.observed_calls)
+            .into_iter()
+            .map(scanned)
+            .collect(),
+        sent_calls: convert_wait_targets(dto.sent_calls)
+            .into_iter()
+            .map(scanned)
+            .collect(),
+        inline_step_tasks: dto
+            .inline_step_tasks
+            .into_iter()
+            .map(|name| scanned(WaitTarget::Task(name)))
+            .collect(),
     })
 }
 
@@ -901,6 +957,7 @@ fn convert_blueprint(dto: BlueprintDto) -> Result<BuiltBlueprint, String> {
         version,
         check_input: dto.check_input_utf8.into_bytes(),
         blueprint,
+        node_sites: BTreeMap::new(),
     })
 }
 
@@ -1023,7 +1080,14 @@ mod tests {
                 },
             }
         );
-        assert_eq!(declared.declared_error_codes, vec!["BUSY".to_owned()]);
+        assert_eq!(
+            declared
+                .declared_error_codes
+                .iter()
+                .map(|code| code.code.as_str())
+                .collect::<Vec<_>>(),
+            vec!["BUSY"]
+        );
     }
 
     #[test]

@@ -893,7 +893,46 @@ pub enum CheckSeverity {
     Finding,
 }
 
-/// One problem or finding: its code, its severity, its subject (a definition or a setting) and what to fix.
+/// Why a problem has no place in the user's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoSourceCause {
+    /// A setting of the database server.
+    ServerSetting,
+    /// A fact of live workers or runs.
+    RuntimeState,
+    /// A definition that this build no longer declares.
+    RemovedFromThisBuild,
+    /// A setting of the build (the Cargo panic strategy).
+    BuildSetting,
+    /// The client could not read the site.
+    NotCaptured,
+}
+
+/// A place in a source file of the user's program; `line` and `column` count from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceLocation {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// A problem with no place in the user's source; `cause` says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoSourceLocation {
+    pub cause: NoSourceCause,
+}
+
+/// Where a problem is in the user's source, or why it has no source location.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProblemLocation {
+    /// The place in a source file where the user changes the code.
+    AtSource(SourceLocation),
+    /// No place in the source; the cause says why.
+    NoSource(NoSourceCause),
+}
+
+/// One problem or finding: its code, its severity, its subject (a definition or a setting), what happened and where.
+/// `remedy` is derived from `code`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ConfigProblem {
@@ -901,6 +940,7 @@ pub struct ConfigProblem {
     pub severity: CheckSeverity,
     pub subject: CheckSubject,
     pub detail: String,
+    pub location: ProblemLocation,
 }
 
 /// What a problem or a finding of `create`, `check` or the live check is about (a task, a workflow version, a

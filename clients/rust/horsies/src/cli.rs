@@ -419,6 +419,7 @@ mod tests {
                 text: "task charge".to_owned(),
             },
             detail: "the detail".to_owned(),
+            location: crate::ProblemLocation::NoSource(crate::NoSourceCause::NotCaptured),
         }
     }
 
@@ -599,7 +600,9 @@ mod tests {
         assert!(stdout.starts_with("check passed: 3 definitions, 1 builders\n"));
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
     }
 
@@ -618,7 +621,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[PROBLEM] VALUE_OUT_OF_BOUND (task charge): the detail\n\
-             [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set the value inside the bound of its field; the detail states the field and the value.\n\
+             [FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
     }
 
@@ -668,13 +675,17 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\n");
         assert_eq!(
             stderr,
-            "[FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
+            "[FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n"
         );
         let (status, _, stderr) = ran(&found(vec![finding, blocking]), "check --live");
         assert_eq!(status, 2);
-        assert!(
-            stderr.ends_with("[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n")
-        );
+        assert!(stderr.ends_with(
+            "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"
+        ));
     }
 
     #[test]
@@ -836,7 +847,9 @@ mod tests {
         assert_eq!(stdout, "installation id: inst-1\nlive check passed\n");
         assert_eq!(
             stderr,
-            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n"
+            "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n"
         );
 
         let mut live_findings_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -850,7 +863,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
-             [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
+             [FINDING] SYNCHRONOUS_REPLICATION_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n"
         );
 
         let mut live_problem_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -864,7 +881,11 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
-             [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n"
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
+             [PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n"
         );
 
         let mut transient_app = app(Ok(passed(vec![static_finding.clone()])));
@@ -879,6 +900,8 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
              transient error (DATABASE_UNREACHABLE): no route\n"
         );
 
@@ -894,6 +917,8 @@ mod tests {
         assert_eq!(
             stderr,
             "[FINDING] BODY_SCAN_BOUND_REACHED (task charge): the detail\n\
+             \x20\x20--> no source: the client could not read the site\n\
+             \x20\x20= fix: Split the body into smaller functions or steps; the detail names the bound.\n\
              deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n"
         );
     }

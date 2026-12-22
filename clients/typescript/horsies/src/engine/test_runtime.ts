@@ -376,6 +376,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
     if (giveUpAfterMicros !== null && giveUpAfterMicros < 0) {
       const problem: ConfigProblem = {
         severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
         code: "VALUE_OUT_OF_BOUND",
         subject: checkSubject("giveUpAfter"),
         detail: `giveUpAfter of ${String(giveUpAfterMicros)} microseconds is below zero`,

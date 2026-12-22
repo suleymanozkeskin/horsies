@@ -44,9 +44,15 @@ _MICROSECONDS_PER_SECOND: Final[int] = 1_000_000
 
 
 def _problem(code: CheckProblemCode, subject: str, detail: str) -> ConfigProblem:
-    from horsies._app import CheckSubject, ConfigProblem
+    from horsies._app import CheckSubject, ConfigProblem, NoSourceCause, NoSourceLocation
 
-    return ConfigProblem(code=code, severity='PROBLEM', subject=CheckSubject(text=subject), detail=detail)
+    return ConfigProblem(
+        code=code,
+        severity='PROBLEM',
+        subject=CheckSubject(text=subject),
+        detail=detail,
+        location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+    )
 
 
 def _out_of_bound(subject: str, detail: str) -> ConfigProblem:

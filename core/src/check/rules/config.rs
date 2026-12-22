@@ -14,8 +14,11 @@ use super::found::Found;
 use crate::broker::PoolProfile;
 use crate::check::declared::DeclaredDefinitions;
 use crate::check::CheckProblemCode;
+use crate::check::DefinitionSite;
 use crate::client::config::{CheckedWorker, DurationSettingRefused};
-use crate::client::{ClientConfigData, ConnectInputs, ConnectInputsRefused, WorkerChoice};
+use crate::client::{
+    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, WorkerChoice,
+};
 use crate::core::PostgresConfigError;
 use crate::worker_manifest::{
     scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest,
@@ -66,6 +69,7 @@ pub(crate) fn database_problems(
                 database_problem_code(&refusal),
                 "database",
                 &refusal.to_string(),
+                config.sites.database.location(),
             );
             None
         }
@@ -103,12 +107,17 @@ fn setting_subject(refused: &WorkerSettingRefused) -> String {
 
 /// Adds to `found` one problem for each refused setting in `refusals`, with the
 /// code of its cause. Pure but for `found`.
-fn add_setting_problems(refusals: &[WorkerSettingRefused], found: &mut Found) {
+fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, found: &mut Found) {
     for refused in refusals {
+        let site = match refused.field {
+            WorkerSettingField::SchedulerCheckInterval => &sites.scheduler,
+            _ => &sites.worker,
+        };
         found.add(
             worker_setting_code(refused.cause),
             &setting_subject(refused),
             &refused.to_string(),
+            site.location(),
         );
     }
 }
@@ -138,7 +147,7 @@ pub(crate) fn worker_problems(
     found: &mut Found,
 ) -> Option<CheckedWorker> {
     let WorkerChoice::Worker(settings) = &config.worker else {
-        add_setting_problems(&scheduler_refusals(&config.scheduler), found);
+        add_setting_problems(&scheduler_refusals(&config.scheduler), &config.sites, found);
         return Some(CheckedWorker::NoWorker);
     };
     // The definitions rules parse the same queues and cluster settings and
@@ -153,8 +162,8 @@ pub(crate) fn worker_problems(
     let definitions = queues.as_deref().zip(cluster.as_ref());
     let sections = WorkerSections::of(settings, &config.scheduler, definitions);
     let refusals = sections.refusals();
-    add_setting_problems(&refusals, found);
-    section_problems(&settings.name, &sections, defs, found);
+    add_setting_problems(&refusals, &config.sites, found);
+    section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
     let (Some(connect), Some((queues, cluster)), true) =
         (connect, definitions, refusals.is_empty())
     else {
@@ -185,20 +194,28 @@ fn section_problems(
     profile_name: &str,
     sections: &WorkerSections,
     defs: &DeclaredDefinitions,
+    worker_site: &DefinitionSite,
     found: &mut Found,
 ) {
-    beat_and_self_stop_problems(&sections.beat_and_self_stop, found);
+    beat_and_self_stop_problems(&sections.beat_and_self_stop, worker_site, found);
     if let Ok(recovery) = &sections.recovery {
-        recovery_problems(recovery, defs, found);
+        recovery_problems(recovery, defs, worker_site, found);
     }
     if let ClaimSection::Built(claim) = &sections.claim {
-        claim_problems(claim, found);
+        claim_problems(claim, worker_site, found);
     }
     if let Ok(profile) = &sections.profile {
-        profile_problems(profile_name, profile, found);
+        profile_problems(profile_name, profile, worker_site, found);
     }
     if let (Ok(profile), ClaimSection::Built(claim)) = (&sections.profile, &sections.claim) {
-        super::modes::mode_problems(profile_name, profile, &claim.queues, defs, found);
+        super::modes::mode_problems(
+            profile_name,
+            profile,
+            &claim.queues,
+            defs,
+            worker_site,
+            found,
+        );
     }
 }
 
@@ -210,7 +227,11 @@ fn format_micros(value: u64) -> String {
 /// `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL` for a self-stop time that is not
 /// above the beat interval. Runs whenever both settings are inside their
 /// bounds, also when another setting of the recovery section is refused.
-fn beat_and_self_stop_problems(pair: &BeatAndSelfStopAfter, found: &mut Found) {
+fn beat_and_self_stop_problems(
+    pair: &BeatAndSelfStopAfter,
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
     let BeatAndSelfStopAfter::Both { beat, self_stop } = pair else {
         return;
     };
@@ -224,11 +245,17 @@ fn beat_and_self_stop_problems(pair: &BeatAndSelfStopAfter, found: &mut Found) {
                 format_micros(self_stop),
                 format_micros(beat),
             ),
+            worker_site.location(),
         );
     }
 }
 
-fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, found: &mut Found) {
+fn recovery_problems(
+    recovery: &RecoveryManifest,
+    defs: &DeclaredDefinitions,
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
     match (
         &recovery.wake_up_crash_limit,
         defs.workflow_versions.is_empty(),
@@ -238,6 +265,7 @@ fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, fo
                 CheckProblemCode::WorkflowPolicyMissing,
                 "worker",
                 "the definitions have workflows and the worker has no wake-up crash limit",
+                worker_site.location(),
             );
             return;
         }
@@ -257,11 +285,12 @@ fn recovery_problems(recovery: &RecoveryManifest, defs: &DeclaredDefinitions, fo
                 format_micros(linger),
                 format_micros(limit),
             ),
+            worker_site.location(),
         );
     }
 }
 
-fn claim_problems(claim: &WorkerClaimManifest, found: &mut Found) {
+fn claim_problems(claim: &WorkerClaimManifest, worker_site: &DefinitionSite, found: &mut Found) {
     if claim.prefetch_buffer.0.get() > 0
         && matches!(claim.cluster_wide_cap, ClusterWideCap::Tasks { .. })
     {
@@ -269,27 +298,38 @@ fn claim_problems(claim: &WorkerClaimManifest, found: &mut Found) {
             CheckProblemCode::ClusterCapWithPrefetch,
             "worker",
             "a prefetch buffer above 0 cannot run with a cluster cap",
+            worker_site.location(),
         );
     }
     if let Queues::Custom { queues } = &claim.queues {
-        served_queue_problems(queues, found);
+        served_queue_problems(queues, worker_site, found);
     }
 }
 
 /// `WORKER_SERVES_NO_QUEUE` for a worker that serves no queue. The worker
 /// serves the queues of the definitions, whose rules own a queue name, a
 /// name declared twice, a priority and a cap.
-fn served_queue_problems(queues: &[CustomQueueManifest], found: &mut Found) {
+fn served_queue_problems(
+    queues: &[CustomQueueManifest],
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
     if queues.is_empty() {
         found.add(
             CheckProblemCode::WorkerServesNoQueue,
             "worker",
             "the worker lists no queue; a worker serves at least one",
+            worker_site.location(),
         );
     }
 }
 
-fn profile_problems(name: &str, profile: &WorkerProfileManifest, found: &mut Found) {
+fn profile_problems(
+    name: &str,
+    profile: &WorkerProfileManifest,
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
     let owner = format!("worker profile {name}");
     let no_children = matches!(profile.isolated, Isolated::NoChildren)
         && matches!(profile.shared_async, SharedAsync::NoChildren)
@@ -299,6 +339,7 @@ fn profile_problems(name: &str, profile: &WorkerProfileManifest, found: &mut Fou
             CheckProblemCode::WorkerHasNoChildProcesses,
             &owner,
             "the profile starts no child process",
+            worker_site.location(),
         );
     }
 }

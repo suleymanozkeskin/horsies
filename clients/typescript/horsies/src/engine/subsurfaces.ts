@@ -1986,6 +1986,10 @@ export function createOps(
         code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ p.code as CheckProblemCode,
         subject: checkSubject(p.subject),
         detail: p.detail,
+        location:
+          p.location.kind === "AT_SOURCE"
+            ? { file: p.location.file, line: p.location.line, column: p.location.column }
+            : { cause: p.location.cause },
       }));
 
       const first = problems[0];

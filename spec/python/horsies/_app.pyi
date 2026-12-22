@@ -398,14 +398,39 @@ class CheckSubject:
     # The subject is its text (the core writes only text).
     text: str
 
+class NoSourceCause(Enum):
+    """Why a problem has no place in the user's source."""
+    SERVER_SETTING = "SERVER_SETTING"
+    RUNTIME_STATE = "RUNTIME_STATE"
+    REMOVED_FROM_THIS_BUILD = "REMOVED_FROM_THIS_BUILD"
+    BUILD_SETTING = "BUILD_SETTING"
+    NOT_CAPTURED = "NOT_CAPTURED"
+
+@final
+@dataclass(frozen=True)
+class SourceLocation:
+    """A place in a source file of the user's program; `line` and `column` count from 1."""
+    file: str
+    line: int
+    column: int
+
+@final
+@dataclass(frozen=True)
+class NoSourceLocation:
+    """A problem with no place in the user's source; `cause` says why."""
+    cause: NoSourceCause
+
+type ProblemLocation = SourceLocation | NoSourceLocation
+
 @final
 @dataclass(frozen=True)
 class ConfigProblem:
-    """One problem or finding that `create`, `check` or `ops.check_live` found."""
+    """One problem or finding that `create`, `check` or `ops.check_live` found. `remedy` is derived from `code`."""
     code: CheckProblemCode
     severity: Literal["PROBLEM", "FINDING"]
     subject: CheckSubject
     detail: str
+    location: ProblemLocation
 
 @final
 class InvalidConfig(Reason):

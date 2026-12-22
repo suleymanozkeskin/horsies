@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use crate::check::{CheckProblem, CheckProblemCode, CheckSeverity};
+use crate::check::{CheckProblem, CheckProblemCode, CheckSeverity, ProblemLocation};
 
 /// The problems of one static pass.
 #[derive(Debug, Default)]
@@ -24,13 +24,20 @@ impl Found {
         Self::default()
     }
 
-    /// Adds the blocking problem `code` about `subject`.
-    pub(crate) fn add(&mut self, code: CheckProblemCode, subject: &str, detail: &str) {
+    /// Adds the blocking problem `code` about `subject`, with its `location`.
+    pub(crate) fn add(
+        &mut self,
+        code: CheckProblemCode,
+        subject: &str,
+        detail: &str,
+        location: ProblemLocation,
+    ) {
         self.0.push(CheckProblem::new(
             code,
             CheckSeverity::Problem,
             subject,
             detail,
+            location,
         ));
     }
 

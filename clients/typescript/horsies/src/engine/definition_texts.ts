@@ -154,6 +154,7 @@ export function definitionTextProblems(definitions: Definitions): readonly Confi
     if (!found.has(key)) {
       found.set(key, {
         severity: "PROBLEM",
+        location: { cause: "NOT_CAPTURED" },
         code: "TEXT_NOT_UTF8",
         subject: checkSubject(named),
         detail: `the ${field} ${JSON.stringify(text)} has a lone surrogate that UTF-8 cannot encode`,

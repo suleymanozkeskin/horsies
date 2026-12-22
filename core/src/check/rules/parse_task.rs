@@ -29,7 +29,7 @@ use crate::check::declared::{
     DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
 };
 use crate::check::defaults::effective_cancel_grace;
-use crate::check::{CheckProblemCode, RetryCodeDeclaration};
+use crate::check::{CheckProblemCode, DefinitionSite, RetryCodeDeclaration};
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
 use crate::core::task::declared_options::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -87,11 +87,12 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
     let timeout: Option<u64> = bounded_duration(
         found,
         (&owner, "timeout_micros"),
+        &task.site,
         &task.timeout_micros,
         DurationUnit::Microseconds,
         timeout_bound(task),
     );
-    let retry = checked_retry(found, &owner, &task.retry);
+    let retry = checked_retry(found, &owner, &task.site, &task.retry);
     let (placement, options) = match &task.placement {
         DeclaredTaskPlacement::Queued {
             queue_name,
@@ -107,7 +108,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 .unwrap_or_else(|| DEFAULT_QUEUE_NAME.to_owned());
             let effective_grace =
                 effective_cancel_grace(*execution_mode, *on_stop_request, cancel_grace);
-            let grace = checked_grace(found, &owner, *execution_mode, &effective_grace)
+            let grace = checked_grace(found, &owner, &task.site, *execution_mode, &effective_grace)
                 .map(|checked| stored_cancel_grace(*execution_mode, *on_stop_request, checked));
             let declared = DeclaredTaskOptions {
                 task_name: task.name.clone(),
@@ -116,7 +117,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 timeout_micros: DeclaredMicroseconds::Set(timeout?),
                 cancel_grace_micros: grace?,
                 retry: retry?,
-                retry_codes: RetryCodeScope::Declared(task.declared_error_codes.clone()),
+                retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
             };
             let placement = TaskPlacement::Queued {
                 queue_name: resolved_queue,
@@ -131,7 +132,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
                 task_name: task.name.clone(),
                 timeout_micros: timeout?,
                 retry: retry?,
-                retry_codes: RetryCodeScope::Declared(task.declared_error_codes.clone()),
+                retry_codes: RetryCodeScope::Declared(task.declared_error_code_texts()),
             };
             let options = TaskOptionsSpec::of_declared_database_step(declared);
             (TaskPlacement::DatabaseStep, options)
@@ -148,7 +149,11 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
         name: task.name.clone(),
         placement,
         options,
-        published_value_names: task.published_value_names.clone(),
+        published_value_names: task
+            .published_values
+            .iter()
+            .map(|value| value.name.clone())
+            .collect(),
     })
 }
 
@@ -158,6 +163,7 @@ pub(super) fn checked_task(task: &DeclaredTask, found: &mut Found) -> Option<Tas
 fn checked_grace(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     mode: ExecutionMode,
     grace: &DeclaredCancelGrace,
 ) -> Option<DeclaredMicroseconds> {
@@ -171,6 +177,7 @@ fn checked_grace(
                     "`cancel_grace_micros` is {micros}; a blocking task of the shared mode runs on a \
                      thread seat, which cannot be cancelled, and takes no cancel grace"
                 ),
+                site.location(),
             );
             None
         }
@@ -182,6 +189,7 @@ fn checked_grace(
             bounded_duration(
                 found,
                 (owner, "cancel_grace_micros"),
+                site,
                 micros,
                 DurationUnit::Microseconds,
                 bound,
@@ -216,6 +224,7 @@ const fn stored_cancel_grace(
 fn checked_retry(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     retry: &DeclaredTaskRetry,
 ) -> Option<DeclaredRetry> {
     let (codes, max_attempts, jitter_percent, backoff) = match retry {
@@ -230,12 +239,18 @@ fn checked_retry(
         } => (codes, max_attempts, jitter_percent, backoff),
     };
     let attempts_bound = (RETRY_POLICY_ATTEMPTS_MINIMUM, RETRY_POLICY_ATTEMPTS_MAXIMUM);
-    let max_attempts: Option<i64> =
-        bounded(found, (owner, "max_attempts"), max_attempts, attempts_bound);
+    let max_attempts: Option<i64> = bounded(
+        found,
+        (owner, "max_attempts"),
+        site,
+        max_attempts,
+        attempts_bound,
+    );
     let jitter_bound = (0, i64::from(MAX_JITTER_PERCENT));
     let jitter_percent: Option<u8> = bounded(
         found,
         (owner, "jitter_percent"),
+        site,
         jitter_percent,
         jitter_bound,
     );
@@ -244,10 +259,11 @@ fn checked_retry(
         DeclaredBackoff::Fixed { intervals_micros } => {
             let intervals: Vec<Option<Duration>> = intervals_micros
                 .iter()
-                .map(|interval| retry_wait(found, owner, "interval_micros", interval))
+                .map(|interval| retry_wait(found, owner, site, "interval_micros", interval))
                 .collect();
             let intervals: Option<Vec<Duration>> = intervals.into_iter().collect();
-            let counted = checked_wait_count(found, owner, intervals_micros.len(), max_attempts);
+            let counted =
+                checked_wait_count(found, owner, site, intervals_micros.len(), max_attempts);
             counted?;
             Some(DeclaredRetry::Fixed {
                 intervals: intervals?,
@@ -260,8 +276,8 @@ fn checked_retry(
             base_micros,
             max_delay,
         } => {
-            let base = retry_wait(found, owner, "base_micros", base_micros);
-            let max_delay = checked_max_delay(found, owner, max_delay);
+            let base = retry_wait(found, owner, site, "base_micros", base_micros);
+            let max_delay = checked_max_delay(found, owner, site, max_delay);
             Some(DeclaredRetry::Exponential {
                 base: base?,
                 max_attempts: max_attempts?,
@@ -280,6 +296,7 @@ fn checked_retry(
 fn checked_wait_count(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     waits: usize,
     max_attempts: Option<i64>,
 ) -> Option<()> {
@@ -300,6 +317,7 @@ fn checked_wait_count(
         &format!(
             "the fixed retry policy lists {waits} waits{retries_text}; it lists 1 wait, or one wait for each retry"
         ),
+        site.location(),
     );
     None
 }
@@ -307,12 +325,14 @@ fn checked_wait_count(
 fn retry_wait(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     field: &str,
     micros: &crate::check::declared::DeclaredNumber,
 ) -> Option<Duration> {
     bounded_duration(
         found,
         (owner, field),
+        site,
         micros,
         DurationUnit::Microseconds,
         RETRY_WAIT_BOUND,
@@ -323,6 +343,7 @@ fn retry_wait(
 fn checked_max_delay(
     found: &mut Found,
     owner: &str,
+    site: &DefinitionSite,
     max_delay: &DeclaredMaxDelayMicros,
 ) -> Option<DeclaredMaxDelay> {
     match max_delay {
@@ -332,6 +353,7 @@ fn checked_max_delay(
             bounded_duration(
                 found,
                 (owner, "max_delay_micros"),
+                site,
                 micros,
                 DurationUnit::Microseconds,
                 bound,
