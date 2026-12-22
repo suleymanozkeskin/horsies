@@ -38,6 +38,8 @@ READS: Final = 10
 STARTS_AT_ONCE: Final = 20
 BATCH_BOUND_SECONDS: Final = 60.0
 LIST_BOUND_SECONDS: Final = 150.0
+LOST_TASK_SECONDS: Final = 25.0
+LOST_TASKS: Final = 12
 LONG_IDLE_SECONDS: Final = 95.0
 """Above three beats of the default liveness (30 s), so that each periodic pass of a worker runs in the window."""
 
@@ -140,7 +142,11 @@ class Measure:
         self.out = out
         self.quiet_seconds = quiet_seconds
 
-    async def window(self, name: str, units: int, work: Callable[[], Awaitable[None]]) -> None:
+    async def window(
+        self, name: str, units: int, work: Callable[[], Awaitable[None]], *, may_break: bool = False
+    ) -> None:
+        """Count the work between two quiet moments. `may_break`: the work kills a process, so its connections break and
+        the last transaction of that process can be missing."""
         await asyncio.sleep(self.quiet_seconds)
         rows, position, began = self.counters.rows(), self.counters.position(), time.monotonic()
         await work()
@@ -167,7 +173,7 @@ class Measure:
         for group, proxy in self.proxies.items():
             seen = proxy.recording
             broken = [process for at, process in seen.broken if began <= at < ended]
-            assert broken == [], f'{group}: connections broke during {name}, so its counts are not complete: {broken}'
+            assert may_break or broken == [], f'{group}: connections broke during {name}, so its counts are not complete: {broken}'
             report[group] = summary([one for one in seen.transactions if began <= one.ended_at < ended])
             report[group]['notices'] = dict(
                 Counter(f'{process} {channel}' for at, process, channel in seen.notices if began <= at < ended)
@@ -261,6 +267,19 @@ class Measure:
             rows = self.counters.connection.execute(f'EXPLAIN (GENERIC_PLAN) {texts[-1]}'.encode(), prepare=False)
             plans.extend([step, *(str(row[0]) for row in rows.fetchall())])
         return plans
+
+    async def lost_worker(self, units: int, kill: Callable[[], None]) -> None:
+        """Two workers share `units` tasks and the first is killed; the worker beside it takes over the lost ones. The
+        rows of the superseded attempts tell how many were lost."""
+        before = self.ended_task_runs()
+        for _ in range(units):
+            sent = await self.app.send(programs.slow, LOST_TASK_SECONDS)
+            assert isinstance(sent, horsies.Sent), sent
+        await asyncio.sleep(QUIET_SECONDS)
+        kill()
+        async with asyncio.timeout(BATCH_BOUND_SECONDS):
+            while self.ended_task_runs() < before + units:
+                await asyncio.sleep(0.05)
 
     async def commands(self, units: int) -> None:
         """Start `units` runs that wait for a signal, then pause, resume and cancel them: one window for each."""
@@ -358,6 +377,8 @@ async def measure(
         'children': (programs.children, sizes.units),
         'sleeps': (programs.sleeps, (1, 4)),
         'chain': (programs.chain, sizes.units),
+        'stops': (programs.stops, (1, 11)),
+        'first_waits': (programs.first_waits, sizes.units),
         'wide': (programs.wide, sizes.units),
     }
     # Each program runs once before its windows, so that every connection has prepared its statements.
@@ -453,7 +474,7 @@ async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = 
     # The worker reaches the app database through its proxy too: a relay works in both databases.
     environment = {} if app_url is None else {programs.OUTBOX_URL_VARIABLE: through(app_url, proxies['worker'].port)}
     workers = Workers(through(url, proxies['worker'].port), out, extra_env=environment)
-    kind = 'app_scheduled' if 'schedule' in wanted else 'app' if app_url is None else 'app_outbox'
+    kind = 'app_short_life' if 'lost_worker' in wanted else 'app_scheduled' if 'schedule' in wanted else 'app' if app_url is None else 'app_outbox'
     locator = f'tests.e2e.statement_costs.programs:{kind}'
     definitions = programs.SCHEDULED_DEFINITIONS if 'schedule' in wanted else programs.DEFINITIONS
     try:
@@ -471,10 +492,13 @@ async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = 
                 await serving_worker_id(app, one.pid)
             port = proxies['caller'].port
             counted_app_url = None if app_url is None else through(app_url, port)
-            await measure(
-                Measure(app, Counters(url), proxies, out, sizes.quiet_seconds), wanted, through(url, port),
-                counted_app_url, sizes,
-            )
+            measured = Measure(app, Counters(url), proxies, out, sizes.quiet_seconds)
+            if 'lost_worker' in wanted:
+                await measured.window(
+                    'lost_worker', LOST_TASKS, lambda: measured.lost_worker(LOST_TASKS, worker.kill_tree), may_break=True
+                )
+                return
+            await measure(measured, wanted, through(url, port), counted_app_url, sizes)
     except BaseException:
         print(workers.tails(), flush=True)
         raise

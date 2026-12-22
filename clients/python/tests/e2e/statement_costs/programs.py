@@ -6,6 +6,7 @@ the units: the start and the end of the run drop out. `app` is the worker app.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -14,13 +15,19 @@ from zoneinfo import ZoneInfo
 
 import horsies
 from tests import environment
+from tests.e2e.scenarios.programs.common import LOSS_CODES, mixed_worker
 
 DEADLINE: Final = timedelta(minutes=30)
 BODY_TIMEOUT: Final = timedelta(seconds=30)
 SIGNAL_WINDOW: Final = timedelta(minutes=10)
 SEATS: Final = 8
+STOPPED_STEP_SECONDS: Final = 20.0
+"""Far above the time to a stop: a stopped step never ends by itself."""
 SEGMENT_STEPS: Final = 10_000
 """The most steps that a segment may hold: above the steps of the longest measured run, so one segment holds them all."""
+
+
+RETRY_A_LOSS: Final = horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=LOSS_CODES)
 
 
 @dataclass(frozen=True)
@@ -43,6 +50,14 @@ class Ping(horsies.Signal[Answer]):
 async def echo(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResult[int]:
     _ = attempt
     return horsies.Ok(value)
+
+
+@horsies.task('cost_slow', execution=horsies.Execution.SHARED, timeout=BODY_TIMEOUT, retry=RETRY_A_LOSS)
+async def slow(attempt: horsies.AsyncAttempt, value: float) -> horsies.TaskResult[int]:
+    """Sleeps `value` seconds on its first attempt; the retry after a loss ends at once."""
+    if attempt.number == 1:
+        await asyncio.sleep(value)
+    return horsies.Ok(attempt.number)
 
 
 @horsies.database_step_task('cost_database_step', timeout=BODY_TIMEOUT, retry=horsies.Retry.none())
@@ -143,6 +158,28 @@ async def fan_out(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wo
 
 
 @horsies.durable_function(
+    'cost_stops', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
+async def stops(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    for _ in range(value.count):
+        pending = await ctx.start_step(slow, STOPPED_STEP_SECONDS)
+        horsies.ignore(await ctx.stop_steps(pending))
+    return horsies.Ok(value.count)
+
+
+@horsies.durable_function(
+    'cost_first_waits', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
+async def first_waits(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    for number in range(value.count):
+        pending = await ctx.start_step(echo, number)
+        await ctx.wait_first(pending)
+    return horsies.Ok(value.count)
+
+
+@horsies.durable_function(
     'cost_children', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
     max_steps_per_segment=SEGMENT_STEPS,
 )
@@ -196,10 +233,10 @@ def wide(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
     return g.end(output=nodes[0], completes_when=horsies.AllOf(*nodes))
 
 
-TASKS: Final = (echo, one_statement)
+TASKS: Final = (echo, one_statement, slow)
 WORKFLOWS: Final = (
     nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, sends, fan_out, children,
-    sleeps, signals, chain, wide,
+    sleeps, signals, chain, wide, stops, first_waits,
 )
 DEFINITIONS: Final = horsies.Definitions(tasks=TASKS, workflows=WORKFLOWS)
 FIRE_EVERY: Final = timedelta(seconds=2)
@@ -228,6 +265,10 @@ def _app(definitions: horsies.Definitions, **options: Any) -> horsies.AsyncHorsi
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
         shutdown_wait_limit=timedelta(seconds=10),
     )
+    return _created(definitions, worker, **options)
+
+
+def _created(definitions: horsies.Definitions, worker: horsies.Worker, **options: Any) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         definitions, database=horsies.Database(url=environment.app_database_url()), worker=worker, **options
     )
@@ -245,6 +286,7 @@ _APPS: Final[dict[str, Callable[[], horsies.AsyncHorsies]]] = {
     'app': lambda: _app(DEFINITIONS),
     'app_scheduled': lambda: _app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler()),
     'app_outbox': _outbox_app,
+    'app_short_life': lambda: _created(DEFINITIONS, mixed_worker('cost', isolated=1, shared_seats=SEATS)),
 }
 
 
