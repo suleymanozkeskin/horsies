@@ -39,6 +39,8 @@ mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
 pub mod inline_step;
+#[cfg(test)]
+mod inline_step_app_tests;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
@@ -72,6 +74,9 @@ pub(crate) mod step_hooks;
 mod step_retry;
 #[cfg(test)]
 mod step_run_read_tests;
+pub(crate) mod step_without_body;
+#[cfg(test)]
+mod step_without_body_tests;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;

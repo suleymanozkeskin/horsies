@@ -46,6 +46,16 @@ static STEP_LISTED: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// Reads the registered task of a step that runs in the process of the
+/// wake-up.
+pub(super) static STEP_TASK: TypedStatement = TypedStatement::new(
+    "durable_step_task",
+    "SELECT task_name_id, options_id \
+     FROM horsies.horsies_task_names \
+     WHERE name = $1",
+    &[ParameterType::Text],
+);
+
 /// The registered definition of a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StepDefinition<'a> {
@@ -99,8 +109,61 @@ pub(crate) async fn require_step_listed_in(
     listed_or_quarantine(rows, step_seq, definition)
 }
 
+/// The task of an inline or a database step, as the definitions name it: what
+/// its task run stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ListedTask {
+    pub(crate) task_name_id: i32,
+    pub(crate) options_id: i32,
+}
+
+/// The registered task `task_name` of the step `step_seq`, checked against the
+/// version's `step_definitions`, on a connection outside a transaction. It
+/// writes nothing.
+///
+/// Errors: [`DurableBodyError::Quarantine`] with `STEP_NOT_IN_DEFINITIONS`
+/// when the task is not registered or is not in the list; a failed statement.
+pub(crate) async fn listed_task_on(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    workflow_version_id: i32,
+    step_seq: i32,
+    task_name: &str,
+    deadline: WorkDeadline,
+) -> Result<ListedTask, DurableBodyError> {
+    let statement = STEP_TASK.bind().value(&task_name).finish();
+    let rows = query_on(conn, log, &statement, deadline).await?;
+    let Some(row) = rows.first() else {
+        return Err(DurableBodyError::Quarantine(
+            QuarantineDetail::StepNotInDefinitions {
+                step_seq,
+                target: DetailTarget::task(task_name),
+                miss: StepDefinitionMiss::NotRegistered,
+            },
+        ));
+    };
+    let task = ListedTask {
+        task_name_id: column(row, &STEP_TASK, "task_name_id")?,
+        options_id: column(row, &STEP_TASK, "options_id")?,
+    };
+    let definition = StepDefinition::Task {
+        task_name_id: task.task_name_id,
+        name: task_name,
+    };
+    require_step_listed_on(
+        conn,
+        log,
+        workflow_version_id,
+        step_seq,
+        definition,
+        deadline,
+    )
+    .await?;
+    Ok(task)
+}
+
 /// As [`require_step_listed_in`], on a connection outside a transaction.
-pub(crate) async fn require_step_listed_on(
+async fn require_step_listed_on(
     conn: &mut PooledConnection,
     log: StatementLog,
     workflow_version_id: i32,

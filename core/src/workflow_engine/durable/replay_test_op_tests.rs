@@ -17,6 +17,10 @@ use uuid::Uuid;
 
 use super::invalid_call::InvalidDurableCall;
 use super::segments::NewSegmentError;
+use super::step_without_body::InProcessStep;
+use super::step_without_body_tests::{
+    body_of, call_step, code_with_bodies, listed_task_of, next_wake_up, FirstAttempt,
+};
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult, DurableRunOptions,
@@ -88,11 +92,7 @@ async fn live_run(fx: &DurableFixture) -> Uuid {
         StatementLog::Off,
         &fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await,
         &options,
-        HostedCode {
-            code: recorded,
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(recorded),
         step_body(RECORDED_TASK).as_ref(),
     )
     .await
@@ -202,6 +202,66 @@ async fn a_changed_body_gives_a_group_with_the_first_difference() {
     );
     assert!(report.could_not_test.is_empty());
     assert_eq!(journal_size(&fx).await, before, "the replay wrote a row");
+}
+
+/// A replay test runs no step, so it needs no body of a step. A run replays
+/// clean over an ended inline or database step, and over one that waits for
+/// its retry.
+#[tokio::test]
+async fn a_run_with_an_inline_or_a_database_step_replays_clean() {
+    for form in [InProcessStep::Inline, InProcessStep::Database] {
+        let fx = DurableFixture::new().await;
+        for first in [FirstAttempt::Succeeds, FirstAttempt::FailsForARetry] {
+            let _run = fx.start_parent(b"{}").await;
+            let body = body_of(form, listed_task_of(form));
+            let report = next_wake_up(&fx, &code_with_bodies(first), &body).await;
+            assert!(
+                matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+                "{form:?}, {first:?}: {:?}",
+                report.outcome
+            );
+        }
+        let before = journal_size(&fx).await;
+        let replayed: Arc<dyn DurableBody> = Arc::new(body_of(form, listed_task_of(form)));
+        let report = replay(&fx, code_with(Some(replayed)), 10)
+            .await
+            .expect("the replay runs");
+        assert_eq!((report.tested, report.not_tested), (2, 0), "{form:?}");
+        assert!(report.clean(), "{form:?}: {report:?}");
+        assert_eq!(
+            journal_size(&fx).await,
+            before,
+            "{form:?}: the replay wrote a row"
+        );
+    }
+}
+
+/// A run that no wake-up began yet replays clean when the first call of its
+/// body is an inline or a database step: the replay stops at that call.
+#[tokio::test]
+async fn a_run_whose_first_call_is_an_inline_or_a_database_step_replays_clean_before_it_begins() {
+    let fx = DurableFixture::new().await;
+    let _not_begun = fx.start_parent(b"{}").await;
+    let before = journal_size(&fx).await;
+    for form in [InProcessStep::Inline, InProcessStep::Database] {
+        let step_first: Arc<dyn DurableBody> =
+            Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+                Box::pin(async move {
+                    let _outcome = call_step(&ctx, form, listed_task_of(form)).await?;
+                    Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+                })
+            });
+        let report = replay(&fx, code_with(Some(step_first)), 10)
+            .await
+            .expect("the replay runs");
+        assert_eq!((report.tested, report.not_tested), (1, 0), "{form:?}");
+        assert!(report.clean(), "{form:?}: {report:?}");
+        assert_eq!(
+            journal_size(&fx).await,
+            before,
+            "{form:?}: the replay wrote a row"
+        );
+    }
 }
 
 /// A version with no body in the app code is listed as one that could not be
