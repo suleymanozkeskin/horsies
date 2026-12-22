@@ -11,6 +11,8 @@ import pytest
 
 from tests.e2e.history import check
 from tests.e2e.history.adapter import adapt_scenario
+from tests.e2e.history.adapter_rs import adapt_rust_scenario
+from tests.e2e.history.adapter_ts import adapt_typescript_scenario
 from tests.e2e.history.form import (
     Answer,
     Attempt,
@@ -286,3 +288,124 @@ def test_the_adapter_maps_ledger_and_engine_reads_to_typed_records() -> None:
     report = check_history(tuple(records))
     assert report.records == len(records)
     assert report.scenarios == 1
+
+def _typescript_capture() -> dict[str, object]:
+    return {
+        'schema': 1,
+        'client': 'typescript',
+        'scenario': SCENARIO,
+        'ledger': {
+            'starts': [
+                {'id': 1, 'body': 'step_a', 'key': 'k1', 'operationKey': 'op-1', 'attempt': 1, 'fencingToken': 1, 'pid': 100, 'taskRunId': TASK},
+                {'id': 2, 'body': 'step_a', 'key': 'k1', 'operationKey': 'op-1', 'attempt': 2, 'fencingToken': 2, 'pid': 200, 'taskRunId': TASK},
+            ],
+            'effects': [{'effect': 'import', 'key': 'k1', 'operationKey': 'op-1', 'attempt': 1, 'fencingToken': 1}],
+            'repeats': [{'id': 1, 'effect': 'import', 'key': 'k1', 'operationKey': 'op-1', 'attempt': 2, 'fencingToken': 2}],
+            'refusals': [],
+            'fences': [{'operationKey': 'op-1', 'fence': 2}],
+        },
+        'workflow_runs': {
+            RUN: {
+                'form': 'graph',
+                'history': [
+                    {'kind': 'WORKFLOW_RUN_STARTED_EVENT', 'run': RUN, 'workflowName': 'flow', 'workflowVersion': 1},
+                    {'kind': 'STEP_RECORDED_EVENT', 'run': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'STARTED'},
+                    {'kind': 'STEP_RECORDED_EVENT', 'run': RUN, 'step': 1, 'stepKind': 'TASK', 'state': 'SUCCEEDED'},
+                    {'kind': 'WORKFLOW_RUN_ENDED_EVENT', 'run': RUN, 'ended': {'end': 'COMPLETED'}},
+                    {'kind': 'WAKE_UP_ENDED_EVENT', 'run': RUN, 'generation': 1, 'worker': 'w1', 'stepsRecorded': 1, 'endedHow': 'WORKFLOW_RUN_ENDED'},
+                ],
+                'steps': [
+                    {'number': 1, 'node': 'node_a', 'kind': 'TASK', 'state': 'ENDED', 'end': 'COMPLETED', 'run': {'kind': 'RUN', 'run': TASK}},
+                ],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+        'task_runs': {
+            TASK: {
+                'attempts': [
+                    {'kind': 'ENDED', 'number': 1, 'worker': 'w1', 'end': {'kind': 'ATTEMPT_ENDED_BY_HORSIES', 'code': 'ATTEMPT_LOST_WITH_WORKER', 'endedBy': 'RECOVERY'}},
+                    {'kind': 'ENDED', 'number': 2, 'worker': 'w2', 'end': {'kind': 'ATTEMPT_COMPLETED'}},
+                ],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+    }
+
+
+def test_the_typescript_adapter_finds_a_planted_repeat_with_another_operation_key() -> None:
+    clean = adapt_typescript_scenario(_typescript_capture())
+    assert check_history(tuple(clean)).clean
+    planted = _typescript_capture()
+    ledger = planted['ledger']
+    assert isinstance(ledger, dict)
+    repeats = ledger['repeats']
+    assert isinstance(repeats, list)
+    repeat = repeats[0]
+    assert isinstance(repeat, dict)
+    repeat['operationKey'] = 'other-op'
+    records = adapt_typescript_scenario(planted)
+    findings = check_history(tuple(records)).findings
+    assert [finding.predicate for finding in findings] == ['effects_once']
+
+
+def _rust_capture() -> dict[str, object]:
+    return {
+        'schema': 1,
+        'client': 'rust',
+        'scenario': SCENARIO,
+        'ledger': {
+            'starts': [
+                {'id': 1, 'body': 'step_a', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 1, 'fencing_token': 1, 'pid': 100, 'task_run_id': None},
+                {'id': 2, 'body': 'step_a', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 2, 'fencing_token': 2, 'pid': 200, 'task_run_id': None},
+            ],
+            'effects': [{'effect': 'import', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 1, 'fencing_token': 1}],
+            'repeats': [{'id': 1, 'effect': 'import', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 2, 'fencing_token': 2}],
+            'refusals': [],
+            'fences': [{'operation_key': 'op-1', 'fence': 2}],
+        },
+        'workflow_runs': {
+            RUN: {
+                'form': 'durable',
+                'history': [
+                    {'event': 'WorkflowRunStarted', 'run': RUN, 'workflow_name': 'flow', 'workflow_version': 1},
+                    {'event': 'StepRecorded', 'run': RUN, 'step': 1, 'kind': 'TASK', 'state': 'STARTED'},
+                    {'event': 'StepRecorded', 'run': RUN, 'step': 1, 'kind': 'TASK', 'state': 'SUCCEEDED'},
+                    {'event': 'WorkflowRunEnded', 'run': RUN, 'end': 'COMPLETED', 'cause': None},
+                    {'event': 'WakeUpEnded', 'run': RUN, 'generation': 1, 'worker': 'w1', 'steps_recorded': 1, 'ended_how': 'WORKFLOW_RUN_ENDED'},
+                ],
+                'steps': [
+                    {'variant': 'StepEnded', 'number': 1, 'node': None, 'kind': 'TASK', 'state': None, 'end': 'COMPLETED', 'linked_run': TASK},
+                ],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+        'task_runs': {
+            TASK: {
+                'attempts': [
+                    {'number': 1, 'worker': 'w1', 'state': 'ended', 'end_kind': 'ended_by_horsies', 'end_code': 'ATTEMPT_LOST_WITH_WORKER', 'ended_by': 'RECOVERY'},
+                    {'number': 2, 'worker': 'w2', 'state': 'ended', 'end_kind': 'completed', 'end_code': None, 'ended_by': None},
+                ],
+                'wait': {'ended': True, 'end': 'COMPLETED', 'outcome_class': 'Completed', 'reason_code': None},
+                'state': {'ended': True, 'end': 'COMPLETED', 'state': 'ENDED'},
+            }
+        },
+    }
+
+
+def test_the_rust_adapter_finds_a_planted_token_that_does_not_grow() -> None:
+    clean = adapt_rust_scenario(_rust_capture())
+    assert check_history(tuple(clean)).clean
+    planted = _rust_capture()
+    ledger = planted['ledger']
+    assert isinstance(ledger, dict)
+    starts = ledger['starts']
+    assert isinstance(starts, list)
+    starts.append(
+        {'id': 3, 'body': 'step_a', 'key': 'k1', 'operation_key': 'op-1', 'attempt': 3, 'fencing_token': 1, 'pid': 300, 'task_run_id': None}
+    )
+    records = adapt_rust_scenario(planted)
+    findings = check_history(tuple(records)).findings
+    assert [finding.predicate for finding in findings] == ['growing_fencing_tokens']

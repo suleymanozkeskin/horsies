@@ -15,6 +15,7 @@ pub mod flt_helpers;
 pub mod generated;
 pub mod harness;
 pub mod helpers;
+pub mod history_capture;
 pub mod invariants;
 pub mod ledger;
 pub mod liveness;
