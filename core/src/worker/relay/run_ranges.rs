@@ -194,6 +194,7 @@ pub(super) async fn apply_in_open_ranges(
         | InnerTxApplyResult::Refused { .. }
         | InnerTxApplyResult::Transient
         | InnerTxApplyResult::WaitsForStart { .. }
+        | InnerTxApplyResult::OfNewerVersion { .. }
         | InnerTxApplyResult::NoRange(_)) => return Ok(ended),
     };
     command.run_script(tx, &SAVEPOINT_RELAY_RANGES).await?;
@@ -213,6 +214,7 @@ pub(super) async fn apply_in_open_ranges(
         }
         InnerTxApplyResult::Transient
         | InnerTxApplyResult::WaitsForStart { .. }
+        | InnerTxApplyResult::OfNewerVersion { .. }
         | InnerTxApplyResult::NoRange(_) => {}
     }
     Ok(ended)

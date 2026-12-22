@@ -163,6 +163,15 @@ pub struct CallWithoutRange {
     pub run_id: Uuid,
 }
 
+/// A command whose payload has a version that is newer than this build: a newer
+/// client wrote it. The command stays queued for a worker that knows the version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallOfNewerVersion {
+    /// The caller command id.
+    pub command_id: Uuid,
+    pub payload_version: u8,
+}
+
 /// The step of a relayed command that failed, and what it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayFailedStep {
@@ -307,6 +316,8 @@ enum CommandEnd {
     WaitsForStart(WaitingSignal),
     /// The command has a run whose id no id range holds.
     WaitsForRange(CallWithoutRange),
+    /// A newer client wrote the command.
+    WaitsForNewerWorker(CallOfNewerVersion),
     /// A step of the command failed.
     Failed(RelayFailure),
     /// Another relay holds the relay lock of the outbox's app database: the
@@ -373,6 +384,10 @@ impl RelayPassReport {
             }
             CommandEnd::WaitsForRange(call) => {
                 self.waiting_for_range.push(call);
+                TriedCommand::StaysQueued
+            }
+            CommandEnd::WaitsForNewerWorker(call) => {
+                self.waiting_for_newer_worker.push(call);
                 TriedCommand::StaysQueued
             }
             CommandEnd::RelayLockHeld { command_id } => {
@@ -583,6 +598,12 @@ fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> C
             command_id,
             workflow_run_id,
         }),
+        Ok(Finish::OfNewerVersion { payload_version }) => {
+            CommandEnd::WaitsForNewerWorker(CallOfNewerVersion {
+                command_id,
+                payload_version,
+            })
+        }
         Ok(Finish::NoRange(RunsWithoutRange { first_missing, .. })) => {
             CommandEnd::WaitsForRange(CallWithoutRange {
                 command_id,
@@ -611,6 +632,8 @@ enum Finish {
     /// Nothing committed: the command is a signal to a run that a queued
     /// command can still make.
     WaitsForStart { workflow_run_id: Uuid },
+    /// Nothing committed: the payload has a version newer than this build.
+    OfNewerVersion { payload_version: u8 },
     /// Nothing committed: no id range holds the id of a run of the command.
     NoRange(RunsWithoutRange),
 }
@@ -677,6 +700,10 @@ async fn finish_command(
         Ok(InnerTxApplyResult::WaitsForStart { workflow_run_id }) => {
             end_without_commit(tx, deadline).await;
             Ok(Finish::WaitsForStart { workflow_run_id })
+        }
+        Ok(InnerTxApplyResult::OfNewerVersion { payload_version }) => {
+            end_without_commit(tx, deadline).await;
+            Ok(Finish::OfNewerVersion { payload_version })
         }
         Err(error) => {
             end_without_commit(tx, deadline).await;
@@ -1046,6 +1073,12 @@ async fn relay_outbox_row(
                 workflow_run_id,
             })
         }
+        Ok(OutboxApplyOutcome::WaitsForNewerWorker { payload_version }) => {
+            return CommandEnd::WaitsForNewerWorker(CallOfNewerVersion {
+                command_id: row.command_id,
+                payload_version,
+            })
+        }
         Ok(OutboxApplyOutcome::WaitsForRange {
             retention_class_id,
             run_id,
@@ -1155,6 +1188,9 @@ const fn waits_for_range(missing: &RunsWithoutRange) -> OutboxApplyOutcome {
 /// nothing is written, the transaction ends at once, and
 /// [`OutboxApplyOutcome::RelayLockHeldByAnotherRelay`] is returned.
 ///
+/// A row of a newer client ends the transaction without a commit, and
+/// [`OutboxApplyOutcome::WaitsForNewerWorker`] is returned.
+///
 /// A signal whose run does not exist reads the outbox (through `app_pool`)
 /// for a queued command that makes the run; with one, nothing is written, and
 /// [`OutboxApplyOutcome::WaitsForStart`] is returned.
@@ -1256,6 +1292,9 @@ fn outbox_row_try(finished: Finish) -> OutboxRowTry {
         Finish::Deferred => OutboxApplyOutcome::TransientDeferred,
         Finish::WaitsForStart { workflow_run_id } => {
             OutboxApplyOutcome::WaitsForStart { workflow_run_id }
+        }
+        Finish::OfNewerVersion { payload_version } => {
+            OutboxApplyOutcome::WaitsForNewerWorker { payload_version }
         }
         Finish::NoRange(missing) => return OutboxRowTry::NoRange(missing),
     })
@@ -1476,6 +1515,21 @@ mod pure_tests {
         );
         assert_eq!(report.waiting_for_range, vec![call]);
         assert_eq!(report.transient_deferred, 0);
+    }
+
+    #[test]
+    fn a_command_of_a_newer_client_is_reported_and_the_pass_goes_on() {
+        let mut report = RelayPassReport::default();
+        let call = CallOfNewerVersion {
+            command_id: Uuid::from_u128(7),
+            payload_version: 5,
+        };
+        assert_eq!(
+            report.record(CommandEnd::WaitsForNewerWorker(call)),
+            PassStep::GoOnBehind(TriedCommand::StaysQueued)
+        );
+        assert_eq!(report.waiting_for_newer_worker, vec![call]);
+        assert_eq!((report.refused, report.transient_deferred), (0, 0));
     }
 
     #[test]
