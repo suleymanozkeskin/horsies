@@ -985,6 +985,7 @@ pub(super) struct DurableRunRow {
     pub(super) workflow_version_id: i32,
     pub(super) pending_version_id: Option<i32>,
     pub(super) state: i16,
+    pub(super) pause_reason: Option<i16>,
     pub(super) intended_end: Option<i16>,
     pub(super) ending_task_policy: Option<i16>,
     pub(super) depth: i16,
@@ -6890,7 +6891,7 @@ pub(super) async fn load_durable_run_row_in(
     let sql = format!(
         "SELECT \
              id, root_workflow_run_id, parent_workflow_run_id, \
-             workflow_version_id, pending_version_id, state, \
+             workflow_version_id, pending_version_id, state, pause_reason, \
              intended_end, ending_task_policy, depth, origin, \
              open_steps, failed_steps, next_ended_rank, \
              segment, segment_first_seq, segment_step_limit, \
@@ -6946,6 +6947,7 @@ pub(super) async fn load_durable_run_row_in(
         workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
         pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
         state,
+        pause_reason: get_col(row, LOAD_DURABLE_RUN_ROW, "pause_reason")?,
         intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
         ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
         depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,

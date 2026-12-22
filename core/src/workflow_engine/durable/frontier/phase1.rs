@@ -27,11 +27,11 @@ use super::after_phase1::EndAfterPhase1;
 use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
 use super::*;
-use crate::catalog::{CancelCause, DeadlineCause};
+use crate::catalog::{CancelCause, DeadlineCause, PauseReason};
 use crate::db::Row;
 use crate::workflow_engine::args_merge::encode_plain_null_bytes;
 use crate::workflow_engine::child_cascade::{
-    keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
+    is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
@@ -1125,13 +1125,13 @@ async fn apply_command(
             pause_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Pause)?;
         }
-        Some(7) if state.run.state == 2 => {
+        Some(7) if state.run.state == 2 && is_pause_of_the_parent(state.run.pause_reason) => {
             resume_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Resume)?;
         }
         Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
         // A pause, a resume, an unblock or a parent's cascade that the run's
-        // state does not take, and a pending version move (6), change nothing
+        // state does not take, a parent's resume of a run that another command paused, and a pending version move (6), change nothing
         // here.
         Some(1 | 2 | 4 | 6 | 7 | 8) => {}
         Some(_) | None => return Err(inbox_shape_defect(cx, item, "has no command 1 to 8")),
@@ -1249,6 +1249,7 @@ async fn pause_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Pause).await?;
     state.run.state = 2;
+    state.run.pause_reason = Some(PauseReason::Parent.to_db_code());
     park_waiting_step_tasks(tx, cx).await
 }
 
@@ -1261,6 +1262,7 @@ async fn resume_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Resume).await?;
     state.run.state = 1;
+    state.run.pause_reason = None;
     unpark_waiting_step_tasks(tx, cx, state).await
 }
 
