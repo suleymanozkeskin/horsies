@@ -188,7 +188,7 @@ from ._generated_defaults import DEFAULT_RETENTION_DAYS as DEFAULT_RETENTION_DAY
 
 @final
 class Cap:
-    """Concurrency cap on concurrently claimed or running work: `Cap.UNLIMITED` or `Cap.at_most(limit)` (`limit >= 1`)."""
+    """A cap on work claimed or running at once: `Cap.UNLIMITED` or `Cap.at_most(limit)` (1 to 2,147,483,647)."""
 
     __slots__ = ('_limit',)
     _limit: int | None
@@ -199,7 +199,7 @@ class Cap:
 
     @staticmethod
     def at_most(limit: int) -> Cap:
-        """At most `limit` (>= 1) attempts claimed or running at once."""
+        """At most `limit` (1 to 2,147,483,647) attempts claimed or running at once."""
         return Cap(limit)
 
     def __eq__(self, other: object) -> bool:
@@ -225,9 +225,12 @@ class Queue:
     _cap: Cap
     _site: SourceSite | None
     DEFAULT: ClassVar[Queue]
+    """The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
 
     def __init__(self, name: str, *, priority: int, cap: Cap = Cap.UNLIMITED) -> None:
-        """`cap`: maximum task attempts and workflow wake-ups of this queue claimed or running at once (`Cap.UNLIMITED` by default)."""
+        """`cap`: the most task attempts and workflow wake-ups of this queue that are claimed or running at once
+        (`Cap.UNLIMITED` by default).
+        """
         self._name = name
         self._priority = priority
         self._cap = cap
@@ -439,7 +442,11 @@ def resolve_graph_execution(word: Execution, queue: Queue, *, queue_is_set: bool
 
 @final
 class Retry:
-    """Retry policy: which failures start a new attempt, max attempts (2 to 32,767), and retry delay (>= 1 s floor)."""
+    """Which failures start a new attempt. `on` names declared errors of the task and built-in codes
+    (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
+    `create` refuses a policy that names it, `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`). The default of a task is
+    `Retry.none()`: at most one attempt.
+    """
 
     __slots__ = ('_kind', '_max_attempts', '_base', '_max_delay', '_delay', '_jitter_pct', '_on')
     _kind: str
@@ -478,7 +485,9 @@ class Retry:
         jitter_pct: int,
         on: tuple[type[Error] | BuiltInCode, ...],
     ) -> Retry:
-        """`max_attempts` 2 to 32,767 counts all attempts; delay before attempt n is `min(base * 2^(n-2), max_delay)` perturbed symmetrically by up to `±jitter_pct%`."""
+        """`max_attempts` 2 to 32,767 counts every attempt; the delay before attempt n is
+        `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent (0 to 100; at least 1 s).
+        """
         return Retry(
             kind='EXPONENTIAL',
             max_attempts=max_attempts,
@@ -496,7 +505,9 @@ class Retry:
         on: tuple[type[Error] | BuiltInCode, ...],
         jitter_pct: int = 0,
     ) -> Retry:
-        """`max_attempts` 2 to 32,767 counts all attempts; constant `delay` (>= 1 s floor) perturbed symmetrically by up to `±jitter_pct%`."""
+        """`max_attempts` 2 to 32,767 counts every attempt. The delay before each new attempt is `delay`, moved by up to
+        `jitter_pct` percent (0 to 100). A delay is at least 1 s.
+        """
         return Retry(
             kind='FIXED',
             max_attempts=max_attempts,
@@ -507,13 +518,13 @@ class Retry:
 
     @staticmethod
     def none() -> Retry:
-        """No retry: the first failed attempt ends the task run."""
+        """No retry: at most one attempt."""
         return Retry(kind='NONE')
 
 
 @final
 class Deadline:
-    """Latest time at which an attempt of a task run may begin (`timedelta` from due time, or aware `datetime`)."""
+    """The latest time at which an attempt of a task run may begin (a `timedelta` from the due time, or a time)."""
 
     __slots__ = ('_scope', '_start_by')
     _scope: Literal['FIRST_ATTEMPT', 'EVERY_ATTEMPT']
@@ -528,18 +539,21 @@ class Deadline:
 
     @staticmethod
     def first_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Only the first attempt must begin by then; retries may begin later."""
+        """Only the first attempt must begin by then."""
         return Deadline('FIRST_ATTEMPT', start_by)
 
     @staticmethod
     def every_attempt(start_by: timedelta | datetime) -> Deadline:
-        """Every attempt, including retries, must begin by then."""
+        """Every attempt, retries too, must begin by then."""
         return Deadline('EVERY_ATTEMPT', start_by)
 
 
 @final
 class Once:
-    """Idempotency key for one send, start, or rerun."""
+    """The key of one keyed call (1 to 255 bytes). While the run is open and for `keep` after its end (`keep` >= 0;
+    0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
+    another request gives `KeyConflict`.
+    """
 
     __slots__ = ('_key', '_keep')
     _key: str
@@ -551,7 +565,7 @@ class Once:
 
     @staticmethod
     def forever(key: str) -> Once:
-        """Keeps the idempotency key indefinitely after the run ends (no expiration)."""
+        """Keeps the key after the run ends, with no end."""
         inst = object.__new__(Once)
         inst._key = key
         inst._keep = None
@@ -579,7 +593,7 @@ class AnyPublishedValue:
 
 @final
 class PublishedValue[V](AnyPublishedValue):
-    """Named value published by a task attempt or durable function; readers see the latest published value."""
+    """A named value that a task attempt or a durable function publishes; readers see the latest value."""
 
     __slots__ = ()
 
@@ -592,7 +606,7 @@ class PublishedValue[V](AnyPublishedValue):
 
 @final
 class KeyedRunLimit:
-    """A run limit applied per key (computed from input by `per_key`, or keyed by creating run via `per_creating_run`)."""
+    """A run limit applied per key (from the input by `per_key`, or per creating run)."""
 
     __slots__ = ('_limit', '_scope', '_field', '_key_fn')
     _limit: RunLimit
@@ -616,7 +630,10 @@ class KeyedRunLimit:
 
 @final
 class RunLimit:
-    """Bound on open runs naming this limit."""
+    """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
+    taken until `max(end, taken + place_reuse_delay)`. A delayed or caller-transaction run at a full `REFUSE` limit
+    ends `Cancelled(REFUSED_BY_RUN_LIMIT)` when it arrives.
+    """
 
     __slots__ = ('_name', '_initial_max_open', '_when_full', '_place_reuse_delay', '_site')
     _name: str
@@ -640,11 +657,11 @@ class RunLimit:
         self._site = caller_site()
 
     def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
-        """Applies per key computed from the run's input."""
+        """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""
         return KeyedRunLimit(self, scope='INPUT_FIELD', field=field, key_fn=key)
 
     def per_creating_run(self) -> KeyedRunLimit:
-        """Applies per creating run (step, child, hook, or recorded call)."""
+        """Per creating run (a step, child, hook or recorded call); runs made by no run share one bucket."""
         return KeyedRunLimit(self, scope='CREATING_RUN')
 
 
@@ -656,11 +673,11 @@ class AnySignal:
 
 
 class Signal[R = Never](AnySignal):
-    """Base of a signal payload dataclass."""
+    """Base of a signal payload dataclass. `R` is the reply type; `Signal` alone takes no reply."""
 
     @classmethod
     def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
-        """Wait member for the next signal of this class."""
+        """The wait member for the next signal of this class (`match_key=None` matches only signals sent with none)."""
         from horsies._context import SignalArrival
 
         return SignalArrival(signal_cls=cls, match_key=match_key, is_end_request=False)
@@ -670,7 +687,9 @@ class Signal[R = Never](AnySignal):
 
 
 def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]], type[S]]:
-    """Declares a signal name and its buffer limit (1 to 10,000)."""
+    """Declares a signal name and its buffer limit (1 to 10,000; one limit per workflow and signal name,
+    `SIGNAL_BUFFER_LIMIT_CONFLICT`).
+    """
 
     def _decorate(cls: type[S]) -> type[S]:
         mark_signal(cls, name, buffer_limit, class_site(cls))
@@ -681,7 +700,9 @@ def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]],
 
 @final
 class EndRequest:
-    """Built-in end request for durable function runs (`app.request_end`)."""
+    """The built-in end request of a durable-function run (`app.request_end`). Not a signal, so a graph cannot wait
+    for it.
+    """
 
     @staticmethod
     def arrival() -> SignalArrival[EndRequested]:
@@ -692,7 +713,9 @@ class EndRequest:
 
 @final
 class Patch:
-    """Named code change in a durable function."""
+    """A named code change in a durable function: `ctx.patch_applies(p)` is true in a run that reaches the call after the
+    deploy that adds the change.
+    """
 
     __slots__ = ('_name', '_site')
     _name: str
@@ -756,7 +779,7 @@ class _BuiltInDefaultRetention:
 
 @final
 class Task[In, T, E](AnyTask):
-    """A task with input `In`, output `T`, and declared error union `E`."""
+    """A task with input `In`, output `T` and declared errors `E`."""
 
     __slots__ = (
         '_body',
@@ -925,7 +948,7 @@ class _WorkflowBase(AnyWorkflow):
 
 @final
 class DurableFunction[In, T, E](_WorkflowBase):
-    """A durable function whose run suspends and resumes across wake-ups."""
+    """A durable function. Its runs have the ref type `DurableRunRef`."""
 
     __slots__ = ('_body', '_patches', '_max_steps_per_segment', '_is_async')
     _body: Callable[..., Any]
@@ -991,7 +1014,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
 
 @final
 class Graph[In, T](_WorkflowBase):
-    """A graph of nodes built from the run's input at its first wake-up."""
+    """A graph built from the input of its run. Its runs have the ref type `GraphRunRef`."""
 
     __slots__ = ('_builder', '_check_inputs')
     _builder: Callable[..., Any]
@@ -1063,7 +1086,9 @@ type WorkflowDefinition = DurableFunction[Any, Any, Any] | Graph[Any, Any]
 
 @final
 class EndHook:
-    """A task or workflow started when a workflow run or step ends."""
+    """A task or workflow that starts when a workflow run or a step ends, with `RunEndHookInput` or
+    `StepEndHookInput` (`horsies check`: `END_HOOK_INPUT_TYPE_MISMATCH`).
+    """
 
     __slots__ = ('_kind', '_target', '_deadline')
     _kind: str
@@ -1077,7 +1102,7 @@ class EndHook:
 
     @staticmethod
     def task[In, T, E](target: Task[In, T, E], *, deadline: timedelta | None = None) -> EndHook:
-        """Task end-hook target. `deadline`: `None` (no deadline) or a positive duration."""
+        """`deadline`: none, or a positive length."""
         return EndHook('TASK', target, deadline)
 
     @overload
@@ -1091,6 +1116,7 @@ class EndHook:
 
     @staticmethod
     def workflow(target: DurableFunction[Any, Any, Any] | Graph[Any, Any]) -> EndHook:
+        """A workflow target is bounded by its own deadline; it takes no hook deadline."""
         return EndHook('WORKFLOW_VERSION', target, None)
 
 
@@ -1243,6 +1269,12 @@ def task(
     published: tuple[AnyPublishedValue, ...] = (),
     run_limit: RunLimit | KeyedRunLimit | None = None,
 ) -> TaskDecorator:
+    """Declares a shared task (3 required arguments; `timeout`: 1 s to 49.7 days). `cancel_grace` (5 s by default,
+    > 0, no maximum) is the time after a stop request before the child drains; a thread seat cannot be cancelled, so
+    a `def` body takes none (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+
+    Declares an isolated task. `on_stop_request` (`KILL_AFTER_GRACE` by default) is only for an isolated task.
+    """
     queue_is_set = queue is not _NOT_SET
     retry_is_set = retry is not _NOT_SET and retry is not None
     cancel_grace_is_set = cancel_grace is not _NOT_SET and cancel_grace is not None
@@ -1267,6 +1299,7 @@ def task(
 
 @final
 class DurableFunctionDecorator:
+    """What `@horsies.durable_function(...)` returns. It takes an `async def` or a `def` body."""
     __slots__ = (
         '_name',
         '_version',
@@ -1362,7 +1395,9 @@ class DurableFunctionDecorator:
 
 @final
 class DatabaseStepTask[In, T, E](AnyTask):
-    """A task whose body runs inside the horsies database step transaction (`ctx.run_database_step`)."""
+    """A task whose body runs inside the step transaction of a durable function (`ctx.run_database_step`); its body
+    takes that transaction: `tx.connection` for SQL, and the calls of a caller transaction.
+    """
 
     __slots__ = (
         '_body',
@@ -1449,7 +1484,9 @@ class DatabaseStepTaskDecorator:
 def database_step_task(
     name: str, *, timeout: timedelta, retry: Retry | None | _NotSetType = _NOT_SET
 ) -> DatabaseStepTaskDecorator:
-    """Declares a database step task."""
+    """Declares a database step task (2 required arguments). It runs in the seat of the wake-up, inside one
+    transaction on the horsies database with the step record; a retry rolls back to a savepoint.
+    """
     retry_is_set = retry is not _NOT_SET and retry is not None
     return DatabaseStepTaskDecorator(
         name,
@@ -1499,6 +1536,7 @@ def durable_function[B](
 
 @final
 class GraphDecorator[In]:
+    """What `@horsies.graph(...)` returns. It takes the builder function."""
     __slots__ = (
         '_name',
         '_version',
@@ -1655,7 +1693,7 @@ type SchedulePatternDocument = (
 
 @final
 class SchedulePattern:
-    """When a schedule fires, evaluated in its IANA time zone."""
+    """When a schedule fires, in its IANA time zone."""
 
     __slots__ = ('_document', '_text_for_core')
     _document: SchedulePatternDocument
@@ -1673,7 +1711,7 @@ class SchedulePattern:
 
     @staticmethod
     def interval(every: timedelta) -> SchedulePattern:
-        """Every `every` (>= 1 second, no maximum)."""
+        """Every `every` (>= 1 s, no maximum), from the first registration or the last change of the pattern."""
         iso = _format_iso_interval(every)
         doc: IntervalPatternDocument = {'kind': 'interval', 'every': iso}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
@@ -1686,7 +1724,7 @@ class SchedulePattern:
 
     @staticmethod
     def weekly(*, days: frozenset[Weekday], hour: int, minute: int) -> SchedulePattern:
-        """Weekly on non-empty `days` at `hour` (0 to 23) and `minute` (0 to 59)."""
+        """Weekly on `days` (at least one) at `hour` (0 to 23) and `minute` (0 to 59)."""
         ordered = sorted(days, key=lambda d: _WEEKDAY_ORDER[d])
         doc: WeeklyPatternDocument = {
             'kind': 'weekly',
@@ -1697,7 +1735,7 @@ class SchedulePattern:
 
     @staticmethod
     def monthly(*, day: int, hour: int, minute: int) -> SchedulePattern:
-        """Monthly on `day` (1 to 31; skipped in shorter months) at `hour` (0 to 23) and `minute` (0 to 59)."""
+        """Monthly on `day` (1 to 31; a shorter month has no run on it) at `hour` (0 to 23) and `minute` (0 to 59)."""
         doc: MonthlyPatternDocument = {'kind': 'monthly', 'day_of_month': day, 'time': f'{hour:02d}:{minute:02d}:00'}
         return SchedulePattern(doc, json.dumps(doc, separators=(',', ':')))
 
@@ -1749,7 +1787,9 @@ class SchedulePattern:
 
 @final
 class Schedule:
-    """Code-owned schedule registered from `Definitions.schedules`."""
+    """A schedule owned by code, registered from `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
+    none: the target's; `priority` and `deadline_after` are for a task target only.
+    """
 
     __slots__ = (
         '_name',

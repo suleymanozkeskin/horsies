@@ -5,10 +5,7 @@ import { test } from "bun:test";
 import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
-import {
-  taskRunIdToUuid,
-  workflowRunIdToUuid,
-} from "../../../horsies/src/engine/ids.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";

@@ -281,4 +281,9 @@ async def test_cmp_09_a_sent_run_is_untouched_when_the_sender_returns(scenario: 
         attempts = await inv.attempts(app, email3)
         assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
         assert isinstance(attempts[0].end, horsies.AttemptCompleted), attempts[0]
+        # The gate held the other emails of the day too: they end on their own.
+        for number in SEND_STEPS:
+            email = await sent_ref(app, root, number, prog.send_email)
+            emailed = await app.wait(email, max_wait=STEP_BOUND)
+            assert emailed == horsies.Completed(Emailed(day=day, number=number)), emailed
         await inv.check_no_stuck_run(app)

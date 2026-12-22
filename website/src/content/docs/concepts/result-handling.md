@@ -24,6 +24,8 @@ A `Maybe...` outcome is never a kind of `Not...`. The caller must handle the thi
 
 A read or a wait has its own pair: `Found` or `Completed` when the value exists, and `NotRead(reason)` when the call could not read. A wait adds `StillOpen(state)`: the time passed and the run is open.
 
+Match every outcome, or test for the success: `if not isinstance(answer, Completed)`. A test for `NotCompleted` misses the declared errors of the task, because a declared error is an answer of its own.
+
 ## A Reason
 
 Every `Not...` and `NotRead` outcome carries one reason. A reason has four facts:

@@ -341,7 +341,7 @@ async def test_a_durable_wait_on_a_value_that_the_definition_does_not_register_a
     async with runtime:
         run = await _start_publisher(runtime)
         report = await _report(runtime, WatchChange(run=run.id, fact='unknown'))
-    assert report == Report(token=None, skipped=0, refusal='INVALID_CALL')
+    assert report == Report(token=None, skipped=0, refusal='PUBLISHED_VALUE_NOT_DECLARED')
 
 
 # --- the longest bound

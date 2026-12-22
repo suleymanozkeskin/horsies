@@ -195,6 +195,12 @@ bun producer.ts
 
 ```text
 check passed: 2 definitions, 0 builders
+[DEFAULT] queue (task echo): default (priority 50)
+[DEFAULT] retry (task echo): none (at most one attempt)
+[DEFAULT] cancel_grace (task echo): 5 s
+[DEFAULT] queue (task single_flight): default (priority 50)
+[DEFAULT] retry (task single_flight): none (at most one attempt)
+[DEFAULT] cancel_grace (task single_flight): 5 s
 sent echo
 delayed run completed: later
 keyed: first send
@@ -243,11 +249,19 @@ Switch on `kind`. End the switch with `satisfies never`, so that the type checke
 
 ## Sends That Are Refused
 
-A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy reason has `retry` `AFTER_DEPLOYMENT_CHANGE`. For example, `RETENTION_CLASS_NOT_REGISTERED` says that no worker has registered the retention of the task, and `TASK_NOT_REGISTERED` says that no worker has registered the task. Start a worker with the definitions, then send again. An input that does not fit its schema gives `INVALID_CALL` with the code `INPUT_REFUSED`. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+A send is refused with `NOT_SENT` when the deployment cannot take it. A deploy reason has `retry` `AFTER_DEPLOYMENT_CHANGE`. For example, `RETENTION_CLASS_NOT_REGISTERED` says that no worker has registered the retention of the task, and `TASK_NOT_REGISTERED` says that no worker has registered the task. Start a worker with the definitions, then send again. An input that does not fit its schema gives `INVALID_CALL` with the code `INPUT_REFUSED`, before any write. See [Wire Types](/horsies/typescript/tasks/wire-types/).
+
+A batch commits every item or none. These reasons of a refused batch name the item (`item`, from 0) that stopped it:
+
+- `BATCH_ITEM_REFUSED`: an argument of the item is refused, for example its deadline. `cause` is the reason.
+- `BATCH_ITEM_KEY_CONFLICT`: the key of the item names the run `existing` of another request.
+- `BATCH_ITEM_RUN_LIMIT_FULL`: the run limit `limit` of the item is full and refuses.
 
 ## Keys
 
-`Once(key, { keep })` names one request. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`). While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. A different input under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
+`Once(key, { keep })` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
+
+A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `SENT` with `alreadySent` true. Another input or another option under the key gives `KEY_CONFLICT`, and the run of the first request is untouched. Give the delay and the deadline as a `Duration`: a `Date` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `SENT` with `alreadySent: false`. `Once.forever(key)` never frees the key.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 

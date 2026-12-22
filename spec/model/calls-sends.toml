@@ -290,8 +290,9 @@ codes = ["rerun_workflow_keyed"]
 # app.repeat repairs a lost write that had no key, with the same run id: it answers the first call if it committed,
 # else it applies the same request now. A lost write with a key (retry SAME_CALL_AGAIN) is repaired by
 # the same call again, so repeat takes only a Maybe whose LostReply says ONLY_AS_REPEAT ("With a
-# key, the program simply sends again. Without a key, it uses app.repeat(maybe)."). A lost command, schedule, queue,
-# limit, feed or drain write is repaired by the same call again (SAME_CALL_AGAIN).
+# key, the program simply sends again. Without a key, it uses app.repeat(maybe)."). A lost command is repaired by the
+# same command again (ONLY_AS_REPEAT). A lost schedule, queue, limit, feed or drain write is repaired by the same call
+# again (SAME_CALL_AGAIN).
 
 [[call]]
 id = "app.repeat.send"

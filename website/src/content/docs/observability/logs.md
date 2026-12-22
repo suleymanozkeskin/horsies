@@ -18,11 +18,17 @@ The core writes its log records as `tracing` events. The `logs` field of `Teleme
 
 ## The Lines of the Worker
 
-The worker writes one line to stderr for each core record of the level INFO or a more severe level. A process that has a global `tracing` subscriber of its own keeps it, and the worker installs none.
+The worker and its child processes write one line to stderr for each core record that passes the level rule of the client:
 
-A `TEXT` line is the time, the level, the logger, the message, and then ` name=value` for each correlation field that the record sets. The time is RFC 3339 with microseconds.
+| Client | Records that are written |
+|--------|--------------------------|
+| Python | The records at or above the effective level of their Python logger. With no level set, that is WARNING. `TEXT` hands the records to Python `logging` in place of stderr. |
+| TypeScript | The worker process, and a process that only sends: the levels WARNING and ERROR. A child process of the worker: the levels INFO, WARNING and ERROR. The level has no setting. |
+| Rust | The levels INFO, WARNING and ERROR. A process that has a global `tracing` subscriber of its own keeps it, and the worker installs none. |
 
-A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message`, `process`, the correlation keys of [The Fields of a Record](#the-fields-of-a-record), and `exc`. A correlation key that the record does not set is `null`. `exc` is `null` when the record carries no exception text.
+A `TEXT` line is the time, the level, the logger, the message, and then ` name=value` for the fields of the record. Rust writes the correlation fields that the record sets. TypeScript writes every field of the record. The time is RFC 3339 with microseconds.
+
+A `JSON` line is one JSON object. Its keys are `ts`, `level`, `logger`, `message`, `process`, the correlation keys of [The Fields of a Record](#the-fields-of-a-record), and `exc`. A correlation key that the record does not set is `null`. `exc` is `null` in every core line. A formatter of your own can use the key for the text of an exception.
 
 ```text
 {"ts":"2026-12-18T15:25:56.765123+00:00","level":"INFO","logger":"horsies.worker","message":"serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz","process":54475,"workflow_run_id":null,"step_seq":null,"wake_up_generation":null,"task_run_id":null,"attempt":null,"worker_id":null,"trace_id":null,"span_id":null,"exc":null}
@@ -32,7 +38,7 @@ The `logger` of a line is one of the names of [The Loggers](#the-loggers).
 
 In Python, `JSON` makes the worker and its child processes write the core records as JSON lines on stderr, as the Rust worker does. Python `logging` then gets no core record, and the effective level of each `horsies.*` Python logger still decides which records are written. The records of your own code stay with your own `logging` setup.
 
-In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The rest of this page, from the next section on, describes that path. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own for the records of your task bodies.
+In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is the place where you configure it: handlers, formats and levels. The next section describes that path. See [Log Setup](/horsies/observability/log-setup/) for a JSON format of your own for the records of your task bodies.
 
 ## The Path of a Record
 
@@ -51,10 +57,11 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 
 ## The Loggers
 
-A record goes to the logger of its component. The loggers are `horsies.app`, `horsies.bridge`, `horsies.broker`, `horsies.cli`, `horsies.codec`, `horsies.core`, `horsies.db`, `horsies.lifecycle`, `horsies.listener`, `horsies.monitoring`, `horsies.scheduler`, `horsies.scheduler.state`, `horsies.sql`, `horsies.web`, `horsies.worker`, `horsies.workflow.engine`, `horsies.workflow.handle` and `horsies.workflow.recovery`.
+A record goes to the logger of its component. The loggers are `horsies.app`, `horsies.bridge`, `horsies.broker`, `horsies.cli`, `horsies.codec`, `horsies.core`, `horsies.db`, `horsies.lifecycle`, `horsies.listener`, `horsies.monitoring`, `horsies.scheduler`, `horsies.scheduler.state`, `horsies.sql`, `horsies.web`, `horsies.worker`, `horsies.workflow.engine`, `horsies.workflow.handle` and `horsies.workflow.recovery`. The TypeScript client has one more, `horsies.telemetry`, for a span that it could not make.
 
-- A level set on `horsies` applies to all of them. A level set on one of them applies to its records.
-- `horsies.sql` logs one record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`).
+- In Python, a level set on `horsies` applies to all of them. A level set on one of them applies to its records.
+- `horsies.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
+- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, the worker process and a process that only sends do not write INFO records.
 
 ## The Fields of a Record
 

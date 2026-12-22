@@ -48,7 +48,8 @@ class Cap:
     """A cap on work claimed or running at once: `Cap.UNLIMITED` or `Cap.at_most(limit)` (1 to 2,147,483,647)."""
     UNLIMITED: Final[Cap] = ...
     @staticmethod
-    def at_most(limit: int) -> Cap: ...
+    def at_most(limit: int) -> Cap:
+        """At most `limit` (1 to 2,147,483,647) attempts claimed or running at once."""
 
 @final
 class Queue:
@@ -57,7 +58,10 @@ class Queue:
     """The queue of a definition that names none: `default`, priority 50, `Cap.UNLIMITED`."""
     # The default queue is `Queue.DEFAULT` (name `default`, priority 50); the queue is not a required argument of a
     # definition.
-    def __init__(self, name: str, *, priority: int, cap: Cap = ...) -> None: ...
+    def __init__(self, name: str, *, priority: int, cap: Cap = ...) -> None:
+        """`cap`: the most task attempts and workflow wake-ups of this queue that are claimed or running at once
+        (`Cap.UNLIMITED` by default).
+        """
     @property
     def name(self) -> str: ...
 
@@ -86,7 +90,10 @@ class Retry:
     @staticmethod
     def fixed(
         *, max_attempts: int, delay: timedelta, on: tuple[type[Error] | BuiltInCode, ...], jitter_pct: int = 0
-    ) -> Retry: ...
+    ) -> Retry:
+        """`max_attempts` 2 to 32,767 counts every attempt. The delay before each new attempt is `delay`, moved by up to
+        `jitter_pct` percent (0 to 100). A delay is at least 1 s.
+        """
     @staticmethod
     def none() -> Retry:
         """No retry: at most one attempt."""
@@ -184,7 +191,8 @@ class EndRequest:
 
 @final
 class Patch:
-    """A named code change in a durable function: `ctx.patch_applies(p)` is true in runs that started after it."""
+    """A named code change in a durable function: `ctx.patch_applies(p)` is true in a run that reaches the call after the
+    deploy that adds the change."""
     def __init__(self, name: str) -> None: ...
 
 # --- Definitions
@@ -334,6 +342,7 @@ def graph[In](
 # --- Schedules and the registry
 
 class Weekday(Enum):
+    """A day of the week of a schedule."""
     MONDAY = "MONDAY"
     TUESDAY = "TUESDAY"
     WEDNESDAY = "WEDNESDAY"
@@ -349,14 +358,17 @@ class SchedulePattern:
     def interval(every: timedelta) -> SchedulePattern:
         """Every `every` (>= 1 s, no maximum), from the first registration or the last change of the pattern."""
     @staticmethod
-    def hourly(*, minute: int, second: int = 0) -> SchedulePattern: ...
+    def hourly(*, minute: int, second: int = 0) -> SchedulePattern:
+        """Hourly at `minute` (0 to 59) and `second` (0 to 59)."""
     @staticmethod
-    def daily(*, hour: int, minute: int) -> SchedulePattern: ...
+    def daily(*, hour: int, minute: int) -> SchedulePattern:
+        """Daily at `hour` (0 to 23) and `minute` (0 to 59)."""
     @staticmethod
-    def weekly(*, days: frozenset[Weekday], hour: int, minute: int) -> SchedulePattern: ...
+    def weekly(*, days: frozenset[Weekday], hour: int, minute: int) -> SchedulePattern:
+        """Weekly on `days` (at least one) at `hour` (0 to 23) and `minute` (0 to 59)."""
     @staticmethod
     def monthly(*, day: int, hour: int, minute: int) -> SchedulePattern:
-        """`day` 1 to 31; skipped in shorter months."""
+        """Monthly on `day` (1 to 31; a shorter month has no run on it) at `hour` (0 to 23) and `minute` (0 to 59)."""
     @staticmethod
     def cron(expression: str) -> SchedulePattern:
         """Five-field cron (at most 255 bytes)."""

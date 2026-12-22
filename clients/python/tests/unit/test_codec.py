@@ -1493,7 +1493,9 @@ def test_codec_graph_node_outcome_values_round_trip_through_the_core_wire_form()
         decoded = decode_bytes(encoded.value, tp, error_map=err_map)
         assert isinstance(decoded, Ok), (label, decoded)
         assert isinstance(decoded.value, NotCompleted), (label, decoded.value)
-        assert type(cast('NotCompleted[object]', decoded.value).reason) is type(cast('NotCompleted[object]', sample).reason), label
+        # SAFETY: the assertion above narrows the decoded value to `NotCompleted`, and every sample of this test is one.
+        decoded_failure, sample_failure = cast('NotCompleted', decoded.value), cast('NotCompleted', sample)
+        assert type(decoded_failure.reason) is type(sample_failure.reason), label
 
     wrong_inner = encode_value(Completed('not-an-int'))
     assert isinstance(wrong_inner, Ok), wrong_inner

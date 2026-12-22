@@ -1706,7 +1706,7 @@ class RetryCondition(Enum):
 
 
 class RunEndKind(Enum):
-    """How a run ended."""
+    """How a task run or workflow run ended."""
 
     COMPLETED = 'COMPLETED'
 
@@ -1718,11 +1718,12 @@ class RunEndKind(Enum):
 
 
 class TaskRunStateCode(Enum):
-    """Lifecycle state of a task run."""
+    """The lifecycle state of a task run."""
 
     WAITING = 'WAITING'
 
     WAITS_FOR_WORKFLOW_RUN = 'WAITS_FOR_WORKFLOW_RUN'
+    """Awaiting a dependency or workflow wake-up transition before becoming claimable."""
 
     CLAIMED = 'CLAIMED'
 
@@ -1734,7 +1735,7 @@ class TaskRunStateCode(Enum):
 
 
 class WorkflowRunStateCode(Enum):
-    """Lifecycle state of a workflow run."""
+    """The lifecycle state of a workflow run."""
 
     ACTIVE = 'ACTIVE'
 
@@ -1745,6 +1746,7 @@ class WorkflowRunStateCode(Enum):
     QUARANTINED_WHILE_PAUSED = 'QUARANTINED_WHILE_PAUSED'
 
     ENDING = 'ENDING'
+    """Running steps or children are finishing or cancelling before the final end record commits."""
 
     QUARANTINED_WHILE_ENDING = 'QUARANTINED_WHILE_ENDING'
 
@@ -1752,7 +1754,7 @@ class WorkflowRunStateCode(Enum):
 
 
 class WorkflowCommand(Enum):
-    """Operator or run command on a workflow run."""
+    """A command on a workflow run, from an operator or from a run."""
 
     PAUSE = 'PAUSE'
 
@@ -1770,7 +1772,7 @@ class WorkflowCommand(Enum):
 
 
 class LimitPlace(Enum):
-    """Whether a run holds or waits for a run-limit place."""
+    """A run's place under its run limit."""
 
     NO_RUN_LIMIT = 'NO_RUN_LIMIT'
 
@@ -1779,8 +1781,10 @@ class LimitPlace(Enum):
     WAITS_FOR_PLACE = 'WAITS_FOR_PLACE'
 
     ARRIVES_WHEN_DUE = 'ARRIVES_WHEN_DUE'
+    """Delayed or caller-transaction run that will request a limit place when its due time arrives."""
 
     PLACE_RELEASED = 'PLACE_RELEASED'
+    """A limited run that ended and gave its place back. A run with no run limit stays `NO_RUN_LIMIT`."""
 
 
 class ChildProcessExitKind(Enum):
@@ -1856,51 +1860,73 @@ class SeatEndCode(Enum):
 
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended."""
+    """How a workflow wake-up ended (22 codes)."""
 
     SUSPENDED = 'SUSPENDED'
+    """The body waited; the run suspends until its next wake-up."""
 
     RE_ARMED = 'RE_ARMED'
+    """The wake-up ended and the run is due again at once."""
 
     YIELDED = 'YIELDED'
+    """The wake-up reached its slice and gave its seat to other work."""
 
     WORKFLOW_RUN_ENDED = 'WORKFLOW_RUN_ENDED'
+    """The run ended in this wake-up."""
 
     QUARANTINED_WORKFLOW_RUN = 'QUARANTINED_WORKFLOW_RUN'
+    """The run was quarantined in this wake-up."""
 
     NEW_SEGMENT = 'NEW_SEGMENT'
+    """The run rolled over into a new segment."""
 
     WORKER_SHUTDOWN_DRAIN_BOUND = 'WORKER_SHUTDOWN_DRAIN_BOUND'
+    """The worker's drain time passed before the wake-up ended."""
 
     CRASHED_ALONE_IN_FRESH_CHILD_PROCESS = 'CRASHED_ALONE_IN_FRESH_CHILD_PROCESS'
+    """The wake-up's child process crashed with this wake-up alone in it."""
 
     TIME_LIMIT_ALONE_IN_OWN_CODE = 'TIME_LIMIT_ALONE_IN_OWN_CODE'
+    """The wake-up passed the wake-up time limit, alone in its child process."""
 
     WORKER_LOST = 'WORKER_LOST'
+    """The worker was declared dead."""
 
     LOST_WITH_SHARED_CHILD_PROCESS = 'LOST_WITH_SHARED_CHILD_PROCESS'
+    """The shared child process was lost with other occupants; the wake-up is not the culprit."""
 
     KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP = 'KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP'
+    """The child process was killed because another occupant blocked the shared event loop."""
 
     BLOCKED_SHARED_EVENT_LOOP = 'BLOCKED_SHARED_EVENT_LOOP'
+    """This wake-up blocked the shared event loop."""
 
     STUCK_CHILD_KILLED = 'STUCK_CHILD_KILLED'
+    """The wake-up was stuck and its child process was killed."""
 
     END_NOT_RECORDED = 'END_NOT_RECORDED'
+    """The wake-up ended without a recorded end; the next claim closed it."""
 
     LOST_IN_REUSED_CHILD_PROCESS = 'LOST_IN_REUSED_CHILD_PROCESS'
+    """A reused child process died with this wake-up in it."""
 
     TIME_LIMIT_ON_SHARED_SEAT = 'TIME_LIMIT_ON_SHARED_SEAT'
+    """The wake-up passed the wake-up time limit on a shared seat."""
 
     TIME_LIMIT_IN_DATABASE_CALL = 'TIME_LIMIT_IN_DATABASE_CALL'
+    """The wake-up passed the wake-up time limit inside a database call."""
 
     KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT = 'KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT'
+    """The child process was killed because another occupant was stuck."""
 
     SEAT_OCCUPANT_LEASE_EXPIRED = 'SEAT_OCCUPANT_LEASE_EXPIRED'
+    """The seat lease of the wake-up expired."""
 
     SEAT_DEFECT = 'SEAT_DEFECT'
+    """The seat failed with a defect."""
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
 
 
 class StateChangeCause(Enum):
@@ -1958,7 +1984,7 @@ class StateChangeCause(Enum):
 
 
 class ExecutionKind(Enum):
-    """Execution class of a task or workflow."""
+    """The kind of seat that runs a body, as a worker reports it."""
 
     ISOLATED = 'ISOLATED'
 
@@ -1968,15 +1994,17 @@ class ExecutionKind(Enum):
 
 
 class WhenFull(Enum):
-    """Behaviour when a run limit key has no free place."""
+    """What a new run does when its limit key has no free place."""
 
     WAIT = 'WAIT'
+    """The run waits in arrival order, bounded by its deadline."""
 
     REFUSE = 'REFUSE'
+    """The send or start gives `NotSent(RunLimitFull)` / `NotStarted(RunLimitFull)`; nothing is written."""
 
 
 class Weekday(Enum):
-    """Days of the week for schedules."""
+    """A day of the week of a schedule."""
 
     MONDAY = 'MONDAY'
 
@@ -1994,9 +2022,10 @@ class Weekday(Enum):
 
 
 class CrashPoint(Enum):
-    """Crash injection points of TestRuntime."""
+    """The point of the engine where the next pass dies, as a process crash would."""
 
     AFTER_SEND_COMMIT = 'AFTER_SEND_COMMIT'
+    """Just after a call that makes a run commits (`send`, `start`, a batch, `signal_or_start`, `rerun`)."""
 
     AFTER_CLAIM_COMMIT = 'AFTER_CLAIM_COMMIT'
 
@@ -2017,6 +2046,7 @@ class CrashPoint(Enum):
     AFTER_WAKE_UP_SLICE_COMMIT = 'AFTER_WAKE_UP_SLICE_COMMIT'
 
     AFTER_FRONTIER_COMMIT = 'AFTER_FRONTIER_COMMIT'
+    """Just after the commit of newly ready graph nodes."""
 
     AFTER_RECORDED_CALL_COMMIT = 'AFTER_RECORDED_CALL_COMMIT'
 
@@ -2027,6 +2057,7 @@ class CrashPoint(Enum):
     AFTER_QUARANTINE_COMMIT = 'AFTER_QUARANTINE_COMMIT'
 
     AFTER_RUN_END_BEFORE_NOTICE = 'AFTER_RUN_END_BEFORE_NOTICE'
+    """After the commit of the end of a run, before the local telemetry notice."""
 
 
 # Alias matching the core event contract name.

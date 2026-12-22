@@ -1039,23 +1039,30 @@ class WorkflowContext:
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
-    def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
-        """Waits for 1 to 8 `Pending` members, which all end. A wait with `until` takes a `ChangeOf` member too, wakes
-        early on `on_signal`, and gives `TimeReached` when `until` comes first."""
+    def wait_all[A](
+        self, a: Pending[A], /,
+    ) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal."""
     @overload
     def wait_all[A, S = Never](
         self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
         until: timedelta | datetime,
     ) -> tuple[A] | S | TimeReached: ...
     @overload
-    def wait_all[A, B](self, a: Pending[A], b: Pending[B], /) -> tuple[A, B]: ...
+    def wait_all[A, B](
+        self, a: Pending[A], b: Pending[B], /,
+    ) -> tuple[A, B]: ...
     @overload
     def wait_all[A, B, S = Never](
-        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
+        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B] | S | TimeReached: ...
     @overload
-    def wait_all[A, B, C](self, a: Pending[A], b: Pending[B], c: Pending[C], /) -> tuple[A, B, C]: ...
+    def wait_all[A, B, C](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], /,
+    ) -> tuple[A, B, C]: ...
     @overload
     def wait_all[A, B, C, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
@@ -1063,7 +1070,7 @@ class WorkflowContext:
     ) -> tuple[A, B, C] | S | TimeReached: ...
     @overload
     def wait_all[A, B, C, D](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /,
     ) -> tuple[A, B, C, D]: ...
     @overload
     def wait_all[A, B, C, D, S = Never](
@@ -1072,7 +1079,7 @@ class WorkflowContext:
     ) -> tuple[A, B, C, D] | S | TimeReached: ...
     @overload
     def wait_all[A, B, C, D, E](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /,
     ) -> tuple[A, B, C, D, E]: ...
     @overload
     def wait_all[A, B, C, D, E, S = Never](
@@ -1082,7 +1089,7 @@ class WorkflowContext:
     ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
     @overload
     def wait_all[A, B, C, D, E, F](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /,
     ) -> tuple[A, B, C, D, E, F]: ...
     @overload
     def wait_all[A, B, C, D, E, F, S = Never](
@@ -1092,8 +1099,7 @@ class WorkflowContext:
     ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
     @overload
     def wait_all[A, B, C, D, E, F, G](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
-        g: Pending[G], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /,
     ) -> tuple[A, B, C, D, E, F, G]: ...
     @overload
     def wait_all[A, B, C, D, E, F, G, S = Never](
@@ -1103,8 +1109,7 @@ class WorkflowContext:
     ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
     @overload
     def wait_all[A, B, C, D, E, F, G, H](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
-        g: Pending[G], h: Pending[H], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /,
     ) -> tuple[A, B, C, D, E, F, G, H]: ...
     @overload
     def wait_all[A, B, C, D, E, F, G, H, S = Never](
@@ -1136,7 +1141,8 @@ class WorkflowContext:
     def new_id(self) -> UUID:
         """A recorded UUID."""
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+        this point before it. A replay gives the recorded answer."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](

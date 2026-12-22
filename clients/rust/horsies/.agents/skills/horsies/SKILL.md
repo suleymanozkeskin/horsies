@@ -93,7 +93,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 ```
 
 `Client::create` does no I/O. It gives `Ok(client)`, or `Err(InvalidConfig)` with every problem at once.
-A worker installs the schema and registers the definitions when it starts. Start a worker with the same `Definitions` before the first send. Until the worker has made its first pass, a send is refused (`RETENTION_CLASS_NOT_REGISTERED`, `ID_RANGE_CLOSED`).
+A worker installs the schema and registers the definitions when it starts. Its database role needs `CREATE` on the database, and every worker uses that same role. Start a worker with the same `Definitions` before the first send. A send before that gives `NotSent` with a `DeployError`: `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives a `TransientError` with `ID_RANGE_NOT_OPEN`: repeat it later.
 The `FutureIdRanges` check of `app.ops().health()` passes when the app is ready.
 
 A Rust program is its own binary. Its `main` builds the app and starts it.
@@ -129,6 +129,7 @@ fn main() -> ExitCode {
 Exit codes of `worker` (`WorkerExitCode`, and `.number()` gives the number): 0 `Stopped`, 1 `ConfigInvalid`, 2 `WorkerConfigMissing`, 3 `DeploymentProblem`, 4 `DatabaseUnreachable`, 5 `SelfStoppedByLiveness`,
 6 `ModuleImportFailed` (no Rust command gives it), 64 `UsageInvalid`.
 Exit codes of `check`: 0 nothing listed, 1 findings only, 2 a problem, 64 usage, 70 a panic stopped the check. `check --live` adds 3 when a transient fault stopped the live check, and 2 when the deployment refused it. A CI gate must fail on every code except 0.
+Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 
 Form 2: your own `main` calls `serve`. Use it when the program needs an async `main`.
 `WorkerExitCode::of_serve_reason(&reason)` maps a refused `serve` to its exit code.
@@ -217,7 +218,7 @@ pub async fn run_first_program(database_url: &str) -> Result<(), Box<dyn std::er
 | `MaybeSent`, `MaybeStarted`, `MaybeSignaled`, `MaybeRerun`, `MaybeApplied` | The call may have worked. `maybe.reason.retry()` says the repair. `app.repeat` does not take `MaybeApplied`: make the same command again. |
 | `WaitAnswer::Completed(value)` | A run ended with a value. |
 | `WaitError::Failed(error)`, `StepError::Failed(error)` | A run or step ended with that declared error. It comes as itself. |
-| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `SystemFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
+| `NotCompleted { reason, .. }` | A run or step ended with no value and no declared error: `SystemFailure`, `FailedOutcomeReturned` (a body returned a failed outcome), `Cancelled`, `DeadlinePassed`, `NodeSkipped`, `EndJoinNotMet` or `ChildStepReleased`. `NotCompleted` is `#[non_exhaustive]`: a pattern on it ends with `..`. |
 | `WaitAnswer::StillOpen(open)` | `max_wait` passed, the run is open. |
 | `KeyConflict(conflict)` | A keyed call named a run of another request. |
 | `Err(reason)` of a read or a wait | The call gave no answer (`WaitError::NotRead`, or the reason set of the read). |
@@ -268,6 +269,8 @@ Add `clippy::unused_result_ok` to the clippy lints of CI: it finds `.ok()` on a 
 
 ## Deployment facts
 
+- Use PostgreSQL 16 or later (tested 16 to 18). A server below 16 is refused with `DATABASE_SERVER_VERSION_UNSUPPORTED`.
+- One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - Use a dedicated PostgreSQL instance for the horsies database. Ownership, ends and workflow transitions are transactional state changes in it.
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.

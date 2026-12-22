@@ -419,8 +419,8 @@ fn execute(
 ///   self-stop ends the process with 5 from inside the worker. `Client::create` refuses an invalid config before
 ///   `run` starts; [`create_and_run`] reports it.
 /// - `check`: checks the definitions with no database. Exit 0 for no finding, 1 for findings only, 2 for a problem.
-///   It prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard
-///   output, and each problem and finding on standard error.
+///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
+///   (`[DEFAULT] <option> (<subject>): <value>`) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
 ///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it.
 /// - A panic that goes through a check ends it with 70 and the line `CHECK_CRASHED: <cause>` on standard error.

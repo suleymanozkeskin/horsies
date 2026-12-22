@@ -25,7 +25,8 @@ use crate::{Config, Definitions};
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the
 /// process with its own exit status.
 ///
-/// The client is closed before `run` returns. Call it from a plain `fn main`, not from an async runtime.
+/// The client is closed before `run` returns. Call it from a plain `fn main`, not from an async runtime: the blocking
+/// client does not run on a runtime thread.
 pub fn run(client: Client) -> std::process::ExitCode {
     unimplemented!("API design crate")
 }

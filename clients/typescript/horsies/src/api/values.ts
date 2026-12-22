@@ -3,60 +3,109 @@
 
 import type * as T from "./types.ts";
 
+/** A length of time in whole microseconds. A call refuses a value out of its bound (`INVALID_CALL`). The value holds
+ * microseconds (every length of time is microseconds on the wire and in storage), so `Duration.microseconds` is one
+ * more constructor. */
 export type Duration = T.Duration;
 
+/** An instant in whole microseconds since 1970-01-01T00:00:00Z, in the years 1 to 9999. A `Date` holds milliseconds,
+ * so an `Instant` carries the microseconds that the stored form keeps. */
 export type Instant = T.Instant;
 
+/** The id of a task run. */
 export type TaskRunId = T.TaskRunId;
 
+/** The id of a workflow run: a durable-function run or a graph run. */
 export type WorkflowRunId = T.WorkflowRunId;
 
+/** The id of one quarantine of a run. A quarantine id never becomes current again. */
 export type QuarantineId = T.QuarantineId;
 
 export type WorkerId = T.WorkerId;
 
 export type RanOnTestRuntime = T.RanOnTestRuntime;
 
+/** The position of one event in the event feed. Save it and pass it back; never build it. */
 export type FeedPosition = T.FeedPosition;
 
+/** What a reader has seen of the state or a published value of a run; the next change wait starts after it. */
 export type ChangeToken = T.ChangeToken;
 
+/** Where the next page of a list starts. A cursor of another list refuses `CURSOR_OF_ANOTHER_LIST`. */
 export type PageCursor = T.PageCursor;
 
+/** A run of one task, with the types of its input, value and declared errors. Made by `task.ref(id)` or given by an
+ * outcome. A call by this ref checks the task of the run (`RUN_OF_ANOTHER_DEFINITION`) and decodes its values. */
 export type TaskRunRef<I, O, E> = T.TaskRunRef<I, O, E>;
 
+/** A run of one durable function (name and version). `form` tells it apart from a graph run, so a call that takes
+ * only a durable-function run (`requestEnd`, `moveToVersion`) refuses a graph run by type. */
 export type DurableRunRef<I, O, E> = T.DurableRunRef<I, O, E>;
 
+/** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
 export type GraphRunRef<I, O> = T.GraphRunRef<I, O>;
 
+/** A stored held call read back by `DeferredCall.parse`, with its values left encoded: the closed union of the held
+ * verbs. Switch on `kind`; `app.callAnswer` takes one verb, so narrow first. A rerun is one variant per
+ * verb (its run is a task-run ref or a workflow-run ref), so there are twelve kinds; the Rust client splits them by
+ * the form of the source run. */
 export type DeferredCall = T.DeferredCall;
 
+/** At most this many attempts and wake-ups of a queue, or of the cluster, are claimed or running at once. */
 export type Cap = T.Cap;
 
+/** Where runs wait to be claimed. `priority` 1 is the highest (1 to 100). `cap`: the most attempts and wake-ups of the
+ * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
 
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
 export type Retention = T.Retention;
 
+/** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
+ * (`UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed; `UNHANDLED_MAYBE_OUTCOME` never:
+ * `on` takes a `RetryableBuiltInCode`). */
 export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
 
+/** The latest time at which an attempt of a task run may begin. A `Duration` counts from the due time of the run; a
+ * `Date` is that time. */
 export type Deadline = T.Deadline;
 
+/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+ * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
+ * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export type Once = T.Once;
 
+/** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
+ * value is in the database. `placeReuseDelay`: a place taken at t is free again at the end of the run, not before
+ * t + delay (absent: at the end of the run). */
 export type RunLimit = T.RunLimit;
 
+/** A named change of the code of a durable function: `ctx.patchApplies(patch)` is true in runs that reach it after the
+ * patch was deployed, false in older runs. */
 export type Patch = T.Patch;
 
+/** A task or a workflow that starts when a run or a step ends, with that end as its input `H` (`RunEndHookInput` of
+ * the workflow, or `StepEndHookInput` of the step). It runs for every end. A hook whose target meets the depth limit
+ * (> 32) or a full `REFUSE` run limit starts no run: the event `END_HOOK_NOT_STARTED_EVENT` records the cause. */
 export type EndHook<H> = T.EndHook<H>;
 
+/** When a schedule fires, in its time zone. */
 export type SchedulePattern = T.SchedulePattern;
 
+/** A schedule owned by code (`Definitions.schedules`): each registration writes it. */
 export type Schedule = T.Schedule;
 
+/** The registry of an app: every body, every code schedule, and the retention of a definition that names none
+ * (default `Retention.days(7)`). At most 10,000 items per list. Queues, run limits, signals and published values come
+ * from the definitions that name them. */
 export type Definitions = T.Definitions;
 
+/** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
 export type RunFilter = T.RunFilter;
 
+/** The app (async only). Every call names its target first. A call of the app inside a worker child process is a
+ * defect: code in a worker uses its own caller (`attempt.app`, the workflow context). It closes at the end of an
+ * `await using` block. */
 export type Horsies = T.Horsies;
 
 export type TestRuntime = T.TestRuntime;
@@ -114,6 +163,9 @@ export const Duration: T.DurationApi = engine_Duration;
 export const Instant: T.InstantApi = engine_Instant;
 export const ok: T.okApi = engine_ok;
 export const err: T.errApi = engine_err;
+
+/** The six `ATTEMPT_LOST_...` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`: an attempt that a process loss
+ * ended and that the attempt did not cause. A retry policy names them with `on: [..., ...PROCESS_LOSS_CODES]`. */
 export const PROCESS_LOSS_CODES: T.PROCESS_LOSS_CODESApi = engine_PROCESS_LOSS_CODES;
 export const TaskRunId: T.TaskRunIdApi = engine_TaskRunId;
 export const WorkflowRunId: T.WorkflowRunIdApi = engine_WorkflowRunId;
@@ -122,40 +174,85 @@ export const WorkerId: T.WorkerIdApi = engine_WorkerId;
 export const FeedPosition: T.FeedPositionApi = engine_FeedPosition;
 export const ChangeToken: T.ChangeTokenApi = engine_ChangeToken;
 export const PageCursor: T.PageCursorApi = engine_PageCursor;
+
+/** A ref from the id alone names the form of the run, because the two forms take different calls. No
+ * definition check; values are left encoded. A call by it refuses a run of the other form
+ * (`RUN_OF_ANOTHER_DEFINITION`). */
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
 export const Cap: T.CapApi = engine_Cap;
 
-/** `Queue(name, options)`; `Queue.DEFAULT` is the queue of a definition that names none. */
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
 export const Retention: T.RetentionApi = engine_Retention;
+
+/** The execution kinds that the TypeScript client runs. */
 export const SUPPORTED_EXECUTION_KINDS: T.SUPPORTED_EXECUTION_KINDSApi = engine_SUPPORTED_EXECUTION_KINDS;
+
+/** Declares an error with no data: its code (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes). `horsies check` refuses a malformed or repeated code, a built-in code and a reserved name.
+ *
+ * Declares an error with typed data: its code and its data schema (no field named `kind`). */
 export const defineError: T.defineErrorApi = engine_defineError;
 export const Retry: T.RetryApi = engine_Retry;
 export const Deadline: T.DeadlineApi = engine_Deadline;
 export const Once: T.OnceApi = engine_Once;
 export const definePublishedValue: T.definePublishedValueApi = engine_definePublishedValue;
 export const RunLimit: T.RunLimitApi = engine_RunLimit;
+
+/** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it
+ * may wait in the buffer of one run. */
 export const defineSignal: T.defineSignalApi = engine_defineSignal;
+
+/** The built-in end request of a durable-function run (`app.requestEnd`). It is not a signal definition, so a graph
+ * signal wait cannot name it. */
 export const EndRequest: T.EndRequestApi = engine_EndRequest;
 export const Patch: T.PatchApi = engine_Patch;
 export const EndHook: T.EndHookApi = engine_EndHook;
+
+/** Declares a task. Give the body with `implement(task, async (attempt, input): Promise<TaskResult<O, E>> => ...)`.
+ * `horsies check` prints every default that a definition uses. */
 export const defineTask: T.defineTaskApi = engine_defineTask;
+
+/** Declares a database step task. Its body `implement(task, async (tx, input) => ...)` runs in the step transaction
+ * of the horsies database; `tx.connection` runs application SQL in it. `timeout` stays below the wake-up time limit.
+ * `retry` (absent: none) rolls back to a savepoint on a retryable error or a timeout. */
 export const defineDatabaseStepTask: T.defineDatabaseStepTaskApi = engine_defineDatabaseStepTask;
+
+/** Declares a durable function. Required: `name`, `version` (1 to 32,767), `input`, `output`, `execution`, `deadline`
+ * (`null`: none, a written choice; a `WAIT` run limit needs a finite one). A workflow has no cancel grace: the cleanup
+ * time belongs on the tasks that do the work. `maxStepsPerSegment`: 1 to 10,000 (default 1,000). `waitsOn`: the wait
+ * targets that the scan of the body cannot see (for the run-limit cycle check). */
 export const defineDurableFunction: T.defineDurableFunctionApi = engine_defineDurableFunction;
+
+/** Declares a graph. Required: `name`, `version`, `input`, `output`, `execution`, `deadline`. A graph takes no end
+ * request and no signal with a reply; a graceful stop is `cancel` with `"LET_RUNNING_STEPS_FINISH"`. Give its check
+ * inputs and its builder with `implement`. */
 export const defineGraph: T.defineGraphApi = engine_defineGraph;
+
+/** Gives a definition its body: `(attempt, input)` for a task, `(tx, input)` for a database step task, `(ctx, input)`
+ * for a durable function, and `{ checkInputs, build(g, input) }` for a graph. */
 export const implement: T.implementApi = engine_implement;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
 export const Definitions: T.DefinitionsApi = engine_Definitions;
+
+/** Wait members that watch another run inside `ctx.waitFirst` and `ctx.waitAll`. Each answers as the matching wait of
+ * the app; a recorded wait answers no passing fault. */
 export const ChangeOf: T.ChangeOfApi = engine_ChangeOf;
 export const AllOf: T.AllOfApi = engine_AllOf;
 export const AnyOf: T.AnyOfApi = engine_AnyOf;
+
+/** Holds when at least `minCompleted` members hold. */
 export const QuorumOf: T.QuorumOfApi = engine_QuorumOf;
+
+/** A stand-in for the outcomes of `nodes`, in order, only for a field of the input of another node. */
 export const outcomesOf: T.outcomesOfApi = engine_outcomesOf;
+
+/** A stand-in for the values of `nodes`, in order, only for a field of the input of another node (each one a completed
+ * dependency). */
 export const valuesOf: T.valuesOfApi = engine_valuesOf;
 
-/** The checks of `horsies check`, from code, with no worker and no database. */
+/** The checks of `horsies check`, from code, with no worker and no database: every definition, every graph builder on
+ * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. Pure. */
 export function check(definitions: T.Definitions): ReturnType<T.checkApi> {
   return engine_check(definitions);
 }
@@ -175,6 +272,8 @@ import { ignoreOutcome } from "./outcomes.ts";
 
 export const h: T.hApi = engine_h;
 
+/** `h.infer<typeof X>`: the type of the schema `X`, or the error value of the error definition `X`. Each type is
+ * written once. `h.infer` also takes an error definition, so `ErrorOf` is not exported (one way per goal). */
 export declare namespace h {
   type infer<S> = T.h.infer<S>;
 }
@@ -183,13 +282,16 @@ export const DurableRunRef: T.DurableRunRefApi = engine_DurableRunRef;
 export const GraphRunRef: T.GraphRunRefApi = engine_GraphRunRef;
 export const NOT_KNOWN: T.NotKnown = engine_NOT_KNOWN;
 
-/** Reads the stored text of a lost write that `app.repeat` takes; see `parseLostWrite` for the run ids. */
+/** Reads a stored lost write of any call (`toText()` of a `MAYBE_…` outcome that `app.repeat` takes), with its values
+ * left encoded. Switch on `kind`, then repeat it. */
 export function parseLostCall(text: string): ReturnType<T.parseLostCallApi> {
   // SAFETY: the outcome has the kind and fields of the `LostCall` member of its operation.
   return parseLostWrite(text) as unknown as ReturnType<T.parseLostCallApi>;
 }
 
-/** The one deliberate discard of an outcome. */
+/** The one deliberate discard of an outcome. A failed outcome that a body never looked at ends the run as failed;
+ * `ignore` marks that the code looked at it and drops it. A `Promise` has no `kind`, so an outcome must be awaited
+ * first. (`void expr` hides an outcome from the lint rule, never from the run-time rule.) */
 export function ignore(outcome: { readonly kind: string }): void {
   ignoreOutcome(outcome);
 }

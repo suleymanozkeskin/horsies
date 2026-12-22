@@ -18,9 +18,9 @@ A task declares where it runs with `execution=` and the kind of its body.
 |-------------|--------------|-----------------------------------|
 | `Execution.SHARED`, `async def` body | an async seat in a shared child process | `shared_async=SharedAsyncProcesses(...)` |
 | `Execution.SHARED`, `def` body | a thread seat in a shared child process | `shared_thread=SharedThreadProcesses(...)` |
-| `Execution.ISOLATED`, `async def` or `def` body | a whole child process, for one run at a time | `isolated=IsolatedProcesses(...)` |
+| `Execution.ISOLATED`, `async def` or `def` body | a child process that serves one run at a time | `isolated=IsolatedProcesses(...)` |
 
-A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode.
+A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode. Give at least one worker an isolated group: after a crash of a shared child process, the next attempt of a run [waits for one](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 
 A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_limit=...)`. A definition set with workflows and a worker without the policy is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -28,8 +28,8 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 |-----------|-------|---------|
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
-| `max_drain_time` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
-| `database_step_connections` | shared | The database connections of a child process for database step tasks. The default is 0. |
+| `max_drain_time` | shared | The bound for a child process with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. At a stop of the worker, `shutdown_wait_limit` counts, not this time. |
+| `database_step_connections` | shared | A number that `horsies check --live` adds to the connections of each child process. The default is 0. A database step runs with every value. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 
@@ -113,10 +113,10 @@ app = build_app()
 
 This worker starts one shared child with 16 async seats, one shared child with 4 thread seats, and 2 isolated children. `fetch_title` runs on an async seat. `resize_image` runs on a thread seat. `render_report` runs alone in an isolated child.
 
-`AsyncHorsies.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code:
+`AsyncHorsies.create` refuses a worker that does not fit its definitions. The refusal lists each problem with its code and its detail. A worker with only the async group cannot serve `resize_image`:
 
 ```text
-PROBLEM WORKER_HAS_NO_SEAT_FOR_TASK_MODE the profile runs no child for the mode SHARED_THREAD, and no isolated child serves it; 1 definition(s) need it: task resize_image
+WORKER_HAS_NO_SEAT_FOR_TASK_MODE: the profile runs no child for the mode SHARED_THREAD, and no isolated child serves it; 1 definition(s) need it: task resize_image
 ```
 
 ## Timing Settings
@@ -129,7 +129,7 @@ These parameters of `Worker` have defaults. Change them only for a reason that y
 | `beat_interval` | 30 s | 1 s to 2 min | The heartbeat cadence. |
 | `self_stop_after` | 120 s | 2 s to 1 h | The time after which the worker stops itself, before its leases expire. |
 | `liveness_margin` | 30 s | 1 s to 10 min | The grace of the reaper beyond `self_stop_after`. |
-| `shutdown_wait_limit` | 300 s | | The drain timeout of the worker. |
+| `shutdown_wait_limit` | 300 s | 1 s to 1 h | The drain timeout of the worker. |
 
 See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what these times do to a crashed worker.
 
@@ -186,7 +186,7 @@ The worker child processes import the same locator. Keep the import of `app.py` 
 
 ## Stop the Worker
 
-Send `SIGTERM` or `SIGINT` to the process. The worker drains and exits with the code 0:
+Send `SIGTERM` or `SIGINT` to the process. A supervisor must give the worker more time to stop than `shutdown_wait_limit`: see [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor). The worker drains and exits with the code 0:
 
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00

@@ -193,8 +193,8 @@ use crate::worker::worker::CoordinatorStopped;
 use crate::worker_manifest::WorkerManifest;
 use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
-/// The log target of the boot step records.
-pub const WORKER_BOOT: &str = "horsies::worker::boot";
+/// The log target of the boot step records: the worker logger of the clients.
+pub const WORKER_BOOT: &str = "horsies.worker";
 
 /// The app's definitions that a worker registers, besides its served
 /// queues and its process: the registration input. The client bridges

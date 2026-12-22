@@ -10,11 +10,11 @@ PYTHON_ROOT = Path(__file__).resolve().parents[2]
 REPO_ROOT = PYTHON_ROOT.parents[1]
 SPEC_STUBS = REPO_ROOT / 'spec' / 'python' / 'horsies'
 TOOLS = PYTHON_ROOT / 'tools'
-GENERATED_FILES = ('_reasons.py', '_outcomes.py', '_codes.py', '_app_calls.py', '_blocking_calls.py')
+GENERATED_FILES = ('_reasons.py', '_outcomes.py', '_codes.py', '_app_calls.py', '_blocking_calls.py', '_context_calls.py')
 
 
-def test_the_outcome_and_app_call_generators_reproduce_the_committed_files(tmp_path: Path) -> None:
-    for generator in ('gen_outcome_types.py', 'gen_app_calls.py'):
+def test_the_generators_reproduce_the_committed_files(tmp_path: Path) -> None:
+    for generator in ('gen_outcome_types.py', 'gen_app_calls.py', 'gen_context_calls.py'):
         done = subprocess.run(
             [sys.executable, str(TOOLS / generator), str(SPEC_STUBS), str(tmp_path)],
             capture_output=True,

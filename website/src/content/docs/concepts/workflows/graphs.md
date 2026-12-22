@@ -431,20 +431,20 @@ A join that can no longer hold **skips** the nodes that wait for it. A skipped n
 
 The input of a node can hold the result of an earlier node. The builder writes that result as a stand-in.
 
-- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. The node must have completed. A later node that reads `value()` and still runs is a node whose join needs the source to complete.
+- `node.value()` stands for the output of a node. It has the output type of the task, so the type checker holds the wiring: `ArchiveInput(summary=summary.value())`. A node that reads `value()` must have a `waits_for` that requires the source to complete, such as an `AllOf` with the source. Otherwise the graph is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`: read `outcome()` instead.
 - `node.outcome()` stands for the outcome of a node: `Completed(value)`, the declared error as itself, `NotCompleted(...)`, including `NotCompleted(NodeSkipped)`, or `NodeNotEnded(node)` when the source is a member of an `AnyOf` join that has not ended.
 - `values_of(nodes)` and `outcomes_of(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomes_of` is the way to fan in a list whose members can fail.
 
 A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waits_for`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. In the example, `release` reads the signal `go`, so `go` is in its `waits_for`.
 
-The stand-ins are checked at the boundary of the task: horsies holds each input to the declared input type of the task.
+`horsies check` and `AsyncHorsies.create` hold each static node input to the declared input type of its task or child workflow. A value that does not fit is the problem `NODE_INPUT_TYPE_MISMATCH`. A stand-in is held to the same type when the node starts.
 
 ## The End of the Run
 
 `g.end(output=node, completes_when=join)` names two things: the node whose output is the output of the run, and the join that says the run is complete.
 
 - When `completes_when` holds, the run ends `COMPLETED` with the output of `output`.
-- When `completes_when` can no longer hold, the run ends `NotCompleted(EndJoinNotMet)`: running attempts finish and every node that has not started is skipped. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
+- When `completes_when` can no longer hold, the run enters its ending and then ends `NotCompleted(EndJoinNotMet)`. No new node starts. horsies asks each running attempt to stop, cancels each waiting step and each open child workflow, and skips every node that has not started. The reason lists up to 100 of the needed nodes that did not complete, and the total count. In the example the failing checks `unit` and `lint` leave the quorum short. The nodes after it are skipped, and the run ends `END_JOIN_NOT_MET`.
 - Every sink node (a node that no other node waits for) must be in `completes_when`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates, as the example does for `strict_total` and `announce`.
 
 A graph has no declared errors: its wait outcome is `Completed(value)`, or a `NotCompleted` with a failure, a cancel, a deadline or `EndJoinNotMet`.

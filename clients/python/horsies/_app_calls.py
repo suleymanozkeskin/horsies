@@ -456,13 +456,16 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With no dedup key, a lost reply gives `MaybeSignaled` with `retry` `ONLY_AS_REPEAT`."""
 
     @overload
-    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With a dedup key, a lost reply gives `MaybeSignaled` with `retry` `SAME_CALL_AGAIN`."""
 
     @overload
-    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
+    async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalAwaitingReply[R]]:
+        """A signal with a reply type goes only to a durable-function run."""
 
     @overload
     async def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -475,6 +478,12 @@ class AsyncNoWaitApp:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """With no dedup key, a lost reply gives `MaybeSignaled` with `retry` `ONLY_AS_REPEAT`.
+
+        With a dedup key, a lost reply gives `MaybeSignaled` with `retry` `SAME_CALL_AGAIN`.
+
+        A signal with a reply type goes only to a durable-function run.
+        """
         return await _run(
             self._core,
             build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
@@ -483,7 +492,8 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -510,6 +520,7 @@ class AsyncNoWaitApp:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
         return await _run(
             self._core,
             build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -518,7 +529,10 @@ class AsyncNoWaitApp:
         )
 
     @overload
-    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...
+    async def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]:
+        """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
+        request now. A lost write with a key is repaired by the same call again.
+        """
 
     @overload
     async def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> RepeatBatchSendOutcome[R]: ...
@@ -533,6 +547,9 @@ class AsyncNoWaitApp:
     async def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
 
     async def repeat(self, maybe: Any) -> Any:
+        """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
+        request now. A lost write with a key is repaired by the same call again.
+        """
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
@@ -1550,6 +1567,12 @@ class AsyncHorsies(AsyncNoWaitApp):
         refuse_sends_and_starts: bool = False,
         give_up_after: timedelta | None = None,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
+        `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
+        call that makes a run
+        (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.
+        """
         from horsies._app import _DEFAULT_TELEMETRY
         from horsies._outcomes import Err as _Err, Ok as _Ok
         from horsies.core.compile import (
@@ -1626,7 +1649,10 @@ class AsyncHorsies(AsyncNoWaitApp):
         return self._ops
 
     @overload
-    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
+        """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
+        bytes). A rerun keeps the run limit of its definition.
+        """
 
     @overload
     async def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str) -> WorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
@@ -1635,6 +1661,9 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> WorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun(self, source: Any, *, reason: str) -> Any:
+        """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
+        bytes). A rerun keeps the run limit of its definition.
+        """
         built = build_rerun_call(source, reason=reason, key=None)
         if isinstance(built, InvalidCall):
             return NotRerun(built)
@@ -1706,12 +1735,18 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
 
     @overload
-    def transaction[C: AsyncDbConnection](self, connection: C, *, database: None=None) -> AsyncCallerTransaction[C]: ...
+    def transaction[C: AsyncDbConnection](self, connection: C, *, database: None=None) -> AsyncCallerTransaction[C]:
+        """Wraps `connection`, which holds an open transaction on the horsies database. No I/O."""
 
     @overload
-    def transaction[C: AsyncDbConnection](self, connection: C, *, database: str) -> AsyncOutboxTransaction[C]: ...
+    def transaction[C: AsyncDbConnection](self, connection: C, *, database: str) -> AsyncOutboxTransaction[C]:
+        """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
 
     def transaction(self, connection: Any, *, database: str | None = None) -> Any:
+        """Wraps `connection`, which holds an open transaction on the horsies database. No I/O.
+
+        Wraps `connection`, which holds an open transaction on the app database `database`. No I/O.
+        """
         from horsies._app_calls import AsyncCallerTransaction, AsyncOutboxTransaction
 
         if database is None:
@@ -1719,7 +1754,10 @@ class AsyncHorsies(AsyncNoWaitApp):
         return AsyncOutboxTransaction(self._core, connection, database=database)
 
     @overload
-    async def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]: ...
+    async def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+        """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
+        rolled back). One overload per held verb: the answer is that verb's own.
+        """
 
     @overload
     async def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
@@ -1755,6 +1793,9 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
 
     async def call_answer(self, call: DeferredCall) -> Any:
+        """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
+        rolled back). One overload per held verb: the answer is that verb's own.
+        """
         meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_call_answer_reply(answered, ans_meta, ans_values, call)
@@ -1772,14 +1813,20 @@ class AsyncHorsies(AsyncNoWaitApp):
         return await _run(self._core, build_wait_call(run, max_wait), NotRead, _decoder(decode_wait_reply_run, run))
 
     @overload
-    async def wait_change(self, run: AnyWorkflowRunRef, *, after: None=None, max_wait: timedelta) -> ChangeWaitOutcome: ...
+    async def wait_change(self, run: AnyWorkflowRunRef, *, after: None=None, max_wait: timedelta) -> ChangeWaitOutcome:
+        """With no `after`: the current state at once. A task run has no state wait: wait for its end."""
 
     @overload
-    async def wait_change(self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta) -> TokenChangeWaitOutcome: ...
+    async def wait_change(self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta) -> TokenChangeWaitOutcome:
+        """Waits for a state newer than `after`."""
 
     async def wait_change(
         self, run: AnyWorkflowRunRef, *, after: ChangeToken | None = None, max_wait: timedelta
     ) -> Any:
+        """With no `after`: the current state at once. A task run has no state wait: wait for its end.
+
+        Waits for a state newer than `after`.
+        """
         return await _run(
             self._core,
             build_wait_change_call(run, after=after, max_wait=max_wait),
@@ -1865,7 +1912,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         return decode_steps_reply(answered, ans_meta, ans_values)
 
     @overload
-    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]: ...
+    async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]:
+        """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
 
     @overload
     async def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
@@ -1874,7 +1922,8 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]: ...
+    async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]:
+        """One node of a graph run by its node id."""
 
     @overload
     async def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
@@ -1883,23 +1932,39 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]: ...
+    async def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
 
     async def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
+        """One step of a durable-function run by its 1-based number (at most 2,147,483,647).
+
+        One node of a graph run by its node id.
+
+        One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload.
+        """
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_step_reply(answered, ans_meta, ans_values, definition)
 
     @overload
-    async def end_hooks(self, run: AnyWorkflowRunRef, *, step: None=None) -> EndHooksReadOutcome: ...
+    async def end_hooks(self, run: AnyWorkflowRunRef, *, step: None=None) -> EndHooksReadOutcome:
+        """The runs that the end hooks of `run` started."""
 
     @overload
-    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome: ...
+    async def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+        """The runs that the end hooks of one step started."""
 
     @overload
-    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome: ...
+    async def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+        """The runs that the end hooks of one node started."""
 
     async def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
+        """The runs that the end hooks of `run` started.
+
+        The runs that the end hooks of one step started.
+
+        The runs that the end hooks of one node started.
+        """
         meta, values = build_end_hooks_call(run, step)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_end_hooks_reply(answered, ans_meta, ans_values, step is not None)
@@ -1921,7 +1986,8 @@ class AsyncHorsies(AsyncNoWaitApp):
     async def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> TaskCancelOutcome: ...
 
     @overload
-    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome: ...
+    async def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome:
+        """A cancel of a run quarantined while ending lifts the quarantine and keeps the end of the run."""
 
     async def cancel(
         self,
@@ -1931,6 +1997,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
+        """A cancel of a run quarantined while ending lifts the quarantine and keeps the end of the run."""
         refused_reason = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
         if refused_reason is not None:
             return NotApplied(cast('Any', refused_reason))

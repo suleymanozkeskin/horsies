@@ -658,7 +658,7 @@ impl Config {
         }
     }
     /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
-    /// Zero is one try. No call: 5 seconds.
+    /// Zero is one try, with no repeat. No call: 5 seconds.
     pub fn give_up_after(mut self, bound: Duration) -> Config {
         self.give_up_after = Some(bound);
         self
@@ -695,7 +695,7 @@ impl Config {
 // Checks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
+/// The closed list of configuration, static-check and live-check problem codes.
 // The list follows the model: no `AppCallInsideWorkerChildProcess`,
 // `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`, `InlineStepHasDeadline`, `InlineStepHasPriority`,
 // `BuilderBranchNotRunByCheckInputs`; new `BodyScanBoundReached`
@@ -851,11 +851,12 @@ pub enum CheckProblemCode {
     AppDatabaseNameRepeated,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes
     /// the first member. The Python and TypeScript clients send the shapes of their record unions to the core check;
-    /// the Rust client cannot inspect serde types, so a Rust serde untagged enum of structs keeps its required fields
-    /// disjoint or adds a required literal tag field: serde ignores unknown fields by default and takes the first
-    /// variant that fits.
+    /// the Rust client cannot inspect serde types, so a Rust `#[serde(untagged)]` enum of structs keeps its variants'
+    /// required fields disjoint or adds a required literal tag field with different values.
     RecordUnionMembersOverlap,
-    /// A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text.
+    /// A code schedule whose input lacks the field that the target's run limit takes its key from
+    /// (`InputField`), or holds a value there that is not a canonical key text (or is not a strict JSON object).
+    /// The subject names the schedule and the key field.
     ScheduleLimitKeyInvalid,
     /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
     WaitTargetsNotDeclared,
@@ -1004,10 +1005,11 @@ impl DefinitionDefaults {
     }
 }
 
-/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
-/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `defaults` lists the
-/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
-/// `Display` prints them.
+/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
+/// not block (each with `CheckSeverity::Finding`): a body that the check could not read (for example a body with no
+/// source) and an outcome that a body drops. `defaults` lists the defaults that each definition uses (queue, retry,
+/// retention, cancel grace), in the order of the definitions; `Display` prints them, one line each: `[DEFAULT] queue
+/// (task charge): default (priority 50)`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {
@@ -1746,7 +1748,7 @@ impl RunFilter {
     pub fn not_completed_workflow_runs() -> RunFilter {
         RunFilter::of(crate::registry::ListKind::NotCompletedWorkflowRuns)
     }
-    /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
+    /// `CLAIMED`, `RUNNING` and `CANCELLING` task runs (a bounded scan of at most 10,000 open entries per page: see
     /// `RunPage::scan_limit_reached`).
     pub fn live_task_runs() -> RunFilter {
         RunFilter::of(crate::registry::ListKind::LiveTaskRuns)

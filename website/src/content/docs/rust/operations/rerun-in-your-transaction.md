@@ -72,4 +72,4 @@ pub async fn rerun_task(app: &Client, run: &horsies::TaskRunRef<String, (), hors
 
 The keyed and unkeyed rerun outcomes are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/#lost-replies). The
 install of the outbox table is on [Send in Your Transaction](/horsies/rust/operations/send-in-your-transaction/). The
-shared behaviour of caller transactions is on [Send in the Caller Transaction](/horsies/operations/send-in-your-transaction/).
+shared behaviour of caller transactions is on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).

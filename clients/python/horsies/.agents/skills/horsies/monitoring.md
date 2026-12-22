@@ -43,7 +43,7 @@ async def describe(app: AsyncHorsies, run: TaskRunRef[Job, int, Rejected]) -> st
 
 | Call | Gives |
 |---|---|
-| `app.state(run)` | `Found(TaskRunState)` or `Found(WorkflowRunState)`: state, queue, origin, times, deadline, operation key, limit place; a workflow adds `allowed_commands`, version, form, pending version move. |
+| `app.state(run)` | `Found(TaskRunState)` or `Found(WorkflowRunState)`: state, origin, times, deadline, idempotency key, limit place, trace id; a task adds the queue, the operation key and the priority; a workflow adds `allowed_commands`, version, form, pending version move. |
 | `app.input(run)` | `Found(input)`, typed from the ref. |
 | `app.attempts(task_run)` | `Found(tuple[AttemptFacts])`: `AttemptOpen`, `AttemptReleasedAtDrain` or `AttemptEnded` (`end`, `ended_how`, exit facts). |
 | `app.steps(workflow_run, page_size=n)` | `Found(Page)` of step facts: `StepOpen`, `StepEnded`, `StepSkipped`, `StepReleased`. |
@@ -87,7 +87,7 @@ def run_text(summary: RunSummary) -> str:
 
 - Filters: `RunFilter.task_runs(task=, state=, before=)` (open task runs), `workflow_runs(workflow=, state=, before=)` or `workflow_runs(workflow=, end=, before=)`,
   `quarantined(workflow=, reasons=, before=)`, `not_completed_task_runs(...)`, `not_completed_workflow_runs(...)`,
-  `live_task_runs(...)` (claimed and running), `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
+  `live_task_runs(...)` (claimed, running and cancelling), `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
 - A `str` name matches every registered version of a definition.
 - `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`. A bounded scan can give a short or empty page while `next_page` is set: keep paging.
 - Completed task runs are not in the list: read them from the event feed.
@@ -127,7 +127,7 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
 
 - `read` gives at most 1,000 events. Every event has its own `position`: save one, and a restart resumes at the next event.
 - `NotRead(FeedGap)`: the reader lagged past `max_lag` and events were lost. `NotRead(FeedReaderNotRegistered)`: register first.
-- `app.ops.on_notice(handler)` is a best-effort local callback for the events of this worker process. Use the feed for durable delivery.
+- `app.ops.on_notice(handler)` is a best-effort local callback for the events of this worker process. The handler is a `def` function: nothing awaits an `async def` handler. Use the feed for durable delivery.
 
 ## Queues, limits, schedules
 
@@ -142,12 +142,12 @@ async def drain_feed(app: AsyncHorsies, position: FeedPosition | None) -> FeedPo
 - `app.ops.health()` gives `Found(HealthReport)`: one entry per worker (`WorkerFacts` with its snapshot, or `WorkerWithoutSnapshot`) and a list of named checks
   (`SCHEMA`, `FUTURE_ID_RANGES`, `FEED_READER_LAG`, ...), each `PASSING` or not, with a detail.
 - Worker states: `LIVE`, `DRAIN_REQUESTED`, `STOPPED`, `DECLARED_DEAD`.
-- `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. Its attempts that began are released with no failure and no retry.
+- `app.ops.drain_worker(worker_id, reason=)` asks a worker to finish its running work and claim nothing new. A run that it claimed and did not begin goes back to the queue. An attempt is released with no failure and no retry only when its body returns the `WORKER_DRAINING` stop request.
 - `app.ops.check_live()` runs the live checks (see `configs.md`). `app.ops.registered_workflow(name)` lists the registered versions of a workflow.
 
 ## Quarantine: a workflow run that cannot go on
 
-The engine quarantines a workflow run when a replay differs from the record, a body raised a defect, a step input changed, or a wake-up crashed too many times.
+The engine quarantines a workflow run when a replay differs from the record, a body raised an exception, a step input changed, a recorded value does not decode, or a wake-up crashed too many times.
 A quarantined run is not failed. It waits for an operator. Read the reason, fix the cause, then command the run.
 
 ```python
@@ -189,14 +189,14 @@ def serve_web(app: AsyncHorsies) -> None:
     uvicorn.run(app.ops.web_ui(allow_commands=False), host='127.0.0.1', port=8080)
 ```
 
-- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`.
+- Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id as `to_text()` does (`tr_...`, `wr_...`), and a path takes that text or the UUID.
 - A command (pause, resume, cancel, unblock, queue pause) is a `POST` that carries the header `x-horsies-intent: action`. Without it the request is refused before any command runs.
 - Put authentication in front of the mount: the app has none. Give `allow_commands=True` only behind it.
 
 ## Telemetry
 
 `Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
-Logs are text by default: the core records go to Python `logging`. With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics port binds on localhost. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
+Logs are text by default: the core records go to Python `logging`, to the loggers `horsies.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics.
 
 ## Run it on the test runtime

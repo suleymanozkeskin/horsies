@@ -192,6 +192,8 @@ function handlerFor(request: Request): typeof viewOnly | undefined {
 
 const server = Bun.serve({
   port: 0,
+  // A request of the event stream waits up to 20 seconds. Bun closes a connection after 10 idle seconds by default.
+  idleTimeout: 30,
   async fetch(request) {
     const handler = handlerFor(request);
     if (handler === undefined) return new Response("Not authorized.", { status: 401 });
@@ -273,7 +275,7 @@ operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outc
 run: NOT_COMPLETED
 ```
 
-- The web API names a run by the text of its id: `run.id.toText()`. It takes the UUID too. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
+- The web API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run. A path takes that text (`run.id.toText()`) or the UUID of the run. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
 - A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
 - `GET /api/meta` reports `actions` and `can_act` for the handler.
 

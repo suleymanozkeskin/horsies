@@ -316,23 +316,30 @@ class AsyncWorkflowContext:
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
-    async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
-        """Waits for 1 to 8 `Pending` members, which all end. A wait with `until` takes a `ChangeOf` member too, wakes
-        early on `on_signal`, and gives `TimeReached` when `until` comes first."""
+    async def wait_all[A](
+        self, a: Pending[A], /,
+    ) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal."""
     @overload
     async def wait_all[A, S = Never](
         self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
         until: timedelta | datetime,
     ) -> tuple[A] | S | TimeReached: ...
     @overload
-    async def wait_all[A, B](self, a: Pending[A], b: Pending[B], /) -> tuple[A, B]: ...
+    async def wait_all[A, B](
+        self, a: Pending[A], b: Pending[B], /,
+    ) -> tuple[A, B]: ...
     @overload
     async def wait_all[A, B, S = Never](
-        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
+        self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B] | S | TimeReached: ...
     @overload
-    async def wait_all[A, B, C](self, a: Pending[A], b: Pending[B], c: Pending[C], /) -> tuple[A, B, C]: ...
+    async def wait_all[A, B, C](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], /,
+    ) -> tuple[A, B, C]: ...
     @overload
     async def wait_all[A, B, C, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
@@ -340,7 +347,7 @@ class AsyncWorkflowContext:
     ) -> tuple[A, B, C] | S | TimeReached: ...
     @overload
     async def wait_all[A, B, C, D](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /,
     ) -> tuple[A, B, C, D]: ...
     @overload
     async def wait_all[A, B, C, D, S = Never](
@@ -349,7 +356,7 @@ class AsyncWorkflowContext:
     ) -> tuple[A, B, C, D] | S | TimeReached: ...
     @overload
     async def wait_all[A, B, C, D, E](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /,
     ) -> tuple[A, B, C, D, E]: ...
     @overload
     async def wait_all[A, B, C, D, E, S = Never](
@@ -359,7 +366,7 @@ class AsyncWorkflowContext:
     ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
     @overload
     async def wait_all[A, B, C, D, E, F](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /,
     ) -> tuple[A, B, C, D, E, F]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, S = Never](
@@ -369,8 +376,7 @@ class AsyncWorkflowContext:
     ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
-        g: Pending[G], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /,
     ) -> tuple[A, B, C, D, E, F, G]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, S = Never](
@@ -380,8 +386,7 @@ class AsyncWorkflowContext:
     ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, H](
-        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F],
-        g: Pending[G], h: Pending[H], /
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /,
     ) -> tuple[A, B, C, D, E, F, G, H]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, H, S = Never](
@@ -413,7 +418,8 @@ class AsyncWorkflowContext:
     async def new_id(self) -> UUID:
         """A recorded UUID."""
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+        this point before it. A replay gives the recorded answer."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](
@@ -476,8 +482,11 @@ class WorkNode[T, E](Node):
 @final
 class GraphChildNode[T](Node):
     """A graph node that runs a child graph: its outcome adds `NotCompleted(EndJoinNotMet)`."""
-    def value(self) -> T: ...
-    def outcome(self) -> GraphChildNodeOutcome[T]: ...
+    def value(self) -> T:
+        """Stands for the output of the node inside the input of a later node (the node must complete; elsewhere a defect).
+        """
+    def outcome(self) -> GraphChildNodeOutcome[T]:
+        """Stands for the outcome of the node inside the input of a later node."""
 
 @final
 class SignalWaitNode[S](Node):
@@ -500,7 +509,7 @@ class AllOf(Join):
 
 @final
 class AnyOf(Join):
-    """At least one member, as `AllOf`."""
+    """At least one member: the type refuses an empty join (`GRAPH_JOIN_WITHOUT_MEMBERS` when one is built anyway)."""
     def __init__(self, *members: *tuple[JoinMember, *tuple[JoinMember, ...]]) -> None: ...
 
 @final
@@ -511,13 +520,15 @@ class QuorumOf(Join):
 
 @overload
 def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]:
-    """Stands for the outcomes of `nodes`, in order, inside the input of a later node."""
+    """Stands for the outcomes of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def outcomes_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[GraphChildNodeOutcome[T], ...]: ...
 
 @overload
 def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]:
-    """Stands for the values of `nodes`, in order, inside the input of a later node."""
+    """Stands for the values of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def values_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[T, ...]: ...
 

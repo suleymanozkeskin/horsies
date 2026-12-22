@@ -401,7 +401,7 @@ def render_flat(name: str, doc: str, codes: list[str]) -> list[str]:
     if name != "ReasonCode":
         lines.append(f"code_text!({name});")
         return lines
-    lines += [f"impl {name} {{", "    /// Every code, in the order of the model.", f"    pub const ALL: &'static [{name}] = &["]
+    lines += [f"impl {name} {{", "    /// Every code, in the order of their declaration.", f"    pub const ALL: &'static [{name}] = &["]
     lines.extend(f"        {name}::{camel(code)}," for code in codes)
     lines += ["    ];", "", "    /// The stable code text (`\"RUN_NOT_FOUND\"`, `\"DATABASE_UNREACHABLE\"`).",
               "    pub fn text(self) -> &'static str {", "        match self {"]

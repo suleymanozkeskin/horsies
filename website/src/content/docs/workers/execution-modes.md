@@ -28,7 +28,7 @@ The code examples on this page are Python.
 |-------------|------|-----------|---------------------|
 | `Execution.SHARED`, `async def` body | shared async | a coroutine on the event loop of a shared child | `SharedAsyncProcesses` |
 | `Execution.SHARED`, `def` body | shared thread | a thread in a shared child | `SharedThreadProcesses` |
-| `Execution.ISOLATED`, `async def` or `def` body | isolated | one child process for one run | `IsolatedProcesses` |
+| `Execution.ISOLATED`, `async def` or `def` body | isolated | a child process that serves one run at a time | `IsolatedProcesses` |
 
 - A shared child serves `seats_per_process` runs at the same time. The runs share the memory of the process.
 - An isolated child serves one run at a time. A new run reuses the child until `recycle_after_count` or `recycle_above_memory_bytes` retires it.
@@ -215,13 +215,28 @@ hash_blocking: TASK_STUCK
 | A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
 | A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
-| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
-| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again, alone in an isolated child, only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
-| A thread body is still running at its deadline | `TASK_STUCK` | A thread cannot be cancelled. The worker kills the child when no run in it has time left. |
-| An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then the worker cancels the coroutine. |
+| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
+| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
+| A thread body runs past its timeout | `TASK_STUCK` or `TASK_TIMEOUT` | A thread cannot be cancelled. The child takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. A body that still runs then ends `TASK_STUCK`. A body that returns before that ends `TASK_TIMEOUT`. |
+| An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then Python cancels the coroutine, and Rust drops the future. |
 | An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
+| An isolated body runs past its timeout | `TASK_TIMEOUT` | The worker kills the child process at the timeout. The body gets no stop request and no grace. |
 
 A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+
+### Where the Next Attempt Runs
+
+After a crash, the next attempt of a shared task leaves the shared seats, so that it cannot end other runs a second time:
+
+| Code of the attempt | The next attempt runs |
+|---------------------|-----------------------|
+| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`, `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | Once in an isolated child process |
+| `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK`, and a second `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | In isolated child processes for the rest of the run |
+| Every other code | On a seat of its own mode |
+
+The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
+
+**Give at least one worker an isolated group** that serves the queues of your shared tasks and workflows, for example `isolated=IsolatedProcesses(count=1)`. With no such worker, the next attempt or wake-up waits. `horsies check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
 
 ## When a Seat Is Free Again
 

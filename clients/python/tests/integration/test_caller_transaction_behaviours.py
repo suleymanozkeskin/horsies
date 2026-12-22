@@ -8,7 +8,6 @@ of the caller decides. Held calls (keyed calls, starts, signals) wait for per-ve
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import LiteralString, Never
@@ -490,7 +489,7 @@ async def test_a_send_in_a_caller_transaction_through_a_handle_that_cannot_reach
 class _DriverThatBreaksWithoutTheServer:
     """A caller connection whose driver fails with an error that is not a database error (no SQLSTATE)."""
 
-    async def execute(self, query: LiteralString, params: Sequence[object], /) -> object:
+    async def execute(self, query: LiteralString, *params: object) -> object:
         _ = (query, params)
         raise RuntimeError('the driver broke before it reached the server')
 

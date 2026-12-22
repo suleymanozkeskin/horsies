@@ -62,12 +62,12 @@ Then the reaper settles the work of the dead worker:
 
 | State of the work | What the reaper does |
 |-------------------|----------------------|
-| Claimed, not begun | Gives it back to the queue. No attempt is used. |
+| Claimed, not begun | Gives it back to the queue. The run is `WAITING` again. This is no end and no retry, and the attempt number does not grow. |
 | Running attempt | Ends it `ATTEMPT_LOST_WITH_WORKER`. The retry policy decides whether a new attempt follows. |
 | Running attempt that was stop-requested | Ends it cancelled. No retry. |
 | A claimed workflow wake-up | Releases it. Another worker takes it. |
 
-A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most.
+A claim that a worker does not renew expires after `claim_lease` (default 60 s). The next pass of a reaper returns such a claim to the queue, so the claim is free again after about two times `claim_lease` at most. A worker that stops also gives back each run that it claimed and did not begin.
 
 The reaper does not touch the work of a live worker. A live worker ends a running attempt that it can no longer settle itself, for example when the database refused the end of the attempt for good. It ends the attempt `ATTEMPT_LOST_WITH_WORKER` one death span after it lost sight of it. The retry policy decides whether a new attempt follows.
 

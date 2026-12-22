@@ -216,6 +216,13 @@ bun producer.ts
 
 ```text
 check passed: 3 definitions, 0 builders
+[DEFAULT] queue (task price_item): default (priority 50)
+[DEFAULT] retry (task price_item): none (at most one attempt)
+[DEFAULT] cancel_grace (task price_item): 5 s
+[DEFAULT] queue (task check_stock): default (priority 50)
+[DEFAULT] retry (task check_stock): none (at most one attempt)
+[DEFAULT] cancel_grace (task check_stock): 5 s
+[DEFAULT] queue (workflow checkout version 1): default (priority 50)
 receipt total: 600 approved by: ada
 declared error OUT_OF_STOCK for xylophone
 ```
@@ -235,7 +242,7 @@ A call names a definition by the variable, or by the member of an object, that h
 
 `horsies check` does not compare `waitsOn` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waitsOn` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
 
-A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waitsOn`. A child of the run is another run too. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`. A read of a published value, or a wait on one, whose name the definition of the run does not register answers `NOT_READ` with the reason `INVALID_CALL` and the code `PUBLISHED_VALUE_NOT_DECLARED`, and the run goes on. The record keeps that answer, also after a deploy that registers the name. A token of another run, of another value or of the other kind of wait answers `TOKEN_OF_ANOTHER_RUN` at once.
 
 <!-- ts-check: skip partial -- shows waitsOn with a step chosen by a helper -->
 ```ts
@@ -282,7 +289,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 - starts no concurrency of its own: no `Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`, timer (`setTimeout`, `setInterval`, `setImmediate`, `queueMicrotask`) and no `new Worker()`. Use `ctx.startStep` with `ctx.waitAll`, and `ctx.sleep`.
 - does not catch the suspend of a `ctx` call and go on. A `try` around a `ctx` call that swallows the suspend quarantines the run with `DURABLE_SUSPEND_SWALLOWED`: the state of the run is `QUARANTINED` and the quarantine reason names the code.
 - does not catch the error of a `ctx` call that quarantined the run, and go on. A recorded value that does not fit its declared type, and a value that the value codec does not encode, quarantine the run with `RECORD_UNREADABLE`. A call that has no `InvalidCall` outcome quarantines the run with `WORKFLOW_CODE_RAISED` when the engine refuses it: a step input above the stored value limit, a step deadline of zero length, a sleep of zero, a second reply to one signal. The detail of the quarantine names the call and the code of the refusal. A `catch` around the `ctx` call does not change that, and each later `ctx` call throws the same error. A call that has an `InvalidCall` outcome, for example `ctx.signal`, gives the refusal to the body, and the body goes on. A step input, a published value or a reply that does not fit its schema is different: the error comes before the call is made, and it quarantines the run only when it ends the body. A body that catches it goes on, and the run can complete without that call.
-- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`, and so does a body that returns before it made every recorded call. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 - makes one `ctx` call at a time. A call with no `await` runs until it ends. A call that comes while another one runs is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the refusal. To run steps beside each other, start each one with `await ctx.startStep(...)` and wait with `ctx.waitAll`.
 
 `Horsies.create` and `horsies check` scan the body for direct reads of a clock, randomness, files, the network and the database. A body that calls `Date.now()` is refused with the problem `DURABLE_BODY_READS_CLOCK`. The other codes are `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE` and `DURABLE_BODY_CONCURRENCY_PRIMITIVE`. The compute of `ctx.record` is scanned too: a call on the context or on horsies gives `RECORD_FUNCTION_CALLS_HORSIES`, and file, network or database work gives `RECORD_FUNCTION_DOES_IO`. A body whose source is not available gives `BODY_SOURCE_NOT_AVAILABLE`, and a body over a bound of the scan gives `BODY_SCAN_BOUND_REACHED`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
@@ -296,21 +303,35 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.runStep(task, input)` | Sends a task run as a step and waits for its end. The answer is `COMPLETED` with a `value`, a declared error of the task as itself, or `NOT_COMPLETED` with a `reason`. A step whose `deadline` is a `Date` that passed before the start of the step sends no task run: it ends `NOT_COMPLETED` with `DEADLINE_PASSED_BEFORE_ATTEMPT`. |
 | `ctx.startStep(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `waitFirst`, `waitAll` or `stopSteps`. |
 | `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancelGrace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. It also gets a stop request when the run is cancelled or failed with its running steps, and when the deadline of the run passes (`WORKFLOW_RUN_ENDING`): it has the same grace, its result is dropped, it ends cancelled, and then the run ends. When its worker stops (`WORKER_DRAINING`), it gets a stop request and can run on up to the drain deadline of the worker. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
-| `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task in the transaction of the wake-up. The `retry` of the task applies. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. |
+| `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task. Its body writes your tables in the transaction that records the step. The `retry` of the task applies. A body that returns after a refused call or a failed statement of its transaction stores nothing: the attempt ends with `STEP_TRANSACTION_ABORTED`, and a retry policy can name this code. A deadlock or a serialization failure (SQLSTATE class 40) uses no attempt: the next wake-up runs the step again. See [Database Steps](#database-steps). |
 | `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
-| `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |
-| `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. |
+| `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. |
+| `ctx.state(run)`, `ctx.published(run, value)` | Reads, recorded. List the definition of the other run in `waitsOn`. |
 | `ctx.publish(value, v)` | Writes a published value of this run. No outcome. A value over the registered limit quarantines the run. No step records it: after a deploy that raises the limit, an unblock publishes the value. |
 | `ctx.reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect (`HorsiesDefect`): it writes nothing and quarantines the run. |
-| `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
+| `ctx.waitFirst(members, { until })` | Waits for the first of 1 to 8 members (a signal arrival, a `Pending`, a `ChangeOf` member), or for `until`. List the definition of the run of a `ChangeOf` member in `waitsOn`. The answer names the member by its position: `FIRST`, `SECOND`, and so on, with the answer in `value`. The other answer is `TIME_REACHED`. |
 | `ctx.waitAll(members, { until, onSignal })` | Waits for 1 to 8 members. With no options it answers a tuple in the order of the members. With `until`, the answer can be `TIME_REACHED`. A signal in `onSignal` ends the wait early. `ctx.waitAllList(list)` takes 1 to 10,000 members. |
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a `Date`. A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
 | `ctx.now()`, `ctx.newId()`, `ctx.record(schema, compute)` | Recorded values. |
-| `ctx.patchApplies(patch)` | Recorded: true in runs that reached this point after the patch was deployed. |
+| `ctx.patchApplies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
 | `ctx.newSegment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `requestEnd`, `moveToVersion` | The commands of an app, recorded. A body cannot command its own run. |
-| `ctx.segmentStepsLeft()`, `ctx.origin()`, `ctx.rootOrigin()` | Facts of the run. |
+| `ctx.segmentStepsLeft()` | The calls left in the segment. |
+| `ctx.origin()`, `ctx.rootOrigin()` | What made this run, and the origin of the root run of its tree. A rerun starts a new tree, so its `rootOrigin()` is `RERUN_OF` with its direct source. |
+
+## The Kinds of a Step
+
+| Call | Where the body runs | Use it for |
+|------|---------------------|------------|
+| `ctx.runStep`, `ctx.startStep` | In a task run of its own. It waits in the queue of the task, and each worker that serves the queue can run it. | Most work. |
+| `ctx.runInlineStep` | In the seat of the wake-up, with no queue. | Short work. The `timeout` of the task is below `wakeUpTimeLimit` of the worker, 60 seconds by default. |
+| `ctx.runDatabaseStep` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the horsies database. See [Database Steps](#database-steps). |
+
+- Each kind keeps its result in the record of the run. A replay does not run the body again.
+- A worker that dies during a `runStep` or a `runInlineStep` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- An inline step has no live output. horsies records a call of `attempt.output.write` as a failure, and the body goes on.
+- `horsies check` refuses an inline step of an isolated task (`INLINE_STEP_ISOLATION_REFUSED`), of a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), of a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), and of a task whose `timeout` is not below the time limit of the wake-up (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`).
 
 ## Steps and Their Failure
 
@@ -318,15 +339,119 @@ A step that ends with a declared error of its task comes back as that error. The
 
 A step that fails, is cancelled or misses its deadline comes back as `NOT_COMPLETED` with a `reason`. A body that returns that answer ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). The example does this with `return priced;`. A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
 
+## Database Steps
+
+A database step writes your own tables and the record of the step in one transaction. Both commit, or neither does. Declare the task with `defineDatabaseStepTask`, list its body in `Definitions({ tasks: [...] })`, and call it with `ctx.runDatabaseStep(task, input)`:
+
+<!-- ts-check: alone -->
+```ts
+import { Duration, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from "horsies";
+import type { DatabaseStepResult, TaskResult, WorkflowResult } from "horsies";
+
+const Payment = h.object({ orderId: h.string(), cents: h.int() });
+
+const sendReceipt = defineTask({
+  name: "send_receipt",
+  input: Payment,
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.seconds(30),
+});
+
+export const sendReceiptBody = implement(sendReceipt, async (_attempt, input): Promise<TaskResult<string>> => {
+  return ok(`receipt for ${input.orderId}`);
+});
+
+const recordPayment = defineDatabaseStepTask({
+  name: "record_payment",
+  input: Payment,
+  output: h.string(),
+  timeout: Duration.seconds(10),
+});
+
+export const recordPaymentBody = implement(recordPayment, async (tx, input): Promise<DatabaseStepResult<string>> => {
+  await tx.connection.query("UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2", [
+    input.cents,
+    input.orderId,
+  ]);
+  const sent = await tx.send(sendReceipt, input);
+
+  if (sent.kind !== "SENT_ON_COMMIT") {
+    return sent;
+  }
+
+  return ok(sent.run.id.toText());
+});
+
+const takePayment = defineDurableFunction({
+  name: "take_payment",
+  version: 1,
+  input: Payment,
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+});
+
+export const takePaymentBody = implement(takePayment, async (ctx, input): Promise<WorkflowResult<string>> => {
+  const recorded = await ctx.runDatabaseStep(recordPayment, input);
+
+  if (recorded.kind !== "COMPLETED") {
+    return recorded;
+  }
+
+  return ok(recorded.value);
+});
+```
+
+The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
+
+`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+
+### How a Database Step Ends
+
+| The body | Your writes | The step |
+|----------|-------------|----------|
+| Returns `ok(value)` | Commit | Ends `COMPLETED` with the value. |
+| Returns a declared error, throws, or runs past its `timeout` | Roll back | Ends with that error. When the `retry` policy of the task lists the code, the body runs again in a new transaction. |
+| Loses its connection, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
+
+So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
+
+A deadlock and a serialization failure throw in the body as each failed statement does, and the step ends `UNHANDLED_EXCEPTION`. The writes of the body rolled back, so a new attempt is safe. For a body that can meet one, list the code in the policy: `retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: ["UNHANDLED_EXCEPTION"] })`.
+
+The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its `timeout` (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the `timeout` below `wakeUpTimeLimit` of the worker, 60 seconds by default: `horsies check` does not compare the two for a database step.
+
+### The SQL of a Database Step
+
+`tx.connection` is a connection of horsies, not a client of `pg`. It has one method, `query(text, params)`, with the placeholders `$1`, `$2` and so on. It gives `{ rows, rowCount }` with the type `unknown`. A row is an array of its values in column order.
+
+| Subject | Rule |
+|---------|------|
+| Parameters | `null`, a boolean, a `bigint`, a finite number, a string, a `Uint8Array`, a `Date`, and an object or an array (as `jsonb`). Pass a value of another type as text and cast it: `$1::uuid`, `$1::numeric`. `null` goes as `text`: cast it for a column of another type (`$1::integer`). |
+| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. A `uuid` comes as text, a `timestamptz` as a `Date`, and an integer above 2^53 - 1 as a `bigint`. |
+| Rows of an answer | At most 10,000 for each statement. `rowCount` counts these rows. An `UPDATE` with no `RETURNING` answers none. |
+| Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
+| A failed statement | `query` throws an `Error` whose `code` is the SQLSTATE. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the error leave the body, or return an error. **Do not catch it and return a value.** |
+
+## Open Steps When the Body Returns
+
+A member that loses a `waitFirst` goes on while the body runs. Wait for it later, or stop it with `ctx.stopSteps(pending)`.
+
+When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `startChild` follows its `whenParentEnds`. The run ends with the result of the body after the last open step ended.
+
+For work that must go on after the run, use `ctx.send` or `ctx.start`. The run that they make is not a part of this run, and its end does not stop it.
+
 ## Segments
 
 A run record holds up to `maxStepsPerSegment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.newSegment(workflow, input)` makes a `NewSegment` value that the body returns. The run goes on from the first line of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
 
 ## Versions and Patches
 
-A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A run that is open stays on its version. The `Definitions` of a worker must therefore hold every version that has open runs.
+A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A rerun runs the version of its source. A run that is open stays on its version. The `Definitions` of a worker must therefore hold every version that has open runs.
 
-A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in runs that reached that line after the patch was deployed, and false in older runs, so one body serves both. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
+A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the schema that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
+
+A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 
@@ -384,7 +509,7 @@ export const checkoutV2Body = implement(
     if (approval.kind === "TIME_REACHED") return err(NotApproved({ orderId: input.orderId }));
 
     await ctx.sleep(Duration.seconds(1));
-    // Runs that reach this line after the patch was deployed publish the new text. Older runs keep the old one.
+    // A run that reaches this line for the first time on a build with the patch publishes the new text.
     await ctx.publish(STAGE, (await ctx.patchApplies(FINAL_STAGE)) ? "done (version 2)" : "done");
     return ok({ receiptId, totalCents: priced.value, startedAt, approvedBy: approval.value.payload.by });
   },

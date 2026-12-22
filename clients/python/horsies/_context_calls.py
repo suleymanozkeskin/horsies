@@ -572,7 +572,8 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildOutcome[T, E]: ...
+    async def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildOutcome[T, E]:
+        """Starts a child run and waits for its end (nesting depth at most 32)."""
 
     @overload
     async def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> GraphChildOutcome[T]: ...
@@ -585,6 +586,7 @@ class AsyncWorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
+        """Starts a child run and waits for its end (nesting depth at most 32)."""
         meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
         return await self._eng._call_async(
             meta,
@@ -832,7 +834,10 @@ class AsyncWorkflowContext:
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached: ...
+    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
+        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        """
 
     @overload
     async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
@@ -856,6 +861,9 @@ class AsyncWorkflowContext:
     async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
     async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
+        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        """
         wire_members = [encode_wait_first_member(m) for m in members]
         meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
         return await self._eng._call_async(
@@ -866,7 +874,11 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def wait_all[A](self, a: Pending[A], /) -> tuple[A]: ...
+    async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
+        """
 
     @overload
     async def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A] | S | TimeReached: ...
@@ -919,10 +931,15 @@ class AsyncWorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
+        """
         return await self._wait_all(members, on_signal, until)
 
     @overload
-    async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S: ...
+    async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S:
+        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
 
     @overload
     async def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
@@ -934,6 +951,7 @@ class AsyncWorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
+        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
         return await self._wait_all(tuple(pending), on_signal, until)
 
     async def stop_steps(self, *pending: Pending[object]) -> None:
@@ -1030,7 +1048,8 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+                this point before it. A replay gives the recorded answer."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 
@@ -1443,7 +1462,8 @@ class WorkflowContext:
         )
 
     @overload
-    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildOutcome[T, E]: ...
+    def run_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildOutcome[T, E]:
+        """Starts a child run and waits for its end (nesting depth at most 32)."""
 
     @overload
     def run_child[In, T](self, workflow: Graph[In, T], input: In, *, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> GraphChildOutcome[T]: ...
@@ -1456,6 +1476,7 @@ class WorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
+        """Starts a child run and waits for its end (nesting depth at most 32)."""
         meta, values = self._eng.encode_run_child(workflow, input, deadline, end_hooks)
         return self._eng._call_blocking(
             meta,
@@ -1703,7 +1724,10 @@ class WorkflowContext:
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached: ...
+    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
+        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        """
 
     @overload
     def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
@@ -1727,6 +1751,9 @@ class WorkflowContext:
     def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
     def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+        """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
+        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        """
         wire_members = [encode_wait_first_member(m) for m in members]
         meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
         return self._eng._call_blocking(
@@ -1737,7 +1764,11 @@ class WorkflowContext:
         )
 
     @overload
-    def wait_all[A](self, a: Pending[A], /) -> tuple[A]: ...
+    def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
+        """
 
     @overload
     def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A] | S | TimeReached: ...
@@ -1790,10 +1821,15 @@ class WorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
+        """
         return self._wait_all(members, on_signal, until)
 
     @overload
-    def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S: ...
+    def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: None=None) -> tuple[A, ...] | S:
+        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
 
     @overload
     def wait_all_list[A, S = Never](self, pending: Sequence[WaitAllMember[A]], *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, ...] | S | TimeReached: ...
@@ -1805,6 +1841,7 @@ class WorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
+        """Waits for every member of one list (1 to 10,000), waking early on `on_signal`."""
         return self._wait_all(tuple(pending), on_signal, until)
 
     def stop_steps(self, *pending: Pending[object]) -> None:
@@ -1901,7 +1938,8 @@ class WorkflowContext:
         return self._eng._call_blocking(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in runs that started after `patch` was declared."""
+        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
+                this point before it. A replay gives the recorded answer."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return self._eng._call_blocking(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 

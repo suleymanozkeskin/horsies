@@ -275,7 +275,11 @@ async def _sr_refused_parent(ctx: horsies.AsyncWorkflowContext, data: _SrIn) -> 
         await ctx.sleep(timedelta(seconds=1))
         if data.mode == 'CHILD_WAIT':
             answers = await ctx.wait_all(child)
-            assert not isinstance(answers[0], horsies.Completed), answers
+            match answers[0]:
+                case horsies.NotCompleted(reason=reason):
+                    assert isinstance(reason, horsies.SystemFailure), reason
+                case other:
+                    raise AssertionError(f'the refused child ended {other!r}')
         if data.mode == 'CHILD_STOP':
             await ctx.stop_steps(child)
         return horsies.Ok(0)

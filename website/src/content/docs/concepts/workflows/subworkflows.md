@@ -17,7 +17,7 @@ A workflow run can start another workflow run as its **child**. The two forms co
 | graph | durable function | `g.child(node_id, workflow, input)` |
 | graph | graph | `g.child(node_id, workflow, input)` |
 
-A child is a full run with its own id, its own record, its own deadline and its own end. The parent holds a step or a node that names the child. A child can have children, to a nesting depth of 32 (`CHILD_DEPTH_LIMIT_REACHED`).
+A child is a full run with its own id, its own record, its own deadline and its own end. It runs the version of the definition that the call names, and it has the retention of the root run of its tree. The parent holds a step or a node that names the child. A child can have children, to a nesting depth of 32 (`CHILD_DEPTH_LIMIT_REACHED`).
 
 ## An Example
 
@@ -396,7 +396,7 @@ A node of a graph that waits for a child through a join that needs it to complet
 - `app.steps(run, page_size=)` lists the steps and nodes of a run. A step of a child has the kind of a child run and the id of the child run.
 - `app.step(run, step, workflow)` reads one step or node by its number or its node id. The third argument is the definition that the step runs, or the signal class that a signal wait node of a graph waits for. A step of another definition, or of none (a recorded value, a sleep), gives `NotRead(InvalidCall)` with the code `STEP_OF_ANOTHER_DEFINITION`. A send step and a start step run no definition: `app.steps` gives the run that they made (`StepHasRun`).
 - `RunFilter.children_of(run)` lists the child runs of a run in `app.ops.list_runs`.
-- `ChangeOf.end(child_ref)` is a wait member that observes the end of a run that the body holds a ref to. A step or a child that a run started is waited for with its `Pending`.
+- `ChangeOf.end(child_ref)` is a wait member that observes the end of a run that the body holds a ref to. List the definition of that run in `waits_on`. See [Declare Wait Targets](/horsies/concepts/workflows/durable-functions/#declare-wait-targets). A step or a child that a run started is waited for with its `Pending`.
 
 ## Next Steps
 

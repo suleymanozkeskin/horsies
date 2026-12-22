@@ -159,7 +159,7 @@ Reasons are `InvalidCall` (change the call), `DeployError` (change the deploymen
 - Use a durable function for control flow that depends on results, signals or time. Put every side effect in a task. The body reads no clock, randomness or network.
 - Use a graph for a shape that the input decides. Make every node id unique. Give `check_inputs` that cover the empty case and a large case.
 - Test failure paths on `TestRuntime` before the happy path: a crash with `crash_at`, a lost worker, a lost reply, a retry after `clock.advance`.
-- Run `horsies check myapp.setup:DEFINITIONS` in CI, and `horsies check myapp.setup:app --live` before a deploy.
+- Run `horsies check myapp.setup:DEFINITIONS` in CI, and `horsies check myapp.setup:app --live` before a deploy. Each problem prints its code, its place in the code (`-->`) and a suggested fix (`= fix:`).
 - A worker child runs the program again up to `serve()`. Put no side effect before `serve()`.
 
 ## Deployment facts
@@ -169,7 +169,7 @@ Reasons are `InvalidCall` (change the call), `DeployError` (change the deploymen
 - A failover under asynchronous replication can lose committed sends, claims, ends and workflow progress, so a task body can run again. Use synchronous replication, or make each effect outside horsies idempotent. The live check reports `SYNCHRONOUS_REPLICATION_OFF`.
 - A stored value is read strictly. Add a field with a default. Never rename a stored field, a task name, a signal name or a declared error code.
 - Set `idle_in_transaction_session_timeout` above 0 and below the wake-up time limit. PostgreSQL has 0 by default. The live check reports 0 as a problem and `horsies check --live` exits 2.
-- Start a worker with the same `Definitions` before any sender. The worker installs the schema and registers the definitions. A send before that gives `NotSent(DeployError)` with `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`.
+- Start a worker with the same `Definitions` before any sender. The worker installs the schema and registers the definitions. Its database role needs `CREATE` on the database, and every worker uses that same role. A send before that gives `NotSent(DeployError)` with `DATABASE_SCHEMA_OBJECT_MISSING`, `TASK_NOT_REGISTERED` or `RETENTION_CLASS_NOT_REGISTERED`. A send while the first worker still makes its id ranges gives `NotSent(TransientError)` with `ID_RANGE_NOT_OPEN`: repeat it later.
 - One database serves one client family (`DATABASE_OF_OTHER_CLIENT_FAMILY`). A client whose clock differs from the database clock by more than 5 minutes is refused (`CLIENT_CLOCK_SKEW_TOO_LARGE`).
 - A transaction pooler is not usable for listeners. Give `Database(pooler_session_url=...)` a direct session URL.
 - The full reference is at https://suleymanozkeskin.github.io/horsies/. Run `horsies get-docs` to download the docs of the installed version. Run `horsies skills install --target DIR` to copy these skill files to the skills folder of your agent tool.

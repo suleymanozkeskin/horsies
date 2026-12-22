@@ -162,6 +162,7 @@ bun producer.ts
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (workflow basket version 1): default (priority 50)
 started with the first item
 reply: position 1
 signalled the open run
@@ -192,7 +193,7 @@ A graph takes only signals with no reply.
 | Outcome `kind` | Meaning |
 |----------------|---------|
 | `SIGNALED` | The signal committed. `sent.delivery` is `DELIVERED` (a wait took it), `BUFFERED` (stored until a wait takes it), or `DUPLICATE` (an earlier signal has the same dedup key and payload; nothing was written). |
-| `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), or a reason of every call. |
+| `NOT_SIGNALED` | Nothing was written. `reason.code` is `RUN_ALREADY_ENDED`, `SIGNAL_REFUSED_WORKFLOW_RUN_ENDING`, `SIGNAL_BUFFER_FULL` (retry after the target changes), `SIGNAL_DEDUP_KEY_CONFLICT` (the key names a different payload), or a reason of every call. A payload that does not fit the schema of the signal gives `INVALID_CALL` with `PAYLOAD_REFUSED`. |
 | `MAYBE_SIGNALED` | The reply was lost. With a `dedupKey`, `reason.retry` is `SAME_CALL_AGAIN`. Without one, it is `ONLY_AS_REPEAT`: call `app.repeat(maybe)`. |
 
 A signal with a reply type goes only to a durable function. `SIGNALED` then carries a `sent` that `app.waitReply` takes.

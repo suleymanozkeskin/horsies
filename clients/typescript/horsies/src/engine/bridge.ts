@@ -620,7 +620,7 @@ export interface BridgeAddon {
     ok: boolean,
     definitions: number,
     buildersRun: number,
-    problems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    problems: readonly NativeCheckProblem[],
     defaults: ReadonlyArray<{ readonly subject: string; readonly option: string; readonly value: string }>,
   ): NativeEnvelope<{
     readonly lines: ReadonlyArray<{ readonly stream: string; readonly text: string }>;
@@ -629,8 +629,8 @@ export interface BridgeAddon {
   renderLiveCheckReport(
     kind: string,
     installation: string | null | undefined,
-    staticFindings: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
-    liveProblems: ReadonlyArray<{ readonly code: string; readonly severity: string; readonly subject: string; readonly detail: string }>,
+    staticFindings: readonly NativeCheckProblem[],
+    liveProblems: readonly NativeCheckProblem[],
     errorCode?: string | null | undefined,
     errorDetail?: string | null | undefined,
   ): NativeEnvelope<{

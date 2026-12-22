@@ -15,7 +15,7 @@ A child run is a workflow run that another workflow run starts and waits for. Th
 | Durable function | `ctx.runChild(workflow, input)` | Graph or durable function |
 | Durable function | `ctx.startChild(workflow, input, { whenParentEnds })` | Graph or durable function |
 
-A child is a run of its own. It has its own run id, its own deadline, its own state and its own record. The parent holds the child as a step or a node.
+A child is a run of its own. It has its own run id, its own deadline, its own state and its own record. It runs the version of the definition that the call names, and it has the retention of the root run of its tree. The parent holds the child as a step or a node.
 
 ## An Example
 
@@ -192,6 +192,12 @@ bun producer.ts
 
 ```text
 check passed: 4 definitions, 2 builders
+[DEFAULT] queue (task double): default (priority 50)
+[DEFAULT] retry (task double): none (at most one attempt)
+[DEFAULT] cancel_grace (task double): 5 s
+[DEFAULT] queue (workflow review version 1): default (priority 50)
+[DEFAULT] queue (workflow pipeline version 1): default (priority 50)
+[DEFAULT] queue (workflow report version 1): default (priority 50)
 total: 12
 failed: value -3: END_JOIN_NOT_MET
 ```
@@ -230,7 +236,7 @@ A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a c
 A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETED` with a system failure, a cancel or a deadline. The parent reads the end as an answer. It decides what the end means.
 
 - A durable parent that returns a `NOT_COMPLETED` answer ends failed, with the child as the cause.
-- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, and every node that has not started is skipped.
+- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, horsies asks the running attempts to stop, and every node that has not started is skipped.
 - A cancel of the parent cancels a running child: its steps and children get `CANCELLED_BY_PARENT`, unless the parent used `KEEP_RUNNING`.
 
 ## Limits

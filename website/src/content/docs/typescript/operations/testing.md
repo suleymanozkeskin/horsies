@@ -11,7 +11,7 @@ tags: [typescript, testing, TestRuntime, clock, fault injection, withBody]
 
 ## Create a Runtime
 
-`TestRuntime.create(definitions, { url, wakeUpCrashLimit, giveUpAfter })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3. `giveUpAfter` is a `Duration` above 0. It bounds the calls of the app, as the option of `Horsies.create` does. The default is 5 seconds.
+`TestRuntime.create(definitions, { url, wakeUpCrashLimit, giveUpAfter })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3. `giveUpAfter` is a `Duration` of 0 or more. It bounds the calls of the app, as the option of `Horsies.create` does. Zero is one try. The default is 5 seconds.
 
 - The database must exist and must hold no production schema (`TEST_DATABASE_IS_PRODUCTION`). Another live runtime must not hold it (`TEST_DATABASE_IN_USE`).
 - `runtime.app` is a `Horsies` app. Use it as in production: `send`, `start`, `wait`, `signal`.

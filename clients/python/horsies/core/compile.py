@@ -826,6 +826,7 @@ def compile_app_code(
     durable_list: list[BridgeDict] = []
     graph_list: list[BridgeDict] = []
     value_types: list[BridgeDict] = []
+    # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
     stored_value_limit = CLUSTER_STORED_VALUE_LIMIT_BYTES if worker is None else worker._cluster._stored_value_limit_bytes
 

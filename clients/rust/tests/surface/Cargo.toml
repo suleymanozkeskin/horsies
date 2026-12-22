@@ -15,6 +15,11 @@ serde = { version = "1", features = ["derive"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 
+[dev-dependencies]
+# The doc text check parses both crates; `span-locations` gives the line of a finding.
+syn = { version = "2", features = ["full"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+
 # The program template of the docs: a dropped outcome and an unused binding fail the build.
 [lints.rust]
 unused_must_use = "deny"

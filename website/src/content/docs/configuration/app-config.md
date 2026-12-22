@@ -25,7 +25,7 @@ AsyncHorsies.create(
 )
 ```
 
-`create` returns `Ok(app)` or `Err(InvalidConfig)`. It starts no process. It reads the source files that declare the definitions, and no database. `error.problems` lists every problem at once, each with its code, its subject and its detail.
+`create` returns `Ok(app)` or `Err(InvalidConfig)`. It starts no process. It reads the source files that declare the definitions, and no database. `error.problems` lists every problem at once, each with its code, its subject, its detail and its location in the source.
 
 ## Arguments
 
@@ -39,11 +39,11 @@ AsyncHorsies.create(
 | `telemetry` | no | `Telemetry(logs=, metrics_port=, otlp_trace_endpoint=)`. The default is text logs, no metrics and no traces. `logs=LogFormat.JSON` writes one JSON object per line. |
 | `value_codec` | no | A `ValueCodec` that encodes and decodes stored values (encryption, compression). Every process of the app must use the same codec. |
 | `refuse_sends_and_starts` | no | `True` refuses every call that makes a run with `SENDS_AND_STARTS_TURNED_OFF`. It is for a rolling deploy. The default is `False`. |
-| `give_up_after` | no | How long the library repeats a lost or failed write inside one call before it answers `Not...` or `Maybe...`. The default is 5 s. |
+| `give_up_after` | no | How long the library repeats a lost or failed write inside one call before it answers `Not...` or `Maybe...`. 0 or more: zero is one try. The default is 5 s. |
 
 ## What `create` Refuses
 
-`create` refuses a configuration that cannot work. Each refusal is a `ConfigProblem` with a `CheckProblemCode`. Examples:
+`create` refuses a configuration that cannot work. Each refusal is a `ConfigProblem` with a `CheckProblemCode`. Its `location` is a `SourceLocation(file, line, column)`, the place where you change the code, or a `NoSourceLocation(cause)`. `horsies check` prints the location and a suggested fix under each problem (see [CLI Reference](/horsies/cli/#horsies-check)). Examples:
 
 | Code | Cause |
 |------|-------|
@@ -73,16 +73,16 @@ horsies check app:app --live
 
 `horsies check` runs the checks of `create` and the static checks of the definitions: the graphs of the check inputs, retry policies, end hooks, run-limit keys and a scan of each body. It opens no database connection.
 
-`horsies check app:app --live` also reads the database and the PostgreSQL server settings. It reports, for example, that no schema exists yet, that the connections of the fleet exceed the server limit, or that workers disagree on a task. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/) for the server settings.
+`horsies check app:app --live` also reads the database and the PostgreSQL server settings. It reports, for example, that no schema exists yet, that one worker needs more connections than the server allows, or that workers disagree on a task. See [Remote PostgreSQL](/horsies/configuration/remote-postgres/) for the server settings.
 
 | Exit code | Meaning |
 |-----------|---------|
-| 0 | No finding. |
+| 0 | No problem and no finding. |
 | 1 | Findings only. |
-| 2 | At least one problem. |
+| 2 | At least one problem, or the database refused the live check. |
 | 3 | A transient error. The same command may succeed later. |
-| 64 | The command line is wrong. |
 | 5 | Importing the app raised. |
+| 64 | The command line is wrong. |
 
 A finding does not stop `create` or a worker. A static problem (a result of `horsies check` without `--live`) refuses `create`. A live problem is a result of `check --live`: it does not stop a worker, and it needs a decision.
 

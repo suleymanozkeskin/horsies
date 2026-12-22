@@ -34,7 +34,7 @@ exit code, also for `check`.
 | Command | Does |
 |---|---|
 | `worker` | Serves the worker until a stop signal or a drain request. The config must have a `Worker`. |
-| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, and each problem and finding on standard error. |
+| `check` | Checks the definitions with no database. Prints `check passed: <definitions> definitions, <builders> builders` and the used defaults on standard output, and three lines for each problem and finding on standard error. |
 | `check --live` | Runs the static check; when it passes, runs the live check against the database. |
 | `--help`, `-h` | Prints the usage and exits 0. |
 | `--version` | Prints the version and exits 0. |
@@ -42,6 +42,19 @@ exit code, also for `check`.
 Any other command line prints the usage on standard error and exits 64. A command takes no word after it; an unknown
 flag is refused before any command runs. The static check is the same pure function as `horsies::check(&definitions)`;
 the live check is the same as `app.ops().check_live().await`.
+
+The three lines of a problem name what is wrong, where to change it, and the suggested fix:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> src/tasks.rs:18:1
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+A problem with no place in the code gives `--> no source:` and its cause, for example
+`no source: a setting of the database server`. `check --live` prints `installation id: <id>` on standard output, then
+`live check passed` or the problems and findings of the database. A live check that did not run prints one line on
+standard error: `transient error (<CODE>): <detail>` or `deploy error (<CODE>): <detail>`.
 
 ## Exit Codes
 
@@ -67,7 +80,7 @@ When `Client::create` refuses the definitions or the config, `create_and_run` pr
 
 A `worker` exits when it receives a stop signal or a drain request from `app.ops().drain_worker(..)`. Its result is the
 `WorkerStopped` or `ServeReason` of `app.serve().await`. A worker with no group for a task mode, or a definition that a
-served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code and the subject of each problem.
+served definition uses but does not list, is a refused config. `Client::create` returns its problem list, with the code, the subject, the detail and the location of each problem.
 See [App Config](/horsies/rust/configuration/app-config/) and [Worker Setup](/horsies/rust/workers/worker-setup/).
 
 ## Check Without the Command Line

@@ -1,34 +1,22 @@
 # Contributing
 
-## Task terminalization boundary
+## The end of a task run
 
-A transition of `horsies_tasks.status` to `COMPLETED`, `FAILED`, `CANCELLED`,
-or `EXPIRED` must use the lifecycle boundary of the core:
+One SQL function writes the end of a task run: `horsies_end_task_run_batch` in
+`core/baseline/0004_task_functions.sql`. It inserts the row of
+`horsies_task_run_ends`, and for an attempt that is retried the row of
+`horsies_task_run_superseded_attempts`.
 
-1. Define or extend an exhaustive command in
-   `core/src/core/lifecycle/commands.rs` (`TerminalizationCommand`).
-2. Execute it through `core/src/broker/terminalization.rs`.
-3. Define the database mutation only in the baseline SQL functions
-   (`core/baseline/`).
-4. Return a typed outcome (`TerminalizationOutcome`,
-   `core/src/core/lifecycle/outcomes.rs`). Expected race outcomes are data,
-   not exceptions or row-count interpretation.
-5. Add the operation to the lifecycle matrix and exercise its applied,
-   replay, refusal, lost-claim, and absence cases as applicable.
+1. Call it through `core/src/broker/terminalization.rs`. Put a change of what
+   ends a run into the function, not into a statement beside it.
+2. Return a typed outcome for each item (`EndTaskRunItemOutcome`). An expected
+   race, for example a lost claim, is an outcome and not an error.
+3. Write the row of `horsies_feed_pending` in the same SQL statement as the
+   end.
 
-Do not add a direct terminal-status update to a broker, worker, monitoring,
-workflow, or model module. Callers own transaction composition for attempt and
-workflow-node writes; terminalization functions never commit.
-
-`core/tests/writer_inventory.rs` enforces the database-program boundary.
-`core/src/broker/terminalization_matrix.rs` executes the transition matrix
-against PostgreSQL, and
-`core/src/broker/lifecycle_tests/terminal_writer_characterization.rs` names,
-for each terminalization kind, one test where its writer applies and one
-where it refuses. `clients/python/tests/lifecycle_matrix.py` declares the
-sixteen terminal writer contracts, and
-`clients/python/tests/unit/test_lifecycle_matrix.py` checks the declaration
-against the baseline SQL functions.
+`core/tests/writer_inventory.rs` enforces the rules: it refuses a second writer
+of the two tables in the baseline SQL and in `core/src/`, and it checks the
+functions of an installed database.
 
 ## Test database configuration
 
