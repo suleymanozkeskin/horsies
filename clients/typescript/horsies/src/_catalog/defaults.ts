@@ -2,7 +2,7 @@
 
 export const CLIENT_DEFAULTS = {
   database: {
-    poolSize: 5,
+    poolSize: 15,
     acquireTimeoutSeconds: 30,
     recycleAfterSeconds: 1800,
     tcpUserTimeoutSeconds: 30,
@@ -38,7 +38,7 @@ export const CLIENT_DEFAULTS = {
   },
 } as const;
 
-export const DATABASE_POOL_SIZE = 5;
+export const DATABASE_POOL_SIZE = 15;
 
 export const DATABASE_ACQUIRE_TIMEOUT_SECONDS = 30;
 
@@ -82,7 +82,7 @@ export const QUEUE_DEFAULT_PRIORITY = 50;
 
 export const WIRE_META_MAXIMUM = 7_517_423;
 
-export const CONTEXT_WIRE_META_MAXIMUM = 75_120_527;
+export const CONTEXT_WIRE_META_MAXIMUM = 92_310_527;
 
 export const TEST_WIRE_META_MAXIMUM = 256;
 
@@ -124,4 +124,4 @@ export const RUN_UNTIL_IDLE_STEPS_MAXIMUM = 1_000_000;
 
 export const EVENT_CONTRACT_VERSION = 25;
 
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 23;

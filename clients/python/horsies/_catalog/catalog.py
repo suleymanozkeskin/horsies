@@ -425,7 +425,7 @@ class RefusalCode(Enum):
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
     DATABASE_CONNECTION_SETTINGS_UNREADABLE = 'DATABASE_CONNECTION_SETTINGS_UNREADABLE'
-    """`PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads no file; the files are read at the first connect, so this shows at the first call that needs the database. `detail` names the source."""
+    """`PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads none of these files; they are read at the first connect, so this shows at the first call that needs the database. `detail` names the source."""
 
     RUN_LIMIT_DEFINITION_CONFLICT = 'RUN_LIMIT_DEFINITION_CONFLICT'
     """A run limit of the definitions differs from the run limit that the database stores under its name (reuse time, behavior when full, key field or scope). `detail` names the field."""
@@ -548,6 +548,9 @@ class RefusalCode(Enum):
 
     TASK_NOT_QUEUED = 'TASK_NOT_QUEUED'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
+
+    DATABASE_CONNECTION_VARIABLE_REFUSED = 'DATABASE_CONNECTION_VARIABLE_REFUSED'
+    """A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do."""
 
     INPUT_REFUSED = 'INPUT_REFUSED'
     """Two workflow declarations have the same name. A workflow is declared once.
@@ -696,6 +699,9 @@ class RefusalCode(Enum):
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     ID_GENERATION_FAILED = 'ID_GENERATION_FAILED'
+    """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
+
+    TEXT_HAS_NUL = 'TEXT_HAS_NUL'
     """The code of an `InvalidCall` refusal: a call argument failed its boundary check."""
 
     KEY_CONFLICT = 'KEY_CONFLICT'
@@ -956,6 +962,19 @@ class DefectCauseCode(Enum):
     CALLER_TRANSACTION_NOT_ABORTED = 'CALLER_TRANSACTION_NOT_ABORTED'
     """A failed call in the caller's transaction could not be made to leave
     the transaction able only to roll back.
+    """
+
+    WORKER_START_REFUSED = 'WORKER_START_REFUSED'
+    """The worker did not start, and no code of serve names the cause."""
+
+    CALLER_DRIVER_FAILED = 'CALLER_DRIVER_FAILED'
+    """The driver of the caller's transaction failed a statement by itself:
+    the error did not come from the server.
+    """
+
+    TEST_RUNTIME_STEP_FAILED = 'TEST_RUNTIME_STEP_FAILED'
+    """A test runtime could not go on, for a cause that no database condition
+    clears.
     """
 
 
@@ -1241,7 +1260,7 @@ class CheckProblemCode(Enum):
     """The check problem `OBSERVED_RUN_NOT_IN_DEFINITIONS`."""
 
     SENT_RUN_NOT_IN_DEFINITIONS = 'SENT_RUN_NOT_IN_DEFINITIONS'
-    """The check problem `SENT_RUN_NOT_IN_DEFINITIONS`."""
+    """The body of a durable function sends or starts a run of a definition that is not listed."""
 
     END_HOOK_CYCLE = 'END_HOOK_CYCLE'
     """The check problem `END_HOOK_CYCLE`."""
@@ -1423,6 +1442,15 @@ class CheckProblemCode(Enum):
     WAIT_TARGETS_NOT_DECLARED = 'WAIT_TARGETS_NOT_DECLARED'
     """A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`."""
 
+    NAME_TEXT_INVALID = 'NAME_TEXT_INVALID'
+    """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
+
+    ON_STOP_REQUEST_ON_SHARED_TASK = 'ON_STOP_REQUEST_ON_SHARED_TASK'
+    """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
+
+    ERROR_DATA_MEMBER_RESERVED = 'ERROR_DATA_MEMBER_RESERVED'
+    """The data of a declared error has a member `kind`. A declared error of the TypeScript client is one flat object whose `kind` is the code of the error, so the member would replace the code."""
+
 
 class ClientFamily(Enum):
     """The client library that installed a database."""
@@ -1459,6 +1487,8 @@ class BuiltInCode(Enum):
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT'
 
     INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE'
+
+    STEP_TRANSACTION_ABORTED = 'STEP_TRANSACTION_ABORTED'
 
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS'
 
@@ -1988,7 +2018,11 @@ class CrashPoint(Enum):
 
     AFTER_FRONTIER_COMMIT = 'AFTER_FRONTIER_COMMIT'
 
+    AFTER_RECORDED_CALL_COMMIT = 'AFTER_RECORDED_CALL_COMMIT'
+
     BEFORE_DATABASE_STEP_COMMIT = 'BEFORE_DATABASE_STEP_COMMIT'
+
+    AFTER_SEGMENT_COMMIT = 'AFTER_SEGMENT_COMMIT'
 
     AFTER_QUARANTINE_COMMIT = 'AFTER_QUARANTINE_COMMIT'
 

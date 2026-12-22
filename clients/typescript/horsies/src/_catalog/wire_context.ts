@@ -597,11 +597,6 @@ export interface CtxRunChildReqDeadlineOfVersion {
   readonly kind: "of_version";
 }
 
-export interface CtxRunChildReqDeadlineAt {
-  readonly kind: "at";
-  readonly instant: number;
-}
-
 export interface CtxRunChildReqDeadlineAfterDue {
   readonly kind: "after_due";
   readonly duration: number;
@@ -613,7 +608,6 @@ export interface CtxRunChildReqDeadlineNoDeadline {
 
 export type CtxRunChildReqDeadline =
   | CtxRunChildReqDeadlineOfVersion
-  | CtxRunChildReqDeadlineAt
   | CtxRunChildReqDeadlineAfterDue
   | CtxRunChildReqDeadlineNoDeadline;
 
@@ -694,11 +688,6 @@ export interface CtxStartChildReqDeadlineOfVersion {
   readonly kind: "of_version";
 }
 
-export interface CtxStartChildReqDeadlineAt {
-  readonly kind: "at";
-  readonly instant: number;
-}
-
 export interface CtxStartChildReqDeadlineAfterDue {
   readonly kind: "after_due";
   readonly duration: number;
@@ -710,7 +699,6 @@ export interface CtxStartChildReqDeadlineNoDeadline {
 
 export type CtxStartChildReqDeadline =
   | CtxStartChildReqDeadlineOfVersion
-  | CtxStartChildReqDeadlineAt
   | CtxStartChildReqDeadlineAfterDue
   | CtxStartChildReqDeadlineNoDeadline;
 
@@ -725,11 +713,18 @@ export interface CtxStartChildReq {
   readonly deadline?: CtxStartChildReqDeadline | null | undefined;
 }
 
+export interface CtxStartChildAnsRefused {
+  readonly errorCode: string;
+  readonly errorMessage: string | null;
+  readonly endedAt: number | null;
+}
+
 export interface CtxStartChildAns {
   readonly stepSeq: number;
   readonly kind: "QUEUED_TASK" | "INLINE_TASK" | "DATABASE_TASK" | "CHILD_WORKFLOW" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "SIGNAL_REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FIRST" | "WAIT_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN_NODE" | "SEND" | "START";
   readonly taskRunId: string | null;
   readonly childWorkflowRunId: string | null;
+  readonly refused: CtxStartChildAnsRefused | null;
 }
 
 export interface CtxSleepReqTargetAfterDuration {
@@ -1952,18 +1947,7 @@ export interface CtxReplyReq {
   readonly plainValue: Uint8Array;
 }
 
-export interface CtxReplyAnsReplied {
-  readonly kind: "replied";
-}
-
-export interface CtxReplyAnsAlreadyReplied {
-  readonly kind: "already_replied";
-  readonly repliedAtMicros: number;
-}
-
-export type CtxReplyAns =
-  | CtxReplyAnsReplied
-  | CtxReplyAnsAlreadyReplied;
+export interface CtxReplyAns {}
 
 export interface CtxRequestEndReqTargetRetentionDays {
   readonly kind: "days";
@@ -1988,8 +1972,27 @@ export interface CtxRequestEndReqTarget {
   readonly retention: CtxRequestEndReqTargetRetention;
 }
 
+export interface CtxRequestEndReqExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxRequestEndReqExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxRequestEndReqExpectedDefinition =
+  | CtxRequestEndReqExpectedDefinitionNamed
+  | CtxRequestEndReqExpectedDefinitionNotKnown;
+
+export interface CtxRequestEndReqExpected {
+  readonly definition: CtxRequestEndReqExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxRequestEndReq {
   readonly target: CtxRequestEndReqTarget;
+  readonly expected: CtxRequestEndReqExpected;
   readonly window: number;
   readonly reason: string;
 }
@@ -2089,6 +2092,24 @@ export interface CtxCommandWorkflowRunReqTarget {
   readonly retention: CtxCommandWorkflowRunReqTargetRetention;
 }
 
+export interface CtxCommandWorkflowRunReqExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxCommandWorkflowRunReqExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxCommandWorkflowRunReqExpectedDefinition =
+  | CtxCommandWorkflowRunReqExpectedDefinitionNamed
+  | CtxCommandWorkflowRunReqExpectedDefinitionNotKnown;
+
+export interface CtxCommandWorkflowRunReqExpected {
+  readonly definition: CtxCommandWorkflowRunReqExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxCommandWorkflowRunReqActionPause {
   readonly kind: "pause";
 }
@@ -2127,6 +2148,7 @@ export type CtxCommandWorkflowRunReqAction =
 
 export interface CtxCommandWorkflowRunReq {
   readonly target: CtxCommandWorkflowRunReqTarget;
+  readonly expected: CtxCommandWorkflowRunReqExpected;
   readonly action: CtxCommandWorkflowRunReqAction;
   readonly reason: string;
 }
@@ -2264,8 +2286,22 @@ export interface CtxCancelTaskRunReqTarget {
   readonly retention: CtxCancelTaskRunReqTargetRetention;
 }
 
+export interface CtxCancelTaskRunReqExpectedNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxCancelTaskRunReqExpectedNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxCancelTaskRunReqExpected =
+  | CtxCancelTaskRunReqExpectedNamed
+  | CtxCancelTaskRunReqExpectedNotKnown;
+
 export interface CtxCancelTaskRunReq {
   readonly target: CtxCancelTaskRunReqTarget;
+  readonly expected: CtxCancelTaskRunReqExpected;
   readonly scope: "STOP_IF_RUNNING" | "ONLY_IF_NOT_RUNNING";
   readonly reason: string;
 }
@@ -2296,8 +2332,14 @@ export interface CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun {
   readonly workflowRunId: string;
 }
 
+export interface CtxCancelTaskRunAnsRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
+}
+
 export interface CtxCancelTaskRunAnsAbsent {
   readonly kind: "absent";
+  readonly reason: "RUN_NOT_FOUND" | "RUN_DROPPED_BY_RETENTION" | "RUN_NOT_FOUND_MAY_STILL_COMMIT";
 }
 
 export type CtxCancelTaskRunAns =
@@ -2306,6 +2348,7 @@ export type CtxCancelTaskRunAns =
   | CtxCancelTaskRunAnsAlreadyEnded
   | CtxCancelTaskRunAnsRefusedTaskRunning
   | CtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun
+  | CtxCancelTaskRunAnsRunOfAnotherDefinition
   | CtxCancelTaskRunAnsAbsent;
 
 export interface CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays {
@@ -2331,10 +2374,28 @@ export interface CtxReadOtherRunReqTargetWorkflowRunRun {
   readonly retention: CtxReadOtherRunReqTargetWorkflowRunRunRetention;
 }
 
+export interface CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition =
+  | CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed
+  | CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown;
+
+export interface CtxReadOtherRunReqTargetWorkflowRunExpected {
+  readonly definition: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxReadOtherRunReqTargetWorkflowRun {
   readonly kind: "workflow_run";
   readonly run: CtxReadOtherRunReqTargetWorkflowRunRun;
-  readonly workflowName: string;
+  readonly expected: CtxReadOtherRunReqTargetWorkflowRunExpected;
 }
 
 export interface CtxReadOtherRunReqTargetTaskRunRunRetentionDays {
@@ -2360,10 +2421,23 @@ export interface CtxReadOtherRunReqTargetTaskRunRun {
   readonly retention: CtxReadOtherRunReqTargetTaskRunRunRetention;
 }
 
+export interface CtxReadOtherRunReqTargetTaskRunExpectedNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxReadOtherRunReqTargetTaskRunExpectedNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxReadOtherRunReqTargetTaskRunExpected =
+  | CtxReadOtherRunReqTargetTaskRunExpectedNamed
+  | CtxReadOtherRunReqTargetTaskRunExpectedNotKnown;
+
 export interface CtxReadOtherRunReqTargetTaskRun {
   readonly kind: "task_run";
   readonly run: CtxReadOtherRunReqTargetTaskRunRun;
-  readonly taskName: string;
+  readonly expected: CtxReadOtherRunReqTargetTaskRunExpected;
 }
 
 export type CtxReadOtherRunReqTarget =
@@ -2640,7 +2714,7 @@ export interface CtxReadOtherRunAnsWorkflowStateStateEndFailed {
 
 export interface CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 }
 
 export interface CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -2888,7 +2962,7 @@ export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause {
 
 export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 }
 
 export interface CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseCancel {
@@ -3023,7 +3097,7 @@ export interface CtxReadOtherRunAnsTaskStateStateStateEndedEnd {
   readonly workerId: number | null;
   readonly claimedAt: number | null;
   readonly beganAt: number | null;
-  readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | null;
+  readonly endedHow: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | null;
   readonly exitKind: "OS_SIGNAL" | "CORE_STOPPED" | "EXIT_CODE" | "PROTOCOL_VIOLATION" | "NOT_SEEN" | null;
   readonly exitValue: number | null;
   readonly cause: CtxReadOtherRunAnsTaskStateStateStateEndedEndCause;
@@ -3173,6 +3247,24 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun
   readonly retention: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention;
 }
 
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition =
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown;
+
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected {
+  readonly definition: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd {
   readonly kind: "end";
 }
@@ -3183,7 +3275,6 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun
 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue {
   readonly kind: "published_value";
-  readonly workflowName: string;
   readonly valueName: string;
 }
 
@@ -3195,6 +3286,7 @@ export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun {
   readonly kind: "workflow_run";
   readonly run: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun;
+  readonly expected: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected;
   readonly fact: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact;
 }
 
@@ -3221,13 +3313,25 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun 
   readonly retention: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention;
 }
 
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected =
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed
+  | CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown;
+
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd {
   readonly kind: "end";
 }
 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue {
   readonly kind: "published_value";
-  readonly taskName: string;
   readonly valueName: string;
 }
 
@@ -3238,6 +3342,7 @@ export type CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact =
 export interface CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun {
   readonly kind: "task_run";
   readonly run: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun;
+  readonly expected: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected;
   readonly fact: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact;
 }
 
@@ -3249,20 +3354,19 @@ export interface CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet {
   readonly kind: "not_seen_yet";
 }
 
-export interface CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq {
-  readonly kind: "state_change_seq";
-  readonly seq: number;
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken {
+  readonly kind: "token";
+  readonly token: string;
 }
 
-export interface CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount {
-  readonly kind: "publish_count";
-  readonly count: number;
+export interface CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable {
+  readonly kind: "not_readable";
 }
 
 export type CtxWaitFirstReqMembersItemChangeMemberObserveAfter =
   | CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet
-  | CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq
-  | CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount;
+  | CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken
+  | CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable;
 
 export interface CtxWaitFirstReqMembersItemChangeMemberObserve {
   readonly kind: "observe";
@@ -3696,7 +3800,7 @@ export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndFa
 
 export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 }
 
 export interface CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -3849,9 +3953,50 @@ export interface CtxWaitFirstAnsChangedAnswerObserved {
   readonly fact: CtxWaitFirstAnsChangedAnswerObservedFact;
 }
 
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound {
+  readonly kind: "run_not_found";
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit {
+  readonly kind: "run_not_found_may_still_commit";
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention {
+  readonly kind: "run_dropped_by_retention";
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
+  readonly kind: "wait_target_runs_inside_wake_up";
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared {
+  readonly kind: "published_value_not_declared";
+  readonly valueName: string;
+  readonly definition: string;
+}
+
+export interface CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun {
+  readonly kind: "token_of_another_run";
+  readonly cause: "ANOTHER_RUN" | "OF_PUBLISHED_VALUE" | "OF_STATE" | "ANOTHER_VALUE" | "NOT_READABLE";
+}
+
+export type CtxWaitFirstAnsChangedAnswerRefusedRefusal =
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared
+  | CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun;
+
 export interface CtxWaitFirstAnsChangedAnswerRefused {
   readonly kind: "refused";
-  readonly refusal: "RUN_NOT_FOUND" | "RUN_NOT_FOUND_MAY_STILL_COMMIT" | "RUN_DROPPED_BY_RETENTION" | "WAIT_TARGET_RUNS_INSIDE_WAKE_UP";
+  readonly refusal: CtxWaitFirstAnsChangedAnswerRefusedRefusal;
 }
 
 export interface CtxWaitFirstAnsChangedAnswerReplied {
@@ -3962,6 +4107,24 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRu
   readonly retention: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRunRetention;
 }
 
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition =
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown;
+
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected {
+  readonly definition: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition;
+  readonly form: "GRAPH" | "DURABLE_FUNCTION";
+}
+
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd {
   readonly kind: "end";
 }
@@ -3972,7 +4135,6 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFa
 
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue {
   readonly kind: "published_value";
-  readonly workflowName: string;
   readonly valueName: string;
 }
 
@@ -3984,6 +4146,7 @@ export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact =
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun {
   readonly kind: "workflow_run";
   readonly run: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun;
+  readonly expected: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected;
   readonly fact: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact;
 }
 
@@ -4010,13 +4173,25 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun {
   readonly retention: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRunRetention;
 }
 
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed {
+  readonly kind: "named";
+  readonly name: string;
+}
+
+export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown {
+  readonly kind: "not_known";
+}
+
+export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected =
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed
+  | CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown;
+
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd {
   readonly kind: "end";
 }
 
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue {
   readonly kind: "published_value";
-  readonly taskName: string;
   readonly valueName: string;
 }
 
@@ -4027,6 +4202,7 @@ export type CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact =
 export interface CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun {
   readonly kind: "task_run";
   readonly run: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun;
+  readonly expected: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected;
   readonly fact: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact;
 }
 
@@ -4038,20 +4214,19 @@ export interface CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet {
   readonly kind: "not_seen_yet";
 }
 
-export interface CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq {
-  readonly kind: "state_change_seq";
-  readonly seq: number;
+export interface CtxWaitAllReqMembersItemChangeMemberObserveAfterToken {
+  readonly kind: "token";
+  readonly token: string;
 }
 
-export interface CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount {
-  readonly kind: "publish_count";
-  readonly count: number;
+export interface CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable {
+  readonly kind: "not_readable";
 }
 
 export type CtxWaitAllReqMembersItemChangeMemberObserveAfter =
   | CtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet
-  | CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq
-  | CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount;
+  | CtxWaitAllReqMembersItemChangeMemberObserveAfterToken
+  | CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable;
 
 export interface CtxWaitAllReqMembersItemChangeMemberObserve {
   readonly kind: "observe";
@@ -4485,7 +4660,7 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflo
 
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn {
   readonly kind: "built_in";
-  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
+  readonly code: "UNHANDLED_EXCEPTION" | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME" | "TASK_EXCEPTION" | "WORKER_CRASHED" | "DATABASE_ERROR" | "WORKER_RESOLUTION_ERROR" | "WORKER_SERIALIZATION_ERROR" | "RESULT_DESERIALIZATION_ERROR" | "RUN_ENQUEUE_FAILED" | "CHILD_GRAPH_LOAD_FAILED" | "RUN_RECOVERY_LIMIT_REACHED" | "CHILD_GRAPH_DEPTH_LIMIT_REACHED" | "TASK_BLOCKED_LOOP" | "RUN_START_INCOMPLETE" | "START_REFUSED" | "GRAPH_CONTEXT_MISSING_ID" | "NODE_NOT_IN_CONTEXT" | "NO_TYPE_AVAILABLE" | "WAIT_TIMEOUT" | "TASK_NOT_FOUND" | "RUN_NOT_FOUND" | "NODE_NOT_FOUND" | "RESULT_NOT_AVAILABLE" | "RESULT_NOT_READY" | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED" | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET" | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH";
 }
 
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeWorkflowFailureCause {
@@ -4638,9 +4813,50 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved {
   readonly fact: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFact;
 }
 
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound {
+  readonly kind: "run_not_found";
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit {
+  readonly kind: "run_not_found_may_still_commit";
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention {
+  readonly kind: "run_dropped_by_retention";
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
+  readonly kind: "wait_target_runs_inside_wake_up";
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared {
+  readonly kind: "published_value_not_declared";
+  readonly valueName: string;
+  readonly definition: string;
+}
+
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun {
+  readonly kind: "token_of_another_run";
+  readonly cause: "ANOTHER_RUN" | "OF_PUBLISHED_VALUE" | "OF_STATE" | "ANOTHER_VALUE" | "NOT_READABLE";
+}
+
+export type CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal =
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun;
+
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused {
   readonly kind: "refused";
-  readonly refusal: "RUN_NOT_FOUND" | "RUN_NOT_FOUND_MAY_STILL_COMMIT" | "RUN_DROPPED_BY_RETENTION" | "WAIT_TARGET_RUNS_INSIDE_WAKE_UP";
+  readonly refusal: CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal;
 }
 
 export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied {
@@ -4826,7 +5042,7 @@ export interface CtxUnansweredReplyFailedErrorWorkflowFailed {
 export interface CtxUnansweredReplyFailedErrorInvalidCall {
   readonly class: "invalid_call";
   readonly detail: string;
-  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED";
+  readonly code: "INPUT_REFUSED" | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "BYTE_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "NAME_INVALID" | "TEXT_FORM_MALFORMED" | "TEXT_OF_ANOTHER_KIND" | "TEXT_FROM_NEWER_FORMAT" | "TEXT_OF_ANOTHER_DEFINITION" | "SIGNAL_NOT_DECLARED" | "PUBLISHED_VALUE_NOT_DECLARED" | "NOT_A_FIRE_TIME_OF_PATTERN" | "WORKER_CONFIG_MISSING" | "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "DURATION_OVER_MAXIMUM" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN" | "APP_DATABASE_NOT_IN_CONFIG" | "CURSOR_OF_ANOTHER_LIST" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "CALL_OF_ANOTHER_DATABASE" | "FEED_START_POSITION_OUT_OF_RANGE" | "RUN_LIMIT_HAS_NO_KEY_FIELD" | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "STEP_NOT_IN_SEGMENT" | "RUN_LIMIT_KEY_MISSING" | "ERROR_CODE_TEXT_INVALID" | "END_HOOK_TARGET_NOT_QUEUED_TASK" | "RUN_LIMIT_KEY_ON_END_HOOK_TARGET" | "WAIT_NEEDS_UNTIL" | "WAIT_ALL_SIGNAL_NOT_EARLY" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_NOT_WHOLE_MICROSECONDS" | "SIGNAL_NAME_RESERVED" | "WINDOW_ENDS_BEFORE_START" | "BATCH_EMPTY" | "QUEUE_NAME_INVALID" | "CALL_STORAGE_MISMATCH" | "INPUT_NOT_JSON" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
   readonly field: "key" | "key.keep" | "task" | "workflow" | "input" | "delay" | "deadline" | "priority" | "retention" | "payload" | "match_key" | "dedup_key" | "run" | "source" | "reason" | "items" | "name" | "target" | "pattern" | "timezone" | "catch_up" | "deadline_after" | "fire_time" | "page_size" | "after" | "from_at" | "to_at" | "max_open" | "role" | "start" | "max_lag" | "max_wait" | "filter" | "worker" | "version" | "max_runs" | "handler" | "allow_commands" | "definitions" | "database" | "connection" | "lost" | "call" | "published" | "sent" | "step" | "scope" | "running_steps" | "quarantine" | "window" | "chunk" | "value" | "until" | "end_hooks" | "when_parent_ends" | "received" | "pending" | "on_signal" | "patch" | "compute" | "members" | "state" | "before" | "end" | "reasons" | "id" | "text" | "url" | "point" | "by" | "stand_in" | "max_steps" | "wake_up_crash_limit" | "error_code";
 }
 
@@ -4944,7 +5160,7 @@ export interface CtxUnansweredReplyFailed {
 export interface CtxUnansweredReplyDefect {
   readonly reply: "defect";
   readonly subject: string;
-  readonly causeCode: "APP_CALL_INSIDE_WORKER_CHILD_PROCESS" | "BLOCKING_CLIENT_ON_EVENT_LOOP" | "CLIENT_CALL_INSIDE_HOST_CALLBACK" | "CLIENT_USED_AFTER_CLOSE" | "CLIENT_CLOSED_DURING_CALL" | "UNRECOGNIZED_SQL_STATE" | "STORED_VALUE_CORRUPT" | "CONTRACT_BROKEN" | "REFUSAL_OUTSIDE_CALL_CONTRACT" | "CALL_SHAPE_REFUSED" | "PROCESS_FORKED_AFTER_RUNTIME_START" | "PROCESS_RUNTIME_START_REFUSED" | "LOST_REPLY_NOT_ARMABLE" | "NOTICE_HANDLER_WITHOUT_WORKER" | "NOTICE_HANDLER_AFTER_SERVE_STARTED" | "NOTICE_HANDLER_LIMIT_REACHED" | "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS" | "SUSPEND_TOKEN_WITHOUT_SUSPEND" | "ATTEMPT_PUBLISH_IN_INLINE_STEP" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "DECLARED_ERROR_NOT_IN_UNION" | "HOST_CALLBACK_TIMED_OUT" | "TEST_RUNTIME_RECOVERY_FAILED" | "CORE_PANICKED" | "CALLER_TRANSACTION_NOT_ABORTED";
+  readonly causeCode: "APP_CALL_INSIDE_WORKER_CHILD_PROCESS" | "BLOCKING_CLIENT_ON_EVENT_LOOP" | "CLIENT_CALL_INSIDE_HOST_CALLBACK" | "CLIENT_USED_AFTER_CLOSE" | "CLIENT_CLOSED_DURING_CALL" | "UNRECOGNIZED_SQL_STATE" | "STORED_VALUE_CORRUPT" | "CONTRACT_BROKEN" | "REFUSAL_OUTSIDE_CALL_CONTRACT" | "CALL_SHAPE_REFUSED" | "PROCESS_FORKED_AFTER_RUNTIME_START" | "PROCESS_RUNTIME_START_REFUSED" | "LOST_REPLY_NOT_ARMABLE" | "NOTICE_HANDLER_WITHOUT_WORKER" | "NOTICE_HANDLER_AFTER_SERVE_STARTED" | "NOTICE_HANDLER_LIMIT_REACHED" | "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS" | "SUSPEND_TOKEN_WITHOUT_SUSPEND" | "ATTEMPT_PUBLISH_IN_INLINE_STEP" | "NODE_VALUE_USED_OUTSIDE_INPUT" | "DECLARED_ERROR_NOT_IN_UNION" | "HOST_CALLBACK_TIMED_OUT" | "TEST_RUNTIME_RECOVERY_FAILED" | "CORE_PANICKED" | "CALLER_TRANSACTION_NOT_ABORTED" | "WORKER_START_REFUSED" | "CALLER_DRIVER_FAILED" | "TEST_RUNTIME_STEP_FAILED";
   readonly cause: string;
 }
 
@@ -6339,13 +6555,6 @@ function encCtxRunChildReqDeadlineOfVersion(_val: CtxRunChildReqDeadlineOfVersio
   return {};
 }
 
-function encCtxRunChildReqDeadlineAt(val: CtxRunChildReqDeadlineAt, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["instant"] = enc.epochMicros(val.instant);
-
-  return obj;
-}
-
 function encCtxRunChildReqDeadlineAfterDue(val: CtxRunChildReqDeadlineAfterDue, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["duration"] = enc.micros(val.duration);
@@ -6361,8 +6570,6 @@ function encCtxRunChildReqDeadline(val: CtxRunChildReqDeadline, enc: WireEncoder
   switch (val.kind) {
     case "of_version":
       return { kind: "of_version", ...encCtxRunChildReqDeadlineOfVersion(val, enc) };
-    case "at":
-      return { kind: "at", ...encCtxRunChildReqDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxRunChildReqDeadlineAfterDue(val, enc) };
     case "no_deadline":
@@ -6555,13 +6762,6 @@ function encCtxStartChildReqDeadlineOfVersion(_val: CtxStartChildReqDeadlineOfVe
   return {};
 }
 
-function encCtxStartChildReqDeadlineAt(val: CtxStartChildReqDeadlineAt, enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["instant"] = enc.epochMicros(val.instant);
-
-  return obj;
-}
-
 function encCtxStartChildReqDeadlineAfterDue(val: CtxStartChildReqDeadlineAfterDue, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["duration"] = enc.micros(val.duration);
@@ -6577,8 +6777,6 @@ function encCtxStartChildReqDeadline(val: CtxStartChildReqDeadline, enc: WireEnc
   switch (val.kind) {
     case "of_version":
       return { kind: "of_version", ...encCtxStartChildReqDeadlineOfVersion(val, enc) };
-    case "at":
-      return { kind: "at", ...encCtxStartChildReqDeadlineAt(val, enc) };
     case "after_due":
       return { kind: "after_due", ...encCtxStartChildReqDeadlineAfterDue(val, enc) };
     case "no_deadline":
@@ -6619,6 +6817,27 @@ function encCtxStartChildReq(val: CtxStartChildReq, enc: WireEncoder): Record<st
   return obj;
 }
 
+function decCtxStartChildAnsRefused(raw: WireJson | undefined, dec: WireDecoder): CtxStartChildAnsRefused {
+  const obj = dec.expectObject(raw, "CtxStartChildAnsRefused");
+
+  if (!Object.hasOwn(obj, "error_code")) {
+    throw new WireDecodeError("missing member CtxStartChildAnsRefused.error_code");
+  }
+
+  const rawErrorCode = obj["error_code"];
+  const fErrorCode = dec.expectStr(rawErrorCode, "CtxStartChildAnsRefused.error_code");
+  const rawErrorMessage = obj["error_message"];
+  const fErrorMessage = rawErrorMessage === undefined || rawErrorMessage === null ? null : dec.expectStr(rawErrorMessage, "CtxStartChildAnsRefused.error_message");
+  const rawEndedAt = obj["ended_at"];
+  const fEndedAt = rawEndedAt === undefined || rawEndedAt === null ? null : dec.expectEpochMicros(rawEndedAt, "CtxStartChildAnsRefused.ended_at");
+
+  return {
+    errorCode: fErrorCode,
+    errorMessage: fErrorMessage,
+    endedAt: fEndedAt,
+  };
+}
+
 function decCtxStartChildAns(raw: WireJson | undefined, dec: WireDecoder): CtxStartChildAns {
   const obj = dec.expectObject(raw, "CtxStartChildAns");
 
@@ -6639,12 +6858,15 @@ function decCtxStartChildAns(raw: WireJson | undefined, dec: WireDecoder): CtxSt
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "CtxStartChildAns.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];
   const fChildWorkflowRunId = rawChildWorkflowRunId === undefined || rawChildWorkflowRunId === null ? null : dec.expectUuid(rawChildWorkflowRunId, "CtxStartChildAns.child_workflow_run_id");
+  const rawRefused = obj["refused"];
+  const fRefused = rawRefused === undefined || rawRefused === null ? null : decCtxStartChildAnsRefused(rawRefused, dec);
 
   return {
     stepSeq: fStepSeq,
     kind: fKind,
     taskRunId: fTaskRunId,
     childWorkflowRunId: fChildWorkflowRunId,
+    refused: fRefused,
   };
 }
 
@@ -9942,40 +10164,10 @@ function encCtxReplyReq(val: CtxReplyReq, enc: WireEncoder): Record<string, Wire
   return obj;
 }
 
-function decCtxReplyAnsReplied(raw: WireJson | undefined, dec: WireDecoder): CtxReplyAnsReplied {
-  dec.expectObject(raw, "CtxReplyAnsReplied");
-
-  return { kind: "replied" };
-}
-
-function decCtxReplyAnsAlreadyReplied(raw: WireJson | undefined, dec: WireDecoder): CtxReplyAnsAlreadyReplied {
-  const obj = dec.expectObject(raw, "CtxReplyAnsAlreadyReplied");
-
-  if (!Object.hasOwn(obj, "replied_at_micros")) {
-    throw new WireDecodeError("missing member CtxReplyAnsAlreadyReplied.replied_at_micros");
-  }
-
-  const rawRepliedAtMicros = obj["replied_at_micros"];
-  const fRepliedAtMicros = dec.expectEpochMicros(rawRepliedAtMicros, "CtxReplyAnsAlreadyReplied.replied_at_micros");
-
-  return {
-    kind: "already_replied",
-    repliedAtMicros: fRepliedAtMicros,
-  };
-}
-
 function decCtxReplyAns(raw: WireJson | undefined, dec: WireDecoder): CtxReplyAns {
-  const obj = dec.expectObject(raw, "CtxReplyAns");
-  const tagVal = dec.expectStr(obj["kind"], "CtxReplyAns.kind");
+  dec.expectObject(raw, "CtxReplyAns");
 
-  switch (tagVal) {
-    case "replied":
-      return decCtxReplyAnsReplied(obj, dec);
-    case "already_replied":
-      return decCtxReplyAnsAlreadyReplied(obj, dec);
-    default:
-      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxReplyAns`);
-  }
+  return {};
 }
 
 function encCtxRequestEndReqTargetRetentionDays(val: CtxRequestEndReqTargetRetentionDays, _enc: WireEncoder): Record<string, WireJson> {
@@ -10012,9 +10204,38 @@ function encCtxRequestEndReqTarget(val: CtxRequestEndReqTarget, enc: WireEncoder
   return obj;
 }
 
+function encCtxRequestEndReqExpectedDefinitionNamed(val: CtxRequestEndReqExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxRequestEndReqExpectedDefinitionNotKnown(_val: CtxRequestEndReqExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxRequestEndReqExpectedDefinition(val: CtxRequestEndReqExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxRequestEndReqExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxRequestEndReqExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxRequestEndReqExpected(val: CtxRequestEndReqExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxRequestEndReqExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxRequestEndReq(val: CtxRequestEndReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxRequestEndReqTarget(val.target, enc);
+  obj["expected"] = encCtxRequestEndReqExpected(val.expected, enc);
   obj["window"] = enc.micros(val.window);
   obj["reason"] = val.reason;
 
@@ -10276,6 +10497,34 @@ function encCtxCommandWorkflowRunReqTarget(val: CtxCommandWorkflowRunReqTarget, 
   return obj;
 }
 
+function encCtxCommandWorkflowRunReqExpectedDefinitionNamed(val: CtxCommandWorkflowRunReqExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxCommandWorkflowRunReqExpectedDefinitionNotKnown(_val: CtxCommandWorkflowRunReqExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxCommandWorkflowRunReqExpectedDefinition(val: CtxCommandWorkflowRunReqExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxCommandWorkflowRunReqExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxCommandWorkflowRunReqExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxCommandWorkflowRunReqExpected(val: CtxCommandWorkflowRunReqExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxCommandWorkflowRunReqExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxCommandWorkflowRunReqActionPause(_val: CtxCommandWorkflowRunReqActionPause, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
@@ -10332,6 +10581,7 @@ function encCtxCommandWorkflowRunReqAction(val: CtxCommandWorkflowRunReqAction, 
 function encCtxCommandWorkflowRunReq(val: CtxCommandWorkflowRunReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxCommandWorkflowRunReqTarget(val.target, enc);
+  obj["expected"] = encCtxCommandWorkflowRunReqExpected(val.expected, enc);
   obj["action"] = encCtxCommandWorkflowRunReqAction(val.action, enc);
   obj["reason"] = val.reason;
 
@@ -10722,9 +10972,30 @@ function encCtxCancelTaskRunReqTarget(val: CtxCancelTaskRunReqTarget, enc: WireE
   return obj;
 }
 
+function encCtxCancelTaskRunReqExpectedNamed(val: CtxCancelTaskRunReqExpectedNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxCancelTaskRunReqExpectedNotKnown(_val: CtxCancelTaskRunReqExpectedNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxCancelTaskRunReqExpected(val: CtxCancelTaskRunReqExpected, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxCancelTaskRunReqExpectedNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxCancelTaskRunReqExpectedNotKnown(val, enc) };
+  }
+}
+
 function encCtxCancelTaskRunReq(val: CtxCancelTaskRunReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["target"] = encCtxCancelTaskRunReqTarget(val.target, enc);
+  obj["expected"] = encCtxCancelTaskRunReqExpected(val.expected, enc);
   obj["scope"] = val.scope;
   obj["reason"] = val.reason;
 
@@ -10817,10 +11088,36 @@ function decCtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(raw: WireJson | undefi
   };
 }
 
-function decCtxCancelTaskRunAnsAbsent(raw: WireJson | undefined, dec: WireDecoder): CtxCancelTaskRunAnsAbsent {
-  dec.expectObject(raw, "CtxCancelTaskRunAnsAbsent");
+function decCtxCancelTaskRunAnsRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxCancelTaskRunAnsRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxCancelTaskRunAnsRunOfAnotherDefinition");
 
-  return { kind: "absent" };
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxCancelTaskRunAnsRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxCancelTaskRunAnsRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
+}
+
+function decCtxCancelTaskRunAnsAbsent(raw: WireJson | undefined, dec: WireDecoder): CtxCancelTaskRunAnsAbsent {
+  const obj = dec.expectObject(raw, "CtxCancelTaskRunAnsAbsent");
+
+  if (!Object.hasOwn(obj, "reason")) {
+    throw new WireDecodeError("missing member CtxCancelTaskRunAnsAbsent.reason");
+  }
+
+  const rawReason = obj["reason"];
+  const fReason = dec.expectChoice(rawReason, ["RUN_NOT_FOUND", "RUN_DROPPED_BY_RETENTION", "RUN_NOT_FOUND_MAY_STILL_COMMIT"] as const, "CtxCancelTaskRunAnsAbsent.reason");
+
+  return {
+    kind: "absent",
+    reason: fReason,
+  };
 }
 
 function decCtxCancelTaskRunAns(raw: WireJson | undefined, dec: WireDecoder): CtxCancelTaskRunAns {
@@ -10838,6 +11135,8 @@ function decCtxCancelTaskRunAns(raw: WireJson | undefined, dec: WireDecoder): Ct
       return decCtxCancelTaskRunAnsRefusedTaskRunning(obj, dec);
     case "task_run_is_step_of_workflow_run":
       return decCtxCancelTaskRunAnsTaskRunIsStepOfWorkflowRun(obj, dec);
+    case "run_of_another_definition":
+      return decCtxCancelTaskRunAnsRunOfAnotherDefinition(obj, dec);
     case "absent":
       return decCtxCancelTaskRunAnsAbsent(obj, dec);
     default:
@@ -10879,10 +11178,38 @@ function encCtxReadOtherRunReqTargetWorkflowRunRun(val: CtxReadOtherRunReqTarget
   return obj;
 }
 
+function encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown(_val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinition(val: CtxReadOtherRunReqTargetWorkflowRunExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxReadOtherRunReqTargetWorkflowRunExpected(val: CtxReadOtherRunReqTargetWorkflowRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxReadOtherRunReqTargetWorkflowRunExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxReadOtherRunReqTargetWorkflowRun(val: CtxReadOtherRunReqTargetWorkflowRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxReadOtherRunReqTargetWorkflowRunRun(val.run, enc);
-  obj["workflow_name"] = val.workflowName;
+  obj["expected"] = encCtxReadOtherRunReqTargetWorkflowRunExpected(val.expected, enc);
 
   return obj;
 }
@@ -10921,10 +11248,30 @@ function encCtxReadOtherRunReqTargetTaskRunRun(val: CtxReadOtherRunReqTargetTask
   return obj;
 }
 
+function encCtxReadOtherRunReqTargetTaskRunExpectedNamed(val: CtxReadOtherRunReqTargetTaskRunExpectedNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxReadOtherRunReqTargetTaskRunExpectedNotKnown(_val: CtxReadOtherRunReqTargetTaskRunExpectedNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxReadOtherRunReqTargetTaskRunExpected(val: CtxReadOtherRunReqTargetTaskRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxReadOtherRunReqTargetTaskRunExpectedNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxReadOtherRunReqTargetTaskRunExpectedNotKnown(val, enc) };
+  }
+}
+
 function encCtxReadOtherRunReqTargetTaskRun(val: CtxReadOtherRunReqTargetTaskRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxReadOtherRunReqTargetTaskRunRun(val.run, enc);
-  obj["task_name"] = val.taskName;
+  obj["expected"] = encCtxReadOtherRunReqTargetTaskRunExpected(val.expected, enc);
 
   return obj;
 }
@@ -11911,7 +12258,7 @@ function decCtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw:
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "STEP_TRANSACTION_ABORTED", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -12802,7 +13149,7 @@ function decCtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: WireJ
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "STEP_TRANSACTION_ABORTED", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -13251,7 +13598,7 @@ function decCtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: WireJson | undefi
   const rawBeganAt = obj["began_at"];
   const fBeganAt = rawBeganAt === undefined || rawBeganAt === null ? null : dec.expectEpochMicros(rawBeganAt, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.began_at");
   const rawEndedHow = obj["ended_how"];
-  const fEndedHow = rawEndedHow === undefined || rawEndedHow === null ? null : dec.expectChoice(rawEndedHow, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how");
+  const fEndedHow = rawEndedHow === undefined || rawEndedHow === null ? null : dec.expectChoice(rawEndedHow, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "STEP_TRANSACTION_ABORTED", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how");
   const rawExitKind = obj["exit_kind"];
   const fExitKind = rawExitKind === undefined || rawExitKind === null ? null : dec.expectChoice(rawExitKind, ["OS_SIGNAL", "CORE_STOPPED", "EXIT_CODE", "PROTOCOL_VIOLATION", "NOT_SEEN"] as const, "CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_kind");
   const rawExitValue = obj["exit_value"];
@@ -13630,6 +13977,34 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(v
   return obj;
 }
 
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
@@ -13640,7 +14015,6 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactS
 
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["workflow_name"] = val.workflowName;
   obj["value_name"] = val.valueName;
 
   return obj;
@@ -13660,6 +14034,7 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val.run, enc);
+  obj["expected"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val.expected, enc);
   obj["fact"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val.fact, enc);
 
   return obj;
@@ -13699,13 +14074,32 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: 
   return obj;
 }
 
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val, enc) };
+  }
+}
+
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(_val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
 
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["task_name"] = val.taskName;
   obj["value_name"] = val.valueName;
 
   return obj;
@@ -13723,6 +14117,7 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact(val:
 function encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunRun(val.run, enc);
+  obj["expected"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val.expected, enc);
   obj["fact"] = encCtxWaitFirstReqMembersItemChangeMemberObserveWatchedTaskRunFact(val.fact, enc);
 
   return obj;
@@ -13741,28 +14136,25 @@ function encCtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet(_val: C
   return {};
 }
 
-function encCtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxWaitFirstReqMembersItemChangeMemberObserveAfterToken(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterToken, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["seq"] = val.seq;
+  obj["token"] = val.token;
 
   return obj;
 }
 
-function encCtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["count"] = val.count;
-
-  return obj;
+function encCtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable(_val: CtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
 }
 
 function encCtxWaitFirstReqMembersItemChangeMemberObserveAfter(val: CtxWaitFirstReqMembersItemChangeMemberObserveAfter, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "not_seen_yet":
       return { kind: "not_seen_yet", ...encCtxWaitFirstReqMembersItemChangeMemberObserveAfterNotSeenYet(val, enc) };
-    case "state_change_seq":
-      return { kind: "state_change_seq", ...encCtxWaitFirstReqMembersItemChangeMemberObserveAfterStateChangeSeq(val, enc) };
-    case "publish_count":
-      return { kind: "publish_count", ...encCtxWaitFirstReqMembersItemChangeMemberObserveAfterPublishCount(val, enc) };
+    case "token":
+      return { kind: "token", ...encCtxWaitFirstReqMembersItemChangeMemberObserveAfterToken(val, enc) };
+    case "not_readable":
+      return { kind: "not_readable", ...encCtxWaitFirstReqMembersItemChangeMemberObserveAfterNotReadable(val, enc) };
   }
 }
 
@@ -15205,7 +15597,7 @@ function decCtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemF
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "STEP_TRANSACTION_ABORTED", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -15762,6 +16154,110 @@ function decCtxWaitFirstAnsChangedAnswerObserved(raw: WireJson | undefined, dec:
   };
 }
 
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound");
+
+  return { kind: "run_not_found" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit");
+
+  return { kind: "run_not_found_may_still_commit" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention");
+
+  return { kind: "run_dropped_by_retention" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
+  dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp");
+
+  return { kind: "wait_target_runs_inside_wake_up" };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition");
+
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared");
+
+  if (!Object.hasOwn(obj, "value_name")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name");
+  }
+
+  const rawValueName = obj["value_name"];
+  const fValueName = dec.expectStr(rawValueName, "CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.value_name");
+
+  if (!Object.hasOwn(obj, "definition")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition");
+  }
+
+  const rawDefinition = obj["definition"];
+  const fDefinition = dec.expectStr(rawDefinition, "CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared.definition");
+
+  return {
+    kind: "published_value_not_declared",
+    valueName: fValueName,
+    definition: fDefinition,
+  };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun");
+
+  if (!Object.hasOwn(obj, "cause")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause");
+  }
+
+  const rawCause = obj["cause"];
+  const fCause = dec.expectChoice(rawCause, ["ANOTHER_RUN", "OF_PUBLISHED_VALUE", "OF_STATE", "ANOTHER_VALUE", "NOT_READABLE"] as const, "CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun.cause");
+
+  return {
+    kind: "token_of_another_run",
+    cause: fCause,
+  };
+}
+
+function decCtxWaitFirstAnsChangedAnswerRefusedRefusal(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefusedRefusal {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefusedRefusal");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitFirstAnsChangedAnswerRefusedRefusal.kind");
+
+  switch (tagVal) {
+    case "run_not_found":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound(obj, dec);
+    case "run_not_found_may_still_commit":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
+    case "run_dropped_by_retention":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "wait_target_runs_inside_wake_up":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec);
+    case "run_of_another_definition":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(obj, dec);
+    case "published_value_not_declared":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(obj, dec);
+    case "token_of_another_run":
+      return decCtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitFirstAnsChangedAnswerRefusedRefusal`);
+  }
+}
+
 function decCtxWaitFirstAnsChangedAnswerRefused(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerRefused {
   const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerRefused");
 
@@ -15770,7 +16266,7 @@ function decCtxWaitFirstAnsChangedAnswerRefused(raw: WireJson | undefined, dec: 
   }
 
   const rawRefusal = obj["refusal"];
-  const fRefusal = dec.expectChoice(rawRefusal, ["RUN_NOT_FOUND", "RUN_NOT_FOUND_MAY_STILL_COMMIT", "RUN_DROPPED_BY_RETENTION", "WAIT_TARGET_RUNS_INSIDE_WAKE_UP"] as const, "CtxWaitFirstAnsChangedAnswerRefused.refusal");
+  const fRefusal = decCtxWaitFirstAnsChangedAnswerRefusedRefusal(rawRefusal, dec);
 
   return {
     kind: "refused",
@@ -16019,6 +16515,34 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val
   return obj;
 }
 
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinitionNotKnown(val, enc) };
+  }
+}
+
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["definition"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpectedDefinition(val.definition, enc);
+  obj["form"] = val.form;
+
+  return obj;
+}
+
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactEnd, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
@@ -16029,7 +16553,6 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactSta
 
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFactPublishedValue, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["workflow_name"] = val.workflowName;
   obj["value_name"] = val.valueName;
 
   return obj;
@@ -16049,6 +16572,7 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(va
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunRun(val.run, enc);
+  obj["expected"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunExpected(val.expected, enc);
   obj["fact"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedWorkflowRunFact(val.fact, enc);
 
   return obj;
@@ -16088,13 +16612,32 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(val: Ct
   return obj;
 }
 
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["name"] = val.name;
+
+  return obj;
+}
+
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "named":
+      return { kind: "named", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNamed(val, enc) };
+    case "not_known":
+      return { kind: "not_known", ...encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpectedNotKnown(val, enc) };
+  }
+}
+
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd(_val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactEnd, _enc: WireEncoder): Record<string, WireJson> {
   return {};
 }
 
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFactPublishedValue, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["task_name"] = val.taskName;
   obj["value_name"] = val.valueName;
 
   return obj;
@@ -16112,6 +16655,7 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact(val: C
 function encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun(val: CtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRun, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunRun(val.run, enc);
+  obj["expected"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunExpected(val.expected, enc);
   obj["fact"] = encCtxWaitAllReqMembersItemChangeMemberObserveWatchedTaskRunFact(val.fact, enc);
 
   return obj;
@@ -16130,28 +16674,25 @@ function encCtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet(_val: Ctx
   return {};
 }
 
-function encCtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq, _enc: WireEncoder): Record<string, WireJson> {
+function encCtxWaitAllReqMembersItemChangeMemberObserveAfterToken(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterToken, _enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
-  obj["seq"] = val.seq;
+  obj["token"] = val.token;
 
   return obj;
 }
 
-function encCtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount(val: CtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount, _enc: WireEncoder): Record<string, WireJson> {
-  const obj: Record<string, WireJson> = {};
-  obj["count"] = val.count;
-
-  return obj;
+function encCtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable(_val: CtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
 }
 
 function encCtxWaitAllReqMembersItemChangeMemberObserveAfter(val: CtxWaitAllReqMembersItemChangeMemberObserveAfter, enc: WireEncoder): Record<string, WireJson> {
   switch (val.kind) {
     case "not_seen_yet":
       return { kind: "not_seen_yet", ...encCtxWaitAllReqMembersItemChangeMemberObserveAfterNotSeenYet(val, enc) };
-    case "state_change_seq":
-      return { kind: "state_change_seq", ...encCtxWaitAllReqMembersItemChangeMemberObserveAfterStateChangeSeq(val, enc) };
-    case "publish_count":
-      return { kind: "publish_count", ...encCtxWaitAllReqMembersItemChangeMemberObserveAfterPublishCount(val, enc) };
+    case "token":
+      return { kind: "token", ...encCtxWaitAllReqMembersItemChangeMemberObserveAfterToken(val, enc) };
+    case "not_readable":
+      return { kind: "not_readable", ...encCtxWaitAllReqMembersItemChangeMemberObserveAfterNotReadable(val, enc) };
   }
 }
 
@@ -17499,7 +18040,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStat
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
+  const fCode = dec.expectChoice(rawCode, ["UNHANDLED_EXCEPTION", "RETURN_TYPE_MISMATCH", "RETURN_NOT_A_TASK_RESULT", "STORED_INPUT_UNREADABLE", "RESULT_TOO_LARGE", "TASK_TIMEOUT", "TASK_STUCK", "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT", "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE", "STEP_TRANSACTION_ABORTED", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS", "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED", "ATTEMPT_LOST_WITH_WORKER", "ATTEMPT_LOST_AT_WORKER_SHUTDOWN", "ATTEMPT_LOST_SEAT_LEASE_EXPIRED", "ATTEMPT_LOST_SEAT_DEFECT", "NEIGHBOUR_BLOCKED_LOOP", "NEIGHBOUR_STUCK", "TASK_BLOCKED_EVENT_LOOP", "STEP_INPUT_REFUSED", "RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED", "SIGNAL_WAIT_TIMED_OUT", "UNHANDLED_FAILED_OUTCOME", "FAILED_OUTCOME_RETURNED", "UNHANDLED_MAYBE_OUTCOME", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE", "WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE", "TASK_CANCELLED", "TASK_EXPIRED", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED", "VALUE_TOO_LARGE_TO_RECORD", "VALUE_TOO_LARGE_TO_PUBLISH"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code");
 
   return {
     kind: "built_in",
@@ -18056,6 +18597,110 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved(raw: WireJson |
   };
 }
 
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound");
+
+  return { kind: "run_not_found" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit");
+
+  return { kind: "run_not_found_may_still_commit" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention");
+
+  return { kind: "run_dropped_by_retention" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp {
+  dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp");
+
+  return { kind: "wait_target_runs_inside_wake_up" };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition");
+
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared");
+
+  if (!Object.hasOwn(obj, "value_name")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.value_name");
+  }
+
+  const rawValueName = obj["value_name"];
+  const fValueName = dec.expectStr(rawValueName, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.value_name");
+
+  if (!Object.hasOwn(obj, "definition")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.definition");
+  }
+
+  const rawDefinition = obj["definition"];
+  const fDefinition = dec.expectStr(rawDefinition, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared.definition");
+
+  return {
+    kind: "published_value_not_declared",
+    valueName: fValueName,
+    definition: fDefinition,
+  };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun");
+
+  if (!Object.hasOwn(obj, "cause")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun.cause");
+  }
+
+  const rawCause = obj["cause"];
+  const fCause = dec.expectChoice(rawCause, ["ANOTHER_RUN", "OF_PUBLISHED_VALUE", "OF_STATE", "ANOTHER_VALUE", "NOT_READABLE"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun.cause");
+
+  return {
+    kind: "token_of_another_run",
+    cause: fCause,
+  };
+}
+
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal");
+  const tagVal = dec.expectStr(obj["kind"], "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal.kind");
+
+  switch (tagVal) {
+    case "run_not_found":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound(obj, dec);
+    case "run_not_found_may_still_commit":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit(obj, dec);
+    case "run_dropped_by_retention":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention(obj, dec);
+    case "wait_target_runs_inside_wake_up":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp(obj, dec);
+    case "run_of_another_definition":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(obj, dec);
+    case "published_value_not_declared":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(obj, dec);
+    case "token_of_another_run":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(obj, dec);
+    default:
+      throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal`);
+  }
+}
+
 function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused {
   const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused");
 
@@ -18064,7 +18709,7 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused(raw: WireJson | 
   }
 
   const rawRefusal = obj["refusal"];
-  const fRefusal = dec.expectChoice(rawRefusal, ["RUN_NOT_FOUND", "RUN_NOT_FOUND_MAY_STILL_COMMIT", "RUN_DROPPED_BY_RETENTION", "WAIT_TARGET_RUNS_INSIDE_WAKE_UP"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused.refusal");
+  const fRefusal = decCtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusal(rawRefusal, dec);
 
   return {
     kind: "refused",
@@ -18706,7 +19351,7 @@ function decCtxUnansweredReplyFailedErrorInvalidCall(raw: WireJson | undefined, 
   }
 
   const rawCode = obj["code"];
-  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED"] as const, "CtxUnansweredReplyFailedErrorInvalidCall.code");
+  const fCode = dec.expectChoice(rawCode, ["INPUT_REFUSED", "PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "DEADLINE_NOT_AFTER_DUE_TIME", "DUE_TIME_OVER_MAXIMUM", "COUNT_OUT_OF_RANGE", "TEXT_SIZE_OUT_OF_RANGE", "DURATION_OUT_OF_RANGE", "BYTE_SIZE_OUT_OF_RANGE", "TIME_ZONE_MISSING", "NAME_INVALID", "TEXT_FORM_MALFORMED", "TEXT_OF_ANOTHER_KIND", "TEXT_FROM_NEWER_FORMAT", "TEXT_OF_ANOTHER_DEFINITION", "SIGNAL_NOT_DECLARED", "PUBLISHED_VALUE_NOT_DECLARED", "NOT_A_FIRE_TIME_OF_PATTERN", "WORKER_CONFIG_MISSING", "TEST_DATABASE_IS_PRODUCTION", "TEST_DATABASE_IN_USE", "DURATION_OVER_MAXIMUM", "STEP_OF_ANOTHER_DEFINITION", "NODE_ID_ON_DURABLE_FUNCTION_RUN", "APP_DATABASE_NOT_IN_CONFIG", "CURSOR_OF_ANOTHER_LIST", "KEY_REPEATED_IN_BATCH", "BATCH_ITEM_OF_ANOTHER_DEFINITION", "CALL_OF_ANOTHER_DATABASE", "FEED_START_POSITION_OUT_OF_RANGE", "RUN_LIMIT_HAS_NO_KEY_FIELD", "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN", "STEP_NOT_IN_SEGMENT", "RUN_LIMIT_KEY_MISSING", "ERROR_CODE_TEXT_INVALID", "END_HOOK_TARGET_NOT_QUEUED_TASK", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET", "WAIT_NEEDS_UNTIL", "WAIT_ALL_SIGNAL_NOT_EARLY", "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS", "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH", "INPUT_NOT_JSON", "ID_GENERATION_FAILED", "TEXT_HAS_NUL"] as const, "CtxUnansweredReplyFailedErrorInvalidCall.code");
 
   if (!Object.hasOwn(obj, "field")) {
     throw new WireDecodeError("missing member CtxUnansweredReplyFailedErrorInvalidCall.field");
@@ -19097,7 +19742,7 @@ function decCtxUnansweredReplyDefect(raw: WireJson | undefined, dec: WireDecoder
   }
 
   const rawCauseCode = obj["cause_code"];
-  const fCauseCode = dec.expectChoice(rawCauseCode, ["APP_CALL_INSIDE_WORKER_CHILD_PROCESS", "BLOCKING_CLIENT_ON_EVENT_LOOP", "CLIENT_CALL_INSIDE_HOST_CALLBACK", "CLIENT_USED_AFTER_CLOSE", "CLIENT_CLOSED_DURING_CALL", "UNRECOGNIZED_SQL_STATE", "STORED_VALUE_CORRUPT", "CONTRACT_BROKEN", "REFUSAL_OUTSIDE_CALL_CONTRACT", "CALL_SHAPE_REFUSED", "PROCESS_FORKED_AFTER_RUNTIME_START", "PROCESS_RUNTIME_START_REFUSED", "LOST_REPLY_NOT_ARMABLE", "NOTICE_HANDLER_WITHOUT_WORKER", "NOTICE_HANDLER_AFTER_SERVE_STARTED", "NOTICE_HANDLER_LIMIT_REACHED", "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS", "SUSPEND_TOKEN_WITHOUT_SUSPEND", "ATTEMPT_PUBLISH_IN_INLINE_STEP", "NODE_VALUE_USED_OUTSIDE_INPUT", "DECLARED_ERROR_NOT_IN_UNION", "HOST_CALLBACK_TIMED_OUT", "TEST_RUNTIME_RECOVERY_FAILED", "CORE_PANICKED", "CALLER_TRANSACTION_NOT_ABORTED"] as const, "CtxUnansweredReplyDefect.cause_code");
+  const fCauseCode = dec.expectChoice(rawCauseCode, ["APP_CALL_INSIDE_WORKER_CHILD_PROCESS", "BLOCKING_CLIENT_ON_EVENT_LOOP", "CLIENT_CALL_INSIDE_HOST_CALLBACK", "CLIENT_USED_AFTER_CLOSE", "CLIENT_CLOSED_DURING_CALL", "UNRECOGNIZED_SQL_STATE", "STORED_VALUE_CORRUPT", "CONTRACT_BROKEN", "REFUSAL_OUTSIDE_CALL_CONTRACT", "CALL_SHAPE_REFUSED", "PROCESS_FORKED_AFTER_RUNTIME_START", "PROCESS_RUNTIME_START_REFUSED", "LOST_REPLY_NOT_ARMABLE", "NOTICE_HANDLER_WITHOUT_WORKER", "NOTICE_HANDLER_AFTER_SERVE_STARTED", "NOTICE_HANDLER_LIMIT_REACHED", "DURABLE_CONTEXT_CALL_WHILE_ANOTHER_RUNS", "SUSPEND_TOKEN_WITHOUT_SUSPEND", "ATTEMPT_PUBLISH_IN_INLINE_STEP", "NODE_VALUE_USED_OUTSIDE_INPUT", "DECLARED_ERROR_NOT_IN_UNION", "HOST_CALLBACK_TIMED_OUT", "TEST_RUNTIME_RECOVERY_FAILED", "CORE_PANICKED", "CALLER_TRANSACTION_NOT_ABORTED", "WORKER_START_REFUSED", "CALLER_DRIVER_FAILED", "TEST_RUNTIME_STEP_FAILED"] as const, "CtxUnansweredReplyDefect.cause_code");
 
   if (!Object.hasOwn(obj, "cause")) {
     throw new WireDecodeError("missing member CtxUnansweredReplyDefect.cause");
