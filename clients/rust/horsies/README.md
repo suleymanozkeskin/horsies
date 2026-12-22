@@ -14,10 +14,10 @@ The crate runs on `horsies-core`, the engine of three clients: the Python packag
 
 - Task bodies never run in the worker process. The worker starts the app's own binary again as a child process. A worker has up to three groups of child processes: async seats (`Execution::Shared` with `Task`), thread seats (`Execution::Shared` with `BlockingTask`) and isolated child processes (`Execution::Isolated`).
 - One binary is the producer, the worker, each child and the scheduler: `main` builds the app and hands the command line to `horsies::cli::run`, or calls `serve` itself.
-- The core refuses a database that another client installed, and a database of `0.1.0-alpha`.
+- The core refuses a database that another client installed. It keeps its tables in the PostgreSQL schema `horsies`. It does not read the tables of a release before 0.9.0, and it does not change them.
 - Supported PostgreSQL versions: 16 to 18. The install refuses an older server with `DATABASE_SERVER_VERSION_UNSUPPORTED` and writes nothing.
 
-`horsies`, `horsies-derive`, `horsies-core`, `horsies-core-derive` and the Python package carry one version number.
+`horsies`, `horsies-derive`, `horsies-core`, `horsies-core-derive`, the Python package and the npm package carry one version number.
 
 ## Quick Start
 
@@ -100,6 +100,8 @@ pub async fn greet_and_wait(app: &Client) -> String {
 }
 ```
 
+Call `greet_and_wait` from any program that builds this client. [Getting Started](https://suleymanozkeskin.github.io/horsies/rust/quick-start/getting-started/) has one binary that is the worker and the sender.
+
 The worker is your own binary. `horsies::cli::run(client)` gives it the commands `worker`, `check` and `check --live`. It also serves the child processes of the worker. Call it from a plain `fn main` with the blocking client:
 
 ```rust
@@ -125,9 +127,10 @@ fn main() -> ExitCode {
 ```bash
 cargo run -- worker   # the worker; it takes no flag
 cargo run -- check    # checks the definitions without a database
+cargo run -- check --live   # then checks the database and the deployment
 ```
 
-`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). `check` exits 0 for no finding, 1 for findings only and 2 for a problem. A wrong command line exits 64.
+`worker` exits 0 when it stopped. A refused start gives 1 (`ConfigInvalid`), 2 (`WorkerConfigMissing`), 3 (`DeploymentProblem`) or 4 (`DatabaseUnreachable`). A worker that stopped itself after it lost its liveness gives 5 (`SelfStoppedByLiveness`). `check` exits 0 for no finding, 1 for findings only and 2 for a problem. `check --live` exits 3 when a transient fault stopped the live check. A wrong command line exits 64.
 
 ## Cargo Features
 
@@ -149,6 +152,7 @@ Minimum Rust version: 1.95.
 - [Worker Setup](https://suleymanozkeskin.github.io/horsies/rust/workers/worker-setup/)
 - [Schedule Config](https://suleymanozkeskin.github.io/horsies/rust/scheduling/schedule-config/)
 - [Web UI Mount](https://suleymanozkeskin.github.io/horsies/rust/monitoring/web-ui-mount/)
+- [Migrating to 0.9.0](https://suleymanozkeskin.github.io/horsies/migrations/migration-to-0-9-0/) from 0.8.2
 - [Switching to 0.8.0](https://suleymanozkeskin.github.io/horsies/rust/migrations/switching-to-0-8-0/) from `0.1.0-alpha`
 
 The changes of each release are in the [changelog](https://github.com/suleymanozkeskin/horsies/blob/main/CHANGELOG.md).
