@@ -5,6 +5,7 @@
 
 mod app;
 mod auth;
+mod child_exits;
 mod codec;
 mod commands;
 mod common;
@@ -17,6 +18,7 @@ mod refusal_answer;
 mod routes;
 mod run_filters;
 mod run_parts;
+mod schedule_fires;
 mod schema;
 mod spa;
 mod started_by;
@@ -54,6 +56,9 @@ mod db_tests;
 
 #[cfg(test)]
 mod read_count_tests;
+
+#[cfg(test)]
+mod schedule_fires_tests;
 
 #[cfg(test)]
 mod started_by_tests;
