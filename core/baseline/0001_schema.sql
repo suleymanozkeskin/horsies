@@ -2421,8 +2421,9 @@ CREATE TABLE horsies_workflow_run_events (
 CREATE TABLE horsies_partition_ranges (
     lower_id uuid NOT NULL,
     upper_id uuid NOT NULL,
-    closed_at timestamptz NULL,           -- set once, as horsies_clock_timestamp after the id range lock: no live
-                                          -- work can write into the range any more
+    closed_at timestamptz NULL,           -- horsies_clock_timestamp after the id range lock: no live work can write
+                                          -- into the range while it is set. NULL again when the range opens again
+                                          -- (state 1)
     purged_at timestamptz NULL,           -- set when sealed for pinned-leaf purge (state 5) or marked
                                           -- for purge on a long-closed range (state 2); monotonic once set
     dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped

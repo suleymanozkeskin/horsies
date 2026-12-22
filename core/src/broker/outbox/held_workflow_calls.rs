@@ -30,7 +30,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use super::{app_outbox_insert_statement, held_caller_command_statement};
@@ -51,9 +50,9 @@ use crate::broker::repeat::{
 };
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS,
-    RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
+    BATCH_ITEM_MAXIMUM, COMMAND_ANSWER_DETAIL_MAXIMUM, RELAY_NOTICE_CHANNEL, RELAY_NOTICE_PAYLOAD,
 };
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
@@ -102,7 +101,8 @@ impl StartClass {
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "outbox_held_start_read_clock",
-    "SELECT horsies.horsies_now() AS db_now, cs.stored_value_limit \
+    "SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at, \
+            cs.stored_value_limit \
      FROM (SELECT 1) AS _probe LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
@@ -626,13 +626,16 @@ pub(super) async fn read_clock_and_limit(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
-) -> Result<(DateTime<Utc>, StoredValueLimit), OutboxError> {
+) -> Result<(CallClock, StoredValueLimit), OutboxError> {
     let rows = query_in(tx, log, &READ_CLOCK_AND_LIMIT.bind().finish(), deadline)
         .await
         .map_err(BrokerError::from)?;
     let row = one_row(rows, &READ_CLOCK_AND_LIMIT).map_err(BrokerError::from)?;
-    let db_now: DateTime<Utc> =
-        column(&row, &READ_CLOCK_AND_LIMIT, "db_now").map_err(BrokerError::from)?;
+    let db_now = CallClock {
+        transaction_start: column(&row, &READ_CLOCK_AND_LIMIT, "db_now")
+            .map_err(BrokerError::from)?,
+        called_at: column(&row, &READ_CLOCK_AND_LIMIT, "called_at").map_err(BrokerError::from)?,
+    };
     let limit: Option<i64> =
         column(&row, &READ_CLOCK_AND_LIMIT, "stored_value_limit").map_err(BrokerError::from)?;
     let limit = match limit {
@@ -679,7 +682,7 @@ fn check_item(
     item_index: usize,
     item: &PreparedWorkflowStart,
     limit_bytes: usize,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
 ) -> Result<(), OutboxError> {
     if item.encoded_input.len() > limit_bytes {
         return Err(StartWorkflowError::ValueOverRegisteredLimit {
@@ -697,16 +700,16 @@ fn check_item(
         )
         .into());
     };
-    let skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
-    if (id_time - db_now).abs() > skew {
-        return Err(StartWorkflowError::ClientClockSkewTooLarge {
-            item_index,
-            workflow_run_id: item.workflow_run_id,
-            id_time,
-            db_now,
-        }
-        .into());
-    }
+    db_now
+        .check_id_time(id_time)
+        .map_err(
+            |IdTimeTooFar { from }| StartWorkflowError::ClientClockSkewTooLarge {
+                item_index,
+                workflow_run_id: item.workflow_run_id,
+                id_time,
+                db_now: from,
+            },
+        )?;
     Ok(())
 }
 
@@ -939,6 +942,10 @@ const CLOCK_COLUMNS: &[CallerColumn] = &[
         value_type: CallerType::Timestamptz,
     },
     CallerColumn {
+        name: "called_at",
+        value_type: CallerType::Timestamptz,
+    },
+    CallerColumn {
         name: "stored_value_limit",
         value_type: CallerType::Int8,
     },
@@ -991,7 +998,10 @@ pub(crate) async fn hold_starts_in_caller<T: CallerTransaction>(
     )
     .map_err(CallerTxError::from)?;
     let row = run.one(&clock).await?;
-    let db_now: DateTime<Utc> = read(&row, &clock, "db_now")?;
+    let db_now = CallClock {
+        transaction_start: read(&row, &clock, "db_now")?,
+        called_at: read(&row, &clock, "called_at")?,
+    };
     let limit: Option<i64> = read_opt(&row, &clock, "stored_value_limit")?;
     check_start_items(items, db_now, limit)?;
     let resolved = resolve_ranges_in_caller(run, &run_classes_of(items)).await?;
@@ -1208,7 +1218,7 @@ mod pure_tests {
             retention_class_id: 2,
             request_digest: Uuid::from_u128(run + 1),
             encoded_input: b"{}".to_vec(),
-            started_at: DateTime::<Utc>::UNIX_EPOCH,
+            started_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
             due: crate::workflow_engine::start::WorkflowStartDue::Immediate,
             deadline: crate::workflow_engine::start::WorkflowStartDeadline::OfVersion,
             once: None,

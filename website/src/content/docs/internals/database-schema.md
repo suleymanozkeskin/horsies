@@ -132,6 +132,8 @@ A transaction that reads a run in more than one statement holds the run leaf wit
 | 4 | Dropped. The row stays |
 | 5 | Pinned: the range admits no new work and the purge pass deletes its rows |
 
+A run belongs to the range of the time of its call. The relay applies a held call or an outbox call after the commit, and that can be days later. For such a run the relay opens a closed range again (state 1), or it makes a range that does not exist because no worker ran on that day. The range closes again when no run of it is open. A range that a purge marked (`purged_at`), or that is detaching or dropped, stays as it is: the call is refused with `ID_RANGE_CLOSED`.
+
 A worker registers the effective retention class of each definition. A definition that names none uses `default_retention` (7 days), so it has the 7-day class:
 
 ```sql
@@ -1656,7 +1658,7 @@ CHECK constraints: 3.
 |---|---|---|---|
 | `lower_id` | `uuid` | no |  |
 | `upper_id` | `uuid` | no |  |
-| `closed_at` | `timestamp with time zone` | yes | set once, as horsies_clock_timestamp after the id range lock: no live work can write into the range any more |
+| `closed_at` | `timestamp with time zone` | yes | horsies_clock_timestamp after the id range lock: no live work can write into the range while it is set. NULL again when the range opens again (state 1) |
 | `purged_at` | `timestamp with time zone` | yes | set when sealed for pinned-leaf purge (state 5) or marked for purge on a long-closed range (state 2); monotonic once set |
 | `dropped_at` | `timestamp with time zone` | yes | set when the last leaf of the range was dropped |
 | `range_id` | `integer` | no | the second key of the id range lock |

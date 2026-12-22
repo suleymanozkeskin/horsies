@@ -62,6 +62,7 @@ use crate::core::history::enqueue::resolve::{
 use crate::core::history::enqueue::{
     PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::forever::{
     sql_missing_class_partitions, unopened_forever_classes_in,
@@ -76,6 +77,7 @@ pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS called_at, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
@@ -1485,8 +1487,12 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         .await
         .map_err(BrokerError::from)?;
     let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
-    let db_now: DateTime<Utc> =
-        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now").map_err(BrokerError::from)?;
+    let db_now = CallClock {
+        transaction_start: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now")
+            .map_err(BrokerError::from)?,
+        called_at: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "called_at")
+            .map_err(BrokerError::from)?,
+    };
     let stored_value_limit_opt: Option<i64> =
         column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
             .map_err(BrokerError::from)?;
@@ -1931,7 +1937,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                     item_index: r.index,
                     entry_due_at: r.due_at,
                     arrives_at: Some(r.due_at),
-                    parked_at: Some(db_now),
+                    parked_at: Some(db_now.transaction_start),
                     limit_wait_seq: None,
                     state: 7,
                     disposition: SendLimitDisposition::ArrivesWhenDue {
@@ -2016,7 +2022,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             item_index: r.index,
                             entry_due_at: r.due_at,
                             arrives_at: None,
-                            parked_at: Some(db_now),
+                            parked_at: Some(db_now.transaction_start),
                             limit_wait_seq: Some(seq),
                             state: 6,
                             disposition: SendLimitDisposition::WaitingForPlace {

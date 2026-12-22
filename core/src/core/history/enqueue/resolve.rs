@@ -23,10 +23,11 @@ use uuid::Uuid;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::enqueue_task::{SendMode, SendTaskError, ADMIT_ID_RANGES};
 use crate::broker::error::BrokerError;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::enqueue::{
     PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
@@ -111,10 +112,9 @@ fn check_item(
     item: &PreparedTaskSend,
     total_stored_bytes: &mut usize,
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<(), SendTaskError> {
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     if item.encoded_input.len() > stored_limit {
         return Err(SendTaskError::ValueOverRegisteredLimit {
             item_index: idx,
@@ -137,19 +137,16 @@ fn check_item(
         .into());
     };
     if mode == SendMode::Fresh {
-        let diff = if id_time >= db_now {
-            id_time - db_now
-        } else {
-            db_now - id_time
-        };
-        if diff > max_skew {
-            return Err(SendTaskError::ClientClockSkewTooLarge {
-                item_index: idx,
-                task_run_id: item.task_run_id,
-                id_time,
-                db_now,
-            });
-        }
+        db_now
+            .check_id_time(id_time)
+            .map_err(
+                |IdTimeTooFar { from }| SendTaskError::ClientClockSkewTooLarge {
+                    item_index: idx,
+                    task_run_id: item.task_run_id,
+                    id_time,
+                    db_now: from,
+                },
+            )?;
     }
 
     Ok(())
@@ -162,7 +159,7 @@ fn check_item(
 pub(crate) fn check_sizes_and_skew(
     items: &[PreparedTaskSend],
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<(), SendTaskError> {
     let mut total_stored_bytes: usize = 0;
@@ -190,7 +187,7 @@ pub(crate) fn check_sizes_and_skew(
 pub(crate) fn resolve_item_timings(
     items: &[PreparedTaskSend],
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<Vec<ResolvedTiming>, SendTaskError> {
     let mut total_stored_bytes: usize = 0;
@@ -207,7 +204,7 @@ pub(crate) fn resolve_item_timings(
         )?;
 
         let due_at = match item.due {
-            TaskSendDue::Immediate => db_now,
+            TaskSendDue::Immediate => db_now.transaction_start,
             TaskSendDue::At(at) => at,
             TaskSendDue::AfterDelay(delay) => {
                 let delta = ChronoDuration::from_std(delay).map_err(|_| {
@@ -215,7 +212,7 @@ pub(crate) fn resolve_item_timings(
                         delay_secs: delay.as_secs(),
                     }
                 })?;
-                match db_now.checked_add_signed(delta) {
+                match db_now.transaction_start.checked_add_signed(delta) {
                     Some(ts) => ts,
                     None => {
                         return Err(SendValidationError::DueTimeOverMaximum {
@@ -226,7 +223,7 @@ pub(crate) fn resolve_item_timings(
                 }
             }
         };
-        let is_delayed = due_at > db_now;
+        let is_delayed = due_at > db_now.transaction_start;
 
         let (resolved_deadline, deadline_scope) = match item.deadline {
             None => (None, None),

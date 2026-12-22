@@ -65,7 +65,7 @@ use crate::db::{
 
 /// How a coverage pass handles a partition DDL lock held by another worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CoverageLockMode {
+pub(super) enum CoverageLockMode {
     /// Periodic maintenance pass: try without waiting and skip held units.
     TrySkip,
     /// Worker boot pass: wait up to the boot work deadline, then re-read the
@@ -298,7 +298,7 @@ async fn cover_feed(
 
 /// Covers one class. A class partition that fails is recorded, and a period
 /// class whose parent failed is left to the next pass.
-async fn cover_class(
+pub(super) async fn cover_class(
     pool: &CorePool,
     log: StatementLog,
     class: RetentionClassRow,

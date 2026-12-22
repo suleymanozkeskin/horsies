@@ -25,6 +25,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,12 +34,15 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
-use super::{relay_app_outbox, RelayError, RelayFailure, RelayPassReport, WaitingSignal};
+use super::{
+    relay_app_outbox, CallWithoutRange, RelayError, RelayFailure, RelayPassReport, WaitingSignal,
+};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::value_codec::ValueCodec;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, CorePool, LoopWork, MaskedUrl, PoolRole};
@@ -439,15 +443,27 @@ impl fmt::Display for RelaySource<'_> {
 }
 
 /// Logs what one relay pass over `source` left queued: an error line for each
-/// command that failed with an error that retrying does not clear, an info
-/// line for each signal that waits for the start of its run, and a warning
-/// for the retryable failure that stopped the pass.
+/// command that failed ([`RelayPassReport::failed`]), but one line for all that
+/// failed at the value codec, an info line for each signal that waits for the
+/// start of its run, a warning for each retention class with commands that wait
+/// for an id range, and a warning for the retryable failure that stopped the
+/// pass.
 pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassReport) {
-    for failure in &report.failed {
+    let (at_the_codec, others): (Vec<&RelayFailure>, Vec<&RelayFailure>) = report
+        .failed
+        .iter()
+        .partition(|failure| matches!(failure.cause, RelayError::ValueCodec(_)));
+    for failure in others {
         log_failed_command(source, failure);
+    }
+    if let Some(first) = at_the_codec.first() {
+        log_codec_failures(source, at_the_codec.len(), first);
     }
     for signal in &report.waiting_for_start {
         log_waiting_signal(source, *signal);
+    }
+    for class in by_retention_class(&report.waiting_for_range) {
+        log_commands_without_range(source, class);
     }
     if let Some(failure) = &report.stopped_by_retryable_failure {
         let RelayFailure {
@@ -482,6 +498,27 @@ fn log_failed_command(source: RelaySource<'_>, failure: &RelayFailure) {
     );
 }
 
+/// One line for the `commands` commands of a pass whose apply failed at the
+/// app's value codec; `first` is the first of them. A codec that is down fails
+/// at each command that needs it, at each pass, so one line for each command
+/// would say one thing many times.
+fn log_codec_failures(source: RelaySource<'_>, commands: usize, first: &RelayFailure) {
+    let RelayFailure {
+        command_id,
+        step: _,
+        cause,
+    } = first;
+    tracing::error!(
+        %source,
+        commands,
+        %command_id,
+        error = %cause,
+        "{commands} caller commands from {source} failed at the value codec of the app: each \
+         stays queued, and the next pass applies it again. The first is caller command \
+         {command_id}: {cause}"
+    );
+}
+
 fn log_waiting_signal(source: RelaySource<'_>, signal: WaitingSignal) {
     let WaitingSignal {
         command_id,
@@ -493,6 +530,54 @@ fn log_waiting_signal(source: RelaySource<'_>, signal: WaitingSignal) {
         %source,
         "the signal of caller command {command_id} from {source} stays queued: the command that \
          starts its workflow run {workflow_run_id} is not applied yet"
+    );
+}
+
+/// The commands of one pass that wait for an id range of one retention class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CommandsWithoutRange {
+    commands: usize,
+    /// The first of them, in pass order.
+    first: CallWithoutRange,
+}
+
+/// `calls` by their retention class, in the order of the class id. A clock that
+/// is ahead gives each call of its process a time without a range, so one log
+/// line for each call would say one thing many times. Pure.
+fn by_retention_class(calls: &[CallWithoutRange]) -> Vec<CommandsWithoutRange> {
+    let mut classes: BTreeMap<i16, CommandsWithoutRange> = BTreeMap::new();
+    for call in calls {
+        classes
+            .entry(call.retention_class_id)
+            .and_modify(|class| class.commands += 1)
+            .or_insert(CommandsWithoutRange {
+                commands: 1,
+                first: *call,
+            });
+    }
+    classes.into_values().collect()
+}
+
+fn log_commands_without_range(source: RelaySource<'_>, class: CommandsWithoutRange) {
+    let CommandsWithoutRange { commands, first } = class;
+    let CallWithoutRange {
+        command_id,
+        retention_class_id,
+        run_id,
+    } = first;
+    let run_time = uuid_utc_datetime(run_id)
+        .map_or_else(|| "outside the calendar".to_owned(), |at| at.to_rfc3339());
+    tracing::warn!(
+        %source,
+        commands,
+        retention_class_id,
+        %command_id,
+        %run_id,
+        %run_time,
+        "{commands} caller commands from {source} stay queued: no id range of the retention \
+         class {retention_class_id} holds the time of their run. The first is caller command \
+         {command_id}, whose run {run_id} has the time {run_time}. When this time is ahead of \
+         the clock of the database, the clock of the caller was ahead"
     );
 }
 
@@ -520,6 +605,9 @@ mod tests {
     use crate::core::config::app_databases::{
         AppDatabaseLocation, OutboxSchema, RelayPollEvery, RelayWake,
     };
+    use crate::core::value_codec::ValueCodecError;
+    use crate::test_support::LogCapture;
+    use crate::worker::relay::RelayFailedStep;
 
     /// A separate entry at `url` that polls every 100 ms: its relay starts
     /// with no connection.
@@ -531,6 +619,77 @@ mod tests {
                 every: RelayPollEvery::parse(Duration::from_millis(100)).expect("interval"),
             },
         ))
+    }
+
+    fn without_range(command: u128, retention_class_id: i16) -> CallWithoutRange {
+        CallWithoutRange {
+            command_id: uuid::Uuid::from_u128(command),
+            retention_class_id,
+            run_id: uuid::Uuid::from_u128(command),
+        }
+    }
+
+    fn failed_command(command: u128, cause: RelayError) -> RelayFailure {
+        RelayFailure {
+            command_id: uuid::Uuid::from_u128(command),
+            step: RelayFailedStep::Apply,
+            cause,
+        }
+    }
+
+    #[test]
+    fn the_commands_of_a_pass_that_failed_at_the_codec_share_one_log_line() {
+        let at_the_codec =
+            || RelayError::ValueCodec(ValueCodecError::MalformedHeader { header: None });
+        let another_failure = RelayError::RerunNotPrepared {
+            cause: "another failure".to_owned(),
+        };
+        let report = RelayPassReport {
+            failed: vec![
+                failed_command(1, at_the_codec()),
+                failed_command(2, another_failure),
+                failed_command(3, at_the_codec()),
+                failed_command(4, at_the_codec()),
+            ],
+            ..RelayPassReport::default()
+        };
+        let capture = LogCapture::new();
+        let _default = capture.set_default();
+
+        log_relay_failures(RelaySource::HorsiesDatabase, &report);
+
+        let lines = capture.lines_starting(tracing::Level::ERROR, "");
+        let named: Vec<Option<&str>> = lines.iter().map(|line| line.field("command_id")).collect();
+        let (first, second) = (
+            uuid::Uuid::from_u128(1).to_string(),
+            uuid::Uuid::from_u128(2).to_string(),
+        );
+        assert_eq!(named, [Some(second.as_str()), Some(first.as_str())]);
+        assert_eq!(lines[1].field("commands"), Some("3"), "{lines:?}");
+    }
+
+    #[test]
+    fn the_commands_that_wait_for_a_range_are_counted_by_class_with_the_first_of_each() {
+        let calls = [
+            without_range(1, 4),
+            without_range(2, 3),
+            without_range(3, 4),
+            without_range(4, 4),
+        ];
+        assert_eq!(
+            by_retention_class(&calls),
+            vec![
+                CommandsWithoutRange {
+                    commands: 1,
+                    first: calls[1],
+                },
+                CommandsWithoutRange {
+                    commands: 3,
+                    first: calls[0],
+                },
+            ]
+        );
+        assert!(by_retention_class(&[]).is_empty());
     }
 
     async fn start(declared: &AppDatabases) -> Result<AppOutboxRelays, AppOutboxRelayRefused> {

@@ -8,9 +8,9 @@
 //! The starts run the root start path in [`StartMode::Repeat`] (a held command
 //! can sit queued past the clock skew bound; admission by range stays), under
 //! a savepoint: a refusal rolls back to it and the row stores the refusal; an
-//! id that no partition range covers yet leaves the command queued for the
-//! next pass; a database failure returns to the relay pass, which applies one
-//! rule to every caller command kind.
+//! id range that is not open rolls back to it too, and the `run_ranges` module
+//! gets the range back; a database failure returns to the relay pass, which
+//! applies one rule to every caller command kind.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,9 +21,10 @@
     clippy::unused_result_ok
 )]
 
+use super::run_ranges::{run_of_start, RangeNotOpen};
 use super::{
-    InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY, ROLLBACK_SAVEPOINT_RELAY_APPLY,
-    SAVEPOINT_RELAY_APPLY,
+    take_back_apply, InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY,
+    ROLLBACK_SAVEPOINT_RELAY_APPLY, SAVEPOINT_RELAY_APPLY,
 };
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -50,9 +51,9 @@ static READ_WORKFLOW_FORM_BY_NAME: TypedStatement = TypedStatement::new(
 pub(super) enum StartApplyFailure {
     /// A refusal that the command row stores.
     Refused(CallRefusedAtApply),
-    /// No partition range covers a run id yet: partition maintenance creates
-    /// it; the command stays queued.
-    RangeNotYetCovered,
+    /// The id range of a run of the command does not take the run: the
+    /// `run_ranges` module gets the range back.
+    RangeNotOpen(RangeNotOpen),
     /// The database failed the apply: the relay pass applies its one rule.
     Database(BrokerError),
 }
@@ -114,7 +115,10 @@ pub(super) async fn apply_held_workflow_items(
                 release_savepoint(tx, log, deadline).await?;
                 refused(&refusal)
             }
-            StartApplyFailure::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            StartApplyFailure::RangeNotOpen(not_open) => {
+                take_back_apply(tx, log, deadline).await?;
+                Ok(not_open.into_result(items.iter().map(run_of_start).collect()))
+            }
             StartApplyFailure::Database(error) => Err(RelayError::Broker(error)),
         },
     }
@@ -198,7 +202,10 @@ pub(super) async fn apply_workflow_rerun_command(
                 release_savepoint(tx, log, deadline).await?;
                 refused(&refusal)
             }
-            StartApplyFailure::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            StartApplyFailure::RangeNotOpen(not_open) => {
+                take_back_apply(tx, log, deadline).await?;
+                Ok(not_open.into_result(vec![run_of_start(&command.start)]))
+            }
             StartApplyFailure::Database(error) => Err(RelayError::Broker(error)),
         },
     }
@@ -262,8 +269,8 @@ fn index(item_index: usize) -> u32 {
     u32::try_from(item_index).unwrap_or(u32::MAX)
 }
 
-/// A refusal of the start that the command row stores, a range that is not
-/// covered yet, or a database failure. Pure.
+/// A refusal of the start that the command row stores, an id range that is not
+/// open, or a database failure. Pure.
 ///
 /// Panics on `OutcomeUnknown`: the apply runs in the relay's own uncommitted
 /// transaction, so the start path never commits and never meets a lost commit
@@ -296,16 +303,12 @@ pub(super) fn classify_start_failure(error: StartWorkflowError) -> StartApplyFai
         StartWorkflowError::IdRangeNotOpen {
             item_index,
             retention_class_id,
-            range_id: Some(range_id),
-        } => StartApplyFailure::Refused(CallRefusedAtApply::IdRangeClosed {
-            item_index: index(item_index),
+            range_id,
+        } => StartApplyFailure::RangeNotOpen(RangeNotOpen::of(
+            item_index,
             retention_class_id,
             range_id,
-        }),
-        // No range covers the id yet: partition maintenance creates it; keep the command queued.
-        StartWorkflowError::IdRangeNotOpen { range_id: None, .. } => {
-            StartApplyFailure::RangeNotYetCovered
-        }
+        )),
         StartWorkflowError::WorkflowRunIdConflict { workflow_run_id } => {
             StartApplyFailure::Refused(CallRefusedAtApply::WorkflowRunIdConflict {
                 workflow_run_id,

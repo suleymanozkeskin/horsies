@@ -51,6 +51,19 @@ impl ValueCodec for NeverDecodesCodec {
     }
 }
 
+/// A codec that encodes plainly and decodes every custom value to `{}`.
+struct EmptyObjectCodec;
+
+impl ValueCodec for EmptyObjectCodec {
+    fn encode(&self, plain: &[u8], _context: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(b"{}".to_vec())
+    }
+}
+
 /// The refusal record that the wire `call_answer` of `record` answers.
 /// Set in the process that
 /// [`the_outbox_names_tests_run_in_a_process_of_their_own`] starts.
@@ -1084,7 +1097,8 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
 }
 
 #[tokio::test]
-async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_apply_refused() {
+async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits_for_one_that_can()
+{
     if !in_own_process() {
         return;
     }
@@ -1109,26 +1123,32 @@ async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_
         .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
         .await;
     assert_eq!(answer["kind"], "deferred", "{answer}");
-    let report = relay_app_outbox(
-        &h.pool,
-        &app.pool,
-        &app.outbox,
-        StatementLog::Off,
-        None,
-        None,
-        RELAY_BATCH,
-    )
-    .await
-    .expect("the relay answers the undecodable input");
-    assert_eq!((report.applied, report.refused), (0, 1));
-    let answer_client = answer_client(h.db.url(), app.manifest.clone());
-    let refusal = wire_answer_refusal(&answer_client, &record).await;
-    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
-    assert_eq!(
-        refusal["cause"],
-        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
-        "{refusal}"
-    );
+    let relay_with = |codec: Option<&'static dyn ValueCodec>| {
+        relay_app_outbox(
+            &h.pool,
+            &app.pool,
+            &app.outbox,
+            StatementLog::Off,
+            None,
+            codec,
+            RELAY_BATCH,
+        )
+    };
+    let without_codec = relay_with(None).await.expect("a pass without the codec");
+    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    let failed: Vec<Uuid> = without_codec
+        .failed
+        .iter()
+        .map(|failure| failure.command_id)
+        .collect();
+    assert_eq!(failed, [record.command_id], "{without_codec:?}");
+    assert_eq!(app.row_count().await, 1, "the rerun stays in the outbox");
+
+    let with_codec = relay_with(Some(&EmptyObjectCodec))
+        .await
+        .expect("a pass with the codec");
+    assert_eq!((with_codec.applied, with_codec.refused), (1, 0));
+    assert_eq!(app.row_count().await, 0);
     app.close().await;
     h.teardown().await;
 }

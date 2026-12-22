@@ -25,7 +25,8 @@ use super::{StartLimitDisposition, StartMode, StartWorkflowError};
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
@@ -187,7 +188,7 @@ pub(super) fn stored_limit_of(registered: Option<i64>) -> Result<usize, StartWor
 /// [`StartWorkflowError::ClusterSettingsNotRegistered`].
 pub(crate) fn check_start_items(
     items: &[PreparedWorkflowStart],
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     registered_limit: Option<i64>,
 ) -> Result<(), StartWorkflowError> {
     let limit = stored_limit_of(registered_limit)?;
@@ -228,7 +229,7 @@ fn check_sizes(
 fn check_run_id_clock(
     index: usize,
     item: &PreparedWorkflowStart,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     mode: StartMode,
 ) -> Result<(), StartWorkflowError> {
     let Some(id_time) = uuid7_birth_at(item.workflow_run_id) else {
@@ -237,16 +238,16 @@ fn check_run_id_clock(
         }
         .into());
     };
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
-    let skewed = (id_time - db_now).abs() > max_skew;
-    match (mode, skewed) {
-        (StartMode::Fresh, true) => Err(StartWorkflowError::ClientClockSkewTooLarge {
-            item_index: index,
-            workflow_run_id: item.workflow_run_id,
-            id_time,
-            db_now,
-        }),
-        (StartMode::Fresh, false) | (StartMode::Repeat, _) => Ok(()),
+    match (mode, db_now.check_id_time(id_time)) {
+        (StartMode::Fresh, Err(IdTimeTooFar { from })) => {
+            Err(StartWorkflowError::ClientClockSkewTooLarge {
+                item_index: index,
+                workflow_run_id: item.workflow_run_id,
+                id_time,
+                db_now: from,
+            })
+        }
+        (StartMode::Fresh, Ok(())) | (StartMode::Repeat, _) => Ok(()),
     }
 }
 
@@ -313,7 +314,7 @@ fn deadline_of(
 /// Errors: the refusal of the first item that breaks a bound.
 pub(super) fn resolve_timings(
     items: &[PreparedWorkflowStart],
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     limit: usize,
     mode: StartMode,
 ) -> Result<Vec<ResolvedTiming>, StartWorkflowError> {
@@ -322,11 +323,12 @@ pub(super) fn resolve_timings(
     for (index, item) in items.iter().enumerate() {
         check_sizes(index, item, limit, &mut total_bytes)?;
         check_run_id_clock(index, item, db_now, mode)?;
-        let due_at = due_of(item, db_now)?;
+        let started_at = db_now.transaction_start;
+        let due_at = due_of(item, started_at)?;
         timings.push(ResolvedTiming {
-            started_at: db_now,
+            started_at,
             due_at,
-            is_delayed: due_at > db_now,
+            is_delayed: due_at > started_at,
             deadline: deadline_of(index, item, due_at)?,
         });
     }

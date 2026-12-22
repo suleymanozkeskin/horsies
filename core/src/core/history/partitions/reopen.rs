@@ -23,7 +23,9 @@ use crate::core::history::partitions::retirement::try_id_range_lock_in;
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
 
 /// The condition on the end is the opposite of the condition of the close pass,
-/// so a range that closed after its end never opens again.
+/// so this statement never opens a range that closed after its end. The relay
+/// opens such a range for a call that was committed before
+/// ([`super::call_ranges`]).
 static REOPEN_RANGE: TypedStatement = TypedStatement::new(
     "partition_reopen_range",
     "UPDATE horsies.horsies_partition_ranges \

@@ -35,6 +35,7 @@ use super::{
     RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::registries::WorkflowRunDeadline;
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowBound, RowShape,
@@ -63,6 +64,7 @@ const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
 
 const CLOCK_COLUMNS: &[CallerColumn] = &[
     column("db_now", CallerType::Timestamptz),
+    column("called_at", CallerType::Timestamptz),
     column("stored_value_limit", CallerType::Int8),
 ];
 const CLASS_COLUMNS: &[CallerColumn] = &[
@@ -141,13 +143,16 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     let versions = read_version(run, item).await?;
     let resolved = resolve_items(items, versions, timings)?;
     admit_ranges(run, items, &ranges).await?;
-    let rows = inline_rows(&resolved, db_now);
+    let rows = inline_rows(&resolved, db_now.transaction_start);
     let routes: Vec<i32> = rows
         .iter()
         .filter(|row| row.state == 1)
         .map(|row| resolved[row.item_index].route_id)
         .collect();
-    let arrival = RunsToArrive::by(db_now, rows.iter().filter_map(|row| row.arrives_at));
+    let arrival = RunsToArrive::by(
+        db_now.transaction_start,
+        rows.iter().filter_map(|row| row.arrives_at),
+    );
     let owed = write_rows(run, items, &resolved, &rows, lineage, (&routes, arrival)).await?;
     let mut started = started_of(&resolved, &rows, items);
     Ok(CallerCommit::new(
@@ -166,7 +171,7 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
 
 async fn read_clock<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, Option<i64>), InlineStartError> {
+) -> Result<(CallClock, Option<i64>), InlineStartError> {
     let statement = CallerStatement::with_shape(
         &READ_CLOCK_AND_SETTINGS,
         Vec::new(),
@@ -175,10 +180,11 @@ async fn read_clock<T: CallerTransaction>(
     )
     .map_err(CallerTxError::from)?;
     let row = run.one(&statement).await?;
-    Ok((
-        read(&row, &statement, "db_now")?,
-        read_opt(&row, &statement, "stored_value_limit")?,
-    ))
+    let clock = CallClock {
+        transaction_start: read(&row, &statement, "db_now")?,
+        called_at: read(&row, &statement, "called_at")?,
+    };
+    Ok((clock, read_opt(&row, &statement, "stored_value_limit")?))
 }
 
 /// The class of `item`, and the forever classes whose partitions do not exist

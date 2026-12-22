@@ -368,7 +368,7 @@ pub(super) async fn commit_outbox_call_into(
 }
 
 /// Holds one keyed send in its own caller's transaction on the horsies database.
-async fn hold_keyed_send(
+pub(super) async fn hold_keyed_send(
     h: &GraphTestHarness,
     item: &crate::core::history::enqueue::PreparedTaskSend,
 ) -> DeferredCallRecord {
@@ -412,7 +412,10 @@ pub(super) async fn outbox_answer(
     .expect("answer")
 }
 
-async fn held_answer(world: &RelayWorld, call: &DeferredCallRecord) -> CallAnswerOutcome {
+pub(super) async fn held_answer(
+    world: &RelayWorld,
+    call: &DeferredCallRecord,
+) -> CallAnswerOutcome {
     call_answer_horsies(&world.h.pool, StatementLog::Off, &main_database(), call)
         .await
         .expect("answer")

@@ -196,6 +196,12 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 
 `call.to_text()` gives a text that you can store, and `DeferredCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
+### How Long a Held Call Waits
+
+A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
+
 ## The Outbox on a Separate App Database
 
 Declare the app database in the app, with a name, a URL and a relay wake:

@@ -89,6 +89,8 @@ pub(crate) use crate::broker::enqueue_task::ensure_route_priorities_for_items as
 
 mod app_outbox;
 pub(crate) mod call_names;
+#[cfg(test)]
+mod caller_timing_tests;
 mod held_signal_answers;
 mod held_signal_calls;
 mod held_workflow_calls;
@@ -3109,20 +3111,23 @@ async fn call_answer_horsies_inline(
     classify_absent_partition_ranges(&rows, &PROBE_HORSIES_INLINE_CALL, None)
 }
 
-async fn call_answer_horsies_held(
-    horsies_pool: &CorePool,
+/// Reads the command row of the held call `call`, with the ranges of its runs:
+/// one row for each run, each with the columns of the command row.
+///
+/// Errors: [`OutboxError::Broker`] for a failed statement, and
+/// [`OutboxError::CorruptCommandRecord`] for a call whose runs have no class.
+async fn probe_held_call(
+    conn: &mut PooledConnection,
     log: StatementLog,
     call: &DeferredCallRecord,
-) -> Result<CallAnswerOutcome, OutboxError> {
+    deadline: WorkDeadline,
+) -> Result<Vec<tokio_postgres::Row>, OutboxError> {
     let entries = call.located_entries()?;
     let item_indexes: Vec<i32> = (0..entries.len()).map(item_index_i32).collect();
     let class_ids: Vec<i16> = entries.iter().map(|(_, c)| *c).collect();
     let run_ids: Vec<Uuid> = entries.iter().map(|(id, _)| *id).collect();
-
-    let deadline = horsies_pool.caller_work_deadline();
-    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
     let rows = query_on(
-        &mut conn,
+        conn,
         log,
         &PROBE_HORSIES_HELD_CALL
             .bind()
@@ -3136,55 +3141,106 @@ async fn call_answer_horsies_held(
     )
     .await
     .map_err(BrokerError::from)?;
+    Ok(rows)
+}
 
-    let Some(first_row) = rows.first() else {
-        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
+/// The first row of a held call probe: the columns of the command row.
+fn first_probe_row(rows: &[tokio_postgres::Row]) -> Result<&tokio_postgres::Row, OutboxError> {
+    rows.first().ok_or_else(|| {
+        BrokerError::RowDecode(RowDecodeError::Shape {
             statement: PROBE_HORSIES_HELD_CALL.name(),
             reason: "held call probe returned zero rows".to_owned(),
         })
-        .into());
-    };
+        .into()
+    })
+}
 
+/// The answer that the command row of the held call `call` gives, from a probe
+/// row of [`probe_held_call`]; `None` when the probe found no command row.
+///
+/// Errors: a row that breaks its table's rules
+/// ([`OutboxError::CorruptCommandRecord`]), a failed statement.
+async fn answer_of_command_row(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    first_row: &tokio_postgres::Row,
+    deadline: WorkDeadline,
+) -> Result<Option<CallAnswerOutcome>, OutboxError> {
     let found_id: Option<Uuid> = column(first_row, &PROBE_HORSIES_HELD_CALL, "found_command_id")
         .map_err(BrokerError::from)?;
-    if found_id.is_some() {
-        let cmd_kind_raw: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
-        let cmd_state: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
-        let cmd_answer: Option<i16> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
-        let cmd_detail: Option<Vec<u8>> =
-            column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
-                .map_err(BrokerError::from)?;
+    if found_id.is_none() {
+        return Ok(None);
+    }
+    let cmd_kind_raw: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_kind").map_err(BrokerError::from)?;
+    let cmd_state: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_state").map_err(BrokerError::from)?;
+    let cmd_answer: Option<i16> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer").map_err(BrokerError::from)?;
+    let cmd_detail: Option<Vec<u8>> =
+        column(first_row, &PROBE_HORSIES_HELD_CALL, "cmd_answer_detail")
+            .map_err(BrokerError::from)?;
 
-        let stored_kind = cmd_kind_raw
-            .and_then(CallerCommandKind::from_db_code)
-            .ok_or_else(|| OutboxError::CorruptCommandRecord {
-                reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
+    let stored_kind = cmd_kind_raw
+        .and_then(CallerCommandKind::from_db_code)
+        .ok_or_else(|| OutboxError::CorruptCommandRecord {
+            reason: format!("unknown stored command kind {cmd_kind_raw:?}"),
+        })?;
+    if stored_kind != call.verb.kind() {
+        return Err(OutboxError::CorruptCommandRecord {
+            reason: format!(
+                "stored command kind {stored_kind:?} disagrees with call kind {:?}",
+                call.verb.kind()
+            ),
+        });
+    }
+
+    match cmd_state {
+        Some(1) => Ok(Some(CallAnswerOutcome::NotYetApplied)),
+        Some(2) => {
+            wait_for_replication_on(conn, log, deadline).await?;
+            let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
+                reason: "state-2 caller command missing answer code".to_owned(),
             })?;
-        if stored_kind != call.verb.kind() {
-            return Err(OutboxError::CorruptCommandRecord {
-                reason: format!(
-                    "stored command kind {stored_kind:?} disagrees with call kind {:?}",
-                    call.verb.kind()
-                ),
-            });
+            decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref()).map(Some)
         }
+        other => Err(OutboxError::CorruptCommandRecord {
+            reason: format!("unknown caller command state {other:?}"),
+        }),
+    }
+}
 
-        return match cmd_state {
-            Some(1) => Ok(CallAnswerOutcome::NotYetApplied),
-            Some(2) => {
-                wait_for_replication_on(&mut conn, log, deadline).await?;
-                let answer_code = cmd_answer.ok_or_else(|| OutboxError::CorruptCommandRecord {
-                    reason: "state-2 caller command missing answer code".to_owned(),
-                })?;
-                decode_command_answer(stored_kind, answer_code, cmd_detail.as_deref())
-            }
-            other => Err(OutboxError::CorruptCommandRecord {
-                reason: format!("unknown caller command state {other:?}"),
-            }),
-        };
+/// The answer of a held call whose caller transaction committed after a probe
+/// that found no command row: a caller commits its transaction and the command
+/// row at one moment, so a second probe finds the row of a commit that came
+/// between the two reads. No row after it is a lost record.
+async fn answer_after_the_commit(
+    conn: &mut PooledConnection,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    transaction: CallerTransactionId,
+    deadline: WorkDeadline,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let rows = probe_held_call(conn, log, call, deadline).await?;
+    let first_row = first_probe_row(&rows)?;
+    let answer = answer_of_command_row(conn, log, call, first_row, deadline).await?;
+    Ok(answer.unwrap_or(CallAnswerOutcome::OutcomeUnknowable(
+        OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
+    )))
+}
+
+async fn call_answer_horsies_held(
+    horsies_pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+) -> Result<CallAnswerOutcome, OutboxError> {
+    let deadline = horsies_pool.caller_work_deadline();
+    let mut conn = checkout_batch(horsies_pool, &PROBE_HORSIES_HELD_CALL, deadline).await?;
+    let rows = probe_held_call(&mut conn, log, call, deadline).await?;
+    let first_row = first_probe_row(&rows)?;
+    if let Some(answer) = answer_of_command_row(&mut conn, log, call, first_row, deadline).await? {
+        return Ok(answer);
     }
 
     let lost_to_sweep: bool = column(first_row, &PROBE_HORSIES_HELD_CALL, "lost_to_sweep_mark")
@@ -3214,9 +3270,7 @@ async fn call_answer_horsies_held(
                 ))
             }
             CallerTransactionStatus::Committed => {
-                return Ok(CallAnswerOutcome::OutcomeUnknowable(
-                    OutcomeUnknowableReason::CallerTransactionCommittedRecordAbsent { transaction },
-                ))
+                return answer_after_the_commit(&mut conn, log, call, transaction, deadline).await
             }
             CallerTransactionStatus::InProgress => {}
         }

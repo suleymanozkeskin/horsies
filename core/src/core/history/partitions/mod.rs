@@ -1,6 +1,7 @@
 //! Partition catalog, coverage creation, range close, concurrent detach/drop,
 //! and open-leaf analysis.
 
+pub(crate) mod call_ranges;
 pub mod catalog;
 pub(crate) mod ddl_lock;
 pub(crate) mod forever;

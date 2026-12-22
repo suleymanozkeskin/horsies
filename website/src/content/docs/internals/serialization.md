@@ -262,6 +262,7 @@ A value codec transforms stored values, for example to encrypt or to compress th
 - `context.role` is the role of the value. `context.root` is the root of its run tree.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
+- A codec that raises while a worker applies a [held call](/horsies/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
 - A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
 - Every process of a deployment must configure the same codec.
 

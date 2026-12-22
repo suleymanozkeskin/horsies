@@ -1,6 +1,10 @@
 //! Resolves the names of an outbox row (payload version 4) on the horsies
 //! database when the relay applies it. An unknown name is an apply refusal;
 //! the row stays until its answer is committed.
+//!
+//! Only an answer of the engine ends the call of a row. A failure of the
+//! database, of the value codec or of the relay is no answer: the row stays,
+//! and the relay applies it again.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,10 +17,13 @@
 
 use uuid::Uuid;
 
+use super::value_failure::{value_failure, ValueFailure};
+use super::RelayError;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_on, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::history_reads::TaskReadError;
 use crate::broker::outbox::call_names::{
     decode_outbox_signal_or_start, decode_outbox_start, decode_outbox_start_batch,
     decode_outbox_task_rerun, decode_outbox_task_send, decode_outbox_task_send_batch,
@@ -31,27 +38,30 @@ use crate::broker::registries::{RetentionFamily, RetentionKind, WorkflowForm};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
     encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
-    PreparedTaskSendBatch, TaskSendItem,
+    PreparedTaskSendBatch, SendValidationError, TaskSendItem,
 };
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::history::rerun::{
     prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, retention_class_of_rerun,
     to_rerun_command_payload, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
-    TaskRerunRefusal, TaskRerunRequest, WorkflowRerunRefusal,
+    TaskRerunRefusal, TaskRerunRequest, WorkflowRerunError, WorkflowRerunRefusal,
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
     decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, STORED_VALUE_MAXIMUM,
+    STORED_VALUE_MAXIMUM,
 };
 use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS,
-    WORKFLOW_DEFAULT_RETENTION,
+    max_attempts_of_options, read_rerun_limit_in, RerunLimitError, FOREVER_CLASS, PERIOD_CLASS,
+    QUEUE_PRIORITY, TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
-use crate::workflow_engine::start::{PreparedWorkflowStart, PreparedWorkflowStartBatch};
+use crate::refusal::convert::RefusalOf;
+use crate::workflow_engine::start::{
+    PreparedWorkflowStart, PreparedWorkflowStartBatch, WorkflowStartValidationError,
+};
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
 static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
@@ -61,14 +71,28 @@ static READ_STORED_LIMIT: TypedStatement = TypedStatement::new(
 );
 
 /// Why a version 4 outbox payload did not resolve to a prepared call.
+#[derive(Debug)]
 pub(super) enum ResolveError {
+    /// The answer of the call: the command row stores it.
     Refused(CallRefusedAtApply),
+    /// A read of the horsies database failed. The call stays queued.
     Database(BrokerError),
+    /// Another failure that is no answer of the call. The call stays queued.
+    StaysQueued(RelayError),
 }
 
 impl From<BrokerError> for ResolveError {
     fn from(error: BrokerError) -> Self {
         Self::Database(error)
+    }
+}
+
+impl From<ValueFailure> for ResolveError {
+    fn from(failure: ValueFailure) -> Self {
+        match failure {
+            ValueFailure::Refused(refusal) => Self::Refused(refusal),
+            ValueFailure::StaysQueued(error) => Self::StaysQueued(error),
+        }
     }
 }
 
@@ -172,22 +196,6 @@ async fn workflow_default_retention_class_id(
         .map_err(|error| ResolveError::Database(BrokerError::from(error)))
 }
 
-fn codec_refusal(error: &ValueCodecError, index: u32) -> ResolveError {
-    match error {
-        ValueCodecError::Erased(erased) => {
-            refused(CallRefusedAtApply::ValueErased { root: erased.root })
-        }
-        ValueCodecError::StoredSizeExceeded { .. } => {
-            deploy(index, DeployCode::ValueOverRegisteredLimit)
-        }
-        ValueCodecError::KeyTextTooLong { .. }
-        | ValueCodecError::RecordedValueTooLarge { .. }
-        | ValueCodecError::CodecPanicked { .. }
-        | ValueCodecError::CodecMissingForEncodedValue { .. }
-        | ValueCodecError::MalformedHeader { .. } => deploy(index, DeployCode::ValueCodecRefused),
-    }
-}
-
 fn decode_input(
     codec: Option<&dyn ValueCodec>,
     stored: &[u8],
@@ -196,7 +204,8 @@ fn decode_input(
     index: u32,
 ) -> Result<Vec<u8>, ResolveError> {
     let context = CodecContext::new(role, root);
-    decode_stored_bytes(codec, stored, &context).map_err(|error| codec_refusal(&error, index))
+    decode_stored_bytes(codec, stored, &context)
+        .map_err(|error| ResolveError::from(value_failure(error, index)))
 }
 
 struct TaskDefaults {
@@ -435,7 +444,7 @@ fn decode_key(
 ) -> Result<String, ResolveError> {
     let context = CodecContext::new(CodecRole::KeyText, CodecRoot::HeldCall(command_id));
     let plain = decode_stored_bytes(codec, &once.encoded_text, &context)
-        .map_err(|error| codec_refusal(&error, 0))?;
+        .map_err(|error| ResolveError::from(value_failure(error, 0)))?;
     String::from_utf8(plain).map_err(|_| malformed())
 }
 
@@ -449,9 +458,33 @@ fn once_from_plain(plain: String, keep_micros: Option<i64>) -> Result<SendOnce, 
     }
 }
 
+/// The refusal of a rerun that `error` ended, by the closed code that a command
+/// row stores. An error with no such code is no answer of the call. Pure.
+fn rerun_refusal_by_code<E: RefusalOf + std::fmt::Display>(error: E) -> ResolveError {
+    let cause = error.to_string();
+    match stored_refusal_code_of(error, crate::operations::CallName::Rerun) {
+        Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
+        Ok(StoredRefusalCode::InvalidCall(code)) => {
+            refused(CallRefusedAtApply::InvalidCallRefused {
+                item_index: 0,
+                code,
+            })
+        }
+        Err(_no_stored_code) => ResolveError::StaysQueued(RelayError::RerunNotPrepared { cause }),
+    }
+}
+
+/// What `error` does to the task rerun of a row. Pure.
 fn map_task_rerun_error(error: TaskRerunError) -> ResolveError {
     match error {
-        TaskRerunError::Broker(broker) => ResolveError::Database(broker),
+        TaskRerunError::Broker(broker) | TaskRerunError::Read(TaskReadError::Broker(broker)) => {
+            ResolveError::Database(broker)
+        }
+        TaskRerunError::Read(TaskReadError::Codec(codec))
+        | TaskRerunError::Validation(SendValidationError::ValueCodecRefused {
+            source: codec,
+            ..
+        }) => ResolveError::from(value_failure(codec, 0)),
         other @ (TaskRerunError::InvalidOperatorReason { .. }
         | TaskRerunError::InvalidCommandId { .. }
         | TaskRerunError::Validation(_)
@@ -459,18 +492,7 @@ fn map_task_rerun_error(error: TaskRerunError) -> ResolveError {
         | TaskRerunError::Send(_)
         | TaskRerunError::Outbox(_)
         | TaskRerunError::OutcomeUnknown { .. }
-        | TaskRerunError::CorruptCommandRecord { .. }) => {
-            match stored_refusal_code_of(other, crate::operations::CallName::Rerun) {
-                Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
-                Ok(StoredRefusalCode::InvalidCall(code)) => {
-                    refused(CallRefusedAtApply::InvalidCallRefused {
-                        item_index: 0,
-                        code,
-                    })
-                }
-                Err(_) => malformed(),
-            }
-        }
+        | TaskRerunError::CorruptCommandRecord { .. }) => rerun_refusal_by_code(other),
     }
 }
 
@@ -509,11 +531,23 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
     }
 }
 
+/// What a failed read of the run limit of the source does to the rerun. Pure.
+fn map_rerun_limit_error(error: RerunLimitError) -> ResolveError {
+    match error {
+        RerunLimitError::Broker(broker) => ResolveError::Database(broker),
+        other @ (RerunLimitError::NotRegistered { .. }
+        | RerunLimitError::SourceKeyMissing
+        | RerunLimitError::Scope(_)) => rerun_refusal_by_code(other),
+    }
+}
+
 async fn resolve_task_rerun(
+    tx: &mut Transaction<'_>,
     pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &OutboxTaskRerun,
+    deadline: WorkDeadline,
 ) -> Result<TaskRerunCommandPayload, ResolveError> {
     let once = match &command.key {
         None => None,
@@ -545,6 +579,13 @@ async fn resolve_task_rerun(
         request.retention_class_id = retention_class_of_rerun(pool, log, run, Some(end.outcome))
             .await
             .map_err(map_task_rerun_error)?;
+    }
+    // The new run holds the run limit of its source, as a direct rerun does.
+    if let RerunSourceSnapshot::Ended { run, .. } = &snapshot {
+        request.declared_run_limit =
+            read_rerun_limit_in(tx, log, deadline, run.run_limit_id, run.limit_key_digest)
+                .await
+                .map_err(map_rerun_limit_error)?;
     }
     let outcome = prepare_task_rerun_from_source(&request, snapshot, &config)
         .map_err(map_task_rerun_error)?;
@@ -585,37 +626,30 @@ async fn resolve_workflow_rerun(
     Ok((rerun, form))
 }
 
-fn map_workflow_rerun_error(
-    error: crate::core::history::rerun::WorkflowRerunError,
-    source_id: Uuid,
-) -> ResolveError {
+/// What `error` does to the rerun of the workflow run `source_id` of a row.
+/// Pure.
+fn map_workflow_rerun_error(error: WorkflowRerunError, source_id: Uuid) -> ResolveError {
     match error {
-        crate::core::history::rerun::WorkflowRerunError::Refused(refusal) => {
+        WorkflowRerunError::Refused(refusal) => {
             refused(map_workflow_rerun_refusal(&refusal, source_id))
         }
-        crate::core::history::rerun::WorkflowRerunError::Broker(broker) => {
-            ResolveError::Database(broker)
-        }
-        other @ (crate::core::history::rerun::WorkflowRerunError::ReasonLength { .. }
-        | crate::core::history::rerun::WorkflowRerunError::CommandIdNotUuid7 { .. }
-        | crate::core::history::rerun::WorkflowRerunError::SourceInputNotDecoded {
+        WorkflowRerunError::Broker(broker) => ResolveError::Database(broker),
+        WorkflowRerunError::Prepare(WorkflowStartValidationError::ValueCodecRefused {
+            source,
             ..
+        }) => ResolveError::from(value_failure(source, 0)),
+        // The codec cannot decode the input now.
+        not_decoded @ WorkflowRerunError::SourceInputNotDecoded { .. } => {
+            ResolveError::StaysQueued(RelayError::RerunNotPrepared {
+                cause: not_decoded.to_string(),
+            })
         }
-        | crate::core::history::rerun::WorkflowRerunError::Start(_)
-        | crate::core::history::rerun::WorkflowRerunError::Prepare(_)
-        | crate::core::history::rerun::WorkflowRerunError::OutcomeUnknown { .. }
-        | crate::core::history::rerun::WorkflowRerunError::Held(_)) => {
-            match stored_refusal_code_of(other, crate::operations::CallName::Rerun) {
-                Ok(StoredRefusalCode::Deploy(code)) => deploy(0, code),
-                Ok(StoredRefusalCode::InvalidCall(code)) => {
-                    refused(CallRefusedAtApply::InvalidCallRefused {
-                        item_index: 0,
-                        code,
-                    })
-                }
-                Err(_) => malformed(),
-            }
-        }
+        other @ (WorkflowRerunError::ReasonLength { .. }
+        | WorkflowRerunError::CommandIdNotUuid7 { .. }
+        | WorkflowRerunError::Start(_)
+        | WorkflowRerunError::Prepare(_)
+        | WorkflowRerunError::OutcomeUnknown { .. }
+        | WorkflowRerunError::Held(_)) => rerun_refusal_by_code(other),
     }
 }
 
@@ -666,6 +700,9 @@ fn map_workflow_rerun_refusal(
 }
 
 /// Resolves a version 4 outbox payload of `kind` into its prepared call.
+///
+/// Errors: [`ResolveError`]: the answer of the call, or a failure that leaves
+/// it queued.
 pub(super) async fn resolve_outbox_call(
     tx: &mut Transaction<'_>,
     pool: &CorePool,
@@ -698,7 +735,7 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::TaskRerun => {
             let command = decode_outbox_task_rerun(payload).map_err(|_| malformed())?;
-            let resolved = resolve_task_rerun(pool, log, codec, &command).await?;
+            let resolved = resolve_task_rerun(tx, pool, log, codec, &command, deadline).await?;
             Ok(ResolvedOutbox::TaskRerun(resolved))
         }
         CallerCommandKind::WorkflowStart => {
@@ -742,6 +779,195 @@ pub(super) async fn resolve_outbox_call(
                 start: Box::new(start),
                 values: decoded.values,
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+    use crate::broker::enqueue_task::SendTaskError;
+    use crate::broker::outbox::OutboxError;
+    use crate::catalog::InvalidCallCode;
+    use crate::core::value_codec::{CodecOperation, ValueCodecError};
+    use crate::workflow_engine::start_statement::StartWorkflowError;
+
+    /// What a failure does to the call of a row.
+    #[derive(Debug, PartialEq, Eq)]
+    enum CallEnd {
+        Answered(CallRefusedAtApply),
+        /// The call stays queued, and the pass stops when the failure can clear.
+        DatabaseFailed,
+        /// The call stays queued, and the pass goes on.
+        StaysQueued,
+    }
+
+    fn end_of(error: ResolveError) -> CallEnd {
+        match error {
+            ResolveError::Refused(refusal) => CallEnd::Answered(refusal),
+            ResolveError::Database(_failure) => CallEnd::DatabaseFailed,
+            ResolveError::StaysQueued(_failure) => CallEnd::StaysQueued,
+        }
+    }
+
+    fn lost_connection() -> BrokerError {
+        BrokerError::ConnectionFailed("the server closed the connection".to_owned())
+    }
+
+    fn codec_raised() -> ValueCodecError {
+        ValueCodecError::CodecPanicked {
+            role: CodecRole::Input,
+            root: CodecRoot::HeldCall(Uuid::from_u128(1)),
+            operation: CodecOperation::Decode,
+        }
+    }
+
+    fn deploy_refusal(code: DeployCode) -> CallEnd {
+        CallEnd::Answered(CallRefusedAtApply::DeployRefused {
+            item_index: 0,
+            code,
+        })
+    }
+
+    fn invalid_call(code: InvalidCallCode) -> CallEnd {
+        CallEnd::Answered(CallRefusedAtApply::InvalidCallRefused {
+            item_index: 0,
+            code,
+        })
+    }
+
+    /// A connection that is lost while the relay reads the source, a codec
+    /// that raises on the input of the source, and a failure with no stored
+    /// code are no answers of a committed rerun.
+    #[test]
+    fn only_an_answer_of_the_engine_ends_the_task_rerun_of_a_row() {
+        let table = [
+            (
+                TaskRerunError::Broker(lost_connection()),
+                CallEnd::DatabaseFailed,
+            ),
+            (
+                TaskRerunError::Read(TaskReadError::Broker(lost_connection())),
+                CallEnd::DatabaseFailed,
+            ),
+            (
+                TaskRerunError::Read(TaskReadError::Codec(codec_raised())),
+                CallEnd::StaysQueued,
+            ),
+            (
+                TaskRerunError::Validation(SendValidationError::ValueCodecRefused {
+                    item_index: 0,
+                    source: codec_raised(),
+                }),
+                CallEnd::StaysQueued,
+            ),
+            (
+                TaskRerunError::Send(SendTaskError::Broker(lost_connection())),
+                CallEnd::StaysQueued,
+            ),
+            (
+                TaskRerunError::Outbox(OutboxError::Broker(lost_connection())),
+                CallEnd::StaysQueued,
+            ),
+            (
+                TaskRerunError::CorruptCommandRecord {
+                    reason: "a stored row".to_owned(),
+                },
+                CallEnd::StaysQueued,
+            ),
+            (
+                TaskRerunError::Send(SendTaskError::TaskNotRegistered {
+                    item_index: 0,
+                    task_name: "t.gone".to_owned(),
+                }),
+                deploy_refusal(DeployCode::TaskNotRegistered),
+            ),
+            (
+                TaskRerunError::InvalidOperatorReason { actual_bytes: 0 },
+                invalid_call(InvalidCallCode::TextSizeOutOfRange),
+            ),
+            (
+                TaskRerunError::Validation(SendValidationError::PriorityOutOfRange { priority: 0 }),
+                invalid_call(InvalidCallCode::CountOutOfRange),
+            ),
+        ];
+        for (error, expected) in table {
+            let text = error.to_string();
+            assert_eq!(end_of(map_task_rerun_error(error)), expected, "{text}");
+        }
+    }
+
+    /// As for a task rerun. The refusals of the source are answers.
+    #[test]
+    fn only_an_answer_of_the_engine_ends_the_workflow_rerun_of_a_row() {
+        let source = Uuid::from_u128(7);
+        let table = [
+            (
+                WorkflowRerunError::Broker(lost_connection()),
+                CallEnd::DatabaseFailed,
+            ),
+            (
+                WorkflowRerunError::SourceInputNotDecoded {
+                    source_run: source,
+                    cause: codec_raised().to_string(),
+                },
+                CallEnd::StaysQueued,
+            ),
+            (
+                WorkflowRerunError::Prepare(WorkflowStartValidationError::ValueCodecRefused {
+                    item_index: 0,
+                    source: codec_raised(),
+                }),
+                CallEnd::StaysQueued,
+            ),
+            (
+                WorkflowRerunError::Start(StartWorkflowError::Broker(lost_connection())),
+                CallEnd::StaysQueued,
+            ),
+            (
+                WorkflowRerunError::Held(OutboxError::Broker(lost_connection())),
+                CallEnd::StaysQueued,
+            ),
+            (
+                WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceCompleted),
+                CallEnd::Answered(CallRefusedAtApply::RerunSourceCompleted {
+                    source_task_run_id: source,
+                }),
+            ),
+            (
+                WorkflowRerunError::ReasonLength { bytes: 0 },
+                invalid_call(InvalidCallCode::TextSizeOutOfRange),
+            ),
+        ];
+        for (error, expected) in table {
+            let text = error.to_string();
+            assert_eq!(
+                end_of(map_workflow_rerun_error(error, source)),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_read_of_the_run_limit_of_a_source_leaves_the_rerun_queued() {
+        let table = [
+            (
+                RerunLimitError::Broker(lost_connection()),
+                CallEnd::DatabaseFailed,
+            ),
+            (
+                RerunLimitError::NotRegistered { run_limit_id: 4 },
+                deploy_refusal(DeployCode::RunLimitNotRegistered),
+            ),
+            (
+                RerunLimitError::SourceKeyMissing,
+                deploy_refusal(DeployCode::RunValueUnreadable),
+            ),
+        ];
+        for (error, expected) in table {
+            let text = error.to_string();
+            assert_eq!(end_of(map_rerun_limit_error(error)), expected, "{text}");
         }
     }
 }

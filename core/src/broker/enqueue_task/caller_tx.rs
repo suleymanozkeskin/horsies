@@ -40,6 +40,7 @@ use crate::core::history::enqueue::resolve::{
     resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::partitions::forever::fact_table_names;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
@@ -62,6 +63,7 @@ const ORIGIN_SENT_BY_RUN: i16 = 7;
 
 static CLOCK_COLUMNS: &[CallerColumn] = &[
     column("db_now", CallerType::Timestamptz),
+    column("called_at", CallerType::Timestamptz),
     column("stored_value_limit", CallerType::Int8),
 ];
 static CLASS_COLUMNS: &[CallerColumn] = &[
@@ -261,7 +263,7 @@ fn flag(set: bool) -> i16 {
 /// Reads the database clock and the stored value limit of the cluster.
 pub(crate) async fn read_clock<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, Option<i64>), CallerCallError> {
+) -> Result<(CallClock, Option<i64>), CallerCallError> {
     let statement = CallerStatement::with_shape(
         &READ_CLOCK_AND_SETTINGS,
         Vec::new(),
@@ -269,10 +271,11 @@ pub(crate) async fn read_clock<T: CallerTransaction>(
         RowShape::One,
     )?;
     let row = run.one(&statement).await?;
-    Ok((
-        read(&row, &statement, "db_now")?,
-        read_opt(&row, &statement, "stored_value_limit")?,
-    ))
+    let clock = CallClock {
+        transaction_start: read(&row, &statement, "db_now")?,
+        called_at: read(&row, &statement, "called_at")?,
+    };
+    Ok((clock, read_opt(&row, &statement, "stored_value_limit")?))
 }
 
 /// The retention classes that the items name, as one read gave them.
@@ -824,12 +827,12 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
         origin_code,
         lineage,
         durable_sender,
-        db_now,
+        db_now.transaction_start,
     )
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
     let limited = resolved.iter().filter(|meta| meta.run_limit_id.is_some());
-    let arrivals = RunsToArrive::by(db_now, limited.map(|meta| meta.due_at));
+    let arrivals = RunsToArrive::by(db_now.transaction_start, limited.map(|meta| meta.due_at));
     let owed = owe_notices(run, &notice_routes, arrivals).await?;
     Ok(CallerCommit::new(
         AppliedSendBatch {

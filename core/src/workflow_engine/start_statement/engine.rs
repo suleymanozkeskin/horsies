@@ -52,6 +52,7 @@ use crate::broker::run_limits::{
     arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
 };
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::partitions::forever::unopened_forever_classes_in;
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
@@ -121,7 +122,7 @@ pub(crate) async fn lock_start_items_on_tx<'items>(
     run.upsert_route_priorities(tx, &resolved).await?;
     Ok(LockedStarts {
         items,
-        db_now,
+        db_now: db_now.transaction_start,
         resolved,
     })
 }
@@ -207,13 +208,16 @@ impl EngineRun {
     async fn read_clock(
         &self,
         tx: &mut Transaction<'_>,
-    ) -> Result<(DateTime<Utc>, Option<i64>), StartWorkflowError> {
+    ) -> Result<(CallClock, Option<i64>), StartWorkflowError> {
         let statement = &READ_CLOCK_AND_SETTINGS;
         let rows = query_in(tx, self.log, &statement.bind().finish(), self.deadline)
             .await
             .map_err(broker)?;
         let row = one_row(rows, statement).map_err(broker)?;
-        let db_now: DateTime<Utc> = column(&row, statement, "db_now").map_err(broker)?;
+        let db_now = CallClock {
+            transaction_start: column(&row, statement, "db_now").map_err(broker)?,
+            called_at: column(&row, statement, "called_at").map_err(broker)?,
+        };
         let limit: Option<i64> = column(&row, statement, "stored_value_limit").map_err(broker)?;
         Ok((db_now, limit))
     }

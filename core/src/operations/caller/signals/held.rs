@@ -18,7 +18,6 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::outbox::{
@@ -30,6 +29,7 @@ use crate::broker::outbox::{
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowBound,
@@ -43,7 +43,8 @@ use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
 
 static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
     "signal_held_read_clock",
-    "SELECT horsies.horsies_now() AS db_now, cs.stored_value_limit \
+    "SELECT horsies.horsies_now() AS db_now, horsies.horsies_clock_timestamp() AS called_at, \
+            cs.stored_value_limit \
      FROM (SELECT 1) AS _probe LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
@@ -51,6 +52,10 @@ static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
 const CLOCK_COLUMNS: &[CallerColumn] = &[
     CallerColumn {
         name: "db_now",
+        value_type: CallerType::Timestamptz,
+    },
+    CallerColumn {
+        name: "called_at",
         value_type: CallerType::Timestamptz,
     },
     CallerColumn {
@@ -188,7 +193,7 @@ impl From<SignalCallerError> for OutboxError {
 /// Reads the database clock and the registered stored value limit.
 pub(crate) async fn read_clock_and_limit<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, usize), SignalCallerError> {
+) -> Result<(CallClock, usize), SignalCallerError> {
     let statement = CallerStatement::with_shape(
         &READ_CLOCK_AND_LIMIT,
         Vec::new(),
@@ -196,7 +201,10 @@ pub(crate) async fn read_clock_and_limit<T: CallerTransaction>(
         RowShape::One,
     )?;
     let row = run.one(&statement).await?;
-    let db_now: DateTime<Utc> = read(&row, &statement, "db_now")?;
+    let db_now = CallClock {
+        transaction_start: read(&row, &statement, "db_now")?,
+        called_at: read(&row, &statement, "called_at")?,
+    };
     let limit: Option<i64> = read_opt(&row, &statement, "stored_value_limit")?;
     let Some(limit) = limit else {
         return Err(HeldSignalCallError::ClusterSettingsNotRegistered.into());

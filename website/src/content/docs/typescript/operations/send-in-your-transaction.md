@@ -162,6 +162,10 @@ A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transacti
 | `CALL_NOT_COMMITTED` | The transaction rolled back. The call never applies. |
 | The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
 
+A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
+
 ## A Separate Application Database
 
 An application database that is not the horsies database holds its own outbox table. Declare it in `Horsies.create`:

@@ -53,6 +53,7 @@ static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "wf_start_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS called_at, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
@@ -282,7 +283,8 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
 /// Controls clock-skew checking between fresh starts and `app.repeat` repairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMode {
-    /// Normal start: enforces `MAX_CLIENT_CLOCK_SKEW_SECS` against `horsies_now()`.
+    /// Normal start: enforces `MAX_CLIENT_CLOCK_SKEW_SECS` against the database
+    /// clock, from the start of the transaction to the call.
     Fresh,
     /// `app.repeat` recovery after `OutcomeUnknown`: skips clock-skew check
     /// while keeping full `horsies_id_range_admit` admission safety.

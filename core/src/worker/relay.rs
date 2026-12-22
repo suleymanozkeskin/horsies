@@ -40,21 +40,27 @@
 //! - A held signal whose run does not exist stays queued while a queued
 //!   command can still make that run (the `start_of_run` module). It is not a
 //!   failure, and the pass goes on with the next command.
+//! - The id of a run holds the time of its call, and that time can be days ago
+//!   when the relay applies the call. A closed id range of a run opens again
+//!   with the apply, and a missing one is made (the `run_ranges` module). A run
+//!   whose time is ahead of the ranges waits for its range: its command stays
+//!   queued, and the pass goes on with the next command.
 //! - The values of a held signal are stored encoded with the call id as their
 //!   codec root; the apply decodes them with the app's value codec (the
-//!   relay's argument) and encodes them again for the receiving run's tree.
-//! - Durable apply-time refusals (`KeyConflict`, `RunLimitFull`, closed
-//!   partition ranges, duplicate `task_run_id`, deployment/validation errors,
-//!   or malformed payloads) roll back only the inner savepoint and commit
+//!   relay's argument) and encodes them again for the receiving run's tree. A
+//!   codec that fails leaves the command queued (the `value_failure` module).
+//! - Durable apply-time refusals (`KeyConflict`, `RunLimitFull`, a partition
+//!   range that retention took, duplicate `task_run_id`, deployment/validation
+//!   errors, or malformed payloads) roll back only the inner savepoint and commit
 //!   `state = 2, answer = 3, answer_detail = <refusal>, payload = NULL` so
 //!   `call_answer` returns [`CallAnswerOutcome::RefusedAtApply`].
 //! - Every other end of a command follows one rule for every kind (the
-//!   `pass` module): a transient stop (no partition range covers an id yet, a
-//!   key moved in every try, or a retryable database failure such as `53200`
-//!   or a lost connection) rolls back the whole transaction, the command stays
-//!   queued and the pass stops; a failure that retrying does not clear rolls
-//!   back too, the command stays queued, and the pass reports it with its
-//!   command id and cause and goes on with the next command.
+//!   `pass` module): a transient stop (a key moved in every try, or a retryable
+//!   database failure such as `53200` or a lost connection) rolls back the
+//!   whole transaction, the command stays queued and the pass stops; a failure
+//!   that a repeat at once does not clear rolls back too, the command stays
+//!   queued, and the pass reports it with its command id and cause and goes on
+//!   with the next command.
 //! - Separate app-database outbox relay commits the `state = 2` row in
 //!   `horsies_caller_commands` on the horsies database FIRST, and only THEN
 //!   deletes the row from `horsies_app_outbox` on the app database. If the
@@ -84,10 +90,12 @@ use crate::broker::outbox::{
     OutboxError, TaskRerunCommandPayload,
 };
 use crate::core::defaults::RELAY_BATCH;
+use crate::core::history::errors::HistoryError;
+use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
-use crate::core::value_codec::ValueCodec;
+use crate::core::value_codec::{ValueCodec, ValueCodecError};
 #[cfg(test)]
 use crate::db::IsolationLevel;
 use crate::db::{CorePool, ParameterType, SqlScript, Transaction, TypedStatement, WorkDeadline};
@@ -103,8 +111,14 @@ mod outbox_names_tests;
 mod pass;
 #[cfg(test)]
 mod relay_lock_tests;
+#[cfg(test)]
+mod run_range_tests;
+mod run_ranges;
 mod signal_apply;
 mod start_of_run;
+mod value_failure;
+#[cfg(test)]
+mod value_failure_tests;
 mod wake;
 #[cfg(test)]
 mod wake_tests;
@@ -119,7 +133,7 @@ pub use app_databases::{AppOutboxListenStopped, AppOutboxRelayRefused, AppOutbox
 #[cfg(test)]
 pub(crate) use pass::{apply_outbox_row_to_horsies, fetch_app_outbox_page, PassPosition};
 pub(crate) use pass::{relay_app_outbox, relay_same_db_commands};
-pub use pass::{RelayFailedStep, RelayFailure, WaitingSignal};
+pub use pass::{CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 
 /// Locks the oldest queued held command that a relay pass can take: the first
@@ -319,10 +333,18 @@ pub enum OutboxApplyOutcome {
     /// a prior relay run before a crash or by a concurrent worker. Nothing was
     /// re-applied; the app-database outbox row may now be deleted safely.
     AlreadyApplied,
-    /// Nothing committed and no failure: no partition range covers an id of
-    /// the command yet, a key moved in every try, or the command row exists
-    /// in another state. Keep the app-database outbox row for the next pass.
+    /// Nothing committed and no failure: a key moved in every try, or the
+    /// command row exists in another state. Keep the app-database outbox row
+    /// for the next pass.
     TransientDeferred,
+    /// Nothing committed and no failure: no id range holds the id of the run
+    /// `run_id` of the command. Its time is ahead of the ranges, or another
+    /// worker makes the range now. Keep the app-database outbox row; the pass
+    /// goes on.
+    WaitsForRange {
+        retention_class_id: i16,
+        run_id: Uuid,
+    },
     /// Nothing committed and no failure: the row is a signal to
     /// `workflow_run_id`, which does not exist while a queued command can
     /// still make it. Keep the app-database outbox row; the pass goes on.
@@ -376,8 +398,11 @@ pub struct RelayPassReport {
     /// can still make it, in pass order. Each stays queued; the pass went on
     /// after each.
     pub waiting_for_start: Vec<WaitingSignal>,
-    /// The commands that failed with an error that retrying does not clear,
-    /// in pass order. Each stays queued; the pass went on after each.
+    /// The commands with a run whose id no id range holds, in pass order. Each
+    /// stays queued; the pass went on after each.
+    pub waiting_for_range: Vec<CallWithoutRange>,
+    /// The commands that failed with another error than a retryable database
+    /// failure, in pass order. Each stays queued; the pass went on after each.
     pub failed: Vec<RelayFailure>,
     /// The retryable failure that stopped the pass, when one did. Its command
     /// stays queued and is counted in `transient_deferred`.
@@ -411,6 +436,19 @@ pub enum RelayError {
     Broker(#[from] BrokerError),
     #[error(transparent)]
     Outbox(#[from] OutboxError),
+    /// The app's value codec did not read or write a value of the command: it
+    /// raised, the worker has no codec for the value, or the value has no
+    /// codec header that this build knows. None of these is a property of the
+    /// call.
+    #[error("the value codec failed: {0}")]
+    ValueCodec(ValueCodecError),
+    /// The rerun of an outbox row could not be prepared, and the cause is no
+    /// answer of the call.
+    #[error("the rerun could not be prepared: {cause}")]
+    RerunNotPrepared { cause: String },
+    /// The id range of a run of the command could not be opened again or made.
+    #[error("the id range of a run of the command could not be opened or made: {0}")]
+    IdRange(HistoryError),
 }
 
 impl RelayError {
@@ -420,7 +458,8 @@ impl RelayError {
             Self::Broker(error) | Self::Outbox(OutboxError::Broker(error)) => {
                 error.pool_is_closed()
             }
-            Self::Outbox(_) => false,
+            Self::IdRange(error) => error.pool_is_closed(),
+            Self::Outbox(_) | Self::ValueCodec(_) | Self::RerunNotPrepared { .. } => false,
         }
     }
 }
@@ -430,9 +469,9 @@ impl RelayError {
 enum RelayApplyDisposition {
     /// A refusal that the command row stores.
     TerminalRefusal(CallRefusedAtApply),
-    /// No partition range covers an id of the command yet: partition
-    /// maintenance creates it; the command stays queued.
-    RangeNotYetCovered,
+    /// The id range of a run of the command does not take the run: the
+    /// `run_ranges` module gets the range back.
+    RangeNotOpen(run_ranges::RangeNotOpen),
     /// The database failed the apply: the relay pass applies its one rule.
     Database(BrokerError),
 }
@@ -448,11 +487,20 @@ enum InnerTxApplyResult {
         answer_detail: Vec<u8>,
     },
     /// Nothing to commit and no failure: the command stays queued for a later
-    /// pass (no partition range covers an id yet, or a key moved in every try).
+    /// pass (a key moved in every try).
     Transient,
     /// Nothing to commit and no failure: the command is a signal whose run
     /// does not exist, and a queued command can still make it.
     WaitsForStart { workflow_run_id: Uuid },
+    /// Nothing is written: an id range of `runs`, the runs that the command
+    /// makes, is closed. `refusal` is the answer of the command when the range
+    /// does not open again.
+    RangeClosed {
+        runs: Vec<RunOfCall>,
+        refusal: CallRefusedAtApply,
+    },
+    /// Nothing is written: no id range holds the id of a run of the command.
+    NoRange(run_ranges::RunsWithoutRange),
 }
 
 /// Deletes one already-committed outbox row from the table of `outbox` on
@@ -527,6 +575,7 @@ async fn apply_outbox_names_command(
         Ok(resolved) => resolved,
         Err(outbox_names::ResolveError::Refused(refusal)) => return refused_result(&refusal).await,
         Err(outbox_names::ResolveError::Database(error)) => return Err(RelayError::Broker(error)),
+        Err(outbox_names::ResolveError::StaysQueued(failure)) => return Err(failure),
     };
     match resolved {
         outbox_names::ResolvedOutbox::TaskSend(item) => {
@@ -810,10 +859,42 @@ async fn apply_task_command_decoded(
                     answer_detail,
                 })
             }
-            RelayApplyDisposition::RangeNotYetCovered => Ok(InnerTxApplyResult::Transient),
+            RelayApplyDisposition::RangeNotOpen(refused) => {
+                take_back_apply(tx, log, deadline).await?;
+                Ok(refused.into_result(runs_of_task_command(&decoded)))
+            }
             RelayApplyDisposition::Database(error) => Err(RelayError::Broker(error)),
         },
     }
+}
+
+/// The runs that a task command makes, in the order of its items. Pure.
+fn runs_of_task_command(command: &DecodedCallerCommand) -> Vec<RunOfCall> {
+    match command {
+        DecodedCallerCommand::TaskSend(item) => vec![run_ranges::run_of_send(item)],
+        DecodedCallerCommand::TaskRerun(rerun) => vec![run_ranges::run_of_send(&rerun.send)],
+        DecodedCallerCommand::TaskSendBatch(batch) => {
+            batch.items.iter().map(run_ranges::run_of_send).collect()
+        }
+    }
+}
+
+/// Rolls `tx` back to the savepoint of the apply and releases it: nothing of
+/// the apply is left, and the locks that it took are released.
+async fn take_back_apply(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<(), RelayError> {
+    log.log_script(&ROLLBACK_SAVEPOINT_RELAY_APPLY);
+    tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_RELAY_APPLY, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    log.log_script(&RELEASE_SAVEPOINT_RELAY_APPLY);
+    tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    Ok(())
 }
 
 /// The retention meta of the class `class_id` from its stored `kind` and
@@ -1002,8 +1083,8 @@ async fn verify_rerun_source_in_tx(
 }
 
 /// How the relay treats a task command that did not apply: a refusal that the
-/// command row stores, a range that is not covered yet, or a database failure
-/// for the pass's one rule. Pure.
+/// command row stores, an id range that is not open, or a database failure for
+/// the pass's one rule. Pure.
 ///
 /// Panics on `OutcomeUnknown`: the apply runs in the relay's own uncommitted
 /// transaction, so the send path never commits and never meets a lost commit
@@ -1036,16 +1117,12 @@ fn classify_relay_apply_error(err: SendTaskError) -> RelayApplyDisposition {
         SendTaskError::IdRangeNotOpen {
             item_index,
             retention_class_id,
-            range_id: Some(rid),
-        } => RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::IdRangeClosed {
-            item_index: u32::try_from(item_index).unwrap_or(0),
+            range_id,
+        } => RelayApplyDisposition::RangeNotOpen(run_ranges::RangeNotOpen::of(
+            item_index,
             retention_class_id,
-            range_id: rid,
-        }),
-        // No range covers the id yet: partition maintenance creates it.
-        SendTaskError::IdRangeNotOpen { range_id: None, .. } => {
-            RelayApplyDisposition::RangeNotYetCovered
-        }
+            range_id,
+        )),
         SendTaskError::TaskRunIdConflict { task_run_id } => {
             RelayApplyDisposition::TerminalRefusal(CallRefusedAtApply::TaskRunIdConflict {
                 task_run_id,

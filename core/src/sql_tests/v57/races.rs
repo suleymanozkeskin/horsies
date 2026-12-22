@@ -46,6 +46,7 @@ mod published_values;
 mod purge_and_drop;
 mod queue_pause;
 mod range_close;
+mod range_opening;
 mod registration_route;
 mod repeats;
 mod run_locked_times;
