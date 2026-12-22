@@ -38,7 +38,7 @@ use crate::broker::process_listener::{
     probe_session_listen_capability, ListenProbeFailure, ProcessListener,
 };
 use crate::broker::published_values::{
-    publish_task_value, PublishTaskValueRequest, PublishedValueData,
+    publish_task_value, PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData,
 };
 use crate::broker::registries::ExecutionMode;
 use crate::broker::schedules::{
@@ -1732,6 +1732,107 @@ async fn read_task_run_for_key_covers_open_ended_forever_post_drop_and_no_key_ro
             end_kind: Some(RunEndKind::Completed),
             kept_until: None,
         }
+    );
+}
+
+/// Begins the attempt of `task_run_id` under a new claim generation, as a
+/// claim and its begin do, and gives that generation.
+async fn begin_under_a_new_claim(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
+    sql::query_scalar(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET state = 3, worker_id = $2, \
+             claim_generation = nextval('horsies.horsies_claim_generation'), \
+             claimed_at = horsies.horsies_now(), begun_at = horsies.horsies_now(), \
+             lease_until = horsies.horsies_now() + interval '60 seconds', claims = 1 \
+         WHERE task_run_id = $1 RETURNING claim_generation",
+    )
+    .bind(task_run_id)
+    .bind(fx.ids.worker_id)
+    .fetch_one(&fx.pool)
+    .await
+    .expect("begin the attempt under a new claim")
+}
+
+/// An attempt that lost its claim publishes nothing: the publish answers
+/// `AttemptNotRunning`, before and after the attempt that holds the claim
+/// published, and the stored value stays the one of the holder.
+#[tokio::test]
+async fn a_publish_with_the_fence_of_a_lost_claim_is_refused_and_writes_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let value_name_id: i32 = sql::query_scalar(
+        "INSERT INTO horsies.horsies_value_names (value_name_id, owner_kind, task_name_id, name) \
+         VALUES ((SELECT coalesce(max(value_name_id), 0) + 1 FROM horsies.horsies_value_names), 1, $1, 'progress') \
+         RETURNING value_name_id",
+    )
+    .bind(fx.ids.task_names["plain_task"])
+    .fetch_one(&fx.pool)
+    .await
+    .expect("register published value name");
+    let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+    let task_run_id = match send_item(&fx, &item).await {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    };
+    let lost = begin_under_a_new_claim(&fx, task_run_id).await;
+    let held = begin_under_a_new_claim(&fx, task_run_id).await;
+    assert!(held > lost, "a later claim has a later generation");
+
+    let publish = async |generation: i64, value: &[u8]| {
+        let fence = AttemptFence::new(task_run_id, generation, fx.ids.worker_id, 1)
+            .expect("the fence of attempt 1");
+        let request = PublishTaskValueRequest {
+            fence,
+            retention_class_id: fx.period_14d_class,
+            value_name_id,
+            value: value.to_vec(),
+            codec_root: CodecRoot::task_run(task_run_id),
+            stored_value_limit: None,
+        };
+        let drain = crate::broker::enqueue_task::NoticeDrain::LeaveInOutbox;
+        publish_task_value(&fx.core, StatementLog::Off, drain, &request, None)
+            .await
+            .expect("the publish statement runs")
+    };
+    let stored = async || -> Vec<(i32, i64, Vec<u8>)> {
+        crate::test_support::connect(fx.pool.url())
+            .await
+            .query(
+                "SELECT publish_count, claim_generation, value \
+                 FROM horsies.horsies_task_run_published_values WHERE task_run_id = $1",
+                &[&task_run_id],
+            )
+            .await
+            .expect("read the published values")
+            .iter()
+            .map(|row| (row.get(0), row.get(1), row.get(2)))
+            .collect()
+    };
+
+    let refused = publish(lost, b"\"lost\"").await;
+    assert_eq!(refused, PublishTaskValueOutcome::AttemptNotRunning);
+    assert_eq!(stored().await, vec![], "the refused publish wrote a value");
+
+    let published = publish(held, b"\"held\"").await;
+    assert!(
+        matches!(
+            published,
+            PublishTaskValueOutcome::Published {
+                publish_count: 1,
+                ..
+            }
+        ),
+        "{published:?}"
+    );
+    let of_the_holder = stored().await;
+    assert_eq!(of_the_holder.len(), 1, "{of_the_holder:?}");
+    assert_eq!((of_the_holder[0].0, of_the_holder[0].1), (1, held));
+
+    let refused = publish(lost, b"\"lost again\"").await;
+    assert_eq!(refused, PublishTaskValueOutcome::AttemptNotRunning);
+    assert_eq!(
+        stored().await,
+        of_the_holder,
+        "the refused publish changed the value of the holder"
     );
 }
 

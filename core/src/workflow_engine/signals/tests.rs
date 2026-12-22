@@ -580,6 +580,101 @@ async fn wait_first_takes_a_buffered_signal_at_its_call_and_a_replay_answers_the
     );
 }
 
+/// The signals of `run` that are stored, its inbox items and its feed events
+/// of accepted signals.
+async fn stored_parts_of_a_signal(h: &GraphTestHarness, run: Uuid) -> (i64, i64, usize) {
+    let signals = count(
+        h,
+        "SELECT count(*) FROM horsies.horsies_workflow_run_signals WHERE workflow_run_id = $1",
+        run,
+    )
+    .await;
+    let items = count(
+        h,
+        "SELECT count(*) FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1 AND kind = 2",
+        run,
+    )
+    .await;
+    let accepted = crate::feed::support::pending_typed_events(h.db.url())
+        .await
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::feed::event::FeedEvent::WorkflowRun(
+                    crate::feed::event::WorkflowRunEvent::SignalAccepted { .. }
+                )
+            )
+        })
+        .count();
+    (signals, items, accepted)
+}
+
+/// The wake of the run is the last write of an accepted signal. When it
+/// fails, no part of the send stays, and the same request sent again is
+/// accepted for the first time and wakes the run.
+#[tokio::test]
+async fn a_signal_send_whose_wake_fails_leaves_no_part_and_the_same_request_is_accepted_later() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.sig", 1, b"{}").await;
+    let waits = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&waits);
+    let report = turn(&h, move |ctx| Box::pin(approve_body(ctx, seen))).await;
+    assert!(matches!(report.outcome, DurableTurnOutcome::Suspend { .. }));
+    let client = crate::test_support::connect(h.db.url()).await;
+    client
+        .batch_execute(
+            "CREATE FUNCTION horsies.refuse_a_wake() RETURNS trigger LANGUAGE plpgsql AS $body$ \
+             BEGIN RAISE EXCEPTION 'wake refused by the test' USING ERRCODE = 'XX000'; END \
+             $body$; \
+             CREATE TRIGGER refuse_a_wake BEFORE INSERT OR UPDATE ON horsies.horsies_wake_up_queue \
+             FOR EACH ROW EXECUTE FUNCTION horsies.refuse_a_wake()",
+        )
+        .await
+        .expect("install the failure");
+    let req = request(&h, run, "dur.sig", "approval", b"\"yes\"");
+
+    let failed = send(&h, req.clone()).await;
+
+    match failed {
+        Err(SignalSendError::Broker(error)) => {
+            assert!(
+                format!("{error:?}").contains("wake refused by the test"),
+                "another statement failed first: {error:?}"
+            );
+        }
+        other => panic!("the send of a wake that fails answers its error: {other:?}"),
+    }
+    assert_eq!(
+        stored_parts_of_a_signal(&h, run).await,
+        (0, 0, 0),
+        "signal rows, inbox items and feed events of the failed send"
+    );
+
+    client
+        .batch_execute("DROP TRIGGER refuse_a_wake ON horsies.horsies_wake_up_queue")
+        .await
+        .expect("remove the failure");
+    let accepted = send(&h, req).await.expect("the same request");
+    assert!(
+        matches!(
+            accepted,
+            SignalSendAnswer::Accepted {
+                delivery: SignalDelivery::Delivered,
+                ..
+            }
+        ),
+        "{accepted:?}"
+    );
+    assert_eq!(stored_parts_of_a_signal(&h, run).await, (1, 1, 1));
+    let seen = Arc::clone(&waits);
+    let report = turn(&h, move |ctx| Box::pin(approve_body(ctx, seen))).await;
+    assert!(matches!(
+        report.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
+}
+
 /// The wait that started in one wake-up and was answered in the next wrote
 /// one step change event for each of its two states.
 async fn assert_one_step_change_for_each_state(h: &GraphTestHarness, run: Uuid) {
