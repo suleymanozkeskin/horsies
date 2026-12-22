@@ -256,7 +256,7 @@ explode: failed with UNHANDLED_EXCEPTION
 |-------------|------|--------------|
 | `Execution.SHARED`, `async def` | an async seat in a shared child process | `AsyncAttempt` |
 | `Execution.SHARED`, `def` | a thread seat in a shared child process | `Attempt` |
-| `Execution.ISOLATED`, `async def` or `def` | a child process for this run only | `AsyncAttempt` or `Attempt` |
+| `Execution.ISOLATED`, `async def` or `def` | a whole child process, for one run at a time | `AsyncAttempt` or `Attempt` |
 
 A thread seat cannot cancel a running body. An isolated child ends the attempt at a stop request: after `cancel_grace` the child is killed, unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`. In that case the body reads `attempt.stop_request()` and decides. The worker must have a child process group for the mode of each task. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 
