@@ -13,8 +13,10 @@ import horsies._core as _core
 from horsies._catalog.catalog import CheckProblemCode
 from horsies._catalog.defaults import CHILD_NESTING_WALK_DEPTH_MAXIMUM
 from horsies._reasons import HorsiesDefect
-from horsies.core.client_checks.body_read import parse_function_tree
+from horsies._sites import SourceSite, raise_site, source_site_of
+from horsies.core.client_checks.body_read import body_place, parse_function_tree
 from horsies.core.client_checks.bounds import is_unencodable_text
+from horsies.core.client_checks.definition_read import end_hook_input_problems
 from horsies.core.client_checks.listed_paths import listed_paths
 from horsies.core.client_checks.names import dotted_name, names_bound_in, names_of_path
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
@@ -46,6 +48,7 @@ def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[H
     tree = parse_function_tree(wf._builder)
     if tree is None:
         return []
+    place = body_place(wf._builder)
     local_names = names_bound_in(tree)
     clock = listed_paths(CheckProblemCode.GRAPH_BUILDER_READS_CLOCK)
     found: list[HostProblem] = []
@@ -57,7 +60,8 @@ def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[H
             continue
         text = clock.first_of(names_of_path(dotted, wf._builder, local_names))
         if text is not None:
-            found.append(host_problem(CheckProblemCode.GRAPH_BUILDER_READS_CLOCK, subject, f'graph builder reads clock via {text}'))
+            site = None if place is None else place.site_of(node)
+            found.append(host_problem(CheckProblemCode.GRAPH_BUILDER_READS_CLOCK, subject, f'graph builder reads clock via {text}', site))
     return found
 
 
@@ -66,9 +70,10 @@ def check_graph_workflow(
     graphs_by_key: Mapping[tuple[str, int], Graph[Any, Any]],
 ) -> tuple[list[GraphBlueprint], list[HostProblem]]:
     """Run static AST scan, `check_inputs` execution, and nesting walk for one `Graph`."""
-    from horsies._context import GraphBuilder
+    from horsies._context import GraphBuilder, StepEndHookInput
 
     subject = workflow_subject(wf.name, wf.version)
+    site = source_site_of(wf)
     problems: list[HostProblem] = []
     blueprints: list[GraphBlueprint] = []
 
@@ -85,6 +90,7 @@ def check_graph_workflow(
                     CheckProblemCode.GRAPH_CHECK_INPUT_DOES_NOT_ENCODE,
                     input_subject,
                     f'{type(encoded_in.error).__name__}: {encoded_in.error.message}',
+                    site,
                 )
             )
             continue
@@ -98,15 +104,18 @@ def check_graph_workflow(
                         CheckProblemCode.TEXT_NOT_UTF8,
                         input_subject,
                         'a blueprint node id has a lone surrogate that UTF-8 cannot encode',
+                        site,
                     )
                 )
                 continue
             _core.parse_graph_blueprint_data(bp_json)
         except GraphBuildMistake as mistake:
-            problems.append(host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail))
+            problems.append(host_problem(CheckProblemCode(mistake.code.value), input_subject, mistake.detail, raise_site(mistake) or site))
             continue
         except HorsiesDefect as defect:
-            problems.append(host_problem(CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT, input_subject, defect.cause))
+            problems.append(
+                host_problem(CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT, input_subject, defect.cause, raise_site(defect) or site)
+            )
             continue
         except Exception as exc:
             problems.append(
@@ -114,10 +123,18 @@ def check_graph_workflow(
                     CheckProblemCode.GRAPH_BUILDER_RAISED_ON_CHECK_INPUT,
                     input_subject,
                     f'{type(exc).__name__}: {exc}',
+                    raise_site(exc) or site,
                 )
             )
             continue
         problems.extend(_node_static_input_problems(subject, state.node_targets))
+        for target in state.node_targets:
+            hook_problems = end_hook_input_problems(
+                subject, target.end_hooks, StepEndHookInput, target.site or site, f'node {target.node_id!r}: '
+            )
+            for problem in hook_problems:
+                if problem not in problems:  # two check inputs build the same node
+                    problems.append(problem)
         from horsies._sites import site_dict
 
         blueprints.append(
@@ -138,6 +155,7 @@ def check_graph_workflow(
             visited={(wf.name, wf.version, in_bytes)},
             depth=0,
             subject=subject,
+            site=site,
             problems=problems,
         )
 
@@ -176,6 +194,7 @@ def _node_static_input_problems(subject: HostSubject, node_targets: Sequence[Nod
                 CheckProblemCode.NODE_INPUT_TYPE_MISMATCH,
                 subject,
                 f'node {target.node_id!r} input for {target.kind.lower()} {target.target_name!r}: {mismatch}',
+                target.site,
             )
         )
     return found
@@ -246,6 +265,7 @@ def _walk_child_nesting(
     visited: set[tuple[str, int, bytes]],
     depth: int,
     subject: HostSubject,
+    site: SourceSite | None,
     problems: list[HostProblem],
 ) -> None:
     from horsies._context import GraphBuilder
@@ -271,6 +291,7 @@ def _walk_child_nesting(
                     CheckProblemCode.CHILD_NESTING_CANNOT_END,
                     subject,
                     f'unbounded child graph nesting at {target.target_name} v{target_ver}',
+                    site,
                 )
             )
             return
@@ -289,5 +310,6 @@ def _walk_child_nesting(
             visited=visited | {key},
             depth=depth + 1,
             subject=subject,
+            site=site,
             problems=problems,
         )

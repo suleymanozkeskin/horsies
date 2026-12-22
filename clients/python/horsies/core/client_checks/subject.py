@@ -7,6 +7,8 @@ import dataclasses
 from typing import Literal, NotRequired, TypedDict
 
 from horsies._catalog.catalog import CheckProblemCode
+from horsies._sites import SourceSite, site_dict
+from horsies.core.bridge_dict import BridgeDict
 
 type SubjectKind = Literal['TASK', 'WORKFLOW_VERSION', 'CHECK_INPUT', 'SCHEDULE', 'APP_MODULE', 'PROGRAM']
 
@@ -21,11 +23,13 @@ class SubjectWire(TypedDict):
 
 
 class HostProblem(TypedDict):
-    """A host problem as the bridge takes it: the core gives it its severity."""
+    """A host problem as the bridge takes it: the core gives it its severity. `site`: where the problem is in the source
+    of the app, or `None` when the client cannot read the place."""
 
     code: str
     subject: SubjectWire
     detail: str
+    site: BridgeDict | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,5 +82,5 @@ def workflow_subject(name: str, version: int) -> HostSubject:
     return HostSubject('WORKFLOW_VERSION', name=name, version=version)
 
 
-def host_problem(code: CheckProblemCode, subject: HostSubject, detail: str) -> HostProblem:
-    return {'code': code.value, 'subject': subject.wire(), 'detail': detail}
+def host_problem(code: CheckProblemCode, subject: HostSubject, detail: str, site: SourceSite | None) -> HostProblem:
+    return {'code': code.value, 'subject': subject.wire(), 'detail': detail, 'site': site_dict(site)}

@@ -9,13 +9,16 @@ reads them from the rule table): a form that is on a list is found, written how 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
 import types
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 from horsies._catalog.catalog import CheckProblemCode
-from horsies.core.client_checks.body_read import parse_function_tree
+from horsies._sites import SourceSite, site_dict, source_site_of
+from horsies.core.bridge_dict import BridgeDict
+from horsies.core.client_checks.body_read import body_place, parse_function_tree
 from horsies.core.client_checks.listed_paths import listed_paths
 from horsies.core.client_checks.names import dotted_name, is_of_type, names_bound_in, names_of_path, resolve_dotted_name
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
@@ -43,7 +46,7 @@ _LISTED_CALLS_IN_RECORD: Final[tuple[tuple[CheckProblemCode, str], ...]] = (
 
 
 class DurableBodyScan(TypedDict):
-    """What the scan of one durable body found, as the bridge takes it."""
+    """What the scan of one durable body found, as the bridge takes it. Each list of calls has a list of their places."""
 
     workflow_name: str
     version: int
@@ -52,7 +55,21 @@ class DurableBodyScan(TypedDict):
     observed_calls: list[dict[str, str]]
     sent_calls: list[dict[str, str]]
     inline_step_tasks: list[str]
+    step_call_sites: list[BridgeDict | None]
+    observed_call_sites: list[BridgeDict | None]
+    sent_call_sites: list[BridgeDict | None]
+    inline_step_sites: list[BridgeDict | None]
     unresolved_calls: list[str]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _CallPlaces:
+    """The place of each entry of the lists of a scan, in the order of the list."""
+
+    step_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
+    sent_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
+    inline_steps: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
+    unresolved_calls: list[SourceSite | None] = dataclasses.field(default_factory=list[SourceSite | None])
 
 
 def scan_durable_body(
@@ -66,9 +83,11 @@ def scan_durable_body(
     sent_calls: list[dict[str, str]] = []
     inline_step_tasks: list[str] = []
     unresolved_calls: list[str] = []
+    places = _CallPlaces()
     fn_ast = parse_function_tree(wf._body)
     if fn_ast is None:
         unresolved_calls.append(UNREADABLE_BODY)
+        places.unresolved_calls.append(source_site_of(wf))
     else:
         _DurableBodyScanner(
             wf=wf,
@@ -79,6 +98,7 @@ def scan_durable_body(
             sent_calls=sent_calls,
             inline_step_tasks=inline_step_tasks,
             unresolved_calls=unresolved_calls,
+            places=places,
             function_tree=fn_ast,
         ).scan(fn_ast)
     if unresolved_calls and not wf._waits_on:
@@ -89,6 +109,7 @@ def scan_durable_body(
                 subject,
                 f'the body has unresolved step or child targets ({kinds}) and declares no waits_on; '
                 'name every target directly at its call site or list the possible targets in waits_on',
+                places.unresolved_calls[0] or source_site_of(wf),
             )
         )
     scan_dict: DurableBodyScan = {
@@ -99,6 +120,10 @@ def scan_durable_body(
         'observed_calls': observed_calls,
         'sent_calls': sent_calls,
         'inline_step_tasks': inline_step_tasks,
+        'step_call_sites': [site_dict(site) for site in places.step_calls],
+        'observed_call_sites': [None for _ in observed_calls],
+        'sent_call_sites': [site_dict(site) for site in places.sent_calls],
+        'inline_step_sites': [site_dict(site) for site in places.inline_steps],
         'unresolved_calls': unresolved_calls,
     }
     return scan_dict, problems
@@ -153,6 +178,7 @@ class _DurableBodyScanner:
         sent_calls: list[dict[str, str]],
         inline_step_tasks: list[str],
         unresolved_calls: list[str],
+        places: _CallPlaces,
         function_tree: ast.AST,
         function: Callable[..., object] | None = None,
         ctx_param: str | None = None,
@@ -172,6 +198,8 @@ class _DurableBodyScanner:
         self._sent_calls = sent_calls
         self._inline_step_tasks = inline_step_tasks
         self._unresolved_calls = unresolved_calls
+        self._places = places
+        self._source = body_place(self._function)
         self._called_members: set[int] = set()
         self._followed_names: set[int] = set()
         self._local_names = names_bound_in(function_tree)
@@ -240,23 +268,24 @@ class _DurableBodyScanner:
             if self._is_context(node.value) and not takes_target_method:
                 self._followed_names.add(id(node.value))
         elif self._is_context(node) and id(node) not in self._followed_names:
-            self._unresolved_calls.append(UNREADABLE_BODY)
+            self._add_unresolved(UNREADABLE_BODY, node)
 
     def _check_except_handler(self, node: ast.ExceptHandler) -> None:
         if node.type is None:
-            self._add(CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND, 'bare except: in durable body would swallow suspension')
+            self._add(CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND, 'bare except: in durable body would swallow suspension', node)
             return
         caught = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
         if any(self._is_base_exception(member) for member in caught):
             self._add(
                 CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
                 'except BaseException: in durable body would swallow suspension',
+                node,
             )
 
     def _is_base_exception(self, node: ast.AST) -> bool:
         return isinstance(node, ast.Name) and node.id == 'BaseException' and node.id not in self._local_names
 
-    def _check_unordered_iteration(self, iterated: ast.AST) -> None:
+    def _check_unordered_iteration(self, iterated: ast.expr) -> None:
         called = dotted_name(iterated.func) if isinstance(iterated, ast.Call) else None
         if isinstance(iterated, ast.Set):
             form = 'a set literal'
@@ -269,6 +298,7 @@ class _DurableBodyScanner:
         self._add(
             CheckProblemCode.DURABLE_BODY_UNORDERED_ITERATION,
             f'iterating over {form} in a durable body is non-deterministic',
+            iterated,
         )
 
     def _check_environment_read(self, node: ast.Attribute | ast.Name, in_record: bool) -> None:
@@ -277,10 +307,17 @@ class _DurableBodyScanner:
             return
         found = listed_paths(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT).first_of(self._names_of(dotted))
         if found is not None:
-            self._add(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, f'durable body reads environment via {found}')
+            self._add(CheckProblemCode.DURABLE_BODY_READS_ENVIRONMENT, f'durable body reads environment via {found}', node)
 
-    def _add(self, code: CheckProblemCode, detail: str) -> None:
-        self._problems.append(host_problem(code, self._subject, detail))
+    def _site_of(self, node: ast.expr | ast.ExceptHandler) -> SourceSite | None:
+        return None if self._source is None else self._source.site_of(node)
+
+    def _add(self, code: CheckProblemCode, detail: str, node: ast.expr | ast.ExceptHandler) -> None:
+        self._problems.append(host_problem(code, self._subject, detail, self._site_of(node)))
+
+    def _add_unresolved(self, kind: str, node: ast.expr) -> None:
+        self._unresolved_calls.append(kind)
+        self._places.unresolved_calls.append(self._site_of(node))
 
     def _visit_call(self, node: ast.Call, in_record: bool) -> list[_Pending]:
         self._called_members.add(id(node.func))
@@ -290,15 +327,16 @@ class _DurableBodyScanner:
         elif isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS:
             text = f'{self._receiver_text(node.func.value)}.{node.func.attr}'
             if in_record:
-                self._add(CheckProblemCode.RECORD_FUNCTION_DOES_IO, f'record() performs I/O via {text}')
+                self._add(CheckProblemCode.RECORD_FUNCTION_DOES_IO, f'record() performs I/O via {text}', node)
             else:
-                self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}')
+                self._add(CheckProblemCode.DURABLE_BODY_READS_FILE, f'durable body accesses files via {text}', node)
         if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
             if node.func.value.id == self._ctx_param:
                 if in_record:
                     self._add(
                         CheckProblemCode.RECORD_FUNCTION_CALLS_HORSIES,
                         f'record() function calls {self._ctx_param}.{node.func.attr}',
+                        node,
                     )
                 else:
                     self._inspect_ctx_call(node, node.func.attr)
@@ -367,6 +405,7 @@ class _DurableBodyScanner:
             sent_calls=self._sent_calls,
             inline_step_tasks=self._inline_step_tasks,
             unresolved_calls=self._unresolved_calls,
+            places=self._places,
             function_tree=callee_ast,
             function=callee,
             ctx_param=parameter,
@@ -380,13 +419,14 @@ class _DurableBodyScanner:
         for code, words in _LISTED_CALLS_IN_RECORD if in_record else ():
             found = listed_paths(code).first_of(names)
             if found is not None:
-                self._add(code, f'{words} {found}')
+                self._add(code, f'{words} {found}', node)
         if in_record or not names:
             return
         if 'contextlib.suppress' in names and any(self._is_base_exception(argument) for argument in node.args):
             self._add(
                 CheckProblemCode.DURABLE_BODY_SWALLOWS_SUSPEND,
                 'contextlib.suppress(BaseException) in durable body would swallow suspension',
+                node,
             )
         is_file_method = isinstance(node.func, ast.Attribute) and node.func.attr in _FILE_METHODS
         for code, words in _LISTED_CALLS:
@@ -394,7 +434,7 @@ class _DurableBodyScanner:
             if found is None and is_file_method and code is CheckProblemCode.DURABLE_BODY_READS_FILE:
                 found = names[0]
             if found is not None:
-                self._add(code, f'{words} {found}')
+                self._add(code, f'{words} {found}', node)
                 return
 
     def _receiver_text(self, receiver: ast.AST) -> str:
@@ -411,18 +451,23 @@ class _DurableBodyScanner:
         resolved = None if argument is None else self._object_named(dotted_name(argument))
         if method in _STEP_METHODS and is_of_type(resolved, AnyTask):
             self._step_calls.append({'kind': 'TASK', 'name': resolved.name})
+            self._places.step_calls.append(self._site_of(node))
             if method == 'run_inline_step':
                 self._inline_step_tasks.append(resolved.name)
+                self._places.inline_steps.append(self._site_of(node))
         elif method in _STEP_METHODS:
-            self._unresolved_calls.append(UNRESOLVED_STEP)
+            self._add_unresolved(UNRESOLVED_STEP, node)
         elif method in _CHILD_METHODS and is_of_type(resolved, AnyWorkflow):
             self._step_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
+            self._places.step_calls.append(self._site_of(node))
         elif method in _CHILD_METHODS:
-            self._unresolved_calls.append(UNRESOLVED_CHILD)
+            self._add_unresolved(UNRESOLVED_CHILD, node)
         elif method in ('send', 'send_keyed') and is_of_type(resolved, AnyTask):
             self._sent_calls.append({'kind': 'TASK', 'name': resolved.name})
+            self._places.sent_calls.append(self._site_of(node))
         elif method in ('start', 'start_keyed', 'signal_or_start') and is_of_type(resolved, AnyWorkflow):
             self._sent_calls.append({'kind': 'WORKFLOW', 'name': resolved.name})
+            self._places.sent_calls.append(self._site_of(node))
         elif method == 'patch_applies' and is_of_type(resolved, Patch):
             if resolved not in self._wf._patches:
                 self._problems.append(
@@ -430,6 +475,7 @@ class _DurableBodyScanner:
                         CheckProblemCode.PATCH_NOT_DECLARED,
                         self._subject,
                         f'patch {resolved._name!r} is not listed in patches=',
+                        self._site_of(node),
                     )
                 )
         elif method == 'new_segment' and is_of_type(resolved, DurableFunction):
@@ -439,5 +485,6 @@ class _DurableBodyScanner:
                         CheckProblemCode.NEW_SEGMENT_OF_ANOTHER_WORKFLOW,
                         self._subject,
                         f'new_segment targets workflow {resolved.name!r}, expected {self._wf.name!r}',
+                        self._site_of(node),
                     )
                 )

@@ -196,6 +196,8 @@ class NodeTarget:
     input_value: object
     input_type: object
     end_hooks: tuple[EndHook, ...]
+    site: SourceSite | None
+    """The call of the builder that made the node."""
 
 
 class GraphBuildState:
@@ -395,6 +397,7 @@ class GraphBuildState:
                 input_value=input_val,
                 input_type=task._input_type,
                 end_hooks=tuple(end_hooks),
+                site=self.node_sites[seq],
             )
         )
         return seq
@@ -452,6 +455,7 @@ class GraphBuildState:
                 input_value=input_val,
                 input_type=workflow._input_type,
                 end_hooks=tuple(end_hooks),
+                site=self.node_sites[seq],
             )
         )
         return seq

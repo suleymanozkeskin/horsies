@@ -35,9 +35,8 @@ use horsies_core::check::{
     DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget, DeclaredSign, DeclaredSignal,
     DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionDefaults, DefinitionSite, DurableBodyScan, NoSourceCause, ProblemLocation,
-    RecordLiteralField, RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration,
-    ScannedCall,
+    DefinitionDefaults, DurableBodyScan, NoSourceCause, ProblemLocation, RecordLiteralField,
+    RecordMemberShape, RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
@@ -327,29 +326,44 @@ pub fn parse_body_scans(list: &Bound<'_, PyList>) -> PyResult<Vec<DurableBodySca
                 )))
             }
         };
-        let scanned = |target: WaitTarget| ScannedCall::new(target, DefinitionSite::NotCaptured);
+        let inline_tasks = extract_str_list(&req_list(d, "inline_step_tasks")?)?
+            .into_iter()
+            .map(WaitTarget::Task)
+            .collect();
         Ok(DurableBodyScan {
             workflow_name: req_str(d, "workflow_name")?,
             version: req_number(d, "version")?,
             body_kind,
-            step_calls: parse_wait_targets(&req_list(d, "step_calls")?)?
-                .into_iter()
-                .map(scanned)
-                .collect(),
-            observed_calls: parse_wait_targets(&req_list(d, "observed_calls")?)?
-                .into_iter()
-                .map(scanned)
-                .collect(),
-            sent_calls: parse_wait_targets(&req_list(d, "sent_calls")?)?
-                .into_iter()
-                .map(scanned)
-                .collect(),
-            inline_step_tasks: extract_str_list(&req_list(d, "inline_step_tasks")?)?
-                .into_iter()
-                .map(|name| scanned(WaitTarget::Task(name)))
-                .collect(),
+            step_calls: parse_scanned_calls(d, "step_calls", "step_call_sites")?,
+            observed_calls: parse_scanned_calls(d, "observed_calls", "observed_call_sites")?,
+            sent_calls: parse_scanned_calls(d, "sent_calls", "sent_call_sites")?,
+            inline_step_tasks: calls_at_sites(d, inline_tasks, "inline_step_sites")?,
         })
     })
+}
+
+/// The calls of the list `key` of a body scan, each with its site from the
+/// aligned list `sites_key`.
+fn parse_scanned_calls(
+    dict: &Bound<'_, PyDict>,
+    key: &str,
+    sites_key: &str,
+) -> PyResult<Vec<ScannedCall>> {
+    calls_at_sites(dict, parse_wait_targets(&req_list(dict, key)?)?, sites_key)
+}
+
+/// Each target with its site from the aligned list `sites_key` of `dict`.
+fn calls_at_sites(
+    dict: &Bound<'_, PyDict>,
+    targets: Vec<WaitTarget>,
+    sites_key: &str,
+) -> PyResult<Vec<ScannedCall>> {
+    let sites = parse_sites_aligned(dict, sites_key, targets.len())?;
+    Ok(targets
+        .into_iter()
+        .zip(sites)
+        .map(|(target, site)| ScannedCall::new(target, site))
+        .collect())
 }
 
 /// Parse `BuiltBlueprint` list (parses each `GraphBlueprintData` JSON string via core).
@@ -417,7 +431,13 @@ pub fn parse_host_problems(list: &Bound<'_, PyList>) -> PyResult<Vec<ClientCheck
             .map_err(|refused| host_problem_code_defect(list.py(), index, &refused))?;
         let subject = parse_check_subject(&req_dict(d, "subject")?)?;
         let detail = req_str(d, "detail")?;
-        out.push(ClientCheckProblem::new(code, subject, &detail));
+        let site = parse_optional_site(d, "site")?;
+        out.push(ClientCheckProblem::located(
+            code,
+            subject,
+            &detail,
+            site.location(),
+        ));
     }
     Ok(out)
 }

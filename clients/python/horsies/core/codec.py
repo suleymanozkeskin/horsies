@@ -2874,7 +2874,43 @@ def _cannot_cross_wire(part: object) -> str | None:
         if key_type is not str and key_type is not Any and key_type is not object:
             return f'JSON object keys must be str, not {key_type!r}'
         return None
+    if _is_pydantic_model_class(part):
+        return _field_not_read_back(part)
     return None if _is_scalar_wire_type(part) or _is_compound_wire_type(part) else f'type {part!r} cannot cross the wire'
+
+
+def _field_not_read_back(model: type[_PydanticModel]) -> str | None:
+    """Why a stored value of the model cannot be read: the codec writes each field under its name, and the model reads one
+    of them under its alias only. `None` when the model reads each field by its name."""
+    for name, field in zip(model.model_fields, pydantic_fields(model), strict=True):
+        if MemberPlace(name, ()) not in field.places:
+            aliases = ', '.join(f'`{place.key}`' for place in field.places)
+            return (
+                f'the field `{name}` of {model.__name__} is written under its name and read as {aliases} only; '
+                'set `validate_by_name=True` in the `model_config` of the model'
+            )
+    return None
+
+
+# SAFETY: `part` is a Python type expression, which the standard library has no type for: the function reads its typing form only.
+def member_names_of_wire_type(part: object) -> tuple[str, ...] | None:
+    """The names of the top-level members that a stored value of `part` has: the fields of a record, and none for a scalar
+    or a list. `None` when the type names no closed list of members, or has no wire form."""
+    record = get_origin(part) if is_record_class(get_origin(part)) else part
+    if is_record_class(record):
+        if _is_pydantic_model_class(record):
+            return tuple(record.model_fields)
+        if dataclasses.is_dataclass(record):
+            return tuple(field.name for field in dataclasses.fields(record))
+        return tuple(_safe_type_hints(record))
+    if isinstance(part, typing.TypeVar) or any(part == known for known in _TYPES_WITH_ANY_MEMBERS):
+        return None
+    is_list = any(known in (part, get_origin(part)) for known in _LIST_TYPES)
+    return () if is_list or _is_scalar_wire_type(part) else None
+
+
+_TYPES_WITH_ANY_MEMBERS: Final[tuple[object, ...]] = (Any, object, dict, EncodedValue)
+_LIST_TYPES: Final[tuple[object, ...]] = (list, tuple, set, frozenset, Sequence, typing.Sequence)
 
 
 _SCALAR_WIRE_TYPES: Final[tuple[object, ...]] = (
