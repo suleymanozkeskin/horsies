@@ -2759,15 +2759,9 @@ def decode_publish_answer(meta: bytes, values: bytes) -> None:
 
 
 def decode_reply_answer(meta: bytes, values: bytes) -> None:
-    """`ctx.reply` gives no outcome. A second reply to one signal is a defect."""
-    ans = wc.decode_ctx_reply_answer(meta, values)
-    match ans:
-        case wc.CtxReplyAnsReplied():
-            return
-        case wc.CtxReplyAnsAlreadyReplied():
-            raise HorsiesDefect('ctx.reply', 'a second reply to one signal')
-        case _:
-            assert_never(ans)
+    """`ctx.reply` gives no outcome: the core answers nothing (a second reply to one signal quarantines the run, which
+    the core records)."""
+    _ = wc.decode_ctx_reply_answer(meta, values)
 
 
 # SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.

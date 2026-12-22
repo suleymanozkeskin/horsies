@@ -3172,14 +3172,8 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       plainValue,
     });
 
-    const ans = await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
-
-    if (ans.kind === "already_replied") {
-      throw new HorsiesDefect(
-        "ctx.reply",
-        `SIGNAL_ALREADY_REPLIED: the signal was replied to at ${microsToDate(ans.repliedAtMicros).toISOString()}`,
-      );
-    }
+    // The core answers nothing: a second reply to one signal quarantines the run, which the core records.
+    await this.#dispatch(call, decodeCtxReplyAnswer, "REPLY");
   }
 
   // ---- Waits ----

@@ -290,17 +290,6 @@ pub enum RecordedSignalRefusal {
     Absent(WorkflowAbsenceReason),
 }
 
-/// The recorded answer of a reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RecordedReply {
-    Replied,
-    /// The journal holds a failed step for a second reply to the signal. A new
-    /// second reply writes no step: [`DurableContext::reply`] refuses it.
-    AlreadyReplied {
-        replied_at_micros: i64,
-    },
-}
-
 /// The recorded answer of an end request command from this run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedEndRequest {
@@ -1033,7 +1022,7 @@ impl DurableContext {
         &mut self,
         received: &ReceivedSignal,
         plain_value: &[u8],
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         let target_text = received.dedup_digest.to_string();
         let digest =
             compute_durable_input_digest(DurableStepKind::SignalReply, &target_text, plain_value);
@@ -1101,18 +1090,17 @@ impl DurableContext {
             outcome: RecordedOutcome::Completed(stored_value),
         };
         self.finish_recorded_call(tx, write, deadline).await?;
-        Ok(RecordedReply::Replied)
+        Ok(())
     }
 
-    /// The answer of a replayed reply step. A completed step is the reply:
-    /// its outcome holds the reply value, not a record. A failed step holds
-    /// the record of the earlier reply. A reply step is written ended, so any
-    /// other state is an unreadable record.
-    fn replayed_reply(&self, row: &RecordedStepRow) -> Result<RecordedReply, DurableBodyError> {
+    /// Checks a replayed reply step. A reply step is written completed: its
+    /// outcome holds the reply value, not a record. Any other state is an
+    /// unreadable record.
+    fn replayed_reply(&self, row: &RecordedStepRow) -> Result<(), DurableBodyError> {
         match row.state {
-            DurableStepState::Succeeded => Ok(RecordedReply::Replied),
-            DurableStepState::Failed => decode_record(row.step_seq, &self.replayed_record(row)?),
-            other @ (DurableStepState::Pending
+            DurableStepState::Succeeded => Ok(()),
+            other @ (DurableStepState::Failed
+            | DurableStepState::Pending
             | DurableStepState::Ready
             | DurableStepState::Started
             | DurableStepState::Skipped

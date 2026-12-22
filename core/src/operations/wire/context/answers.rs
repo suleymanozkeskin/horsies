@@ -36,7 +36,7 @@ use crate::operations::wire::context::{
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::scalars::{Decimal, Items, Text};
 use crate::workflow_engine::durable::recorded_calls::{
-    KeptUntil, RecordedLimit, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
+    KeptUntil, RecordedLimit, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
     ReplayedRunState,
 };
@@ -579,25 +579,6 @@ impl RecordedSignalOrStartWire {
             },
             RecordedSignalOrStart::Refused(refusal) => Self::Refused {
                 refusal: SignalOrStartRefusalWire::of(refusal),
-            },
-        }
-    }
-}
-
-context_union! {
-    /// The recorded answer of a reply.
-    pub enum RecordedReplyWire, tag "kind" {
-        Replied = "replied" {},
-        AlreadyReplied = "already_replied" { replied_at_micros: EpochMicros },
-    }
-}
-
-impl From<RecordedReply> for RecordedReplyWire {
-    fn from(reply: RecordedReply) -> Self {
-        match reply {
-            RecordedReply::Replied => Self::Replied {},
-            RecordedReply::AlreadyReplied { replied_at_micros } => Self::AlreadyReplied {
-                replied_at_micros: EpochMicros(replied_at_micros),
             },
         }
     }

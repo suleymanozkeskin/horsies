@@ -14,10 +14,10 @@ use horsies_core::catalog::WorkflowRunState as CoreWorkflowRunState;
 use horsies_core::host::{
     CommandAnswer, CommandRefusal, EndRequestAnswer as CoreEndRequestAnswer,
     EndRequestRefusal as CoreEndRequestRefusal, RecordedEndRequest, RecordedRead,
-    RecordedReadRefusal, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
-    RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
-    RecordedTaskRunCancel, RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal,
-    UnreadableRecord, WorkflowAbsenceReason,
+    RecordedReadRefusal, RecordedRunRefusal, RecordedSend, RecordedSignal, RecordedSignalOrStart,
+    RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel,
+    RecordedWorkflowCommand, SignalRefusal as CoreSignalRefusal, UnreadableRecord,
+    WorkflowAbsenceReason,
 };
 use horsies_core::operations::reads::DecodedValue;
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -1094,7 +1094,7 @@ pub(crate) fn value_of_another_run(
 // reply
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `WorkflowContext::reply`. A second reply to one signal is a defect of the body.
+/// `WorkflowContext::reply`. A second reply to one signal is a defect of the body: the core quarantines the run.
 pub(crate) async fn reply<P, R: Value>(
     inner: &DurableInner,
     received: &SignalReceived<P, R>,
@@ -1111,20 +1111,9 @@ pub(crate) async fn reply<P, R: Value>(
             return;
         }
     };
-    match inner
+    let _replied: Option<()> = inner
         .answer_unless_unwinding(call, inner.handle.reply(received.core.clone(), plain).await)
-        .await
-    {
-        None | Some(RecordedReply::Replied) => {}
-        Some(RecordedReply::AlreadyReplied { replied_at_micros }) => {
-            inner.defect_unless_unwinding(crate::HorsiesDefect {
-                subject: format!("{call:?}"),
-                cause: format!(
-                    "the signal has a reply already (replied at {replied_at_micros} microseconds); a second reply is a defect of the body"
-                ),
-            });
-        }
-    }
+        .await;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

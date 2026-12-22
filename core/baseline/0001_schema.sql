@@ -2134,9 +2134,10 @@ CREATE TABLE horsies_workflow_run_steps (
     ),
     -- a call to another run is recorded ended in its frontier: completed (4) with its answer, or failed (5) with its
     -- recorded refusal; a completed send names its task run, a completed start or signal or start its run, and a
-    -- signal always names its target a recorded read (11) and a reply (10) are written ended too: completed with the
-    -- read value or the reply value in the outcome, or failed with a recorded refusal (RUN_NOT_FOUND,
-    -- SIGNAL_ALREADY_REPLIED,...); a recorded command (7) too, with its answer or its refusal
+    -- signal always names its target. A recorded read (11) is written ended too: completed with the read value in the
+    -- outcome, or failed with a recorded refusal (RUN_NOT_FOUND,...); a recorded command (7) too, with its answer or
+    -- its refusal. A reply (10) is written completed, with the reply value in the outcome: a second reply writes no
+    -- step
     CONSTRAINT horsies_workflow_run_steps_read_reply_shape CHECK (kind NOT IN (7, 10, 11) OR state IN (4, 5)),
     CONSTRAINT horsies_workflow_run_steps_reach_record_shape CHECK (
         kind NOT IN (7, 12, 16, 18, 19)
@@ -2262,8 +2263,8 @@ CREATE INDEX horsies_workflow_run_signals_buffered ON horsies_workflow_run_signa
     (workflow_run_id, signal_name_id, match_key_digest, signal_seq) WHERE consumed_by_step_seq IS NULL;
 
 -- one reply to a received signal: "the run that received signal S answered it with value V". Written once, by the
--- reply frontier (step kind 23, a synchronous commit), with INSERT... ON CONFLICT DO NOTHING RETURNING: a second
--- reply finds the key, and the frontier records its step failed with SIGNAL_ALREADY_REPLIED. The value is the outcome
+-- reply frontier (step kind 10, a synchronous commit), with INSERT... ON CONFLICT DO NOTHING RETURNING: a second
+-- reply finds the key and writes nothing, and the run is quarantined with SIGNAL_ALREADY_REPLIED. The value is the outcome
 -- of step_seq (stored once). The caller's wait reads it by the primary key. A fact: dropped with its partition, in
 -- the retention class of the replying run.
 CREATE TABLE horsies_workflow_run_signal_replies (
@@ -2271,7 +2272,7 @@ CREATE TABLE horsies_workflow_run_signal_replies (
     dedup_digest uuid NOT NULL,           -- the identity of the signal (its dedup key, or its request id)
     signal_seq bigint NOT NULL,
     replied_at timestamptz NOT NULL,
-    step_seq integer NOT NULL,            -- the reply step (kind 23): its outcome holds the value
+    step_seq integer NOT NULL,            -- the reply step (kind 10): its outcome holds the value
     retention_class_id smallint NOT NULL,
     CONSTRAINT horsies_workflow_run_signal_replies_pkey PRIMARY KEY (workflow_run_id, dedup_digest, retention_class_id)
 ) PARTITION BY LIST (retention_class_id);

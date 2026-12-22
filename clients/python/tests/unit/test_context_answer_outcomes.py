@@ -44,7 +44,6 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'signal_or_start .*refusal<signal>.refusal(<run_ended>.end| = run_(ended|ending|of_another_definition))': (
         'the run of the key is open and of the workflow of the call: an ending or ended run gives a refusal of the key'
     ),
-    r'reply answer = already_replied': 'a second reply is a defect of the body',
     r'wait_all answer<all_ended>.members = empty': 'a wait has a member',
 }
 """The choices of a shape that the core never makes, or that no call answers, with the cause. Each pattern names whole

@@ -561,7 +561,7 @@ fn replies_to_an_approval(replies: Replies) -> impl DurableBody {
             let WaitFirstAnswer::SignalReceived { signal, .. } = answer else {
                 panic!("the approval answers the wait: {answer:?}")
             };
-            let _replied = ctx.reply(signal.clone(), b"\"first\"".to_vec()).await?;
+            ctx.reply(signal.clone(), b"\"first\"".to_vec()).await?;
             match replies {
                 Replies::Once => {}
                 Replies::Twice => {

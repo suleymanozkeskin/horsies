@@ -40,7 +40,7 @@ use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
-    RecordedReadTargetRequest, RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal,
+    RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
     SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
 };
@@ -181,7 +181,6 @@ pub enum ContextAnswer {
     Started(RecordedStart),
     Signalled(RecordedSignal),
     SignalOrStarted(RecordedSignalOrStart),
-    Replied(RecordedReply),
     EndRequested(RecordedEndRequest),
     Commanded(RecordedWorkflowCommand),
     TaskCancelled(RecordedTaskRunCancel),
@@ -275,7 +274,7 @@ pub(crate) fn execute(
             } => context
                 .reply(&received, &plain_value)
                 .await
-                .map(ContextAnswer::Replied),
+                .map(|()| ContextAnswer::Done),
             ContextCall::RequestEnd {
                 target,
                 window,
@@ -634,14 +633,13 @@ impl DurableContextHandle {
         &self,
         received: ReceivedSignal,
         plain_value: Vec<u8>,
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         typed_call!(
             self,
             ContextCall::Reply {
                 received,
                 plain_value
-            },
-            Replied
+            }
         )
     }
 

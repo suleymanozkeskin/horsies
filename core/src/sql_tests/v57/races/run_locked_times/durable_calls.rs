@@ -380,7 +380,7 @@ fn waits_for_go_and_replies(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
             | WaitFirstAnswer::Changed { .. }
             | WaitFirstAnswer::TimeReached { .. }) => panic!("expected a signal, got {other:?}"),
         };
-        let _replied = ctx.reply(&signal, b"1").await?;
+        ctx.reply(&signal, b"1").await?;
         Ok::<_, DurableBodyError>(DurableBodyResult::Yield)
     })
 }

@@ -23,8 +23,8 @@ use crate::catalog::DeployCode;
 use crate::db::{ParameterType, TypedStatement};
 use crate::host::{ContextAnswer, ContextCall};
 use crate::operations::wire::context::answers::{
-    RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
-    RecordedStartWire, SignalOrStartRefusalWire, StatementOutcomeWire,
+    RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire, RecordedStartWire,
+    SignalOrStartRefusalWire, StatementOutcomeWire,
 };
 use crate::operations::wire::context::calls::WireContextCall;
 use crate::operations::wire::context::members::{
@@ -487,7 +487,6 @@ pub(crate) async fn prepare_answer(
         ContextAnswer::SignalOrStarted(answer) => {
             encode_answer(&encode_signal_or_started(context, answer).await?)
         }
-        ContextAnswer::Replied(reply) => encode_answer(&RecordedReplyWire::from(reply)),
         ContextAnswer::EndRequested(request) => {
             encode_answer(&RecordedEndRequestWire::from(request))
         }
