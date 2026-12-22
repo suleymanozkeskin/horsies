@@ -27,7 +27,8 @@
 #         LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL  the same, and that work runs until its host cancels it.
 # end     The code of the first attempt, COMPLETED, CANCELLED, or SUSPENDED for a wake-up of a durable body.
 # then    NOTHING, RETRY (attempt 2 returns), NEXT_WAKE_UP (the run goes on and completes).
-# child   STAYS, or REPLACED: the worker starts another child for the seat.
+# child   STAYS, or REPLACED: the worker starts another child for the seat. An isolated child is replaced after each body
+#         that left work, and a shared one when the left work needed a cancel: cancelled code can leave a broken state.
 # alone   Present when the case needs a child with no other run in it, with the reason.
 # not_in  The clients that do not have the case, each with the reason.
 
@@ -132,7 +133,7 @@ stop = "NOTHING"
 does = "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL"
 end = "COMPLETED"
 then = "NOTHING"
-child = "STAYS"
+child = "REPLACED"
 not_in = { rust = "the client has no call that starts work of its run" }
 
 [[case]]
@@ -212,7 +213,7 @@ stop = "NOTHING"
 does = "LEAVES_WORK"
 end = "UNHANDLED_EXCEPTION"
 then = "RETRY"
-child = "STAYS"
+child = "REPLACED"
 not_in = { typescript = "a body starts no call in a thread of its child", rust = "the client has no call that starts work of its run" }
 
 [[case]]
