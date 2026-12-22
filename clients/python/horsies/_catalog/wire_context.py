@@ -458,7 +458,7 @@ __all__ = [
     'CtxRequestEndAnsAnsweredAnswerAlreadyApplied',
     'CtxRequestEndAnsAnsweredAnswer',
     'CtxRequestEndAnsAnswered',
-    'CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest',
+    'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxRequestEndAnsRefusedRefusalNotAllowedInState',
     'CtxRequestEndAnsRefusedRefusalRunAlreadyEnded',
     'CtxRequestEndAnsRefusedRefusalCommandOnOwnRun',
@@ -492,7 +492,7 @@ __all__ = [
     'CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent',
     'CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun',
     'CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention',
-    'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun',
+    'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal',
@@ -2959,8 +2959,8 @@ class CtxRequestEndAnsAnswered:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest:
-    pass
+class CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2984,7 +2984,7 @@ class CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention:
     deleted_below: datetime | None = None
 
 
-type CtxRequestEndAnsRefusedRefusal = CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest | CtxRequestEndAnsRefusedRefusalNotAllowedInState | CtxRequestEndAnsRefusedRefusalRunAlreadyEnded | CtxRequestEndAnsRefusedRefusalCommandOnOwnRun | CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention
+type CtxRequestEndAnsRefusedRefusal = CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition | CtxRequestEndAnsRefusedRefusalNotAllowedInState | CtxRequestEndAnsRefusedRefusalRunAlreadyEnded | CtxRequestEndAnsRefusedRefusalCommandOnOwnRun | CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3125,8 +3125,8 @@ class CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun:
-    pass
+class CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3145,7 +3145,7 @@ class CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal:
     signal: str
 
 
-type CtxCommandWorkflowRunAnsRefusedRefusal = CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState | CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded | CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined | CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent | CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun | CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun | CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal
+type CtxCommandWorkflowRunAnsRefusedRefusal = CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState | CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded | CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined | CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent | CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun | CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention | CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition | CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -9960,9 +9960,15 @@ def _dec_CtxRequestEndAnsAnswered(raw: object, dec: WireDecoder) -> CtxRequestEn
     )
 
 
-def _dec_CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest:
-    _ = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest')
-    return CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest()
+def _dec_CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalNotAllowedInState:
@@ -10009,8 +10015,8 @@ def _dec_CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention(raw: object,
 def _dec_CtxRequestEndAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusal:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusal')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxRequestEndAnsRefusedRefusal.kind')
-    if tag_val == 'graph_run_refuses_end_request':
-        return _dec_CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(obj, dec)
+    if tag_val == 'run_of_another_definition':
+        return _dec_CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'not_allowed_in_state':
         return _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(obj, dec)
     elif tag_val == 'run_already_ended':
@@ -10308,9 +10314,15 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(raw:
     )
 
 
-def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun:
-    _ = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun')
-    return CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun()
+def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered:
@@ -10366,8 +10378,8 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun(obj, dec)
     elif tag_val == 'request_record_lost_to_retention':
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(obj, dec)
-    elif tag_val == 'version_move_of_graph_run':
-        return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'version_not_registered':
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(obj, dec)
     elif tag_val == 'version_move_changes_run_limit':

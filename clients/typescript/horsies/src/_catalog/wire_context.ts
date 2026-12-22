@@ -2019,8 +2019,9 @@ export interface CtxRequestEndAnsAnswered {
   readonly answer: CtxRequestEndAnsAnsweredAnswer;
 }
 
-export interface CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest {
-  readonly kind: "graph_run_refuses_end_request";
+export interface CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
 }
 
 export interface CtxRequestEndAnsRefusedRefusalNotAllowedInState {
@@ -2044,7 +2045,7 @@ export interface CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention {
 }
 
 export type CtxRequestEndAnsRefusedRefusal =
-  | CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest
+  | CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition
   | CtxRequestEndAnsRefusedRefusalNotAllowedInState
   | CtxRequestEndAnsRefusedRefusalRunAlreadyEnded
   | CtxRequestEndAnsRefusedRefusalCommandOnOwnRun
@@ -2192,8 +2193,9 @@ export interface CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetent
   readonly deletedBelow: number;
 }
 
-export interface CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun {
-  readonly kind: "version_move_of_graph_run";
+export interface CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition {
+  readonly kind: "run_of_another_definition";
+  readonly found: string;
 }
 
 export interface CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered {
@@ -2219,7 +2221,7 @@ export type CtxCommandWorkflowRunAnsRefusedRefusal =
   | CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent
   | CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun
   | CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention
-  | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun
+  | CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition
   | CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered
   | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit
   | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal;
@@ -10099,10 +10101,20 @@ function decCtxRequestEndAnsAnswered(raw: WireJson | undefined, dec: WireDecoder
   };
 }
 
-function decCtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(raw: WireJson | undefined, dec: WireDecoder): CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest {
-  dec.expectObject(raw, "CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest");
+function decCtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition");
 
-  return { kind: "graph_run_refuses_end_request" };
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
 }
 
 function decCtxRequestEndAnsRefusedRefusalNotAllowedInState(raw: WireJson | undefined, dec: WireDecoder): CtxRequestEndAnsRefusedRefusalNotAllowedInState {
@@ -10167,8 +10179,8 @@ function decCtxRequestEndAnsRefusedRefusal(raw: WireJson | undefined, dec: WireD
   const tagVal = dec.expectStr(obj["kind"], "CtxRequestEndAnsRefusedRefusal.kind");
 
   switch (tagVal) {
-    case "graph_run_refuses_end_request":
-      return decCtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(obj, dec);
+    case "run_of_another_definition":
+      return decCtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(obj, dec);
     case "not_allowed_in_state":
       return decCtxRequestEndAnsRefusedRefusalNotAllowedInState(obj, dec);
     case "run_already_ended":
@@ -10526,10 +10538,20 @@ function decCtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(r
   };
 }
 
-function decCtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(raw: WireJson | undefined, dec: WireDecoder): CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun {
-  dec.expectObject(raw, "CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun");
+function decCtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(raw: WireJson | undefined, dec: WireDecoder): CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition {
+  const obj = dec.expectObject(raw, "CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition");
 
-  return { kind: "version_move_of_graph_run" };
+  if (!Object.hasOwn(obj, "found")) {
+    throw new WireDecodeError("missing member CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found");
+  }
+
+  const rawFound = obj["found"];
+  const fFound = dec.expectStr(rawFound, "CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found");
+
+  return {
+    kind: "run_of_another_definition",
+    found: fFound,
+  };
 }
 
 function decCtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(raw: WireJson | undefined, dec: WireDecoder): CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered {
@@ -10605,8 +10627,8 @@ function decCtxCommandWorkflowRunAnsRefusedRefusal(raw: WireJson | undefined, de
       return decCtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun(obj, dec);
     case "request_record_lost_to_retention":
       return decCtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(obj, dec);
-    case "version_move_of_graph_run":
-      return decCtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(obj, dec);
+    case "run_of_another_definition":
+      return decCtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec);
     case "version_not_registered":
       return decCtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(obj, dec);
     case "version_move_changes_run_limit":
