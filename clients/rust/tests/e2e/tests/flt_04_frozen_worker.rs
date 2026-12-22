@@ -40,10 +40,12 @@ fn worker_tree_pids(worker: &mut horsies_e2e::harness::WorkerProcess) -> BTreeSe
     pids
 }
 
+/// Waits until every body start after the first `prior` ones is in a process of `worker`, and there are enough of them.
+/// The process tree is read at each look: a child process that starts later belongs to the worker too.
 async fn wait_starts(
     url: &str,
     prior: usize,
-    pids: &BTreeSet<u32>,
+    worker: &mut horsies_e2e::harness::WorkerProcess,
     what: &str,
 ) -> Vec<ledger::BodyStart> {
     let read = async || {
@@ -51,6 +53,7 @@ async fn wait_starts(
         if starts.len() < prior + ITEMS.len() {
             return None;
         }
+        let pids = worker_tree_pids(worker);
         let new = &starts[prior..];
         let all_here =
             new.len() >= ITEMS.len() && new.iter().all(|start| pids.contains(&start.pid));
@@ -127,8 +130,13 @@ async fn scenario(mode: Mode) {
         )
     })
     .await;
-    let w1_pids = worker_tree_pids(scenario.workers.get(w1));
-    let starts_w1 = wait_starts(&url, 0, &w1_pids, "six import bodies of W1 at the gate").await;
+    let starts_w1 = wait_starts(
+        &url,
+        0,
+        scenario.workers.get(w1),
+        "six import bodies of W1 at the gate",
+    )
+    .await;
     // guarantee: L3
     assert_eq!(starts_w1.len(), ITEMS.len(), "{starts_w1:?}");
 
@@ -137,7 +145,6 @@ async fn scenario(mode: Mode) {
         .start(selection, "w2", &[])
         .expect("the second worker starts");
     let w2_id = live_worker_id(&app, scenario.workers.pid(w2)).await;
-    let w2_pids = worker_tree_pids(scenario.workers.get(w2));
 
     let stopped_at = Instant::now();
     scenario
@@ -148,7 +155,7 @@ async fn scenario(mode: Mode) {
     let starts_both = wait_starts(
         &url,
         ITEMS.len(),
-        &w2_pids,
+        scenario.workers.get(w2),
         "six retried import bodies of W2 at the gate",
     )
     .await;
