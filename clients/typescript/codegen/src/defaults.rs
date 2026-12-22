@@ -283,13 +283,13 @@ mod tests {
         let rendered = render_defaults_module();
         for expected in [
             "export const CLIENT_DEFAULTS = {",
-            "export const DATABASE_POOL_SIZE = 5;",
+            "export const DATABASE_POOL_SIZE = 15;",
             "export const WORKFLOW_MAX_STEPS_PER_SEGMENT = 1000;",
             "export const CLUSTER_STORED_VALUE_LIMIT_BYTES = 8_388_608;",
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",
             "export const GRAPH_JOIN_TREE_MAX_NODES = 16_384;",
             "export const EVENT_CONTRACT_VERSION = 25;",
-            "export const PROTOCOL_VERSION = 22;",
+            "export const PROTOCOL_VERSION = 23;",
             "export const WIRE_META_MAXIMUM =",
             "export const CONTEXT_WIRE_META_MAXIMUM =",
             "export const TEST_WIRE_META_MAXIMUM = 256;",
