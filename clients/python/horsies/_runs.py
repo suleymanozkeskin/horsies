@@ -1588,7 +1588,7 @@ class HealthCheckName(Enum):
     ENDING_RUNS = 'ENDING_RUNS'
     """Workflow runs in `ENDING` are making progress toward terminal state."""
     UNSERVED_ROUTES = 'UNSERVED_ROUTES'
-    """Every route with due work has a live worker that can claim it."""
+    """A live worker serves each queue and execution mode with due work."""
 
 
 class HealthCheckStatus(Enum):
