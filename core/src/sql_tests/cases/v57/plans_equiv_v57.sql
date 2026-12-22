@@ -574,8 +574,8 @@ FROM generate_series(1, 20000) k;
 INSERT INTO horsies_feed_readers VALUES (1, 0, horsies_now(), interval '30 days', 'reader-1');
 -- workers: the 200 live workers of v5_setup.sql, 2,000 dead and reaped ones (rows are kept), 2 dead, not yet reaped
 INSERT INTO horsies_workers (worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, drain_requested_at,
-    drain_command_id, pid, hostname, process_name, capabilities, schema_version, death_span)
-SELECT w, 0, horsies_now(), horsies_now(), horsies_now(), CASE WHEN w <= 2200 THEN horsies_now() END, NULL, NULL, 1, 'h', 'p', '\x00', 1, interval '185 seconds'
+    drain_command_id, pid, hostname, process_name, capabilities, schema_version, death_span, claim_lease)
+SELECT w, 0, horsies_now(), horsies_now(), horsies_now(), CASE WHEN w <= 2200 THEN horsies_now() END, NULL, NULL, 1, 'h', 'p', '\x00', 1, interval '185 seconds', interval '60 seconds'
 FROM generate_series(201, 2202) w;
 -- (plans_v53_mix.sql, inserted by before the ANALYZE of the mix): 20,000 durable steps and 20,000 step
 -- task runs in today's leaf of class 3, 20,000 inbox items of 1,000 runs, 2,000 open waits, 5,000 current quarantines

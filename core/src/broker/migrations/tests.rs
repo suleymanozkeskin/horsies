@@ -1528,6 +1528,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_run_limit_shrink_free",
         "horsies_steps_recorded_since",
         "horsies_task_fact_leaf_name",
+        "horsies_wake_up_claim_expiry_pass",
         "horsies_workflow_fact_leaf_name",
         "horsies_workflow_run_is_ending",
     ];

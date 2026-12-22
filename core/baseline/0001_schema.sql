@@ -656,9 +656,12 @@ CREATE TABLE horsies_workers (
                                           -- one dead: its own self_stop_after + beat_interval + the kill wait of its
                                           -- children + liveness_margin, written at its registration. Each reaper counts
                                           -- it on its own monotonic clock
+    claim_lease interval NOT NULL,        -- the time after which a wake-up that this worker claimed and never began
+                                          -- goes back to waiting, counted from the later of the claim and the last beat
+                                          -- (alive_at): the worker's own claim_lease, written at its registration
     booted_at timestamptz NOT NULL,
-    alive_at timestamptz NOT NULL,        -- the database time of the last beat (display only; not used to judge
-                                          -- death)
+    alive_at timestamptz NOT NULL,        -- the database time of the last beat (display, and the lease of the claimed
+                                          -- wake-ups; not used to judge death)
     dead_at timestamptz NULL,             -- written once, by the reaper, as greatest(horsies_now, alive_at)
     reaped_at timestamptz NULL,           -- written once, by a reaper that found no claimed or begun entry of this
                                           -- dead worker, as greatest(horsies_now, dead_at); after it no entry of the
@@ -681,6 +684,7 @@ CREATE TABLE horsies_workers (
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_death_span_positive CHECK (death_span > interval '0'),
+    CONSTRAINT horsies_workers_claim_lease_positive CHECK (claim_lease > interval '0'),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
     CONSTRAINT horsies_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at),
     CONSTRAINT horsies_workers_not_stopped_and_dead CHECK (stopped_at IS NULL OR dead_at IS NULL),
@@ -929,7 +933,8 @@ CREATE INDEX horsies_attempt_queue_arrival_by_key ON horsies_attempt_queue
 -- is work of.
 
 -- One wake-up entry: the next wake-up of a live workflow run. States 1 waiting, 2 claimed, 6 waits for a limit place,
--- 7 arrives when due. A claimed wake-up has no lease: its claim lasts while its worker lives. The claim moves the
+-- 7 arrives when due. A claimed wake-up that never began goes back when the claim lease of its worker ended; a begun one
+-- stays while its worker lives. The claim moves the
 -- entry out of the claim scan (claimed_at set), into the index of claimed wake-ups by worker. A claimed wake-up holds
 -- queue permits (the suspend, the end, the re-arm and the yield give them back). Fillfactor 70.
 CREATE TABLE horsies_wake_up_queue (

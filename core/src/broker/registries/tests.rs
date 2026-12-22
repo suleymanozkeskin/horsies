@@ -14,6 +14,7 @@ fn default_worker(name: &str) -> WorkerIdentity {
         process_name: name.to_owned(),
         capabilities: vec![1, 2, 3],
         death_span: TEST_DEATH_SPAN,
+        claim_lease: TEST_CLAIM_LEASE,
     }
 }
 

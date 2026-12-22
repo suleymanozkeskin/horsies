@@ -332,6 +332,7 @@ pub(super) fn registration_of(
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: capabilities_of(&plan.selected),
             death_span: plan.timing.death_span(),
+            claim_lease: plan.claim_lease,
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),

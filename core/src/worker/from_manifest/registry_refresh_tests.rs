@@ -31,7 +31,7 @@ use crate::broker::registries::refresh::RegistryDuty;
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
     WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL,
-    TEST_DEATH_SPAN,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::test_support::TestDatabase;
 
@@ -90,6 +90,7 @@ fn other_declaration(serving: &AppDefinitions) -> RegistrationRequest {
             process_name: "horsies-worker".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: serving.retention_classes.clone(),

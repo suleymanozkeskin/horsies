@@ -2135,7 +2135,7 @@ mod tests {
             register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
             RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
             WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-            TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+            TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -2160,6 +2160,7 @@ mod tests {
                     process_name: "coord-wu-worker".to_owned(),
                     capabilities: vec![1],
                     death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![rc],

@@ -242,6 +242,7 @@ fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: WORKER_CAPABILITIES.to_vec(),
             death_span: OWNER_DEATH_SPAN,
+            claim_lease: CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),

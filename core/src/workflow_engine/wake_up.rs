@@ -1759,7 +1759,7 @@ mod tests {
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
         WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-        TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+        TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1826,6 +1826,7 @@ mod tests {
                 process_name: name.to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc],
@@ -3408,6 +3409,138 @@ mod tests {
             .expect("read both runs");
         let states: (i16, i16) = (states.get(0), states.get(1));
         assert_eq!(states, (4, WorkflowRunState::Expired.to_db_code()));
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// The state of the entry of `run`.
+    async fn entry_state(fx: &WakeUpFixture, run: Uuid) -> i16 {
+        fx.db
+            .client()
+            .query_one(
+                "SELECT state FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("read the entry")
+            .get(0)
+    }
+
+    /// Moves the claim of the wake-up of `run` and the last beat of its worker `ago`
+    /// seconds into the past, and runs one lease expiry pass.
+    async fn lease_pass_after(fx: &WakeUpFixture, run: Uuid, claimed_ago: i32, beat_ago: i32) {
+        let client = fx.db.client();
+        let aged = client
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET claimed_at = horsies.horsies_now() - $2::integer * interval '1 second' \
+                 WHERE workflow_run_id = $1 AND state = 2",
+                &[&run, &claimed_ago],
+            )
+            .await
+            .expect("age the claim");
+        assert_eq!(aged, 1);
+        let _workers = client
+            .execute(
+                "UPDATE horsies.horsies_workers SET \
+                     booted_at = horsies.horsies_now() - interval '1 day', \
+                     alive_at = horsies.horsies_now() - $1::integer * interval '1 second'",
+                &[&beat_ago],
+            )
+            .await
+            .expect("age the last beat");
+        let batch = crate::broker::expiry_and_orphans::PassBatchSize::from_constant(64);
+        let _returned = crate::broker::expiry_and_orphans::run_lease_expiry_pass(
+            &fx.pool,
+            StatementLog::Off,
+            batch,
+        )
+        .await
+        .expect("the lease expiry pass");
+    }
+
+    /// A run whose wake-up worker A claimed and did not begin.
+    async fn claimed_run(fx: &WakeUpFixture) -> (Uuid, crate::broker::claims::ClaimedWakeUp) {
+        let run = start_run(fx, "wu.unlimited", WorkflowForm::Graph, None, None, None).await;
+        let route = WakeUpClaimRouteInput {
+            route_id: fx.route_unlimited_shared,
+            workflow_version_id: fx.v_unlimited_id,
+            queue_id: fx.unlimited_queue_id,
+            queue_priority: 30,
+            execution_mode: ExecutionMode::SharedAsync,
+        };
+        let mut claimed = claim_wake_ups(
+            &fx.pool,
+            StatementLog::Off,
+            &ClaimWakeUpsRequest {
+                worker_id: fx.worker_a,
+                routes: vec![route],
+                limit: crate::broker::claims::ClaimLimit::from_constant(1),
+                runs_held_by_worker: Vec::new(),
+            },
+        )
+        .await
+        .expect("claim the wake-up");
+        (run, claimed.claimed.pop().expect("one wake-up is claimed"))
+    }
+
+    /// A worker that dies between the claim of a wake-up and its begin started
+    /// no code of the run. The claim ends with the claim lease, as the claim of
+    /// an attempt does, and not with the death span of the worker.
+    #[tokio::test]
+    async fn a_wake_up_claim_that_never_began_goes_back_when_the_claim_lease_ended() {
+        let fx = setup_wake_up_fixture().await;
+        let (run, _claimed) = claimed_run(&fx).await;
+
+        lease_pass_after(&fx, run, 61, 59).await;
+        assert_eq!(entry_state(&fx, run).await, 2, "its worker gave a beat");
+        lease_pass_after(&fx, run, 61, 61).await;
+        assert_eq!(entry_state(&fx, run).await, 1, "the lease ended");
+
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
+    /// The begin of `claimed` by worker A.
+    async fn begin_of(
+        fx: &WakeUpFixture,
+        claimed: &crate::broker::claims::ClaimedWakeUp,
+    ) -> BeginWakeUpOutcome {
+        let request = BeginWakeUpRequest {
+            workflow_run_id: claimed.workflow_run_id,
+            retention_class_id: claimed.retention_class_id,
+            worker_id: fx.worker_a,
+            claim_generation: claimed.claim_generation,
+            served_version_ids: None,
+            crash_limit: None,
+        };
+        begin_wake_up(&fx.pool, StatementLog::Off, &request)
+            .await
+            .expect("the begin answers")
+    }
+
+    /// The child process of a begun wake-up can still run, so its claim lasts while its
+    /// worker lives. A begin that comes after the end of the lease is refused.
+    #[tokio::test]
+    async fn the_lease_pass_leaves_a_begun_wake_up_and_a_late_begin_has_lost_its_claim() {
+        let fx = setup_wake_up_fixture().await;
+        let (begun, claimed) = claimed_run(&fx).await;
+        assert!(matches!(
+            begin_of(&fx, &claimed).await,
+            BeginWakeUpOutcome::Begun(_)
+        ));
+        lease_pass_after(&fx, begun, 3600, 3600).await;
+        assert_eq!(entry_state(&fx, begun).await, 2, "the wake-up began");
+
+        let (late, claimed) = claimed_run(&fx).await;
+        lease_pass_after(&fx, late, 61, 61).await;
+        let refused = begin_of(&fx, &claimed).await;
+        assert!(
+            matches!(refused, BeginWakeUpOutcome::LostClaim),
+            "{refused:?}"
+        );
+        assert_eq!(entry_state(&fx, late).await, 1);
+
         fx.pool.close();
         fx.db.drop().await;
     }

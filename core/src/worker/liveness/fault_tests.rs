@@ -23,8 +23,8 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
-    TEST_DURABLE_SEGMENT_STEPS,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::db::{
     parse_connection_url, CheckoutClass, ConnectPlan, ConnectPurpose, ConnectionAge,
@@ -307,6 +307,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -347,6 +348,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1, 2],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![

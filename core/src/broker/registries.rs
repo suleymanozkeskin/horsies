@@ -538,6 +538,10 @@ impl WorkflowVersionBody {
 #[cfg(test)]
 pub(crate) const TEST_DEATH_SPAN: Duration = Duration::from_secs(30);
 
+/// The claim lease that the workers of the tests register: the default of a worker.
+#[cfg(test)]
+pub(crate) const TEST_CLAIM_LEASE: Duration = Duration::from_secs(60);
+
 /// The step limit that the tests of the core give a durable function version.
 #[cfg(test)]
 pub(crate) const TEST_DURABLE_SEGMENT_STEPS: SegmentStepLimit =
@@ -1074,6 +1078,9 @@ pub struct WorkerIdentity {
     /// worker declares it dead
     /// ([`WorkerLivenessTiming::death_span`](crate::worker::liveness::WorkerLivenessTiming::death_span)).
     pub death_span: Duration,
+    /// How long a claimed wake-up that this worker never began stays claimed after
+    /// the later of its claim and the last beat of the worker.
+    pub claim_lease: Duration,
 }
 
 /// Complete registration payload submitted by a starting worker.
@@ -2790,15 +2797,17 @@ async fn insert_worker_row_in_tx(
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
     // A span past the range of the column holds for ever, as the largest one does.
     let death_span_micros = i64::try_from(worker.death_span.as_micros()).unwrap_or(i64::MAX);
+    let claim_lease_micros = i64::try_from(worker.claim_lease.as_micros()).unwrap_or(i64::MAX);
     let worker_id: i32 = tx
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span \
+                 schema_version, death_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id')::integer, 0, horsies.horsies_now(), horsies.horsies_now(), \
-                 NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, $6::bigint * interval '1 microsecond' \
+                 NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, \
+                 $6::bigint * interval '1 microsecond', $7::bigint * interval '1 microsecond' \
              ) \
              RETURNING worker_id",
             &[
@@ -2808,6 +2817,7 @@ async fn insert_worker_row_in_tx(
                 &worker.capabilities,
                 &schema_version,
                 &death_span_micros,
+                &claim_lease_micros,
             ],
         )
         .await?

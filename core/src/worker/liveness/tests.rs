@@ -10,7 +10,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_DEATH_SPAN,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::core::config::recovery::RecoveryConfig;
 use crate::db::{
@@ -40,6 +40,7 @@ fn registration_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],

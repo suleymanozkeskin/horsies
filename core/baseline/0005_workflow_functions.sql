@@ -1972,6 +1972,84 @@ END;
 $horsies$;
 
 ------------------------------------------------------------------------------------------------------------------------
+-- The end of the claim lease of a wake-up that never began
+------------------------------------------------------------------------------------------------------------------------
+
+-- Gives at most p_batch claimed wake-ups back to waiting whose worker neither began them nor gave a beat for its claim
+-- lease. No code of such a run ran, and a begin that comes later finds another claim (LOST_CLAIM). A begun wake-up is
+-- left as it is: its child process can still run, so it waits for the death of its worker.
+-- It takes no lock of a run, as the claim takes none. The begin locks the entry before it writes the run, so the read of
+-- the run under the lock of the entry sees each begin that this pass can meet. An entry that another session holds is
+-- left to the next pass.
+CREATE FUNCTION horsies_wake_up_claim_expiry_pass(
+    p_batch integer
+) RETURNS integer
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_returned integer := 0;
+    v_rec record;
+    v_entry horsies_wake_up_queue%ROWTYPE;
+    v_run_leaf text;
+    v_begun boolean;
+BEGIN
+    FOR v_rec IN
+        SELECT q.workflow_run_id, q.retention_class_id, q.claim_generation
+        FROM horsies_wake_up_queue q
+        JOIN horsies_workers w ON w.worker_id = q.worker_id
+        WHERE q.worker_id IS NOT NULL
+          AND q.state = 2
+          AND v_now - greatest(q.claimed_at, w.alive_at) >= w.claim_lease
+        ORDER BY q.claimed_at, q.workflow_run_id
+    LOOP
+        EXIT WHEN v_returned >= p_batch;
+
+        v_run_leaf := horsies_workflow_fact_leaf_name(
+            'horsies_workflow_runs', v_rec.retention_class_id, v_rec.workflow_run_id
+        );
+        CONTINUE WHEN v_run_leaf IS NULL OR to_regclass(format('%I', v_run_leaf)) IS NULL;
+
+        SELECT * INTO v_entry
+        FROM horsies_wake_up_queue q
+        WHERE q.workflow_run_id = v_rec.workflow_run_id
+          AND q.state = 2
+          AND q.claim_generation = v_rec.claim_generation
+        FOR UPDATE SKIP LOCKED;
+        CONTINUE WHEN NOT FOUND;
+
+        EXECUTE format(
+            'SELECT wake_up_state = 2 AND wake_up_generation = $3
+             FROM %I WHERE id = $1 AND retention_class_id = $2',
+            v_run_leaf
+        )
+        INTO v_begun
+        USING v_rec.workflow_run_id, v_rec.retention_class_id, v_rec.claim_generation;
+        CONTINUE WHEN v_begun IS DISTINCT FROM false;
+
+        UPDATE horsies_wake_up_queue
+        SET state = 1::smallint,
+            worker_id = NULL,
+            claim_generation = NULL,
+            claimed_at = NULL,
+            queue_stripe = NULL,
+            cluster_stripe = NULL
+        WHERE workflow_run_id = v_rec.workflow_run_id
+          AND state = 2;
+
+        PERFORM horsies_return_wake_up_permits(
+            v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+        );
+        PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_rec.workflow_run_id::text);
+        v_returned := v_returned + 1;
+    END LOOP;
+
+    RETURN v_returned;
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
 -- Release of a wake-up that no child process took: no wake-up record
 ------------------------------------------------------------------------------------------------------------------------
 

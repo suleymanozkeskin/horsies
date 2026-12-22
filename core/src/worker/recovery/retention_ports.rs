@@ -28,7 +28,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_DEATH_SPAN,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -53,6 +53,7 @@ fn declaring_nothing() -> RegistrationRequest {
             process_name: "declares-nothing".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],

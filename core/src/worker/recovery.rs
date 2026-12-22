@@ -1495,10 +1495,10 @@ mod dead_worker_releaser_tests {
         let dead_worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span \
+                 schema_version, death_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
-                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds' \
+                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)
@@ -1729,7 +1729,8 @@ mod dead_worker_releaser_tests {
             register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
             RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
             WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-            WorkflowVersionDeclaration, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+            WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+            TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1753,6 +1754,7 @@ mod dead_worker_releaser_tests {
                 process_name: name.to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![rc],
@@ -2111,10 +2113,10 @@ mod dead_worker_releaser_tests {
         let worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span \
+                 schema_version, death_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7788, \
-                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds' \
+                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)

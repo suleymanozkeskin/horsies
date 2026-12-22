@@ -644,8 +644,9 @@ Fillfactor: 50. CHECK constraints: 7.
 | `worker_id` | `integer` | no |  |
 | `beat_count` | `bigint` | no | the worker's own beat counter: each beat writes the next value of a counter in the worker's memory, so no value repeats after a lost commit; the reaper judges death by this count |
 | `death_span` | `interval` | no | the time that `beat_count` may stand still before another worker declares this one dead: its own `self_stop_after` + `beat_interval` + the kill wait of its children + `liveness_margin`, written at its registration; each reaper counts it on its own monotonic clock |
+| `claim_lease` | `interval` | no | the time after which a wake-up that this worker claimed and never began goes back to waiting, counted from the later of the claim and the last beat (`alive_at`): the worker's own `claim_lease`, written at its registration |
 | `booted_at` | `timestamp with time zone` | no |  |
-| `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display only; not used to judge death) |
+| `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display, and the lease of the claimed wake-ups; not used to judge death) |
 | `dead_at` | `timestamp with time zone` | yes | written once, by the reaper, as greatest(horsies_now, alive_at) |
 | `reaped_at` | `timestamp with time zone` | yes | written once, by a reaper that found no claimed or begun entry of this dead worker, as greatest(horsies_now, dead_at); after it no entry of the worker can exist |
 | `drain_requested_at` | `timestamp with time zone` | yes | a drain request (`ops.drain_worker(worker, reason=)`; a "stop request" is the request to a running attempt); the beat returns it, and the worker runs the drain of SIGTERM |
@@ -1797,6 +1798,7 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_steps_recorded_since`
 - `horsies_task_fact_leaf_name`
 - `horsies_uuid_time`
+- `horsies_wake_up_claim_expiry_pass`
 - `horsies_workflow_fact_leaf_name`
 - `horsies_workflow_run_is_ending`
 - `horsies_workflow_run_lock_key`

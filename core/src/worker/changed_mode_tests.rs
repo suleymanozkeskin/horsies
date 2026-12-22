@@ -34,7 +34,8 @@ use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_u
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_DEATH_SPAN,
+    TaskDeclaration, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN,
 };
 use crate::broker::terminalization::EndBatchOptions;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -103,6 +104,7 @@ async fn register_the_later_build(fx: &TaskSendFixture) -> RegisteredIds {
             process_name: "horsies-worker".to_owned(),
             capabilities: vec![1, 2, 3],
             death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {

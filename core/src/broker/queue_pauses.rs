@@ -848,7 +848,8 @@ mod tests {
     use crate::broker::registries::{
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-        TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_DEATH_SPAN,
+        TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
+        TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
     };
     use crate::core::history::identity::uuid7::mint_task_id;
     use crate::core::value_codec::digest_plain_bytes;
@@ -879,6 +880,7 @@ mod tests {
                     process_name: "pause-test".to_owned(),
                     capabilities: Vec::new(),
                     death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![RetentionClassDeclaration {

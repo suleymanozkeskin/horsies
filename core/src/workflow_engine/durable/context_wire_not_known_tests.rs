@@ -28,7 +28,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, WorkerIdentity, TEST_DEATH_SPAN,
+    RetentionFamily, RetentionKind, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -72,6 +72,7 @@ impl NotKnownEnv {
                     process_name: "notknown-test-worker".to_owned(),
                     capabilities: vec![1, 2, 3],
                     death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![wf_30, task_30],
