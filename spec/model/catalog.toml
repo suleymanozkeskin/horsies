@@ -804,8 +804,8 @@ codes = ["END_JOIN_NOT_MET"]
 
 [family.c_task]
 catalog = "CancelCause"
-source = "core/src/catalog/closed_codes.rs: the cancel causes of a task run"
-codes = ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "REFUSED_BY_RUN_LIMIT"]
+source = "core/src/catalog/closed_codes.rs and core/src/broker/task_run_cancel.rs: the cancel causes of a task run (a cancel by a run writes CANCELLED_BY_RUN)"
+codes = ["TASK_RUN_CANCELLED_BY_OPERATOR", "CANCELLED_BY_WORKFLOW_ENDING", "STOPPED_BY_WORKFLOW_CODE", "CANCELLED_BY_RUN", "REFUSED_BY_RUN_LIMIT"]
 
 [family.c_workflow]
 catalog = "CancelCause"

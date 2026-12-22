@@ -6379,11 +6379,12 @@ pub enum StepEndCancel {
     TaskRunCancelledByOperator,
     CancelledByWorkflowEnding,
     StoppedByWorkflowCode,
+    CancelledByRun,
     RefusedByRunLimit,
 }
 
 code_set!(StepEndCancel => CancelCause {
-    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, RefusedByRunLimit,
+    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, CancelledByRun, RefusedByRunLimit,
 });
 
 /// The `DeadlinePassed` codes of the calls of profile `step_end`.
@@ -6481,11 +6482,12 @@ pub enum TaskRunEndCancel {
     TaskRunCancelledByOperator,
     CancelledByWorkflowEnding,
     StoppedByWorkflowCode,
+    CancelledByRun,
     RefusedByRunLimit,
 }
 
 code_set!(TaskRunEndCancel => CancelCause {
-    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, RefusedByRunLimit,
+    TaskRunCancelledByOperator, CancelledByWorkflowEnding, StoppedByWorkflowCode, CancelledByRun, RefusedByRunLimit,
 });
 
 /// The `DeadlinePassed` codes of the calls of profile `task_run_end`.
