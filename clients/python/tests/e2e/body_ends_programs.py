@@ -6,6 +6,7 @@ wake-up, writes its lines for a moment and returns."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import time
 from collections.abc import Awaitable, Callable, Coroutine
@@ -466,6 +467,28 @@ async def durable_body(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies
         return horsies.Ok(lines.number)
 
 
+@horsies.durable_function(
+    'be_suspends_while_a_call_runs_in_a_thread',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=RUN_DEADLINE,
+    retention=WEEK,
+)
+async def suspends_while_a_call_runs_in_a_thread(
+    ctx: horsies.AsyncWorkflowContext, work: Work
+) -> horsies.WorkflowResult[int]:
+    """The first body gives up a call in a thread and suspends. The next wake-up is due while the call runs."""
+    lines = _start(work)
+    is_the_first = lines.number == 1
+    if is_the_first:
+        with contextlib.suppress(TimeoutError):
+            _ = await _give_up_a_call_in_a_thread(lines)
+    await ctx.sleep(SHORTER_THAN_LEFT_WORK)
+    if not is_the_first:
+        lines.write(Mark.ENDS)
+    return horsies.Ok(lines.number)
+
+
 def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work: Work) -> T:
     """`_run_on_after_the_signal` for a blocking body."""
     try:
@@ -600,6 +623,7 @@ _DURABLE_BODY: Final[dict[tuple[Stop, Does], DurableProgram]] = {
     (Stop.SUSPEND, Does.ENDS_AT_THE_CANCEL): durable_body,
     (Stop.SUSPEND, Does.GOES_ON_FOR_A_TIME): durable_body,
     (Stop.SUSPEND, Does.NEVER_ENDS): durable_body,
+    (Stop.SUSPEND, Does.LEAVES_WORK): suspends_while_a_call_runs_in_a_thread,
     (Stop.WAKE_UP_TIME_LIMIT, Does.GOES_ON_FOR_A_TIME): durable_body_past_its_time_limit,
     (Stop.WAKE_UP_TIME_LIMIT, Does.NEVER_ENDS): durable_body_past_its_time_limit,
 }
@@ -687,6 +711,7 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                     runs_a_blocking_inline_step,
                     runs_a_database_step,
                     durable_body,
+                    suspends_while_a_call_runs_in_a_thread,
                     blocking_durable_body,
                 ),
             )

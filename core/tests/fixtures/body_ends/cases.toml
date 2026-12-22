@@ -287,6 +287,17 @@ then = "NOTHING"
 child = "STAYS"
 not_in = { rust = "the client has no call that starts work of its run" }
 
+# The body suspends while work that it started runs on. The next wake-up starts when that work ended.
+[[case]]
+id = "durable_body_leaves_work_at_a_suspend"
+body = "DURABLE_BODY"
+stop = "SUSPEND"
+does = "LEAVES_WORK"
+end = "SUSPENDED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+not_in = { rust = "the client has no call that starts work of its run" }
+
 [[case]]
 id = "durable_body_ends_at_a_suspend"
 body = "DURABLE_BODY"
