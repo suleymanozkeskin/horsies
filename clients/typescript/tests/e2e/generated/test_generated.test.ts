@@ -7,6 +7,7 @@ import * as H from "../../../horsies/src/index.ts";
 
 import { CaseTextError, parseCase } from "./case.ts";
 import type { Case, Mode } from "./case.ts";
+import { drive } from "./driver.ts";
 import { canonicalJson } from "./json.ts";
 import { beginRanksOf, endOfOutcome, readsJson } from "./observe.ts";
 import { palette } from "./palette.ts";
@@ -249,5 +250,73 @@ describe("generated programs: one case on the test runtime", () => {
     assert.deepEqual(observed.read_defects, []);
     assert.deepEqual(observed.faults, []);
     assert.deepEqual(observed.events, []);
+  }, 60_000);
+
+  test("a signal whose send is slow still arrives before a wait that ends in its window", async () => {
+    // The wait opens in window 0 and ends at the start of window 1 plus the real seconds that passed before it opened. The
+    // send takes a minute of test time, far more than those seconds. A send after the jump to the window start would find
+    // the wait over and give "buffered".
+    const case_: Case = {
+      gen_version: 10,
+      seed: "0000000000000001",
+      runtime: "test_runtime",
+      mode: "isolated",
+      root_start: { t: "PlainStart" },
+      root_send: null,
+      program: {
+        t: "Durable",
+        path: "r",
+        version: 1,
+        body: [
+          {
+            t: "WaitFirst",
+            members: [{ t: "ArrivalMember", label: "L1", signal: "GenAsk", match_key: null }],
+            until: 1,
+          },
+        ],
+        ending: { t: "ReturnOk" },
+      },
+      events: [
+        {
+          t: "Event",
+          window: 1,
+          kind: { t: "SendSignal", path: "r", signal: "GenAsk", payload: "p0", match_key: null, dedup_key: null },
+        },
+      ],
+      faults: [],
+    };
+
+    const driveWithSlowSignals: typeof drive = (driven, pal, runtime) => {
+      const app = new Proxy(runtime.app, {
+        get(target, name) {
+          const member = Reflect.get(target, name);
+
+          if (typeof member !== "function") {
+            return member;
+          }
+
+          return async (...args: unknown[]) => {
+            if (name === "signal") {
+              assert.equal((await runtime.clock.advance(H.Duration.minutes(1))).kind, "OK");
+            }
+
+            return await member.apply(target, args);
+          };
+        },
+      });
+
+      return drive(driven, pal, { ...runtime, app });
+    };
+
+    const result = await runCase(case_, driveWithSlowSignals);
+    const detail = result.kind === "observed" ? "" : JSON.stringify(result.failure);
+
+    assert.equal(result.kind, "observed", detail);
+
+    if (result.kind !== "observed") {
+      return;
+    }
+
+    assert.deepEqual(result.driven.events.map((event) => event.outcome), ["delivered"]);
   }, 60_000);
 });

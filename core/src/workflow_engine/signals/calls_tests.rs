@@ -1135,6 +1135,8 @@ async fn a_recorded_start_makes_one_root_run_started_by_the_run_and_a_key_confli
                   JOIN horsies.horsies_error_codes c ON c.error_code_id = o.error_code_id \
                   WHERE s.workflow_run_id = $1 AND s.kind = 19 AND s.state = 5 AND c.code = 'KEY_CONFLICT'";
     assert_eq!(count(&h, failed, starter).await, 1);
+    // The started run has been due longer than the starter, which the signal wakes.
+    park(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
     send(&h, request(&h, starter, "dur.sig", "approval", b"1"))
         .await
         .expect("delivered");
@@ -1359,6 +1361,12 @@ async fn a_recorded_signal_or_start_starts_one_run_with_the_signal_then_signals_
     let started = "SELECT count(*) FROM horsies.horsies_workflow_runs \
                    WHERE started_by_workflow_run_id = $1 AND origin = 5";
     assert_eq!(count(&h, started, caller).await, 1);
+    // The started run has been due longer than the caller, which the signal wakes.
+    let started_done = turn(&h, |ctx| Box::pin(waits_for_ask(ctx))).await;
+    assert!(matches!(
+        started_done.outcome,
+        DurableTurnOutcome::Completed { .. }
+    ));
     send(&h, request(&h, caller, "dur.sig", "approval", b"1"))
         .await
         .expect("delivered");
