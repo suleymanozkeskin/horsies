@@ -382,12 +382,15 @@ class QuarantineReason(StrEnum):
     OBSERVED_RUN_NOT_IN_DEFINITIONS = 'OBSERVED_RUN_NOT_IN_DEFINITIONS'
     SEGMENT_FULL = 'SEGMENT_FULL'
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+    'A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail names the record.'
     GRAPH_BUILD_REFUSED = 'GRAPH_BUILD_REFUSED'
     WAKE_UP_END_NOT_RECORDED = 'WAKE_UP_END_NOT_RECORDED'
     END_HOOK_TARGET_NOT_IN_DEFINITIONS = 'END_HOOK_TARGET_NOT_IN_DEFINITIONS'
     NEW_SEGMENT_VERSION_NOT_REGISTERED = 'NEW_SEGMENT_VERSION_NOT_REGISTERED'
     DURABLE_SUSPEND_SWALLOWED = 'DURABLE_SUSPEND_SWALLOWED'
     STEP_START_DEPLOYMENT_PROBLEM = 'STEP_START_DEPLOYMENT_PROBLEM'
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+    'The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.'
 
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or

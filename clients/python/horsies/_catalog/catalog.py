@@ -1655,6 +1655,8 @@ class QuarantineReason(Enum):
 
     STEP_START_DEPLOYMENT_PROBLEM = 'STEP_START_DEPLOYMENT_PROBLEM'
 
+    DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
+
 
 class RetryCondition(Enum):
     """When the same call can succeed after a refusal."""

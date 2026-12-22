@@ -1087,8 +1087,8 @@ CREATE TABLE horsies_workflow_run_quarantines (
     retention_class_id smallint NOT NULL,
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
-    -- reason 16, SENT_RUN_NOT_IN_SENT_DEFINITIONS
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 16)
+    -- the reasons of horsies_workflow_runs.quarantine_reason
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 17)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1664,8 +1664,9 @@ CREATE TABLE horsies_attempt_drain_releases (
 --   3 quarantined (the engine stopped it because it cannot go on; unblock continues it after the cause is fixed)
 --   4 ending (it stops its open steps before its intended end); 5 quarantined while ending (the engine stopped the
 --   ending; unblock continues the ending)
---   6 quarantined while paused (the engine stopped a paused run: the crash limit, an unreadable record; unblock
---   returns it to paused, resume moves it to quarantined, cancel ends it; cleanup
+--   6 quarantined while paused (the engine stopped a paused run: the crash limit, an unreadable record, a wake-up end
+--   not recorded, a refused statement; unblock returns it to paused, resume moves it to quarantined, cancel ends it;
+--   cleanup
 --   code 11 takes the place of the code that retired)
 --   7 completed, 8 failed, 9 cancelled, 10 expired (ended).
 CREATE TABLE horsies_workflow_runs (
@@ -1743,14 +1744,14 @@ CREATE TABLE horsies_workflow_runs (
     quarantine_reason smallint NULL,      -- states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable
                                           -- function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3
                                           -- STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5
-                                          -- STEP_NOT_IN_STEP_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8
-                                          -- unused, 9 WAKE_UP_END_NOT_RECORDED, 10
-                                          -- NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
-                                          -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13
+                                          -- STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9
+                                          -- WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
+                                          -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
-                                          -- OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16
-                                          -- SENT_RUN_NOT_IN_SENT_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6:
-                                          -- 4, 7 and 9 only
+                                          -- OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17
+                                          -- DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies
+                                          -- for this run, in as many wake-ups in a row as the crash limit). States 5
+                                          -- and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
     form smallint NOT NULL,               -- 1 graph, 2 durable function
@@ -1801,10 +1802,11 @@ CREATE TABLE horsies_workflow_runs (
         (state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3))
         AND (pause_reason IS NULL) = (pause_event_seq IS NULL)
     ),
-    -- reasons 13, 14 and 15 in state 3; reason 16 in state 3
+    -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
+    -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16)
-         OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9))
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 17)
+         OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
         AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
@@ -2409,11 +2411,11 @@ CREATE TABLE horsies_workflow_run_events (
     -- the kinds 1 to 11 with no gap
     CONSTRAINT horsies_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
     -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 25 with no gap; reasons 1 to
-    -- 16; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
+    -- 17; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 17))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),

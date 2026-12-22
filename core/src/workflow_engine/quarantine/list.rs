@@ -356,7 +356,7 @@ async fn version_ids(
 }
 
 /// Where a page starts: after its cursor, or before every row (reason 0 is
-/// below every stored reason, whose CHECK is 1 to 16, so the row comparison
+/// below every stored reason, whose CHECK is 1 to 17, so the row comparison
 /// passes every row whatever the other three values are).
 struct PageStart {
     reason: i16,

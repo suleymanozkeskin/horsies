@@ -1106,6 +1106,7 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "NEW_SEGMENT_VERSION_NOT_REGISTERED",
   "DURABLE_SUSPEND_SWALLOWED",
   "STEP_START_DEPLOYMENT_PROBLEM",
+  "DATABASE_STATEMENT_REFUSED",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {

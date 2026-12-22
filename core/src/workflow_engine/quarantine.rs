@@ -17,9 +17,9 @@
 //! The state that a reason enters depends on the state of the run:
 //! - active: quarantined (every reason);
 //! - paused: quarantined while paused, with the pause kept (the crash limit,
-//!   an unreadable record, a wake-up end not recorded);
+//!   an unreadable record, a wake-up end not recorded, a refused statement);
 //! - ending: quarantined while ending, with the intended end and the ending
-//!   policy kept (the same three reasons);
+//!   policy kept (the same four reasons);
 //! - a reason of an active run only (a raising code, a step start and the
 //!   other active-run reasons) that meets a paused or ending run writes
 //!   nothing and keeps the run's state: a command can move a run to paused or
@@ -50,6 +50,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
+use crate::workflow_engine::wake_up::StepsRecorded;
 
 mod commit;
 pub mod detail;
@@ -179,7 +180,8 @@ pub const fn reach_of(reason: QuarantineReason) -> QuarantineReach {
     match reason {
         QuarantineReason::WakeUpCrashLimitReached
         | QuarantineReason::RecordUnreadable
-        | QuarantineReason::WakeUpEndNotRecorded => QuarantineReach::AnyRunThatRunsWakeUps,
+        | QuarantineReason::WakeUpEndNotRecorded
+        | QuarantineReason::DatabaseStatementRefused => QuarantineReach::AnyRunThatRunsWakeUps,
         QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
@@ -249,7 +251,7 @@ pub struct QuarantineRequest<'a> {
     pub detail: &'a QuarantineDetail,
     pub fence: WakeUpFence,
     /// The steps that the fenced wake-up recorded before it met the reason.
-    pub steps_recorded: i32,
+    pub steps_recorded: StepsRecorded,
 }
 
 /// The current quarantine of a run: its id and its time (read under the run's
@@ -304,6 +306,7 @@ pub(crate) async fn quarantine_run_in(
     let reason = request.detail.reason().to_db_code();
     let stored = request.detail.encode();
     let event_data = request.detail.event_data();
+    let steps_recorded = request.steps_recorded.parameter();
     let statement = QUARANTINE_WORKFLOW_RUN
         .bind()
         .value(&run_id)
@@ -312,7 +315,7 @@ pub(crate) async fn quarantine_run_in(
         .value(&stored)
         .value(&worker_id)
         .value(&claim_generation)
-        .value(&request.steps_recorded)
+        .value(&steps_recorded)
         .value(&event_data)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;

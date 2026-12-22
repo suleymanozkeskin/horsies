@@ -778,6 +778,20 @@ impl std::fmt::Display for SqlStateCode {
     }
 }
 
+/// The stored form is the five characters.
+impl serde::Serialize for SqlStateCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SqlStateCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What a driver error says about SQLSTATE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlStateOf {

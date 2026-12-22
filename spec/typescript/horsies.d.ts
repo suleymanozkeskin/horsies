@@ -1213,7 +1213,9 @@ export type QuarantineReason =
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
   | "SEGMENT_FULL"
-  /** A stored record for this run could not be decoded against the current schema. */
+  /** A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a
+   * step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail
+   * names the record. */
   | "RECORD_UNREADABLE"
   /** The graph builder threw or returned an invalid graph at run time. */
   | "GRAPH_BUILD_REFUSED"
@@ -1226,7 +1228,10 @@ export type QuarantineReason =
   /** User code caught and suppressed a durable suspend control signal inside a wake-up. */
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
-  | "STEP_START_DEPLOYMENT_PROBLEM";
+  | "STEP_START_DEPLOYMENT_PROBLEM"
+  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
+   * The detail names the statement, the SQLSTATE and the text of the server. */
+  | "DATABASE_STATEMENT_REFUSED";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {

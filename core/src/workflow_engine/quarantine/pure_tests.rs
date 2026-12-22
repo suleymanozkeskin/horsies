@@ -17,7 +17,7 @@ fn request(reason: QuarantineReason) -> QuarantineRequest<'static> {
             worker_id: 1,
             claim_generation: 2,
         },
-        steps_recorded: 0,
+        steps_recorded: StepsRecorded::Known(0),
     }
 }
 
@@ -42,12 +42,13 @@ fn quarantine_time() -> DateTime<Utc> {
 }
 
 #[test]
-fn every_reason_quarantines_an_active_run_and_only_the_three_wake_up_reasons_stop_a_paused_or_ending_run(
+fn every_reason_quarantines_an_active_run_and_only_the_four_wake_up_reasons_stop_a_paused_or_ending_run(
 ) {
     let wake_up_reasons = [
         QuarantineReason::WakeUpCrashLimitReached,
         QuarantineReason::RecordUnreadable,
         QuarantineReason::WakeUpEndNotRecorded,
+        QuarantineReason::DatabaseStatementRefused,
     ];
     for reason in QuarantineReason::ALL {
         assert_eq!(

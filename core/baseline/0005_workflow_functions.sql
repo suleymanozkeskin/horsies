@@ -302,32 +302,29 @@ BEGIN
 END;
 $horsies$;
 
--- The delay before the next wake-up of a run whose wake-up p_claim_generation met a database failure that can clear
--- (ended_how 26). The first such wake-up in a row gives none, the next one 1 s, and each further one twice as much, up to
--- 30 s. A wake-up that ended in another way starts the row again. The records of the run hold the row. The run is
--- retried for as long as the failure lasts and is never quarantined for it: the largest delay only bounds the load on a
--- database in trouble (engine tuning: a larger one finds the healthy database later, a smaller one asks more often).
-CREATE FUNCTION horsies_database_failure_delay(
+-- How many wake-ups of a run directly before the wake-up p_claim_generation ended with a failed database call
+-- (ended_how 26), at most p_at_most. A wake-up that ended in another way ends the row. The records of the run hold it.
+CREATE FUNCTION horsies_failed_wake_ups_in_a_row(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
-    p_claim_generation bigint
-) RETURNS interval
+    p_claim_generation bigint,
+    p_at_most integer
+) RETURNS integer
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
 DECLARE
     v_wake_leaf text;
-    v_failures_before integer;
+    v_failures integer;
 BEGIN
     v_wake_leaf := horsies_workflow_fact_leaf_name(
         'horsies_workflow_run_wake_ups', p_retention_class_id, p_workflow_run_id
     );
     IF v_wake_leaf IS NULL OR to_regclass(format('%I', v_wake_leaf)) IS NULL THEN
-        RAISE EXCEPTION 'horsies_database_failure_delay: missing wake-up leaf for class % run %',
+        RAISE EXCEPTION 'horsies_failed_wake_ups_in_a_row: missing wake-up leaf for class % run %',
             p_retention_class_id, p_workflow_run_id;
     END IF;
 
-    -- Six failures before this one give the largest delay already, so no more records are read.
     EXECUTE format(
         'SELECT count(*)::integer
          FROM (
@@ -337,14 +334,38 @@ BEGIN
                  FROM %I
                  WHERE workflow_run_id = $1 AND retention_class_id = $2 AND wake_up_generation < $3
                  ORDER BY wake_up_generation DESC
-                 LIMIT 6
+                 LIMIT $4
              ) r
          ) f
          WHERE f.is_in_the_row',
         v_wake_leaf
     )
-    INTO v_failures_before
-    USING p_workflow_run_id, p_retention_class_id, p_claim_generation;
+    INTO v_failures
+    USING p_workflow_run_id, p_retention_class_id, p_claim_generation, p_at_most;
+    RETURN v_failures;
+END;
+$horsies$;
+
+-- The delay before the next wake-up of a run whose wake-up p_claim_generation ended with a failed database call
+-- (ended_how 26). The first such wake-up in a row gives none, the next one 1 s, and each further one twice as much, up to
+-- 30 s. A wake-up that ended in another way starts the row again. For a cause that can clear the run is retried for as
+-- long as the failure lasts: the largest delay only bounds the load on a database in trouble (engine tuning: a larger one
+-- finds the healthy database later, a smaller one asks more often).
+CREATE FUNCTION horsies_database_failure_delay(
+    p_workflow_run_id uuid,
+    p_retention_class_id smallint,
+    p_claim_generation bigint
+) RETURNS interval
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_failures_before integer;
+BEGIN
+    -- Six failures before this one give the largest delay already, so no more records are read.
+    v_failures_before := horsies_failed_wake_ups_in_a_row(
+        p_workflow_run_id, p_retention_class_id, p_claim_generation, 6
+    );
     RETURN CASE v_failures_before
         WHEN 0 THEN interval '0'
         ELSE least(interval '1 second' * power(2, v_failures_before - 1), interval '30 seconds')
@@ -2681,6 +2702,8 @@ $horsies$;
 -- Quarantine helper for live workflow runs (builder/code/replay/deploy refusals)
 ------------------------------------------------------------------------------------------------------------------------
 
+-- p_steps_recorded: the steps that the wake-up recorded, as its engine counted them. NULL: no engine reported a count,
+-- and the record of the begun wake-up gets the count of horsies_steps_recorded_since.
 CREATE FUNCTION horsies_quarantine_workflow_run(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -2688,7 +2711,7 @@ CREATE FUNCTION horsies_quarantine_workflow_run(
     p_quarantine_detail bytea,
     p_worker_id integer DEFAULT NULL,
     p_claim_generation bigint DEFAULT NULL,
-    p_steps_recorded integer DEFAULT 0,
+    p_steps_recorded integer DEFAULT NULL,
     p_event_data bytea DEFAULT NULL
 ) RETURNS TABLE (
     write_status text,
@@ -2716,7 +2739,7 @@ DECLARE
     v_next_priority smallint;
     v_rowcount integer;
 BEGIN
-    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 16 THEN
+    IF p_quarantine_reason IS NULL OR p_quarantine_reason NOT BETWEEN 1 AND 17 THEN
         RAISE EXCEPTION 'horsies_quarantine_workflow_run: invalid quarantine_reason %', p_quarantine_reason;
     END IF;
     IF p_quarantine_detail IS NULL OR octet_length(p_quarantine_detail) NOT BETWEEN 1 AND 65536 THEN
@@ -2788,9 +2811,10 @@ BEGIN
         ELSE 5::smallint
     END;
 
-    -- Only the crash limit (4), an unreadable record (7) and a wake-up end not recorded (9) stop a paused or an
-    -- ending run; every other reason stops an active run only. The caller treats this answer as a defect.
-    IF v_q_state IN (5, 6) AND p_quarantine_reason NOT IN (4, 7, 9) THEN
+    -- Only the crash limit (4), an unreadable record (7), a wake-up end not recorded (9) and a refused statement (17)
+    -- stop a paused or an ending run; every other reason stops an active run only. The caller treats this answer as a
+    -- defect.
+    IF v_q_state IN (5, 6) AND p_quarantine_reason NOT IN (4, 7, 9, 17) THEN
         RETURN QUERY SELECT 'REASON_NOT_ALLOWED_IN_STATE'::text, v_run.state, NULL::bigint, NULL::timestamptz;
         RETURN;
     END IF;
@@ -2894,7 +2918,12 @@ BEGIN
             v_run.wake_up_began_at,
             v_ended_at,
             v_run.wake_up_worker_id,
-            greatest(coalesce(p_steps_recorded, 0), 0),
+            coalesce(
+                p_steps_recorded,
+                horsies_steps_recorded_since(
+                    p_workflow_run_id, p_retention_class_id, v_run.segment_first_seq, v_run.wake_up_began_at
+                )
+            ),
             p_retention_class_id,
             v_xact_id,
             v_run.wake_up_span_id;

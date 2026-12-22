@@ -86,6 +86,7 @@ use crate::workflow_engine::durable::{
     run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
     StepPool,
 };
+use crate::workflow_engine::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
     GraphBuilderRegistry,
@@ -94,9 +95,7 @@ use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{
     run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
 };
-use crate::workflow_engine::wake_up::{
-    is_transient_wake_up_db_error, BegunWakeUp, LostReplyResolution, WakeUpPolicy,
-};
+use crate::workflow_engine::wake_up::{BegunWakeUp, LostReplyResolution, WakeUpPolicy};
 
 /// The most control signals of the parent that wait for the host of one
 /// wake-up: a cancel and the linger frames of one wake-up. A signal past
@@ -534,6 +533,7 @@ pub(super) async fn run_wake_up_turn(
         code_version: frame.workflow_version,
         app_code: Arc::clone(code),
         codec: engine_codec_of(code),
+        crash_limit: frame.wake_up_crash_limit,
         last: last.clone(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
@@ -713,6 +713,8 @@ struct WakeUpTurn {
     /// wake-up frame's checked declaration.
     max_steps_per_segment: Option<SegmentStepLimit>,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    /// The crash limit of the worker, from the wake-up frame.
+    crash_limit: i16,
     last: LastTransaction,
 }
 
@@ -771,11 +773,6 @@ async fn durable_turn(
 }
 
 /// The host's decision for the engine's `report`.
-///
-/// # Panics
-///
-/// When the engine failed with an error that is not a transient database
-/// failure: a defect of the engine, with its subject and cause.
 async fn decision_of(
     report: Result<DurableWakeUpReport, BrokerError>,
     turn: &WakeUpTurn,
@@ -783,17 +780,7 @@ async fn decision_of(
 ) -> WakeUpBodyDecision {
     let report = match report {
         Ok(report) => report,
-        Err(error) => match is_transient_wake_up_db_error(&error) {
-            true => {
-                return WakeUpBodyDecision::TransientDbFailure {
-                    steps_recorded: context.steps_recorded_before,
-                }
-            }
-            false => panic!(
-                "the durable engine failed the wake-up of workflow run {} generation {}: {error}",
-                turn.begun.workflow_run_id, turn.begun.claim_generation
-            ),
-        },
+        Err(error) => return Box::pin(decision_of_failure(&error, turn, context)).await,
     };
     match report.outcome.to_turn_end() {
         DurableTurnEnd::CommittedByEngine(decision) => {
@@ -804,6 +791,32 @@ async fn decision_of(
         // suspend itself unless it runs the engine again.
         DurableTurnEnd::Lingering(decision) => decision,
         DurableTurnEnd::NotReached => decision_without_end(&report.outcome, context).await,
+    }
+}
+
+/// The host's decision for a wake-up whose engine stopped with `error`, for
+/// both forms of a workflow: the run is due again, or it is quarantined
+/// ([`end_failed_wake_up`]). The child goes on with its other runs.
+async fn decision_of_failure(
+    error: &BrokerError,
+    turn: &WakeUpTurn,
+    context: &WakeUpTurnContext,
+) -> WakeUpBodyDecision {
+    let steps_recorded = context.steps_recorded_before;
+    let failed = FailedWakeUp {
+        pool: &turn.core.pool,
+        log: turn.core.log,
+        begun: &turn.begun,
+        crash_limit: turn.crash_limit,
+        notice_pump: &turn.core.pools,
+    };
+    let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
+    match end_failed_wake_up(&failed, error).await {
+        FailedWakeUpEnd::DueAgain => WakeUpBodyDecision::TransientDbFailure { steps_recorded },
+        FailedWakeUpEnd::Settled => {
+            turn.last.committed_by_engine();
+            WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded }
+        }
     }
 }
 
@@ -882,15 +895,7 @@ async fn graph_turn(
     };
     match report {
         Ok(report) => graph_decision(&report, &turn, &context),
-        Err(error) => match is_transient_wake_up_db_error(&error) {
-            true => WakeUpBodyDecision::TransientDbFailure {
-                steps_recorded: context.steps_recorded_before,
-            },
-            false => panic!(
-                "the graph engine failed the wake-up of workflow run {} generation {}: {error}",
-                turn.begun.workflow_run_id, turn.begun.claim_generation
-            ),
-        },
+        Err(error) => Box::pin(decision_of_failure(&error, &turn, &context)).await,
     }
 }
 
