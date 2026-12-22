@@ -4086,6 +4086,9 @@ impl DurableContext {
                 self.cursor.arm_suspend_before_inline_retry(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
+            InlineStepOutcome::ReleasedAtWorkerStop { step_seq } => {
+                Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
         }

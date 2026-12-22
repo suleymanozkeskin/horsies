@@ -80,7 +80,7 @@ async fn attempts_of(pool: &Arc<CorePool>, run: Uuid) -> TaskAttemptsRead {
 
 /// A wait of zero for the end of `run`, a run of the task `expected` or of any
 /// task: it reads once.
-async fn wait_once(pool: &CorePool, run: Uuid, expected: Option<&str>) -> TaskWaitOutcome {
+pub(super) async fn wait_once(pool: &CorePool, run: Uuid, expected: Option<&str>) -> TaskWaitOutcome {
     let options = TaskWaitOptions {
         timeout: Some(Duration::ZERO),
         expected_task_name: expected.map(str::to_owned),
