@@ -139,7 +139,10 @@ use crate::workflow_engine::quarantine::{
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::start::WorkflowStartDeadline;
-use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
+use crate::workflow_engine::step_events::{
+    record_durable_step_change_in, record_step_changes_in, step_change_has_own_event,
+    StepEventScope, StepStateChange,
+};
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
@@ -4905,8 +4908,25 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        self.record_step_change_in(tx, kind, step_seq, DurableStepState::Failed, now, deadline)
+        if step_change_has_own_event(kind, task_run_id, DurableStepState::Failed) {
+            record_step_changes_in(
+                tx,
+                self.log,
+                self.leaves.step_event_scope_of(
+                    self.wake_up.location(),
+                    self.wake_up
+                        .claimed_generation("record a step change event"),
+                ),
+                &[StepStateChange {
+                    step_seq,
+                    step_kind: kind.to_db_code(),
+                    state_after: DurableStepState::Failed.to_db_code(),
+                }],
+                now,
+                deadline,
+            )
             .await?;
+        }
         Ok(())
     }
 
