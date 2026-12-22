@@ -11,6 +11,9 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use uuid::Uuid;
 
 use super::tests::{
@@ -169,6 +172,35 @@ async fn assert_point(point: CrashPoint) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_in_a_call_that_a_foreign_task_of_the_body_made_ends_the_pass_as_a_crash() {
     assert_flow_point(CrashPoint::BeforeDatabaseStepCommit, FOREIGN_WRITE_FLOW).await;
+}
+
+/// A child process that dies takes back nothing that its body did: the body of the
+/// lost attempt ran to its end, and a retry makes its effect again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_body_of_an_attempt_runs_to_its_end_before_its_child_process_dies() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let effects = Arc::new(AtomicUsize::new(0));
+    let effect = Arc::clone(&effects);
+    runtime
+        .with_body(
+            ECHO,
+            Arc::new(move |_attempt, view| {
+                let effect = Arc::clone(&effect);
+                Box::pin(async move {
+                    let _before = effect.fetch_add(1, Ordering::SeqCst);
+                    StandInResult::Completed(view.input)
+                })
+            }),
+        )
+        .expect("the echo task is declared");
+    let id = send_echo(&runtime, b"1").await;
+    runtime.crash_at(CrashPoint::ChildProcessDiesInBody);
+    idle(&runtime).await;
+
+    assert_eq!(effects.load(Ordering::SeqCst), 1, "the body ran");
+    assert_eq!(end_outcome(&database, id).await, Some(FAILED));
+    runtime.close().await.expect("close");
 }
 
 macro_rules! crash_point_test {

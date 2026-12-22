@@ -24,6 +24,7 @@ pub enum CrashPoint {
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
+    /// The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay.
     ChildProcessDiesInBody,
     BeforeEndCommit,
     AfterEndCommit,

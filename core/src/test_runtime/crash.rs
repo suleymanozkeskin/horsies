@@ -28,6 +28,8 @@ pub enum CrashPoint {
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
+    /// The body of an attempt runs to its end, and its child process dies before
+    /// the end reaches the worker.
     ChildProcessDiesInBody,
     BeforeEndCommit,
     AfterEndCommit,

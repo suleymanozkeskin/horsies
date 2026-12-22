@@ -25,6 +25,7 @@ class CrashPoint(Enum):
     AFTER_CLAIM_COMMIT = "AFTER_CLAIM_COMMIT"
     AFTER_BEGIN_COMMIT = "AFTER_BEGIN_COMMIT"
     CHILD_PROCESS_DIES_IN_BODY = "CHILD_PROCESS_DIES_IN_BODY"
+    """The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay."""
     BEFORE_END_COMMIT = "BEFORE_END_COMMIT"
     AFTER_END_COMMIT = "AFTER_END_COMMIT"
     AFTER_WAKE_UP_CLAIM_COMMIT = "AFTER_WAKE_UP_CLAIM_COMMIT"

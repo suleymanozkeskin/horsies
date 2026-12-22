@@ -5779,6 +5779,7 @@ export type CrashPoint =
   | "AFTER_SEND_COMMIT"
   | "AFTER_CLAIM_COMMIT"
   | "AFTER_BEGIN_COMMIT"
+  /** The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay. */
   | "CHILD_PROCESS_DIES_IN_BODY"
   | "BEFORE_END_COMMIT"
   | "AFTER_END_COMMIT"

@@ -179,7 +179,7 @@ The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_CO
 
 ## What a Test Run Covers
 
-- A test runtime runs bodies in the process of the test, not in a child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
+- A test runtime runs bodies in the process of the test, not in a child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
 - A graph and a durable function run through their real engine. `clock.advance` is the way to pass a sleep, a deadline or a retry delay.
 - A test that sleeps for real time is a bug. Move the clock instead.
 
