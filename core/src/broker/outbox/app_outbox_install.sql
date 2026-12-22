@@ -8,3 +8,9 @@ CREATE TABLE IF NOT EXISTS "public".horsies_app_outbox (
     CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032)
 ) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON "public".horsies_app_outbox (queued_at, command_id);
+CREATE TABLE IF NOT EXISTS "public".horsies_app_outbox_owner (
+    only_row boolean NOT NULL DEFAULT true,
+    installation_id uuid NOT NULL,
+    CONSTRAINT horsies_app_outbox_owner_pkey PRIMARY KEY (only_row),
+    CONSTRAINT horsies_app_outbox_owner_one_row CHECK (only_row)
+);

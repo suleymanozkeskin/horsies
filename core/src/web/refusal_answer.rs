@@ -233,6 +233,7 @@ macro_rules! deploy_answer_arms {
             | DeployCode::WorkerStoppedDuringCheck
             | DeployCode::AppDatabaseIsHorsiesDatabase
             | DeployCode::AppDatabaseOutboxSchemaOld
+            | DeployCode::AppDatabaseOutboxOfAnotherInstallation
             | DeployCode::ListenerSubscriptionLimitReached => (SERVER_ERROR, ApiCode::ReadFailed),
             DeployCode::TaskNotRegistered
             | DeployCode::TaskNotQueued

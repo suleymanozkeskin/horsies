@@ -586,6 +586,7 @@ pub enum CheckProblemCode {
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     ConnectionsAboveServerLimit,
     WorkersDisagreeOnTaskMode,
     WorkersDisagreeOnTaskQueueOrOptions,

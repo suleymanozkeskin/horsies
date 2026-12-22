@@ -344,6 +344,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::AppDatabaseOutboxSchemaOld => {
             horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld
         }
+        DeployCode::AppDatabaseOutboxOfAnotherInstallation => {
+            horsies_core::catalog::DeployCode::AppDatabaseOutboxOfAnotherInstallation
+        }
         DeployCode::DatabaseAuthorizationSpecificationInvalid => {
             horsies_core::catalog::DeployCode::DatabaseAuthorizationSpecificationInvalid
         }
@@ -530,6 +533,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::AppDatabaseOutboxSchemaOld => {
             DeployCode::AppDatabaseOutboxSchemaOld
+        }
+        horsies_core::catalog::DeployCode::AppDatabaseOutboxOfAnotherInstallation => {
+            DeployCode::AppDatabaseOutboxOfAnotherInstallation
         }
         horsies_core::catalog::DeployCode::DatabaseAuthorizationSpecificationInvalid => {
             DeployCode::DatabaseAuthorizationSpecificationInvalid
@@ -2026,6 +2032,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::AppDatabaseOutboxSchemaOld => {
             horsies_core::check::CheckProblemCode::AppDatabaseOutboxSchemaOld
         }
+        CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation => {
+            horsies_core::check::CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation
+        }
         CheckProblemCode::ConnectionsAboveServerLimit => {
             horsies_core::check::CheckProblemCode::ConnectionsAboveServerLimit
         }
@@ -2477,6 +2486,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::AppDatabaseOutboxSchemaOld => {
             Some(CheckProblemCode::AppDatabaseOutboxSchemaOld)
+        }
+        horsies_core::check::CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation => {
+            Some(CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation)
         }
         horsies_core::check::CheckProblemCode::ConnectionsAboveServerLimit => {
             Some(CheckProblemCode::ConnectionsAboveServerLimit)
@@ -2975,6 +2987,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         }
         ReasonCode::AppDatabaseOutboxSchemaOld => {
             Some(horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld)
+        }
+        ReasonCode::AppDatabaseOutboxOfAnotherInstallation => {
+            Some(horsies_core::refusal::RefusalCode::AppDatabaseOutboxOfAnotherInstallation)
         }
         ReasonCode::DatabaseAuthorizationSpecificationInvalid => {
             Some(horsies_core::refusal::RefusalCode::DatabaseAuthorizationSpecificationInvalid)
@@ -3479,6 +3494,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::AppDatabaseOutboxSchemaOld => {
             Some(ReasonCode::AppDatabaseOutboxSchemaOld)
+        }
+        horsies_core::refusal::RefusalCode::AppDatabaseOutboxOfAnotherInstallation => {
+            Some(ReasonCode::AppDatabaseOutboxOfAnotherInstallation)
         }
         horsies_core::refusal::RefusalCode::DatabaseAuthorizationSpecificationInvalid => {
             Some(ReasonCode::DatabaseAuthorizationSpecificationInvalid)

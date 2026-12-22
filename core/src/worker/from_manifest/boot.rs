@@ -44,6 +44,7 @@ use super::{
 use crate::broker::claims::ClaimRouteInput;
 use crate::broker::connect::{ConnectingProcess, ProcessConnection};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::outbox::{AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome};
 use crate::broker::partition_maintenance::ensure_partition_coverage_at_boot;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
@@ -1063,22 +1064,10 @@ async fn start_relays_and_notices(
         .await,
     };
     super::log_boot_report(&report);
-    if let Some(check) = report.app_databases.iter().find(|check| {
-        matches!(
-            &check.outcome,
-            crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. }
-        )
-    }) {
-        let crate::broker::outbox::AppDatabaseInstallationOutcome::Same { installation_id } =
-            &check.outcome
-        else {
-            unreachable!("the filter keeps only a same installation")
-        };
-        return Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
-            database: check.database.clone(),
-            installation_id: *installation_id,
-        });
-    }
+    report
+        .app_databases
+        .iter()
+        .try_for_each(accept_app_database)?;
     let relays = start_app_outbox_relays(&relay_start)
         .await
         .map_err(WorkerStartRefused::AppOutboxRelays)?;
@@ -1095,6 +1084,32 @@ async fn start_relays_and_notices(
         Err(refused) => {
             relays.close();
             Err(WorkerStartRefused::Notices(refused))
+        }
+    }
+}
+
+/// Whether the worker starts with the app database of `check`. An app database
+/// that could not be read does not stop the start. Pure.
+///
+/// Errors: [`WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase`],
+/// [`WorkerStartRefused::AppOutboxOfAnotherInstallation`].
+fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), WorkerStartRefused> {
+    let database = check.database.clone();
+    match &check.outcome {
+        AppDatabaseInstallationOutcome::Distinct
+        | AppDatabaseInstallationOutcome::NotRecorded
+        | AppDatabaseInstallationOutcome::Unreachable { .. } => Ok(()),
+        AppDatabaseInstallationOutcome::Same { installation_id } => {
+            Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+                database,
+                installation_id: *installation_id,
+            })
+        }
+        AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation { detail } => {
+            Err(WorkerStartRefused::AppOutboxOfAnotherInstallation {
+                database,
+                detail: detail.clone(),
+            })
         }
     }
 }

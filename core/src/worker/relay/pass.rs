@@ -78,8 +78,10 @@ use crate::broker::core_rows::{
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::installation::InstallationId;
 use crate::broker::outbox::{
-    encode_refused_answer, AppOutbox, CallerCommandAnswerCode, OutboxError,
+    encode_refused_answer, take_outbox, AppOutbox, CallerCommandAnswerCode, OutboxError,
+    OutboxOwner,
 };
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
@@ -249,6 +251,7 @@ impl RelayError {
                 | OutboxError::SeparateDatabaseIsHorsiesDatabase { .. }
                 | OutboxError::AppOutboxTableMissing
                 | OutboxError::AppOutboxSchemaOld { .. }
+                | OutboxError::OutboxOfAnotherInstallation { .. }
                 | OutboxError::CallOfAnotherDatabase { .. }
                 | OutboxError::CallStorageMismatch { .. }
                 | OutboxError::MalformedPayload { .. }
@@ -746,7 +749,12 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 /// transaction (the module's rule). The pass reads one page of the outbox, and
 /// the next pass of `walk` goes on behind it.
 ///
-/// Errors: the page read failed. Every row not answered stays in the outbox,
+/// The first page of a walk also reads the owner of the outbox. A relay of
+/// another installation takes no call: it would refuse and delete the calls of
+/// the owner.
+///
+/// Errors: the page read failed, or the outbox belongs to another installation
+/// ([`OutboxError::OutboxOfAnotherInstallation`]). Every row not answered stays in the outbox,
 /// and the next pass reads the page again.
 pub(crate) async fn relay_outbox(
     horsies_pool: &CorePool,
@@ -765,10 +773,17 @@ pub(crate) async fn relay_outbox(
     };
     let (position, page_rows) = (walk.position(), page_relay.page_rows);
     let page = fetch_app_outbox_page(app_pool, outbox, inputs.log, position, page_rows).await?;
+    if let OutboxPage::Rows {
+        owner: PageOwner::Read(owner),
+        ..
+    } = &page
+    {
+        take_outbox(horsies_pool, app_pool, outbox, *owner, inputs.log).await?;
+    }
     let mut report = RelayPassReport::default();
     let end = match &page {
         OutboxPage::Empty => WalkPassEnd::AtTheLastCommand,
-        OutboxPage::Rows { rows, cursor } => {
+        OutboxPage::Rows { rows, cursor, .. } => {
             Box::pin(page_relay.relay(rows, *cursor, walk, &mut report)).await
         }
     };
@@ -873,7 +888,15 @@ pub(crate) enum OutboxPage {
     Rows {
         rows: Vec<AppOutboxRow>,
         cursor: PassCursor,
+        owner: PageOwner,
     },
+}
+
+/// Whether a page read the owner of its outbox: the first page of a walk does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageOwner {
+    Read(OutboxOwner),
+    NotRead,
 }
 
 #[cfg(test)]
@@ -957,6 +980,15 @@ fn decode_outbox_page(
         return Ok(OutboxPage::Empty);
     };
     let cursor = cursor_after(position, last, statement)?;
+    let owner = match position {
+        PassPosition::Start => PageOwner::Read(
+            match column::<Option<Uuid>>(last, statement, "owner_installation_id")? {
+                Some(id) => OutboxOwner::Installation(InstallationId::from_uuid(id)),
+                None => OutboxOwner::NotRecorded,
+            },
+        ),
+        PassPosition::After(_) => PageOwner::NotRead,
+    };
     let rows = rows
         .iter()
         .map(|row| {
@@ -968,7 +1000,11 @@ fn decode_outbox_page(
             })
         })
         .collect::<Result<Vec<AppOutboxRow>, RowDecodeError>>()?;
-    Ok(OutboxPage::Rows { rows, cursor })
+    Ok(OutboxPage::Rows {
+        rows,
+        cursor,
+        owner,
+    })
 }
 
 /// Applies one outbox row on the horsies database, then deletes it on the

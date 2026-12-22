@@ -164,6 +164,7 @@ pub enum ReasonCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -451,6 +452,7 @@ impl ReasonCode {
         ReasonCode::DatabaseDataCorrupted,
         ReasonCode::AppDatabaseIsHorsiesDatabase,
         ReasonCode::AppDatabaseOutboxSchemaOld,
+        ReasonCode::AppDatabaseOutboxOfAnotherInstallation,
         ReasonCode::DatabaseAuthorizationSpecificationInvalid,
         ReasonCode::DatabaseTableMissing,
         ReasonCode::DatabaseColumnMissing,
@@ -758,6 +760,9 @@ impl ReasonCode {
             ReasonCode::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
             ReasonCode::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
             ReasonCode::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+            ReasonCode::AppDatabaseOutboxOfAnotherInstallation => {
+                "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+            }
             ReasonCode::DatabaseAuthorizationSpecificationInvalid => {
                 "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
             }
@@ -1098,6 +1103,7 @@ pub enum CallerStatementCause {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1206,6 +1212,7 @@ into_reason_code!(DeployCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1498,6 +1505,7 @@ into_reason_code!(CallerStatementCause {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1622,9 +1630,10 @@ code_parts!(DeployCode => CallerStatementCause {
     WorkerThreadCpusRefused, ChildStartHookFailed, ChildBootAttemptsExhausted, ChildSlotDefectsRepeated,
     ChildBaselineOverLimit, SessionUrlKeepsNoSessionState, AppDatabaseRelayListenNotDelivered,
     ListenerSubscriptionLimitReached, DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
-    DatabaseServerVersionUnsupported, WakeUpRouteNotRegistered, TaskNotQueued,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing, WorkerStoppedDuringCheck, DatabaseServerVersionUnsupported,
+    WakeUpRouteNotRegistered, TaskNotQueued,
 });
 code_parts!(CallerTransactionCode => CallerStatementCause {
     TransactionAlreadyAborted,
@@ -3263,6 +3272,7 @@ pub enum OutboxInstallDeploy {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -3278,8 +3288,9 @@ code_set!(OutboxInstallDeploy => DeployCode {
     DatabaseSchemaVersionDiffersFromClient, DatabaseOfOtherClientFamily, DatabaseReadOnly,
     DatabaseConfigurationLimitReached, DatabaseDropped, AppDatabaseReadRefused, DatabaseConnectionSettingsUnreadable,
     DatabaseDataCorrupted, AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld,
-    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
-    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing,
+    AppDatabaseOutboxOfAnotherInstallation, DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing,
+    DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing, DatabaseInstallationNotRecorded,
+    DatabaseInstallationTableMissing,
 });
 
 /// The `InvalidCall` codes of the calls of profile `outbox_install`.
@@ -6679,6 +6690,7 @@ pub enum ServeDeploy {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -6701,9 +6713,9 @@ code_set!(ServeDeploy => DeployCode {
     WorkerThreadsUnlisted, WorkerThreadsAboveMaximum, WorkerThreadCpusRefused, ChildStartHookFailed,
     ChildBootAttemptsExhausted, ChildSlotDefectsRepeated, ChildBaselineOverLimit, SessionUrlKeepsNoSessionState,
     AppDatabaseRelayListenNotDelivered, ListenerSubscriptionLimitReached, DatabaseDataCorrupted,
-    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, DatabaseAuthorizationSpecificationInvalid,
-    DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing, DatabaseSchemaMissing,
-    DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
+    AppDatabaseIsHorsiesDatabase, AppDatabaseOutboxSchemaOld, AppDatabaseOutboxOfAnotherInstallation,
+    DatabaseAuthorizationSpecificationInvalid, DatabaseTableMissing, DatabaseColumnMissing, DatabaseFunctionMissing,
+    DatabaseSchemaMissing, DatabaseInstallationNotRecorded, DatabaseInstallationTableMissing, WorkerStoppedDuringCheck,
     DatabaseServerVersionUnsupported,
 });
 

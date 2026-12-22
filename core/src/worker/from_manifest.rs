@@ -442,6 +442,13 @@ pub enum WorkerStartRefused {
         database: crate::core::config::app_databases::AppDatabaseName,
         installation_id: InstallationId,
     },
+    /// The outbox table of a separate app database belongs to another horsies
+    /// installation: a relay of this worker would refuse and delete its calls.
+    #[error("app database {database}: {detail}")]
+    AppOutboxOfAnotherInstallation {
+        database: crate::core::config::app_databases::AppDatabaseName,
+        detail: String,
+    },
     /// The listener refused the subscription of one of its channels: a
     /// doorbell of a served route, the queue pause notice, the stop notices
     /// or the relay notice.
@@ -637,6 +644,9 @@ pub(crate) fn log_boot_report(report: &WorkerBootReport) {
             }
             crate::broker::outbox::AppDatabaseInstallationOutcome::Distinct
             | crate::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation {
+                ..
+            }
             | crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
                 tracing::info!(
                     target: WORKER_BOOT,

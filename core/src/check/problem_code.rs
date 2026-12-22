@@ -507,6 +507,11 @@ pub enum CheckProblemCode {
         remedy = "Drain the outbox, drop the old table and call `ops.install_outbox` again."
     )]
     AppDatabaseOutboxSchemaOld,
+    /// The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`.
+    #[code_catalog(
+        remedy = "Give this app a schema of its own for the outbox in this app database, and call `ops.install_outbox` again."
+    )]
+    AppDatabaseOutboxOfAnotherInstallation,
     /// The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`.
     #[code_catalog(
         remedy = "Lower the pool sizes of the worker profile, or raise `max_connections` of the server."

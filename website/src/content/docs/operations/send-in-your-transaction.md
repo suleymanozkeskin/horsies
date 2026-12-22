@@ -226,7 +226,9 @@ AppDatabase("sales", url=os.environ["SALES_DATABASE_URL"], relay_wake=RelayWake.
 
 A worker refuses to start when `listen_on_database_url()` meets a transaction pooler, where `LISTEN` does not work.
 
-Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table and its queue index, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again). The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table, its queue index and its owner table, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+
+An outbox table belongs to one horsies installation: the one whose app installed it. When a second service with its own horsies database shares the app database, give its `AppDatabase` another `schema`. A worker of another installation does not start on the table, and its relay takes no row of it. After a reset of the installation id of a copied horsies database, delete the row of `horsies_app_outbox_owner` in the copied app database: the next worker start takes the outbox.
 
 <!-- check: skip partial -- uses app -->
 ```python
@@ -249,7 +251,7 @@ match await tx.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", k
         await conn.rollback()
 ```
 
-`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), and an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`).
+`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an outbox table of another horsies installation (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`), and an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`).
 
 ## Next Steps
 

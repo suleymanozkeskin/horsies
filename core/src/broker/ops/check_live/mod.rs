@@ -298,6 +298,12 @@ pub enum LiveFinding {
         database: AppDatabaseName,
         detail: String,
     },
+    /// The outbox table of the separate app database belongs to another horsies
+    /// installation.
+    AppOutboxOfAnotherInstallation {
+        database: AppDatabaseName,
+        detail: String,
+    },
     /// A stored outcome does not fit the type of this build.
     StoredOutcomeTypeChanged {
         owner: StoredValueOwner,

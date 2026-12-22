@@ -516,6 +516,9 @@ class RefusalCode(Enum):
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The outbox table of the app database is not the table of this build (pre-1.0: no migration)."""
 
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The outbox table of the app database belongs to another horsies installation: a second service takes another schema."""
+
     DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = 'DATABASE_AUTHORIZATION_SPECIFICATION_INVALID'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1299,6 +1302,9 @@ class CheckProblemCode(Enum):
 
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The check problem `APP_DATABASE_OUTBOX_SCHEMA_OLD`."""
+
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`."""
 
     CONNECTIONS_ABOVE_SERVER_LIMIT = 'CONNECTIONS_ABOVE_SERVER_LIMIT'
     """The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`."""

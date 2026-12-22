@@ -918,6 +918,7 @@ pub const fn deploy_code_number(code: DeployCode) -> u8 {
         DeployCode::DatabaseServerVersionUnsupported => 68,
         DeployCode::WakeUpRouteNotRegistered => 69,
         DeployCode::TaskNotQueued => 70,
+        DeployCode::AppDatabaseOutboxOfAnotherInstallation => 71,
     }
 }
 

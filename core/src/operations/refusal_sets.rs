@@ -112,6 +112,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseDataCorrupted,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::DatabaseAuthorizationSpecificationInvalid,
     RefusalCode::DatabaseTableMissing,
     RefusalCode::DatabaseColumnMissing,
