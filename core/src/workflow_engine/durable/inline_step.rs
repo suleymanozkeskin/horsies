@@ -46,6 +46,8 @@
 //!   `ended_how IN (9, 17, 18)`), the attempt ends with code **`22`**
 //!   ([`SeatEndCode::InlineStepStoppedByWakeUpTimeLimit`] /
 //!   [`BuiltInCode::InlineStepStoppedByWakeUpTimeLimit`]).
+//! - Every end of an attempt retries by one rule: the retry policy of the step
+//!   names the code of the end, and attempts are left. A stop is no exception.
 //! - When a later wake-up recovers a lost inline attempt whose owning wake-up
 //!   ended with `ended_how = 26` (a failed database call), the attempt ends
 //!   with code **`27`** ([`SeatEndCode::InlineStepStoppedByDatabaseFailure`] /
@@ -909,7 +911,10 @@ fn attempt_end_of(
             InlineFailureCause::WakeUpStopped,
             BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
             "inline step stopped because enclosing wake-up reached WAKE_UP_TIME_LIMIT".to_owned(),
-            retry.after_stop(attempt),
+            retry.after_failure(
+                attempt,
+                BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str(),
+            ),
         ),
     };
     Ok(InlineAttemptEnd::Failed(failure))

@@ -1,0 +1,129 @@
+//! Tests of the rules by which an inline step ends: which stop starts another
+//! attempt. Each test runs the engine on PostgreSQL.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::step_attempt_tests::turn;
+use super::tests::{flaky_retry_options, DurableFixture};
+use super::*;
+use crate::catalog::BuiltInCode;
+
+/// The time limit of a wake-up that passes in the body of its step.
+const SHORT_WAKE_UP: Duration = Duration::from_millis(200);
+
+/// Runs the next wake-up of the parent run, whose function runs one inline step
+/// of `config` with the body `body` and returns its end: `"done"` or the error code.
+async fn inline_turn<B, Fut>(
+    fx: &DurableFixture,
+    options: &DurableRunOptions,
+    config: InlineStepConfig,
+    body: B,
+) -> DurableTurnOutcome
+where
+    B: Fn() -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send + 'static,
+{
+    turn(fx, options, move |ctx| {
+        Box::pin(async move {
+            let input = b"{}".to_vec();
+            let step = ctx
+                .inline_step("work.inline", input, config, &[], |_input| body())
+                .await?;
+            let ended = match step {
+                DurableStepOutcome::Succeeded(output) => output,
+                DurableStepOutcome::Failed { error_code, .. } => {
+                    format!("\"{error_code}\"").into_bytes()
+                }
+                other @ (DurableStepOutcome::Cancelled { .. }
+                | DurableStepOutcome::Released { .. }) => panic!("the step ended {other:?}"),
+            };
+            Ok(DurableBodyResult::Completed(ended))
+        })
+    })
+    .await
+    .expect("the wake-up runs")
+}
+
+/// The attempts of the task run of the only step of `run`: the code and the
+/// number of its end (`None` while it has no end), and the attempts that a
+/// retry superseded.
+#[derive(Debug, PartialEq, Eq)]
+struct Attempts {
+    end: Option<(Option<String>, Option<i16>)>,
+    superseded: i64,
+}
+
+async fn attempts_of(fx: &DurableFixture, run: Uuid) -> Attempts {
+    let row = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT e.task_run_id IS NOT NULL, c.code, e.final_attempt, \
+                    (SELECT count(*) FROM horsies.horsies_task_run_superseded_attempts a \
+                     WHERE a.task_run_id = r.id) \
+             FROM horsies.horsies_task_runs r \
+             LEFT JOIN horsies.horsies_task_run_ends e ON e.task_run_id = r.id \
+             LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE r.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("read the attempts of the step");
+    let has_end: bool = row.get(0);
+    Attempts {
+        end: has_end.then(|| (row.get(1), row.get(2))),
+        superseded: row.get(3),
+    }
+}
+
+/// A policy that retries `code` once, a minute later.
+fn retries(code: &str) -> InlineStepConfig {
+    let options = String::from_utf8(flaky_retry_options(1, 60))
+        .expect("the options are text")
+        .replace("FLAKY", code);
+    InlineStepConfig {
+        retry: StepRetry::from_stored_options(options.as_bytes()),
+        ..InlineStepConfig::default()
+    }
+}
+
+/// The time limit of the wake-up stops an inline step. Another attempt follows
+/// only when the policy names the code of the stop.
+#[tokio::test]
+async fn a_stopped_inline_step_retries_only_the_codes_of_its_policy() {
+    let stop_code = BuiltInCode::InlineStepStoppedByWakeUpTimeLimit.as_str();
+    let ends = Attempts {
+        end: Some((Some(stop_code.to_owned()), Some(1))),
+        superseded: 0,
+    };
+    let retried = Attempts {
+        end: None,
+        superseded: 1,
+    };
+    for (named, expected) in [("FLAKY", ends), (stop_code, retried)] {
+        let fx = DurableFixture::new().await;
+        let options = DurableRunOptions {
+            wake_up_time_limit: SHORT_WAKE_UP,
+            ..DurableRunOptions::for_test_url(fx.db.url())
+        };
+        let run = fx.start_parent(b"{}").await;
+        let body = || std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>();
+        let stopped = inline_turn(&fx, &options, retries(named), body).await;
+        assert!(
+            matches!(stopped, DurableTurnOutcome::WakeUpTimeLimit { .. }),
+            "{named}: {stopped:?}"
+        );
+        assert_eq!(attempts_of(&fx, run).await, expected, "the policy: {named}");
+    }
+}
