@@ -3,7 +3,9 @@
 
 /** A defect of the code or a catastrophic failure. It is thrown at once, never returned. */
 export class HorsiesDefect extends Error {
+  /** The API surface, definition or invariant that found the defect. */
   readonly subject: string;
+  /** A short machine-readable cause, for example `"SIGNAL_ALREADY_REPLIED"`. */
   override readonly cause: string;
 
   constructor(subject: string, cause: string) {

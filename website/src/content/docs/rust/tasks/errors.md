@@ -7,7 +7,7 @@ tags: [rust, errors, HorsiesError, AttemptStop, RunStop, NoError, BuiltInCode, R
 
 # Task Errors
 
-A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error enum of the task, or `NoError` when the task declares no error. The library records its own failures with the built-in codes, for example `TASK_TIMEOUT` or `WORKER_CRASHED`. The meaning of each code is on the shared [Errors Reference](/horsies/tasks/errors/).
+A task body returns `Result<Output, AttemptStop<E>>`. `E` is the closed error enum of the task, or `NoError` when the task declares no error. The library records its own failures with the built-in codes, for example `TASK_TIMEOUT` or `ATTEMPT_LOST_WITH_WORKER`. The meaning of each code is on the shared [Errors Reference](/horsies/tasks/errors/).
 
 ## The Code Type
 
@@ -63,7 +63,7 @@ A durable function body returns `Result<T, RunStop<E>>`. `RunStop` converts from
 - `RetryCondition::ReconcileByIds`: no call can tell whether the first call committed; reconcile by the run ids that the reason holds.
 - `RetryCondition::AfterCallerTransactionRestart`: the caller transaction can only roll back; run the whole transaction again.
 
-Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `TASK_TIMEOUT`, `WORKER_CRASHED`, `TASK_CANCELLED`, `TASK_EXPIRED`, `UNHANDLED_EXCEPTION` and `RUN_LIMIT_FULL`. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
+Built-in codes are the variants of `BuiltInCode`; the full code catalog is `ReasonCode`. Examples of built-in codes are `UNHANDLED_EXCEPTION`, `TASK_TIMEOUT`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `ATTEMPT_LOST_WITH_WORKER` and `RESULT_TOO_LARGE`. The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) gives the meaning of each code. A policy retries a built-in code only when it lists that code with `Retry::on_built_in`. `PROCESS_LOSS_CODES` lists the codes of a lost process that the attempt did not cause.
 
 A read or a wait gives `Result<answer, reason>` or a reason set:
 

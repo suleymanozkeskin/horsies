@@ -66,6 +66,170 @@ fn from_code_catalog(catalog: CodeCatalog) -> EnumSpec {
     }
 }
 
+/// The text of each member of a wire-text enum that has one: class, member, text. The texts are the texts of
+/// the spec stubs; `clients/python/tools/doc_texts.py --check` compares them.
+const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
+    (
+        "TaskRunStateCode",
+        "WAITS_FOR_WORKFLOW_RUN",
+        "Awaiting a dependency or workflow wake-up transition before becoming claimable.",
+    ),
+    (
+        "WorkflowRunStateCode",
+        "ENDING",
+        "Running steps or children are finishing or cancelling before the final end record commits.",
+    ),
+    (
+        "LimitPlace",
+        "ARRIVES_WHEN_DUE",
+        "Delayed or caller-transaction run that will request a limit place when its due time arrives.",
+    ),
+    (
+        "LimitPlace",
+        "PLACE_RELEASED",
+        "A limited run that ended and gave its place back. A run with no run limit stays `NO_RUN_LIMIT`.",
+    ),
+    (
+        "WakeUpEndCode",
+        "SUSPENDED",
+        "The body waited; the run suspends until its next wake-up.",
+    ),
+    (
+        "WakeUpEndCode",
+        "RE_ARMED",
+        "The wake-up ended and the run is due again at once.",
+    ),
+    (
+        "WakeUpEndCode",
+        "YIELDED",
+        "The wake-up reached its slice and gave its seat to other work.",
+    ),
+    (
+        "WakeUpEndCode",
+        "WORKFLOW_RUN_ENDED",
+        "The run ended in this wake-up.",
+    ),
+    (
+        "WakeUpEndCode",
+        "QUARANTINED_WORKFLOW_RUN",
+        "The run was quarantined in this wake-up.",
+    ),
+    (
+        "WakeUpEndCode",
+        "NEW_SEGMENT",
+        "The run rolled over into a new segment.",
+    ),
+    (
+        "WakeUpEndCode",
+        "WORKER_SHUTDOWN_DRAIN_BOUND",
+        "The worker's drain time passed before the wake-up ended.",
+    ),
+    (
+        "WakeUpEndCode",
+        "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS",
+        "The wake-up's child process crashed with this wake-up alone in it.",
+    ),
+    (
+        "WakeUpEndCode",
+        "TIME_LIMIT_ALONE_IN_OWN_CODE",
+        "The wake-up passed the wake-up time limit, alone in its child process.",
+    ),
+    (
+        "WakeUpEndCode",
+        "WORKER_LOST",
+        "The worker was declared dead.",
+    ),
+    (
+        "WakeUpEndCode",
+        "LOST_WITH_SHARED_CHILD_PROCESS",
+        "The shared child process was lost with other occupants; the wake-up is not the culprit.",
+    ),
+    (
+        "WakeUpEndCode",
+        "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP",
+        "The child process was killed because another occupant blocked the shared event loop.",
+    ),
+    (
+        "WakeUpEndCode",
+        "BLOCKED_SHARED_EVENT_LOOP",
+        "This wake-up blocked the shared event loop.",
+    ),
+    (
+        "WakeUpEndCode",
+        "STUCK_CHILD_KILLED",
+        "The wake-up was stuck and its child process was killed.",
+    ),
+    (
+        "WakeUpEndCode",
+        "END_NOT_RECORDED",
+        "The wake-up ended without a recorded end; the next claim closed it.",
+    ),
+    (
+        "WakeUpEndCode",
+        "LOST_IN_REUSED_CHILD_PROCESS",
+        "A reused child process died with this wake-up in it.",
+    ),
+    (
+        "WakeUpEndCode",
+        "TIME_LIMIT_ON_SHARED_SEAT",
+        "The wake-up passed the wake-up time limit on a shared seat.",
+    ),
+    (
+        "WakeUpEndCode",
+        "TIME_LIMIT_IN_DATABASE_CALL",
+        "The wake-up passed the wake-up time limit inside a database call.",
+    ),
+    (
+        "WakeUpEndCode",
+        "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
+        "The child process was killed because another occupant was stuck.",
+    ),
+    (
+        "WakeUpEndCode",
+        "SEAT_OCCUPANT_LEASE_EXPIRED",
+        "The seat lease of the wake-up expired.",
+    ),
+    (
+        "WakeUpEndCode",
+        "SEAT_DEFECT",
+        "The seat failed with a defect.",
+    ),
+    (
+        "WhenFull",
+        "WAIT",
+        "The run waits in arrival order, bounded by its deadline.",
+    ),
+    (
+        "WhenFull",
+        "REFUSE",
+        "The send or start gives `NotSent(RunLimitFull)` / `NotStarted(RunLimitFull)`; nothing is written.",
+    ),
+    (
+        "CrashPoint",
+        "AFTER_SEND_COMMIT",
+        "Just after a call that makes a run commits (`send`, `start`, a batch, `signal_or_start`, `rerun`).",
+    ),
+    (
+        "CrashPoint",
+        "AFTER_FRONTIER_COMMIT",
+        "Just after the commit of newly ready graph nodes.",
+    ),
+    (
+        "CrashPoint",
+        "AFTER_RUN_END_BEFORE_NOTICE",
+        "After the commit of the end of a run, before the local telemetry notice.",
+    ),
+];
+
+/// The text of one member, or an empty text. Pure.
+fn member_text(class_name: &str, member: &str) -> String {
+    MEMBER_TEXTS
+        .iter()
+        .find(|(class, name, _)| *class == class_name && *name == member)
+        .map(|(_, _, text)| (*text).to_owned())
+        .unwrap_or_default()
+}
+
 /// Build an `EnumSpec` from a slice of wire strings (`NAME = 'NAME'`).
 fn from_wire_texts(class_name: &'static str, doc: &'static str, texts: &[&str]) -> EnumSpec {
     let members = texts
@@ -73,7 +237,7 @@ fn from_wire_texts(class_name: &'static str, doc: &'static str, texts: &[&str]) 
         .map(|&text| MemberSpec {
             name: text.to_owned(),
             value: text.to_owned(),
-            doc: String::new(),
+            doc: member_text(class_name, text),
         })
         .collect();
     EnumSpec {
@@ -156,25 +320,29 @@ fn lifecycle_enum_specs() -> Vec<EnumSpec> {
         .map(|c| c.as_str())
         .collect();
     vec![
-        from_wire_texts("RunEndKind", "How a run ended.", &run_end),
+        from_wire_texts(
+            "RunEndKind",
+            "How a task run or workflow run ended.",
+            &run_end,
+        ),
         from_wire_texts(
             "TaskRunStateCode",
-            "Lifecycle state of a task run.",
+            "The lifecycle state of a task run.",
             &task_state,
         ),
         from_wire_texts(
             "WorkflowRunStateCode",
-            "Lifecycle state of a workflow run.",
+            "The lifecycle state of a workflow run.",
             &wf_state,
         ),
         from_wire_texts(
             "WorkflowCommand",
-            "Operator or run command on a workflow run.",
+            "A command on a workflow run, from an operator or from a run.",
             &wf_cmd,
         ),
         from_wire_texts(
             "LimitPlace",
-            "Whether a run holds or waits for a run-limit place.",
+            "A run's place under its run limit.",
             &limit_place,
         ),
         from_wire_texts(
@@ -185,7 +353,7 @@ fn lifecycle_enum_specs() -> Vec<EnumSpec> {
         from_wire_texts("SeatEndCode", "How a task seat ended.", &seat_end),
         from_wire_texts(
             "WakeUpEndCode",
-            "How a workflow wake-up ended.",
+            "How a workflow wake-up ended (21 codes).",
             &wake_up_end,
         ),
         from_wire_texts(
@@ -202,22 +370,22 @@ fn execution_enum_specs() -> Vec<EnumSpec> {
     vec![
         from_wire_texts(
             "ExecutionKind",
-            "Execution class of a task or workflow.",
+            "The kind of seat that runs a body, as a worker reports it.",
             &execution,
         ),
         from_wire_texts(
             "WhenFull",
-            "Behaviour when a run limit key has no free place.",
+            "What a new run does when its limit key has no free place.",
             &when_full_texts(),
         ),
         from_wire_texts(
             "Weekday",
-            "Days of the week for schedules.",
+            "A day of the week of a schedule.",
             &weekday_texts(),
         ),
         from_wire_texts(
             "CrashPoint",
-            "Crash injection points of TestRuntime.",
+            "The point of the engine where the next pass dies, as a process crash would.",
             &crash_points,
         ),
     ]

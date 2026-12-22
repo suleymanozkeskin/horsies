@@ -2,6 +2,7 @@
 // gives its number; this file holds no number of its own. It loads the native addon, so the command loads it only after
 // the commands that need no addon (`get-docs`, `skills`, `--version`) have run.
 
+import type { NoSourceCause } from "../api/types.ts";
 import { getAddon, unwrapSync } from "../engine/bridge.ts";
 
 /** The variants of the core set that the command names by text. */
@@ -33,13 +34,23 @@ function named(name: CheckExitName): number {
   return unwrapSync("checkExitCodeNamed", () => getAddon().checkExitCodeNamed(name));
 }
 
+/** Where a problem is in the user's source, or why it has no place there: the fields that the addon reads. */
+export type ReportLocation =
+  | {
+      readonly locationKind: "AT_SOURCE";
+      readonly locationFile: string;
+      readonly locationLine: number;
+      readonly locationColumn: number;
+    }
+  | { readonly locationKind: "NO_SOURCE"; readonly locationCause: NoSourceCause };
+
 /** A problem or finding shaped for the core report renderer. */
-export interface ReportProblem {
+export type ReportProblem = ReportLocation & {
   readonly code: string;
   readonly severity: "PROBLEM" | "FINDING";
   readonly subject: string;
   readonly detail: string;
-}
+};
 
 /** A rendered default shaped for the core report renderer. */
 export interface ReportDefault {

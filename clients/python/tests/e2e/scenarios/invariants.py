@@ -1,5 +1,5 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
-"""Reads of every page of a run, and the invariant checks of the catalog (catalog.md section 4).
+"""Reads of every page of a run, and the invariant checks of the catalog.
 
 Each check reads public surfaces (the app's reads) and the ledger, and raises AssertionError naming the subject and
 the difference. Expected values come from the scenario's own specification, never from the reads under test.

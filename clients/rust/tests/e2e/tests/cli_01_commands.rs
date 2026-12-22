@@ -216,30 +216,43 @@ async fn a_worker_stops_on_sigterm_with_its_line_and_exit_0_and_then_the_databas
     assert_eq!(ran.stdout.lines().count(), 1, "{}", ran.stdout);
 }
 
-/// The exit status of a live check that read the database follows its output: 2 when a line is a problem, 1 when every
-/// line is a finding, 0 when there is no line (and then the passed line is on standard output).
+/// How many problems and findings the live check wrote. Each one is three lines: the problem or finding, its place in the
+/// source, and the suggested fix.
+fn reported_problems_and_findings(stderr: &str) -> (usize, usize) {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let (entries, rest) = lines.as_chunks::<3>();
+    assert!(
+        rest.is_empty(),
+        "lines after the last whole entry: {stderr}"
+    );
+    let mut problems = 0;
+    let mut findings = 0;
+    for [first, place, fix] in entries {
+        if first.starts_with("[PROBLEM] ") {
+            problems += 1;
+        } else if first.starts_with("[FINDING] ") {
+            findings += 1;
+        } else {
+            panic!("a line that is neither a problem nor a finding: {first}");
+        }
+        assert!(place.starts_with("  --> "), "the place of {first}: {place}");
+        assert!(
+            fix.starts_with("  = fix: "),
+            "the suggested fix of {first}: {fix}"
+        );
+    }
+    (problems, findings)
+}
+
+/// The exit status of a live check that read the database follows its output: 2 when it reports a problem, 1 when it
+/// reports only findings, 0 when it reports nothing (and then the passed line is on standard output).
 fn check_live_output_matches_its_status(ran: &Ran) {
     assert!(
         ran.stdout.starts_with("installation id: "),
         "{}",
         ran.stdout
     );
-    let problems = ran
-        .stderr
-        .lines()
-        .filter(|line| line.starts_with("[PROBLEM] "))
-        .count();
-    let findings = ran
-        .stderr
-        .lines()
-        .filter(|line| line.starts_with("[FINDING] "))
-        .count();
-    assert_eq!(
-        problems + findings,
-        ran.stderr.lines().count(),
-        "a line that is neither: {}",
-        ran.stderr
-    );
+    let (problems, findings) = reported_problems_and_findings(&ran.stderr);
     let expected = match (problems, findings) {
         (0, 0) => 0,
         (0, _) => 1,

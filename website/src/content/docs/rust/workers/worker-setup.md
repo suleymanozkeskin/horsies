@@ -43,15 +43,15 @@ pub fn build_worker() -> Worker {
 | `SharedThreadProcesses` | `Execution::Shared` with `impl BlockingTask` | `SharedProcessSpec { count, seats_per_process 1 to 256, max_drain_time }` |
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, count 1 to 1,024 |
 
-- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
+- A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode.
 - A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
-- `ParentCpu::Shared` or the other parent CPU settings control the CPU share of the worker process.
+- `.parent_cpu(ParentCpu::Shared)` is the default. `ParentCpu::OwnCore` gives the parent process a CPU core of its own on Linux.
 
 ## Pools and Timing
 
-- `Database::new(url)` sizes the general broker pool with `.pool_size(n)` (default 5). The other builder calls are `.acquire_timeout(duration)` (30 s), `.recycle_after(duration)` (30 minutes), `.tcp_user_timeout(duration)` (30 s), `.pooler_session_url(url)` and `.log_statements(bool)` (off). A worker opens the pool of its worker process for its own claims and ends; the task code in a child opens the send pool of its child kind.
+- `Database::new(url)` takes `.pool_size(n)` (default 5): the pool for the calls of your own code, at most `n` + 10 connections. The other builder calls are `.acquire_timeout(duration)` (30 s), `.recycle_after(duration)` (30 minutes), `.tcp_user_timeout(duration)` (30 s), `.pooler_session_url(url)` and `.log_statements(bool)` (off). The worker process and its child processes have their own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). A child process of a worker with no workflow opens no database connection: the calls of an attempt go through the worker process.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s and `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `app.ops().drain_worker(&worker_id, reason).await` asks a running worker to finish its running work and claim nothing new. Running work finishes. An attempt is released with no failure and no retry only when its body ends with the `WorkerDraining` stop request.
 

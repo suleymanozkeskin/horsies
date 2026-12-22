@@ -34,6 +34,13 @@ A schedule has one owner for its whole life. The name of a schedule is unique ac
 - A worker that starts with a code schedule whose name a data schedule has already gives `SCHEDULE_NAME_OWNED_BY_DATA` and does not start.
 - `pause` and `resume` work on both owners, because a pause is an operator fact and not a definition.
 
+### List the Same Code Schedules in Every Worker
+
+Give every worker of one database the same `Definitions(schedules=...)`. A worker that starts writes its own code schedules and deletes every other code schedule of the database, with its pause and its counts. A worker whose `Definitions` lists no schedule deletes all code schedules. A worker does this with or without a `Scheduler`. It never deletes a data schedule.
+
+- **Two services on one database:** list the schedules of both services in both `Definitions`, or make them data schedules.
+- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule. The next worker of the new build writes it again, with no pause and with the next fire time computed from the database time.
+
 ## One Run for Each Fire Time
 
 The run id of a fire is a UUIDv7 that the schedule name and the fire time decide. The same fire time of the same schedule always has the same run id. The consequences:

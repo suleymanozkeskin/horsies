@@ -48,6 +48,35 @@ async fn wait_worker_state_pid(app: &Client, pid: u32, target: WorkerStateCode, 
     wait_until(read, STEP_BOUND, what).await;
 }
 
+/// How many different beats of a worker prove that it has read a drain request that is already committed. The first beat
+/// may be older than the request. The worker reads the request from the answer of the second beat, and it sends the third
+/// beat only when it has handled that answer. So the third beat proves that its claim gate is closed.
+const BEATS_THAT_PROVE_A_READ_DRAIN: usize = 3;
+
+/// Wait until the worker `pid` has read a drain request that is already committed. `DRAIN_REQUESTED` in `ops().health()`
+/// proves only the commit: until its next beat the worker may still claim.
+async fn wait_drain_read(app: &Client, pid: u32) {
+    let mut beats = BTreeSet::new();
+    let read = async || {
+        let report = app.ops().health().await.ok()?;
+        for entry in &report.workers {
+            match entry {
+                WorkerEntry::Reported(facts) if facts.pid == pid => {
+                    let _new = beats.insert(facts.last_beat_at);
+                }
+                WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => {}
+            }
+        }
+        (beats.len() >= BEATS_THAT_PROVE_A_READ_DRAIN).then_some(())
+    };
+    wait_until(
+        read,
+        STEP_BOUND,
+        &format!("the beats of worker {pid} that read its drain request"),
+    )
+    .await;
+}
+
 async fn wait_exit(
     scenario: &mut Scenario,
     worker: WorkerRef,
@@ -139,22 +168,7 @@ async fn scenario(mode: Mode) {
         "A in DRAIN_REQUESTED",
     )
     .await;
-    // Health reads DRAIN_REQUESTED from the worker row as soon as the command commits. Wait for one beat of A
-    // after the request so that A has read its drain before the held step can finish.
-    let beat_seen = async || match app.ops().health().await {
-        Ok(report) => report
-            .workers
-            .iter()
-            .any(|entry| match entry {
-                WorkerEntry::Reported(facts) => {
-                    facts.pid == pid_a && facts.last_beat_at > drain_applied_at
-                }
-                WorkerEntry::WithoutSnapshot { .. } => false,
-            })
-            .then_some(()),
-        Err(_) => None,
-    };
-    wait_until(beat_seen, STEP_BOUND, "a beat of A after its drain request").await;
+    wait_drain_read(&app, pid_a).await;
     let effects_now = ledger::effects(&url).await.expect("effects read");
     // guarantee: D54p
     assert!(

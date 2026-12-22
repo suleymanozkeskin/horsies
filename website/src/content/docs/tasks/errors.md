@@ -29,7 +29,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `TASK_STUCK` | The body did not stop after its cancel rounds, and its child process was killed. The task is blamed. |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
 | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died. The attempt is blamed. |
-| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. |
+| `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. The run runs again, alone in an isolated child process, only if its retry policy lists this code. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A reused child process died with this one run in it. The run is not blamed. |
 | `ATTEMPT_LOST_WITH_WORKER` | The worker process was lost. |
 | `ATTEMPT_LOST_AT_WORKER_SHUTDOWN` | The drain of the worker at its stop ended the attempt. |
@@ -39,48 +39,27 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `NEIGHBOUR_STUCK` | The child process was killed at `max_drain_time` because another run was stuck. This run is not blamed. |
 | `TASK_BLOCKED_EVENT_LOOP` | The body held the event loop of its shared async child process for too long. The task is blamed. |
 | `STEP_INPUT_REFUSED` | The input of a workflow step was refused at the call: over the size limit of a stored value, or not readable back. |
-| `RUN_LIMIT_FULL` | A run limit refused the run when it arrived. |
+| `RUN_LIMIT_FULL` | A step or a child workflow of a workflow run met a full run limit with `WhenFull.REFUSE`. |
 | `CHILD_DEPTH_LIMIT_REACHED` | A child workflow was not started: its nesting depth would pass 32. |
 | `SIGNAL_WAIT_TIMED_OUT` | The `until` of a signal wait node of a graph passed before the signal came. |
 | `UNHANDLED_FAILED_OUTCOME` | The body returned while a failed outcome of one of its calls was never looked at. |
 | `FAILED_OUTCOME_RETURNED` | The body returned the failed outcome of one of its calls. `cause` holds the returned outcome. |
 | `UNHANDLED_MAYBE_OUTCOME` | The body returned while a `Maybe...` outcome of one of its calls was never looked at. |
-| `TASK_EXCEPTION` | The worker caught an exception outside the task wrapper, or a validator raised on a default. |
-| `WORKER_CRASHED` | The worker process that ran the attempt crashed. |
-| `DATABASE_ERROR` | A database statement of a task or step failed. |
-| `WORKER_RESOLUTION_ERROR` | The worker could not resolve a definition for the run. |
-| `WORKER_SERIALIZATION_ERROR` | A worker value could not be serialized. |
-| `RESULT_DESERIALIZATION_ERROR` | A stored result could not be deserialized. |
-| `RUN_ENQUEUE_FAILED` | Enqueuing a run failed. |
-| `CHILD_GRAPH_LOAD_FAILED` | The graph definition of a child run could not be loaded. |
-| `RUN_RECOVERY_LIMIT_REACHED` | Run recovery reached its attempt limit. |
-| `CHILD_GRAPH_DEPTH_LIMIT_REACHED` | A child graph run reached the maximum nesting depth. |
-| `TASK_BLOCKED_LOOP` | A task body blocked the loop of its shared child process. |
-| `RUN_START_INCOMPLETE` | A run start did not finish. |
-| `START_REFUSED` | A run start was refused by the core. |
-| `GRAPH_CONTEXT_MISSING_ID` | A graph context value had no node id. |
-| `NODE_NOT_IN_CONTEXT` | A node is not in the graph context. |
-| `NO_TYPE_AVAILABLE` | No type is available for the requested value. |
-| `WAIT_TIMEOUT` | A wait reached its deadline. |
-| `TASK_NOT_FOUND` | The task definition was not found. |
-| `RUN_NOT_FOUND` | The run was not found. |
-| `NODE_NOT_FOUND` | The graph node was not found. |
-| `RESULT_NOT_AVAILABLE` | The result of the run is not available. |
-| `RESULT_NOT_READY` | The result of the run is not ready. |
-| `ASYNC_CONTEXT` | A sync get was called on a thread that runs an event loop, so this call site cannot wait for the value. |
-| `INVALID_INPUT` | The input of a call or body was invalid. |
-| `WAIT_INSIDE_TASK` | A result wait was called in a process that runs task bodies, so it returns at once and waits for nothing. |
-| `UNKNOWN_CUSTOM_CODE` | A custom error code is not declared by the error type. |
-| `TASK_CANCELLED` | The task run was cancelled. |
-| `TASK_EXPIRED` | The task run expired. |
-| `RUN_EXPIRED` | The workflow run expired. |
-| `RUN_FAILED` | The workflow run ended failed. |
-| `RUN_CANCELLED` | The workflow run ended cancelled. |
-| `CHILD_RUN_FAILED` | A child run ended failed. |
-| `RUN_SUCCESS_CASE_NOT_MET` | A graph workflow: every node ended and no success case held. |
-| `RUN_OUTPUT_SKIPPED` | The workflow output was skipped. |
+| `WORKER_RESOLUTION_ERROR` | The child process has no body for the task. |
+| `WORKER_SERIALIZATION_ERROR` | The stored input is not valid JSON, the result could not be written as JSON, or the result is above the limit of a frame between the child process and the worker (1 GiB). |
+| `TASK_CANCELLED` | The `error.type` of an attempt span that ended at a stop request. The run itself carries a `CancelCause`. |
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
 | `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable step is over the stored size limit. |
+
+`BuiltInCode` also holds the codes of 0.8 that 0.9.0 never writes. `horsies check` accepts them in a retry policy, but no attempt ends with one, so they never start a retry. A retry policy that names one of these three codes needs the new code:
+
+| Code of 0.8 | Codes of 0.9.0 |
+|-------------|----------------|
+| `WORKER_CRASHED` | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and the codes of `PROCESS_LOSS_CODES` |
+| `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
+| `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
+
+- The other codes of 0.8 in `BuiltInCode`: `DATABASE_ERROR`, `RESULT_DESERIALIZATION_ERROR`, `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `RUN_START_INCOMPLETE`, `START_REFUSED`, `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `WAIT_TIMEOUT`, `TASK_NOT_FOUND`, `RUN_NOT_FOUND`, `NODE_NOT_FOUND`, `RESULT_NOT_AVAILABLE`, `RESULT_NOT_READY`, `ASYNC_CONTEXT`, `INVALID_INPUT`, `WAIT_INSIDE_TASK`, `UNKNOWN_CUSTOM_CODE`, `TASK_EXPIRED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`.
 
 `PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/tasks/retry-policy/).
 
@@ -121,19 +100,19 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 
 ### Quarantine Reasons (`QuarantineReason`)
 
-The engine quarantines a workflow run when it cannot go on while the run is active. A quarantine ends the run never by itself: an operator unblocks, fails or cancels it. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+The engine quarantines a workflow run when a wake-up of the run cannot go on. The run waits, and its deadline still counts. An operator unblocks, fails or cancels it. A wake-up that fails after a command moved the run to paused or ending writes no quarantine: the run keeps its state. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 | Code | Meaning |
 |------|---------|
 | `WORKFLOW_CODE_RAISED` | The durable body or the graph builder raised an exception. |
 | `JOURNAL_MISMATCH` | A replay met a call that differs from the record: another kind, name or order. The detail has both calls. |
 | `STEP_INPUT_CHANGED` | A replay met a step whose input differs from the recorded input. The detail names the changed fields. |
-| `WAKE_UP_CRASH_LIMIT_REACHED` | The wake-ups of the run crashed `wake_up_crash_limit` times. |
-| `STEP_NOT_IN_DEFINITIONS` | The run has a step whose task is not in the definitions of the worker. |
-| `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |
-| `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read names a run whose definition the worker does not have. |
+| `WAKE_UP_CRASH_LIMIT_REACHED` | The wake-ups of the run crashed `wake_up_crash_limit` times in a row. |
+| `STEP_NOT_IN_DEFINITIONS` | A step or a child call names a target that is not registered, or that the version does not list: the targets that its body names at the call sites, plus `waits_on`. No step was written. |
+| `SENT_RUN_NOT_IN_DEFINITIONS` | A `send`, `start` or `signal_or_start` of the body names a task or a workflow version that is not registered. No run was made. |
+| `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read of the body names a run of a definition that `waits_on` of the version does not list. |
 | `SEGMENT_FULL` | The segment reached `max_steps_per_segment`. |
-| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record. |
+| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a child outcome, a signal payload, a reply or a recorded value. The detail names the record and the cause. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |
@@ -257,7 +236,7 @@ A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not 
 
 ## Configuration Problems
 
-`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `subject` and a `detail`. The codes of `CheckProblemCode` (148 codes):
+`AsyncHorsies.create` and `horsies check` give `InvalidConfig(problems)`. Each problem has a `code`, a `severity`, a `subject`, a `detail` and a `location`: the place in the source, or the cause why there is none (see [CLI Reference](/horsies/cli/#horsies-check)). The codes of `CheckProblemCode` (149 codes):
 
 `NODE_ID_REPEATED`, `NODE_ID_INVALID`, `NODE_INPUT_TYPE_MISMATCH`, `NODE_VALUE_USED_OUTSIDE_INPUT`, `NODE_INPUT_NOT_A_DEPENDENCY`, `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`, `NODE_OF_ANOTHER_BUILDER`, `QUORUM_ABOVE_DEPENDENCY_COUNT`, `QUORUM_NOT_ABOVE_ZERO`, `GRAPH_TOO_MANY_NODES`, `GRAPH_TOO_LARGE`, `GRAPH_JOIN_TREE_TOO_DEEP`, `GRAPH_JOIN_TREE_TOO_LARGE`, `GRAPH_BUILDER_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SINK_NODE_NOT_IN_END_JOIN`, `OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`, `RUN_LIMIT_KEY_OF_ANOTHER_INPUT`, `RUN_LIMIT_WAIT_CYCLE`, `LIMITED_WORKFLOW_WITHOUT_DEADLINE`, `SIGNAL_NAME_RESERVED`, `GRAPH_SIGNAL_WAIT_OF_END_REQUEST`, `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_REPEATED`, `ERROR_CODE_RESERVED`, `TYPE_CANNOT_CROSS_WIRE`, `RETRY_CODE_NOT_DECLARED_BY_TASK`, `RETRY_CODE_NAMED_TWICE`, `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`, `VALUE_OUT_OF_BOUND`, `DURATION_NOT_WHOLE_MICROSECONDS`, `NAME_INVALID`, `DEFINITION_REFERENCED_NOT_LISTED`, `END_HOOK_TARGET_NOT_QUEUED_TASK`, `SCHEDULE_TARGET_NOT_QUEUED_TASK`, `DEFINITION_LIST_ABOVE_MAXIMUM`, `DATABASE_URL_MALFORMED`, `POOLER_SESSION_URL_EQUALS_DATABASE_URL`, `WORKFLOW_POLICY_MISSING`, `WORKER_HAS_NO_CHILD_PROCESSES`, `WORKER_SERVES_NO_QUEUE`, `WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT`, `SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`, `CLUSTER_CAP_WITH_PREFETCH`, `TASK_NAME_REPEATED`, `WORKFLOW_VERSION_LISTED_TWICE`, `QUEUE_NAME_REPEATED`, `SIGNAL_NAME_REPEATED`, `SIGNAL_BUFFER_LIMIT_CONFLICT`, `PUBLISHED_VALUE_NAME_REPEATED`, `RUN_LIMIT_NAME_REPEATED`, `SCHEDULE_NAME_REPEATED`, `WORKFLOW_NAME_REPEATED`, `WORKFLOW_FORM_MISMATCH`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_READS_RANDOMNESS`, `DURABLE_BODY_CALLS_NETWORK`, `DURABLE_BODY_CALLS_DATABASE`, `END_HOOK_INPUT_TYPE_MISMATCH`, `END_HOOK_COUNT_ABOVE_MAXIMUM`, `SIGNAL_NOT_DECLARED`, `PUBLISHED_VALUE_NOT_DECLARED`, `SLEEP_LONGER_THAN_DEADLINE`, `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`, `NODE_DEFINITION_NOT_IN_DEFINITIONS`, `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `CHILD_NESTING_CANNOT_END`, `RUN_LIMIT_SCOPE_INVALID`, `RUN_LIMIT_KEY_IS_NODE_REFERENCE`, `NODE_INPUT_TOO_LARGE`, `DURATION_NOT_ABOVE_ZERO`, `EXECUTION_MODE_BODY_KIND_MISMATCH`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES`, `RETRY_POLICY_HAS_NO_CODES`, `DEFINITION_NOT_LISTED`, `IMPLEMENTATION_NOT_LISTED`, `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `DURABLE_BODY_READS_ENVIRONMENT`, `DURABLE_BODY_READS_FILE`, `DURABLE_BODY_UNORDERED_ITERATION`, `DURABLE_BODY_CONCURRENCY_PRIMITIVE`, `DURABLE_BODY_SWALLOWS_SUSPEND`, `STEP_CALL_NOT_IN_DEFINITIONS`, `INLINE_STEP_ISOLATION_REFUSED`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `END_HOOK_CYCLE`, `END_HOOK_TARGET_MAXIMUM_REACHED`, `RUN_LIMIT_KEY_ON_END_HOOK_TARGET`, `RECORD_FUNCTION_CALLS_HORSIES`, `RECORD_FUNCTION_DOES_IO`, `PATCH_NOT_DECLARED`, `NEW_SEGMENT_OF_ANOTHER_WORKFLOW`, `INLINE_STEP_TASK_PUBLISHES_VALUE`, `APP_IMPORT_RAISED`, `SCHEDULE_INPUT_TOO_LARGE`, `VERSION_DEFINITION_CONFLICT`, `VERSION_WITH_OPEN_RUNS_REMOVED`, `IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `STORED_OUTCOME_TYPE_CHANGED`, `AWAITED_SIGNAL_REMOVED`, `REFERENCED_TASK_REMOVED`, `BUILDER_WITH_PENDING_CHILD_CHANGED`, `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WAITING_WORK_ON_UNSERVED_ROUTE`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`, `RUN_LIMIT_DEFINITION_CONFLICT`, `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL`, `TASK_RUN_LIMIT_CONFLICT`, `SCHEDULE_NAME_OWNED_BY_DATA`, `CHILD_PROCESS_EXIT_NOT_SEEN`, `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `VALUE_CODEC_CANNOT_DECODE`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `SCHEDULE_STORED_INPUT_DOES_NOT_FIT`, `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE`, `SERVER_CONNECTION_LIMIT_UNREADABLE`, `BODY_SOURCE_NOT_AVAILABLE`, `BODY_SCAN_BOUND_REACHED`, `GRAPH_CHECK_INPUT_DOES_NOT_ENCODE`, `OUTCOME_DISCARDED_WITHOUT_IGNORE`, `DECLARED_ERROR_IS_FINAL`, `CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`, `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `GRAPH_JOIN_WITHOUT_MEMBERS`, `GRAPH_JOIN_MEMBER_REPEATED`, `OUTPUT_NODE_HAS_NO_VALUE`, `NODE_VALUE_OF_NODE_WITHOUT_VALUE`, `RETRY_WAIT_COUNT_MISMATCH`, `DURATION_NOT_WHOLE_DAYS`, `TEXT_NOT_UTF8`, `APP_DATABASE_NAME_REPEATED`, `RECORD_UNION_MEMBERS_OVERLAP`, `SCHEDULE_LIMIT_KEY_INVALID`, `WAIT_TARGETS_NOT_DECLARED`.
 

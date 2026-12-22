@@ -12,9 +12,9 @@ A process that uses horsies holds two kinds of database connection. horsies open
 
 ## The Connections of horsies
 
-The core of horsies opens its own connections to the horsies database: the pool of the app (`Database.pool_size`), and for a worker the connections of the worker process and its beat. horsies uses no Python database driver for them. `import horsies` opens no connection and starts no thread. A connection opens at the first call that needs it, or when a worker starts.
+The core of horsies opens its own connections to the horsies database: the pool of the app (`Database.pool_size`), and for a worker the [connections of the worker](/horsies/workers/worker-architecture/#connections-of-a-worker). horsies uses no Python database driver for them. `import horsies` opens no connection and starts no thread. A connection opens at the first call that needs it, or when a worker starts.
 
-Set the size and the time limits of these connections with [`Database`](/horsies/configuration/broker-config/). `horsies check app:app --live` compares the connections of the fleet with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`).
+Set the size and the time limits of these connections with [`Database`](/horsies/configuration/broker-config/). `horsies check app:app --live` compares the connections of one worker of this build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`).
 
 ## psycopg and libpq
 

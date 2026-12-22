@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doc_texts  # noqa: E402  (a module beside this one)
 import outcome_methods  # noqa: E402  (a module beside this one)
 
 RUNTIME_IMPORTS_OUTCOMES = """\
@@ -375,6 +376,8 @@ def main(argv: list[str]) -> int:
     (package / '_reasons.py').write_text(reasons)
     (package / '_outcomes.py').write_text(outcomes + runtime_names_of_aliases(outcomes, ('_reasons', '_codes'), ('_app', '_context', '_errors', '_runs')))
     (package / '_codes.py').write_text(codes + runtime_names_of_aliases(codes, ('_reasons',)))
+    for name in ('_reasons.py', '_outcomes.py', '_codes.py'):
+        doc_texts.apply_texts(package / name, stubs)
     return 0
 
 

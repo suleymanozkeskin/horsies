@@ -170,6 +170,10 @@ describe("live check report carries static findings", () => {
     severity: "FINDING" as const,
     subject: "workflow f version 1",
     detail: "no source",
+    locationKind: "AT_SOURCE" as const,
+    locationFile: "src/flows.ts",
+    locationLine: 12,
+    locationColumn: 3,
   };
 
   const liveFinding = {
@@ -177,6 +181,8 @@ describe("live check report carries static findings", () => {
     severity: "FINDING" as const,
     subject: "database",
     detail: "off",
+    locationKind: "NO_SOURCE" as const,
+    locationCause: "SERVER_SETTING" as const,
   };
 
   const liveProblem = {
@@ -184,21 +190,23 @@ describe("live check report carries static findings", () => {
     severity: "PROBLEM" as const,
     subject: "database",
     detail: "off",
+    locationKind: "NO_SOURCE" as const,
+    locationCause: "SERVER_SETTING" as const,
   };
 
   it("exits 1 on passed live check with static findings, 2 on live problem, 3 on transient, 2 on deploy", () => {
     const bodySource = [
-      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  --> src/flows.ts:12:3" },
       { stream: "STDERR", text: "  = fix: Ship the source of the body with the app, so that the check can scan it." },
     ];
 
     const syncOff = [
-      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  --> no source: a setting of the database server" },
       { stream: "STDERR", text: "  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover." },
     ];
 
     const idleOff = [
-      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  --> no source: a setting of the database server" },
       { stream: "STDERR", text: "  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit." },
     ];
 
@@ -296,6 +304,38 @@ describe("`horsies check` prints the defaults", () => {
         "[DEFAULT] cancel_grace (task plain_task): 5 s",
       ]);
       assert.equal(res.stderr, "");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("`horsies check` prints the place of a problem", () => {
+  it("the file, the line and the column of the definition that the module declares", () => {
+    const folder = mkdtempSync(path.join(os.tmpdir(), "horsies-check-place-"));
+
+    try {
+      writeFileSync(
+        path.join(folder, "defs.ts"),
+        [
+          `import { defineError, defineTask, Definitions, Duration, h, implement, ok, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+          `const CardDeclined = defineError("CARD_DECLINED");`,
+          "const charge = defineTask({",
+          `  name: "charge", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(30),`,
+          "  retry: Retry.fixed({ maxAttempts: 2, delay: Duration.seconds(2), on: [CardDeclined] }),",
+          "});",
+          `export const definitions = Definitions({ tasks: [implement(charge, async (_attempt, input) => ok(input))] });`,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const res = spawnSync(process.execPath, [BIN_PATH, "check", "defs.ts"], { cwd: folder, encoding: "utf8", timeout: 30_000 });
+      const lines = res.stderr.split("\n");
+
+      assert.equal(res.status, 2, res.stderr);
+      assert.match(lines[0] ?? "", /^\[PROBLEM\] RETRY_CODE_NOT_DECLARED_BY_TASK \(task charge\): /);
+      assert.match(lines[1] ?? "", /^ {2}--> defs\.ts:3:\d+$/);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
