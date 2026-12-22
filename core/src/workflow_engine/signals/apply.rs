@@ -42,7 +42,8 @@ use crate::workflow_engine::signals::{
     SignalSendError, SignalSender,
 };
 
-/// The provisional sequence of the signal being sent: it is matched last.
+/// The provisional sequence of the signal being sent: it is matched last. The
+/// signal has no inbox item yet, so it comes after every item of the inbox too.
 const NEW_SIGNAL_SEQ: i64 = i64::MAX;
 
 static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
