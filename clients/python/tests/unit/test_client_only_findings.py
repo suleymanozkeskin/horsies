@@ -7,6 +7,7 @@ import sys
 import types
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, final
 
 import pytest
@@ -133,7 +134,10 @@ def test_cancel_grace_on_a_def_body_is_no_host_problem_the_core_reports_it() -> 
 def test_a_discarded_outcome_in_a_task_body_is_found_with_its_line() -> None:
     found = python_language_problems(horsies.Definitions(tasks=(_discarding_task, _open_error_task)))
     assert _codes(found) == {'OUTCOME_DISCARDED_WITHOUT_IGNORE'}
-    assert 'line' in str(found[0]['detail'])
+    site = found[0]['site']
+    assert site is not None
+    rows = Path(__file__).read_text(encoding='utf-8').splitlines()
+    assert (site['file'], site['line']) == (__file__, rows.index('    _ = await attempt.app.send(_open_error_task, x)') + 1)
 
 
 def test_check_refuses_a_final_declared_error() -> None:
