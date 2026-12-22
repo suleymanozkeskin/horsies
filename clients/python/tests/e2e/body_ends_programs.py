@@ -9,27 +9,31 @@ import asyncio
 import contextlib
 import os
 import time
-from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Final, Never, assert_never
+from typing import Final, LiteralString, Never, assert_never
 
 import horsies
 
+from horsies.core.caller_tx import DatabaseStepFailed, StepDbError
 from tests import environment
-from tests.e2e.body_ends_cases import BodyKind, Case, Does, Stop
-from tests.e2e.body_ends_lines import LineWriter, Mark
+from tests.e2e.body_ends_cases import BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
+from tests.e2e.body_ends_lines import LineWriter, Mark, lines_of
 
 # --- times
 
 A_MOMENT: Final[float] = 0.3
 """Seconds that a body works before it does what its case names, and that a later body needs."""
 GOES_ON_FOR: Final[float] = 3.0
-"""Seconds that a body goes on after its stop."""
-LEFT_WORK_NEEDS: Final[float] = 1.0
-"""Seconds that the work runs which a body leaves, whatever cancels come."""
+"""Seconds that a body goes on after its last stop."""
+LEFT_WORK_NEEDS: Final[float] = 3.0
+"""Seconds that the work of a body goes on after the return of the body, whatever cancels come. A retry starts 1 s after its
+attempt ended, or later: work that ended before that would hide a retry that waits for nothing."""
+NEIGHBOUR_NEEDS: Final[float] = 9.0
+"""Seconds that the neighbour of a body runs. It starts first, and it is there when the body ends."""
 PAST_THE_SUITE: Final[float] = 600.0
 """Seconds. A body that never ends, a blocked loop: only the end of the process ends them. The bound holds when it does not."""
 TIMEOUT: Final[timedelta] = timedelta(seconds=1)
@@ -40,6 +44,8 @@ SHORT_GRACE: Final[timedelta] = timedelta(milliseconds=500)
 """The cancel grace of the bodies that go on past it."""
 LONG_GRACE: Final[timedelta] = timedelta(seconds=5)
 """The cancel grace of the bodies, and of the work left by a body, that end in it."""
+PAST_THE_TIMEOUT_AND_ITS_CANCEL: Final[float] = (TIMEOUT + SHORT_GRACE).total_seconds() + GOES_ON_FOR
+"""Seconds that the body of an attempt runs which goes on after its stop."""
 SLEEP_OF_A_SUSPEND: Final[timedelta] = timedelta(seconds=1)
 SHORTER_THAN_LEFT_WORK: Final[timedelta] = timedelta(milliseconds=100)
 WAKE_UP_TIME_LIMIT: Final[timedelta] = timedelta(seconds=3)
@@ -61,8 +67,8 @@ PROCESS_LOSS_CODES: Final[tuple[horsies.BuiltInCode, ...]] = (
     horsies.BuiltInCode.NEIGHBOUR_STUCK,
 )
 """A policy that retries a crash names the whole family."""
-ONCE_MORE: Final[horsies.Retry] = horsies.Retry.fixed(
-    max_attempts=2,
+RETRIES: Final[horsies.Retry] = horsies.Retry.fixed(
+    max_attempts=3,
     delay=timedelta(seconds=1),
     on=(
         horsies.BuiltInCode.UNHANDLED_EXCEPTION,
@@ -72,6 +78,8 @@ ONCE_MORE: Final[horsies.Retry] = horsies.Retry.fixed(
         *PROCESS_LOSS_CODES,
     ),
 )
+"""The suite uses two attempts. A third one stays left: the last attempt of an isolated task asks for a child that ran nothing
+before, and a retry that is the last one would replace the child of the first body."""
 WEEK: Final[horsies.Retention] = horsies.Retention.days(7)
 RUN_DEADLINE: Final[timedelta] = timedelta(minutes=5)
 
@@ -91,8 +99,27 @@ class Work:
     def writer(self, number: int) -> LineWriter:
         return LineWriter(Path(self.path), case=self.case, run=self.run, number=number)
 
-    def writer_of_the_next_body(self) -> LineWriter:
-        return LineWriter.of_the_next_body(Path(self.path), case=self.case, run=self.run)
+    def first_line_of(self, attempt: horsies.AsyncAttempt | horsies.Attempt) -> LineWriter:
+        """Writes the start of `attempt`. Its later lines say when it reads a stop request."""
+
+        def stop_is_requested() -> bool:
+            return isinstance(attempt.stop_request(), horsies.StopRequested)
+
+        lines = LineWriter(
+            Path(self.path), case=self.case, run=self.run, number=attempt.number, stop_is_requested=stop_is_requested
+        )
+        lines.starts()
+        return lines
+
+    def has_a_body(self) -> bool:
+        """Whether a body of the run started already."""
+        return bool(lines_of(Path(self.path)))
+
+    def first_line_of_the_next_body(self) -> LineWriter:
+        """Writes the start of a body that has no number of its own."""
+        lines = LineWriter.of_the_next_body(Path(self.path), case=self.case, run=self.run)
+        lines.starts()
+        return lines
 
 
 class NotOfThisProgram(Exception):
@@ -150,6 +177,7 @@ async def _leave_a_task(lines: LineWriter, work_of_the_task: Coroutine[None, Non
     _LEFT_TASKS.add(task)
     task.add_done_callback(_LEFT_TASKS.discard)
     await asyncio.sleep(A_MOMENT)
+    lines.write(Mark.RETURNS)
     return horsies.Ok(lines.number)
 
 
@@ -160,7 +188,10 @@ def _work_on_a_thread(lines: LineWriter, seconds: float) -> None:
 
 async def _give_up_a_call_in_a_thread(lines: LineWriter) -> horsies.Ok[int]:
     """The body fails with the `TimeoutError` of `asyncio.wait_for`, and the call goes on: a thread cannot be cancelled."""
-    await asyncio.wait_for(asyncio.to_thread(_work_on_a_thread, lines, LEFT_WORK_NEEDS), timeout=A_MOMENT)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_work_on_a_thread, lines, A_MOMENT + LEFT_WORK_NEEDS), timeout=A_MOMENT)
+    finally:
+        lines.write(Mark.RETURNS)
     return horsies.Ok(lines.number)
 
 
@@ -179,14 +210,14 @@ async def _first_body_of_a_task(attempt: horsies.AsyncAttempt, work: Work, lines
         case Does.ENDS_AT_THE_CANCEL:
             return await _run_until_a_cancel(lines)
         case Does.GOES_ON_FOR_A_TIME:
-            return await _run_on_and_end(lines, TIMEOUT.total_seconds() + GOES_ON_FOR)
+            return await _run_on_and_end(lines, PAST_THE_TIMEOUT_AND_ITS_CANCEL)
         case Does.NEVER_ENDS:
             return await _run_on_and_end(lines, PAST_THE_SUITE)
         case Does.BLOCKS_ITS_LOOP:
             _block_the_thread(PAST_THE_SUITE)
             return horsies.Ok(lines.number)
         case Does.LEAVES_WORK:
-            return await _leave_a_task(lines, lines.run_on_for(LEFT_WORK_NEEDS))
+            return await _leave_a_task(lines, lines.run_on_for(A_MOMENT + LEFT_WORK_NEEDS))
         case Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL:
             return await _leave_a_task(lines, lines.run_for(PAST_THE_SUITE))
         case _:
@@ -194,21 +225,19 @@ async def _first_body_of_a_task(attempt: horsies.AsyncAttempt, work: Work, lines
 
 
 async def _attempt_of_a_task(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
-    lines = work.writer(attempt.number)
-    lines.write(Mark.STARTS)
+    lines = work.first_line_of(attempt)
     if attempt.number > 1:
         return await _work_and_end(lines)
     return await _first_body_of_a_task(attempt, work, lines)
 
 
 def _attempt_on_a_thread(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
-    lines = work.writer(attempt.number)
-    lines.write(Mark.STARTS)
+    lines = work.first_line_of(attempt)
     match work.does:
         case Does.RETURNS:
             _work_on_a_thread(lines, A_MOMENT)
         case Does.GOES_ON_FOR_A_TIME:
-            _work_on_a_thread(lines, A_MOMENT if attempt.number > 1 else TIMEOUT.total_seconds() + GOES_ON_FOR)
+            _work_on_a_thread(lines, A_MOMENT if attempt.number > 1 else PAST_THE_TIMEOUT_AND_ITS_CANCEL)
         case _:
             raise NotOfThisProgram(work.does)
     return horsies.Ok(attempt.number)
@@ -238,6 +267,19 @@ def thread_follower(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[
     return horsies.Ok(attempt.number)
 
 
+@horsies.task('be_neighbour', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+async def neighbour(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+    """A run that holds the other seat of a child. A child with a run that has time left is not killed when another body in it
+    goes on after its cancel: that body then ends by itself."""
+    return await _run_on_and_end(work.first_line_of(attempt), NEIGHBOUR_NEEDS)
+
+
+@horsies.task('be_thread_neighbour', execution=horsies.Execution.SHARED, timeout=NO_TIMEOUT_IN_SIGHT, retention=WEEK)
+def thread_neighbour(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+    _work_on_a_thread(work.first_line_of(attempt), NEIGHBOUR_NEEDS)
+    return horsies.Ok(attempt.number)
+
+
 async def _follow(number: int, work: Work) -> horsies.Ok[int]:
     lines = work.writer(number)
     lines.write(Mark.STARTS)
@@ -254,7 +296,7 @@ async def _follow(number: int, work: Work) -> horsies.Ok[int]:
     execution=horsies.Execution.SHARED,
     timeout=TIMEOUT,
     cancel_grace=SHORT_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def shared_async_past_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -266,7 +308,7 @@ async def shared_async_past_its_grace(attempt: horsies.AsyncAttempt, work: Work)
     execution=horsies.Execution.SHARED,
     timeout=TIMEOUT,
     cancel_grace=LONG_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def shared_async_in_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -278,7 +320,7 @@ async def shared_async_in_its_grace(attempt: horsies.AsyncAttempt, work: Work) -
     execution=horsies.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=SHORT_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def shared_async_with_time_and_a_short_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -290,7 +332,7 @@ async def shared_async_with_time_and_a_short_grace(attempt: horsies.AsyncAttempt
     execution=horsies.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=LONG_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def shared_async_with_time_and_a_long_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -301,7 +343,7 @@ async def shared_async_with_time_and_a_long_grace(attempt: horsies.AsyncAttempt,
     'be_shared_thread_past_its_timeout',
     execution=horsies.Execution.SHARED,
     timeout=TIMEOUT,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 def shared_thread_past_its_timeout(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
@@ -312,7 +354,7 @@ def shared_thread_past_its_timeout(attempt: horsies.Attempt, work: Work) -> hors
     'be_shared_thread_with_time',
     execution=horsies.Execution.SHARED,
     timeout=NO_TIMEOUT_IN_SIGHT,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 def shared_thread_with_time(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
@@ -322,9 +364,7 @@ def shared_thread_with_time(attempt: horsies.Attempt, work: Work) -> horsies.Tas
 async def _attempt_of_an_isolated_task(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
     """The work that an isolated body leaves is a call in a thread that the body gave up."""
     if work.does is Does.LEAVES_WORK and attempt.number == 1:
-        lines = work.writer(attempt.number)
-        lines.write(Mark.STARTS)
-        return await _give_up_a_call_in_a_thread(lines)
+        return await _give_up_a_call_in_a_thread(work.first_line_of(attempt))
     return await _attempt_of_a_task(attempt, work)
 
 
@@ -333,7 +373,7 @@ async def _attempt_of_an_isolated_task(attempt: horsies.AsyncAttempt, work: Work
     execution=horsies.Execution.ISOLATED,
     timeout=TIMEOUT,
     cancel_grace=SHORT_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def isolated_past_its_timeout(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -345,7 +385,7 @@ async def isolated_past_its_timeout(attempt: horsies.AsyncAttempt, work: Work) -
     execution=horsies.Execution.ISOLATED,
     timeout=NO_TIMEOUT_IN_SIGHT,
     cancel_grace=LONG_GRACE,
-    retry=ONCE_MORE,
+    retry=RETRIES,
     retention=WEEK,
 )
 async def isolated_with_time(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
@@ -355,20 +395,33 @@ async def isolated_with_time(attempt: horsies.AsyncAttempt, work: Work) -> horsi
 # --- steps that run inside a wake-up
 
 
-@horsies.database_step_task(
-    'be_database_step',
-    timeout=TIMEOUT,
-    retry=horsies.Retry.fixed(max_attempts=2, delay=timedelta(seconds=1), on=(horsies.BuiltInCode.TASK_TIMEOUT,)),
+TABLE_OF_STATEMENTS: Final[LiteralString] = (
+    'CREATE TABLE statements_of_bodies (run text NOT NULL, number bigint NOT NULL, at timestamptz NOT NULL DEFAULT now())'
 )
+"""The table that the database steps write to. The suite makes it in the database of the worker."""
+
+
+async def _send_a_statement(tx: horsies.AsyncCallerTransaction, work: Work, lines: LineWriter) -> None:
+    _ = await tx.connection.execute('INSERT INTO statements_of_bodies (run, number) VALUES ($1, $2)', (work.run, lines.number))
+
+
+@horsies.database_step_task('be_database_step', timeout=TIMEOUT, retry=RETRIES)
 async def database_step(tx: horsies.AsyncCallerTransaction, work: Work) -> horsies.TaskResult[int]:
-    _ = tx
-    lines = work.writer_of_the_next_body()
-    lines.write(Mark.STARTS)
+    """The first body sends its one statement after its timeout: it must be refused. A later body sends its statement in time."""
+    lines = work.first_line_of_the_next_body()
     if lines.number > 1:
+        await _send_a_statement(tx, work, lines)
         return await _work_and_end(lines)
     match work.does:
         case Does.GOES_ON_FOR_A_TIME:
-            return await _run_on_and_end(lines, TIMEOUT.total_seconds() + GOES_ON_FOR)
+            with lines.until_the_end():
+                await lines.run_on_for(TIMEOUT.total_seconds() + A_MOMENT)
+                try:
+                    await _send_a_statement(tx, work, lines)
+                except (StepDbError, DatabaseStepFailed):
+                    lines.write(Mark.REFUSED)
+                await lines.run_on_for(GOES_ON_FOR)
+                return horsies.Ok(lines.number)
         case _:
             raise NotOfThisProgram(work.does)
 
@@ -390,21 +443,22 @@ async def runs_an_inline_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> 
     return _result_of(await ctx.run_inline_step(shared_async_in_its_grace, work))
 
 
+async def _run_a_step_and_sleep(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+    outcome = await ctx.run_inline_step(shared_async_with_time_and_a_long_grace, work)
+    await ctx.sleep(SHORTER_THAN_LEFT_WORK)
+    return _result_of(outcome)
+
+
 @horsies.durable_function(
     'be_suspends_after_an_inline_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
 async def suspends_after_an_inline_step(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
     """The inline step of the first wake-up is the first body of the case. The next wake-up is due while the work that the step
     left still runs, and it is the second body."""
-    lines = work.writer_of_the_next_body()
-    is_a_body = lines.number > 1
-    if is_a_body:
-        lines.write(Mark.STARTS)
-    outcome = await ctx.run_inline_step(shared_async_with_time_and_a_long_grace, work)
-    await ctx.sleep(SHORTER_THAN_LEFT_WORK)
-    if is_a_body:
-        lines.write(Mark.ENDS)
-    return _result_of(outcome)
+    if work.has_a_body():
+        with work.first_line_of_the_next_body().until_the_end():
+            return await _run_a_step_and_sleep(ctx, work)
+    return await _run_a_step_and_sleep(ctx, work)
 
 
 @horsies.durable_function(
@@ -424,12 +478,6 @@ async def runs_a_database_step(ctx: horsies.AsyncWorkflowContext, work: Work) ->
 # --- durable bodies
 
 
-def _start(work: Work) -> LineWriter:
-    lines = work.writer_of_the_next_body()
-    lines.write(Mark.STARTS)
-    return lines
-
-
 def _seconds_after_the_signal(work: Work) -> float:
     match work.does:
         case Does.GOES_ON_FOR_A_TIME:
@@ -440,11 +488,20 @@ def _seconds_after_the_signal(work: Work) -> float:
             raise NotOfThisProgram(work.does)
 
 
-async def _run_on_after_the_signal[T](call: Awaitable[T], lines: LineWriter, work: Work) -> T:
-    """The answer of `call`. When a signal of the engine or a cancel ends the call, the body runs on before it lets the signal
-    pass, as a body does that cleans up for a long time."""
+async def _up_to_the_signal[T](call: Awaitable[T], lines: LineWriter) -> T:
+    """The answer of `call`. A signal of the engine, or a cancel, that ends the call goes on to the body."""
     try:
         return await call
+    except BaseException:
+        lines.write(Mark.CANCEL)
+        raise
+
+
+async def _run_on_after_the_signal[T](call: Awaitable[T], lines: LineWriter, work: Work) -> T:
+    """The answer of `call`. After a signal of the engine, or a cancel, the body runs on before it lets the signal pass, as a
+    body does that cleans up for a long time."""
+    try:
+        return await _up_to_the_signal(call, lines)
     except BaseException:
         await lines.run_on_for(_seconds_after_the_signal(work))
         raise
@@ -455,13 +512,13 @@ async def _run_on_after_the_signal[T](call: Awaitable[T], lines: LineWriter, wor
 )
 async def durable_body(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
     """Suspends in a sleep, or returns with work left."""
-    lines = _start(work)
+    lines = work.first_line_of_the_next_body()
     if work.does is Does.LEAVES_WORK:
-        return await _leave_a_task(lines, lines.run_on_for(LEFT_WORK_NEEDS))
+        return await _leave_a_task(lines, lines.run_on_for(A_MOMENT + LEFT_WORK_NEEDS))
     with lines.until_the_end():
         await lines.run_for(A_MOMENT)
         if work.does is Does.ENDS_AT_THE_CANCEL:
-            await ctx.sleep(SLEEP_OF_A_SUSPEND)
+            await _up_to_the_signal(ctx.sleep(SLEEP_OF_A_SUSPEND), lines)
         else:
             await _run_on_after_the_signal(ctx.sleep(SLEEP_OF_A_SUSPEND), lines, work)
         return horsies.Ok(lines.number)
@@ -478,15 +535,15 @@ async def suspends_while_a_call_runs_in_a_thread(
     ctx: horsies.AsyncWorkflowContext, work: Work
 ) -> horsies.WorkflowResult[int]:
     """The first body gives up a call in a thread and suspends. The next wake-up is due while the call runs."""
-    lines = _start(work)
-    is_the_first = lines.number == 1
-    if is_the_first:
+    lines = work.first_line_of_the_next_body()
+    if lines.number == 1:
         with contextlib.suppress(TimeoutError):
             _ = await _give_up_a_call_in_a_thread(lines)
-    await ctx.sleep(SHORTER_THAN_LEFT_WORK)
-    if not is_the_first:
-        lines.write(Mark.ENDS)
-    return horsies.Ok(lines.number)
+        await ctx.sleep(SHORTER_THAN_LEFT_WORK)
+        return horsies.Ok(lines.number)
+    with lines.until_the_end():
+        await ctx.sleep(SHORTER_THAN_LEFT_WORK)
+        return horsies.Ok(lines.number)
 
 
 def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work: Work) -> T:
@@ -494,6 +551,7 @@ def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work
     try:
         return call()
     except BaseException:
+        lines.write(Mark.CANCEL)
         lines.block_for(_seconds_after_the_signal(work))
         raise
 
@@ -503,7 +561,7 @@ def _block_on_after_the_signal[T](call: Callable[[], T], lines: LineWriter, work
 )
 def blocking_durable_body(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
     """Suspends in a sleep."""
-    lines = _start(work)
+    lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
         lines.block_for(A_MOMENT)
         _block_on_after_the_signal(lambda: ctx.sleep(SLEEP_OF_A_SUSPEND), lines, work)
@@ -532,7 +590,7 @@ async def sleeps_past_the_time_limit(attempt: horsies.AsyncAttempt, number: int)
 )
 async def durable_body_past_its_time_limit(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
     """The time limit of the first wake-up passes in an inline step. The next wake-up reads the recorded end of that step."""
-    lines = _start(work)
+    lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
         await lines.run_for(WORK_BEFORE_THE_LONG_STEP)
         step = await _run_on_after_the_signal(ctx.run_inline_step(sleeps_past_the_time_limit, 1), lines, work)
@@ -548,6 +606,11 @@ class Crew(Enum):
     """The workers of the suite. Each one has a database of its own."""
 
     MAIN = 'MAIN'
+    """Many children with one seat each, so a second body that starts too early finds a seat."""
+    ONE_SEAT = 'ONE_SEAT'
+    """One child with one seat for each kind. Other runs always wait for each seat."""
+    TWO_SEATS = 'TWO_SEATS'
+    """One child with two seats for each shared kind. Other runs always wait for the seats."""
     DRAINS = 'DRAINS'
     """It gets the signal to stop while the body runs."""
     SHORT_WAKE_UPS = 'SHORT_WAKE_UPS'
@@ -586,7 +649,7 @@ _SHARED_ASYNC: Final[dict[tuple[Stop, Does], TaskProgram]] = {
     (Stop.NOTHING, Does.RAISES): shared_async_with_time_and_a_long_grace,
     (Stop.NOTHING, Does.BLOCKS_ITS_LOOP): shared_async_with_time_and_a_long_grace,
     (Stop.NOTHING, Does.LEAVES_WORK): shared_async_with_time_and_a_long_grace,
-    (Stop.NOTHING, Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL): shared_async_with_time_and_a_short_grace,
+    (Stop.NOTHING, Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL): shared_async_with_time_and_a_long_grace,
     (Stop.TIMEOUT, Does.STOPS_AT_THE_REQUEST): shared_async_in_its_grace,
     (Stop.TIMEOUT, Does.ENDS_AT_THE_CANCEL): shared_async_past_its_grace,
     (Stop.TIMEOUT, Does.GOES_ON_FOR_A_TIME): shared_async_past_its_grace,
@@ -668,14 +731,59 @@ def program_of(case: Case) -> Program | None:
             assert_never(case.body)
 
 
-def crew_of(case: Case) -> Crew:
-    """The worker that a case needs. A wake-up whose body never ends stops at its time limit."""
+_LEAVES_WORK: Final[frozenset[Does]] = frozenset({Does.LEAVES_WORK, Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL})
+
+
+def crews_of(case: Case) -> tuple[Crew, ...]:
+    """The workers that run `case`. A case with a second body needs a worker with free seats, and a case with no second body, or
+    with work that its body leaves, needs one whose seats are always wanted. A wake-up whose body never ends stops at its time
+    limit."""
     if case.stop is Stop.WORKER_DRAIN:
-        return Crew.DRAINS
+        return (Crew.DRAINS,)
     is_durable = case.body in (BodyKind.DURABLE_BODY, BodyKind.BLOCKING_DURABLE_BODY)
     if case.stop is Stop.WAKE_UP_TIME_LIMIT or (is_durable and case.does is Does.NEVER_ENDS):
-        return Crew.SHORT_WAKE_UPS
-    return Crew.MAIN
+        return (Crew.SHORT_WAKE_UPS,)
+    if case.then is Then.NOTHING:
+        return (Crew.ONE_SEAT,)
+    return (Crew.MAIN, Crew.ONE_SEAT) if case.does in _LEAVES_WORK else (Crew.MAIN,)
+
+
+def cases_beside_a_neighbour(cases: Iterable[Case]) -> tuple[Case, ...]:
+    """The cases that change when another run is in the child, as they are then. Alone in its child, a body that goes on after
+    its last cancel is killed with the child at once. Beside a run that has time left it ends by itself, so its attempt ends at
+    its timeout and is not stuck."""
+    return tuple(
+        replace(case, end=horsies.BuiltInCode.TASK_TIMEOUT.value if case.stop is Stop.TIMEOUT else case.end)
+        for case in cases
+        if case.body in (BodyKind.SHARED_ASYNC_TASK, BodyKind.SHARED_THREAD_TASK)
+        and case.does is Does.GOES_ON_FOR_A_TIME
+        and case.child is ChildAfter.REPLACED
+    )
+
+
+def cases_that_leave_work_in_a_child_that_stays(cases: Iterable[Case]) -> tuple[Case, ...]:
+    """The cases that show most of a child with more seats: the body is over, its work goes on, and the child serves on."""
+    return tuple(
+        case
+        for case in cases
+        if case.does is Does.LEAVES_WORK
+        and case.then is Then.NOTHING
+        and case.child is ChildAfter.STAYS
+        and seat_of(case.body) is SeatKind.ASYNC
+    )
+
+
+def seat_of_the_second_body(case: Case) -> SeatKind:
+    """The kind of seat that the next body of `case` runs on. After a wake-up that passed its time limit it is an isolated one."""
+    return SeatKind.ISOLATED if case.stop is Stop.WAKE_UP_TIME_LIMIT else seat_of(case.body)
+
+
+FOLLOWERS: Final[dict[SeatKind, TaskProgram]] = {
+    SeatKind.ASYNC: follower,
+    SeatKind.THREAD: thread_follower,
+    SeatKind.ISOLATED: isolated_follower,
+}
+"""The short runs for each kind of seat."""
 
 
 def needs_a_fresh_child(case: Case) -> bool:
@@ -687,9 +795,12 @@ def needs_a_fresh_child(case: Case) -> bool:
 # --- the workers
 
 
+_ALL_FOLLOWERS: Final = (follower, isolated_follower, thread_follower)
+
+
 def definitions_of(crew: Crew) -> horsies.Definitions:
     match crew:
-        case Crew.MAIN:
+        case Crew.MAIN | Crew.ONE_SEAT | Crew.TWO_SEATS:
             return horsies.Definitions(
                 tasks=(
                     shared_async_past_its_grace,
@@ -701,9 +812,9 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                     isolated_past_its_timeout,
                     isolated_with_time,
                     database_step,
-                    follower,
-                    isolated_follower,
-                    thread_follower,
+                    neighbour,
+                    thread_neighbour,
+                    *_ALL_FOLLOWERS,
                 ),
                 workflows=(
                     runs_an_inline_step,
@@ -719,7 +830,7 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
             return horsies.Definitions(tasks=(shared_async_with_time_and_a_short_grace,))
         case Crew.SHORT_WAKE_UPS:
             return horsies.Definitions(
-                tasks=(sleeps_past_the_time_limit,), workflows=(durable_body, durable_body_past_its_time_limit)
+                tasks=(sleeps_past_the_time_limit, *_ALL_FOLLOWERS), workflows=(durable_body, durable_body_past_its_time_limit)
             )
         case _:
             assert_never(crew)
@@ -727,11 +838,12 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
 
 @dataclass(frozen=True)
 class Children:
-    """The child processes of a worker. Each one has one seat, so two bodies in one process are two on one seat."""
+    """The child processes of a worker. `seats`: the seats of each shared child. An isolated child has one."""
 
     shared_async: int
     shared_thread: int
     isolated: int
+    seats: int = 1
 
     @property
     def count(self) -> int:
@@ -741,18 +853,29 @@ class Children:
 def children_of(crew: Crew) -> Children:
     match crew:
         case Crew.MAIN:
-            return Children(shared_async=14, shared_thread=4, isolated=4)
+            return Children(shared_async=9, shared_thread=4, isolated=5)
+        case Crew.ONE_SEAT:
+            return Children(shared_async=1, shared_thread=1, isolated=1)
+        case Crew.TWO_SEATS:
+            return Children(shared_async=1, shared_thread=1, isolated=1, seats=2)
         case Crew.DRAINS:
             return Children(shared_async=1, shared_thread=1, isolated=1)
         case Crew.SHORT_WAKE_UPS:
-            return Children(shared_async=3, shared_thread=1, isolated=2)
+            return Children(shared_async=4, shared_thread=1, isolated=3)
         case _:
             assert_never(crew)
 
 
+def idle_in_transaction_timeout_of(crew: Crew) -> str:
+    """The `idle_in_transaction_session_timeout` of the database of a worker. The database step that goes on after its timeout
+    sends no statement for longer than 3 s, and the server must not end its session in that time. `check` wants the timeout
+    below the time limit of a wake-up."""
+    return '2s' if crew is Crew.SHORT_WAKE_UPS else '8s'
+
+
 def _wake_up_policy(crew: Crew) -> horsies.WorkflowPolicy:
     match crew:
-        case Crew.MAIN | Crew.DRAINS:
+        case Crew.MAIN | Crew.ONE_SEAT | Crew.TWO_SEATS | Crew.DRAINS:
             return horsies.WorkflowPolicy(wake_up_crash_limit=3)
         case Crew.SHORT_WAKE_UPS:
             # The slice and the linger together stay below the limit, which `check` wants.
@@ -772,10 +895,10 @@ def _app_of(crew: Crew) -> horsies.AsyncHorsies:
     worker = horsies.Worker(
         f'body-ends-{crew.value.lower()}',
         shared_async=horsies.SharedAsyncProcesses(
-            count=children.shared_async, seats_per_process=1, max_drain_time=max_drain_time
+            count=children.shared_async, seats_per_process=children.seats, max_drain_time=max_drain_time
         ),
         shared_thread=horsies.SharedThreadProcesses(
-            count=children.shared_thread, seats_per_process=1, max_drain_time=max_drain_time
+            count=children.shared_thread, seats_per_process=children.seats, max_drain_time=max_drain_time
         ),
         isolated=horsies.IsolatedProcesses(count=children.isolated),
         workflows=_wake_up_policy(crew),

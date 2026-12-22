@@ -1,57 +1,120 @@
 """A seat stays held until its body ended or its child process is gone: every case of how a body ends, on live workers.
 
-All cases run once, beside each other, for the whole file. Each test then reads what its case did."""
+All cases run once for the whole file, on five workers beside each other. Each test then reads what its case did."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 import pytest
 
-from tests.e2e.body_ends_cases import Case, Then, cases_of_this_client
-from tests.e2e.body_ends_programs import Crew
-from tests.e2e.body_ends_runner import NotSeen, Shown, show_all
+from tests.e2e.body_ends_cases import BodyKind, Case, Does, Then, cases_of_this_client, seat_of
+from tests.e2e.body_ends_checks import (
+    no_seat_was_free,
+    nobody_wanted_the_seat,
+    not_done_by,
+    started_without_a_free_seat,
+    written_after_the_end,
+)
+from tests.e2e.body_ends_lines import Body
+from tests.e2e.body_ends_programs import Crew, seat_of_the_second_body
+from tests.e2e.body_ends_runner import (
+    CrewShown,
+    EndComesFirst,
+    EndedAt,
+    NotSeen,
+    Showing,
+    Sight,
+    show_all,
+    showings_of,
+)
 
-CASES: Final[tuple[Case, ...]] = cases_of_this_client()
+SHOWINGS: Final[tuple[Showing, ...]] = showings_of(cases_of_this_client())
+GOES_ON_WHERE_IT_IS: Final[frozenset[Does]] = frozenset({Does.GOES_ON_FOR_A_TIME, Does.NEVER_ENDS, Does.LEAVES_WORK})
 
 
 @pytest.fixture(scope='module')
-def shown(tmp_path_factory: pytest.TempPathFactory) -> Shown:
-    return asyncio.run(show_all(CASES, tmp_path_factory.mktemp('body_ends')))
+def shown(tmp_path_factory: pytest.TempPathFactory) -> Mapping[Crew, CrewShown]:
+    return asyncio.run(show_all(SHOWINGS, tmp_path_factory.mktemp('body_ends')))
+
+
+def _sight_of(shown: Mapping[Crew, CrewShown], showing: Showing) -> tuple[Sight, Sequence[Body]]:
+    """What the case did, and its bodies in the order of their starts."""
+    sight = shown[showing.crew].sights[showing.case.id]
+    assert not isinstance(sight, NotSeen), sight.why
+    return sight, shown[showing.crew].bodies_of(showing.case)
+
+
+def _why_it_proves_nothing(shown: CrewShown, case: Case, first: Body) -> str:
+    """An empty text when a body that starts too early would have been seen: another run had the place, or wanted it."""
+    match shown.crew:
+        case Crew.ONE_SEAT | Crew.TWO_SEATS:
+            followers = shown.followers(seat_of(case.body))
+            return nobody_wanted_the_seat(first, followers=followers, sent_at=shown.sent_at, child=case.child)
+        case Crew.MAIN | Crew.SHORT_WAKE_UPS:
+            followers = shown.followers(seat_of_the_second_body(case))
+            return no_seat_was_free(first, followers=followers) if case.does in GOES_ON_WHERE_IT_IS else ''
+        case Crew.DRAINS:
+            return ''
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize('case', CASES, ids=[case.id for case in CASES])
-def test_no_body_starts_beside_one_that_still_runs_and_the_first_one_ends_as_its_case_says(shown: Shown, case: Case) -> None:
-    sight = shown.sights[case.id]
-    assert not isinstance(sight, NotSeen), sight.why
-    side_by_side = shown.side_by_side_in(case)
+@pytest.mark.parametrize('showing', SHOWINGS, ids=str)
+def test_no_body_starts_beside_one_that_still_runs(shown: Mapping[Crew, CrewShown], showing: Showing) -> None:
+    sight, (first, *_) = _sight_of(shown, showing)
+    crew, case = shown[showing.crew], showing.case
+    beside = [str(one) for one in (*crew.beside_their_own_run, *crew.without_a_free_seat) if one.is_fault_of(case.id)]
     # guarantee: X12
-    assert side_by_side == [], '\n'.join(map(str, side_by_side))
+    assert beside == [], '\n'.join(beside)
+    match sight.recorded:
+        case EndedAt(at=ended_at):
+            assert written_after_the_end(first, ended_at) == ''
+        case EndComesFirst():
+            pass
+    assert not_done_by(first, case.does) == '', f'{first} did not do what its case says, so the case proves nothing'
+    assert _why_it_proves_nothing(crew, case, first) == ''
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize('showing', SHOWINGS, ids=str)
+def test_the_first_body_ends_as_its_case_says(shown: Mapping[Crew, CrewShown], showing: Showing) -> None:
+    sight, bodies = _sight_of(shown, showing)
+    case = showing.case
+    numbers = [body.number for body in bodies]
     # guarantee: R16
     assert sight.first_end == case.end, sight
-    bodies = list(map(str, shown.bodies_of(case)))
     match case.then:
         case Then.NOTHING:
-            assert len(bodies) == 1, bodies
-            assert sight.end == case.end, sight
+            assert (numbers, sight.end) == ([1], case.end), sight
         case Then.RETRY:
-            assert len(bodies) == 2, bodies
-            assert sight.end == 'COMPLETED', sight
+            assert (numbers, sight.end) == ([1, 2], 'COMPLETED'), sight
         case Then.NEXT_WAKE_UP:
-            assert len(bodies) > 1, bodies
+            assert numbers == list(range(1, len(numbers) + 1)) and len(numbers) > 1, numbers
             assert sight.end == 'COMPLETED', sight
     assert sight.child is case.child, sight
+    if case.body is BodyKind.DATABASE_STEP:
+        assert sight.statements == (2,), 'the statement of a body that was stopped took effect, or the one of its retry did not'
 
 
 @pytest.mark.e2e
-def test_no_seat_takes_a_run_while_a_body_still_runs_on_it(shown: Shown) -> None:
-    """Each child of these workers has one seat, and short runs come to the free seats all the time."""
-    assert shown.on_one_seat == [], '\n'.join(map(str, shown.on_one_seat))
+@pytest.mark.parametrize('crew', list(Crew), ids=lambda crew: crew.value.lower())
+def test_a_child_never_runs_more_bodies_at_once_than_it_has_seats(shown: Mapping[Crew, CrewShown], crew: Crew) -> None:
+    beside = list(map(str, shown[crew].without_a_free_seat))
+    assert beside == [], '\n'.join(beside)
 
 
 @pytest.mark.e2e
-@pytest.mark.parametrize('crew', list(Crew), ids=[crew.value.lower() for crew in Crew])
-def test_a_worker_has_a_child_for_each_seat_after_its_cases_and_leaves_none_behind(shown: Shown, crew: Crew) -> None:
-    assert shown.crews[crew] == ''
+def test_two_bodies_run_at_once_in_a_child_with_two_seats(shown: Mapping[Crew, CrewShown]) -> None:
+    """The child of two seats is a proof only when both seats are in use."""
+    crew = shown[Crew.TWO_SEATS]
+    assert started_without_a_free_seat(crew.bodies, dict.fromkeys(crew.seats_of_each_process(), 1)) != []
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize('crew', list(Crew), ids=lambda crew: crew.value.lower())
+def test_a_worker_has_a_child_for_each_seat_after_its_cases_and_leaves_none_behind(
+    shown: Mapping[Crew, CrewShown], crew: Crew
+) -> None:
+    assert list(shown[crew].problems) == []
