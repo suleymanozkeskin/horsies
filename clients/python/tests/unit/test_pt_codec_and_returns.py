@@ -12,7 +12,7 @@ import inspect
 import json
 import uuid
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from collections.abc import Callable
 from typing import Any, Literal, Never, cast
@@ -109,6 +109,14 @@ def test_a_body_that_returns_a_subclass_of_ok_ends_as_a_success(end_of: Callable
     kept = _KeptOk(1)
     assert isinstance(kept, Ok) and type(kept) is not Ok
     assert end_of(kept) == {'kind': 'OK', 'output': b'1'}
+
+
+@pytest.mark.parametrize('end_of', [_end_of_async_body, _end_of_blocking_body], ids=['async', 'blocking'])
+def test_a_body_that_returns_stop_requested_ends_with_kind_stop_requested(
+    end_of: Callable[[object], dict[str, object]],  # SAFETY: `end_of` gives the end record of a body: a JSON object with values of different types
+) -> None:
+    stop = horsies.StopRequested(cause=horsies.StopCause.WORKER_DRAINING, requested_at=datetime.now(timezone.utc))
+    assert end_of(stop) == {'kind': 'STOP_REQUESTED'}
 
 
 # --- a pydantic model and a union of record types ------------------------------------------------------------------

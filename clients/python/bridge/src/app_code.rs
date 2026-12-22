@@ -1426,6 +1426,7 @@ fn decode_raw_task_result(py: Python<'_>, obj: &Py<PyAny>) -> RawTaskResult {
                 ),
             }
         }
+        "STOP_REQUESTED" => RawTaskResult::StopRequested,
         "UNHANDLED" => {
             let msg = unhandled_message(d, "task runner result UNHANDLED");
             task_unhandled(&msg)
@@ -1713,6 +1714,23 @@ mod tests {
                 "unexpected formatted exception: {formatted}"
             );
             assert!(formatted.contains("boom"), "{formatted}");
+        });
+    }
+
+    #[test]
+    fn a_task_stop_requested_result_decodes_to_raw_stop_requested() {
+        Python::initialize();
+        Python::attach(|py| {
+            let dict = PyDict::new(py);
+            dict.set_item("kind", "STOP_REQUESTED").expect("set kind");
+            let obj: Py<PyAny> = dict.into_any().unbind();
+            assert!(
+                matches!(
+                    decode_raw_task_result(py, &obj),
+                    RawTaskResult::StopRequested
+                ),
+                "expected RawTaskResult::StopRequested"
+            );
         });
     }
 }

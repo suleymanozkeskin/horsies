@@ -867,6 +867,10 @@ export function encodeTaskResultToNativeAnswer(
     };
   }
 
+  if (rec["kind"] === "STOP_REQUESTED" && "cause" in rec && "requestedAt" in rec) {
+    return { kind: "STOP_REQUESTED" };
+  }
+
   return returnNotATaskResultAnswer("task body returned an invalid TaskResult");
 }
 

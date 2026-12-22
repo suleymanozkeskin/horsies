@@ -1102,6 +1102,7 @@ fn decode_raw_task_answer(ans: NativeTaskAnswer) -> RawTaskResult {
                 ),
             }
         }
+        "STOP_REQUESTED" => RawTaskResult::StopRequested,
         "UNHANDLED" => task_unhandled(&answer_text(
             ans.message,
             "task answer UNHANDLED",
@@ -1374,6 +1375,17 @@ mod tests {
     #[should_panic(expected = "task answer DECLARED_ERROR names no error_code")]
     fn a_task_declared_error_answer_without_a_code_is_a_defect() {
         let _ = decode_raw_task_answer(task_answer("DECLARED_ERROR"));
+    }
+
+    #[test]
+    fn a_task_stop_requested_answer_decodes_to_raw_stop_requested() {
+        assert!(
+            matches!(
+                decode_raw_task_answer(task_answer("STOP_REQUESTED")),
+                RawTaskResult::StopRequested
+            ),
+            "expected RawTaskResult::StopRequested"
+        );
     }
 
     #[test]
