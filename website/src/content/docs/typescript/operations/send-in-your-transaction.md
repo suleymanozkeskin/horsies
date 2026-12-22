@@ -172,6 +172,8 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.
 
+A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
 ## A Separate Application Database

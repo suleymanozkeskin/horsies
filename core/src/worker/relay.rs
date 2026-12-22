@@ -108,6 +108,7 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
+mod call_time;
 #[cfg(test)]
 mod caller_order_tests;
 mod outbox_names;
@@ -639,33 +640,33 @@ async fn apply_outbox_names_command(
             )
             .await
         }
-        outbox_names::ResolvedOutbox::Start(item) => {
+        outbox_names::ResolvedOutbox::Start(mut item) => {
             workflow_apply::apply_held_workflow_items(
                 tx,
                 log,
                 HeldWorkflowKind::Start,
-                std::slice::from_ref(&*item),
+                std::slice::from_mut(&mut *item),
                 HeldCallOrigin::Caller,
                 deadline,
             )
             .await
         }
-        outbox_names::ResolvedOutbox::StartBatch(batch) => {
+        outbox_names::ResolvedOutbox::StartBatch(mut batch) => {
             workflow_apply::apply_held_workflow_items(
                 tx,
                 log,
                 HeldWorkflowKind::StartBatch,
-                &batch.items,
+                &mut batch.items,
                 HeldCallOrigin::Caller,
                 deadline,
             )
             .await
         }
-        outbox_names::ResolvedOutbox::WorkflowRerun(command, form) => {
+        outbox_names::ResolvedOutbox::WorkflowRerun(mut command, form) => {
             workflow_apply::apply_workflow_rerun_command(
                 tx,
                 log,
-                &command,
+                &mut command,
                 HeldCallOrigin::Caller,
                 Some(form),
                 deadline,
@@ -774,10 +775,11 @@ async fn apply_task_command_decoded(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     kind: CallerCommandKind,
-    decoded: DecodedCallerCommand,
+    mut decoded: DecodedCallerCommand,
     origin: HeldCallOrigin,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
+    call_time::fix_task_command(&mut decoded);
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
