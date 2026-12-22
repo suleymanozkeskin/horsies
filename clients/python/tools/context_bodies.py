@@ -39,7 +39,7 @@ from horsies.core.durable import (
     decode_publish_answer,
     decode_reply_answer,
     decode_step_outcome_fields,
-    encode_ctx_retention,
+    encode_ctx_location_retention,
     encode_wait_all_early,
     encode_wait_all_member,
     encode_wait_first_member,
@@ -58,6 +58,8 @@ from horsies.core.wire_sends import (
 
 def _attempt_task_uuid(core_attempt: _core.CoreAttempt) -> UUID:
     text = core_attempt.task_run_id
+    if text is None:
+        raise HorsiesDefect('attempt.run', 'core fact missing: this attempt names no task run')
     try:
         return UUID(text)
     except ValueError as err:
@@ -68,7 +70,7 @@ def _attempt_retention_class(core_attempt: _core.CoreAttempt, call: str) -> int:
     """The retention class of the claim of the attempt. A core attempt that names none is a defect: the client does
     not try classes to find one."""
     value = core_attempt.retention_class_id
-    if value < 1:
+    if value is None or value < 1:
         raise HorsiesDefect(call, 'core fact missing: this attempt names no retention class of its claim')
     return value
 
@@ -136,13 +138,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                 target=wc.CtxReadOtherRunReqTargetTaskRun(
                     run=wc.CtxReadOtherRunReqTargetTaskRunRun(
                         task_run_id=run.id._uuid,
-                        retention=encode_ctx_retention(
+                        retention=encode_ctx_location_retention(
                             retention_of_ref(run),
                             wc.CtxReadOtherRunReqTargetTaskRunRunRetentionDays,
                             wc.CtxReadOtherRunReqTargetTaskRunRunRetentionForever,
+                            wc.CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown,
                         ),
                     ),
-                    task_name=run.task_name,
+                    task_name=run._task_name or '',
                 ),
                 what=what,
             )
@@ -152,13 +155,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
             target=wc.CtxReadOtherRunReqTargetWorkflowRun(
                 run=wc.CtxReadOtherRunReqTargetWorkflowRunRun(
                     workflow_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         retention_of_ref(run),
                         wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionDays,
                         wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionForever,
+                        wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown,
                     ),
                 ),
-                workflow_name=run.workflow_name,
+                workflow_name=run._workflow_name or '',
             ),
             what=what,
         )
@@ -172,10 +176,11 @@ def _encode_cmd_wf(
         wc.CtxCommandWorkflowRunReq(
             target=wc.CtxCommandWorkflowRunReqTarget(
                 workflow_run_id=run.id._uuid,
-                retention=encode_ctx_retention(
+                retention=encode_ctx_location_retention(
                     retention_of_ref(run),
                     wc.CtxCommandWorkflowRunReqTargetRetentionDays,
                     wc.CtxCommandWorkflowRunReqTargetRetentionForever,
+                    wc.CtxCommandWorkflowRunReqTargetRetentionNotKnown,
                 ),
             ),
             action=action,
@@ -269,7 +274,12 @@ if refusal is None:
 
 # ---- attempt
 BODIES[(_ATT, 'output')] = 'return self._output'
-BODIES[(_ATT, 'operation_key')] = 'return self._core.operation_key'
+BODIES[(_ATT, 'operation_key')] = '''\
+key = self._core.operation_key
+if key is None:
+    raise HorsiesDefect('attempt.operation_key', 'core fact missing: this attempt names no operation key')
+return key
+'''
 BODIES[(_ATT, 'fencing_token')] = '''\
 token = self._core.fencing_token
 if token is None:
@@ -278,7 +288,12 @@ return token
 '''
 BODIES[(_ATT, 'app')] = 'return self._app'
 BODIES[(_ATT, 'run')] = 'return self._run'
-BODIES[(_ATT, 'number')] = 'return self._core.attempt'
+BODIES[(_ATT, 'number')] = '''\
+number = self._core.attempt
+if number is None:
+    raise HorsiesDefect('attempt.number', 'core fact missing: this attempt names no attempt number')
+return number
+'''
 BODIES[(_ATT, 'worker')] = 'return self._worker'
 BODIES[(_ATT, 'origin')] = '''\
 if self._origin is None:
@@ -705,10 +720,11 @@ async def cancel(
             wc.CtxCancelTaskRunReq(
                 target=wc.CtxCancelTaskRunReqTarget(
                     task_run_id=run.id._uuid,
-                    retention=encode_ctx_retention(
+                    retention=encode_ctx_location_retention(
                         retention_of_ref(run),
                         wc.CtxCancelTaskRunReqTargetRetentionDays,
                         wc.CtxCancelTaskRunReqTargetRetentionForever,
+                        wc.CtxCancelTaskRunReqTargetRetentionNotKnown,
                     ),
                 ),
                 scope=wire_scope,
@@ -773,10 +789,11 @@ meta, values = wc.encode_ctx_request_end(
     wc.CtxRequestEndReq(
         target=wc.CtxRequestEndReqTarget(
             workflow_run_id=run.id._uuid,
-            retention=encode_ctx_retention(
+            retention=encode_ctx_location_retention(
                 retention_of_ref(run),
                 wc.CtxRequestEndReqTargetRetentionDays,
                 wc.CtxRequestEndReqTargetRetentionForever,
+                wc.CtxRequestEndReqTargetRetentionNotKnown,
             ),
         ),
         window=window,

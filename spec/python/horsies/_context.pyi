@@ -316,50 +316,83 @@ class AsyncWorkflowContext:
         e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime,
     ) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
     @overload
+    async def wait_all[A](
+        self, a: Pending[A], /,
+    ) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal."""
+    @overload
     async def wait_all[A, S = Never](
         self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
-    ) -> tuple[A] | S | TimeReached:
-        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
-        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`."""
+        until: timedelta | datetime,
+    ) -> tuple[A] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B](
+        self, a: Pending[A], b: Pending[B], /,
+    ) -> tuple[A, B]: ...
     @overload
     async def wait_all[A, B, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], /,
+    ) -> tuple[A, B, C]: ...
     @overload
     async def wait_all[A, B, C, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /,
+    ) -> tuple[A, B, C, D]: ...
     @overload
     async def wait_all[A, B, C, D, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /,
+    ) -> tuple[A, B, C, D, E]: ...
     @overload
     async def wait_all[A, B, C, D, E, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /,
+    ) -> tuple[A, B, C, D, E, F]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None = None,
-        until: timedelta | datetime | None = None,
+        until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /,
+    ) -> tuple[A, B, C, D, E, F, G]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    @overload
+    async def wait_all[A, B, C, D, E, F, G, H](
+        self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /,
+    ) -> tuple[A, B, C, D, E, F, G, H]: ...
     @overload
     async def wait_all[A, B, C, D, E, F, G, H, S = Never](
         self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D],
         e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *,
-        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime | None = None,
+        on_signal: Sequence[SignalArrival[S]] | None = None, until: timedelta | datetime,
     ) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
     @overload
     async def wait_all_list[A, S = Never](
