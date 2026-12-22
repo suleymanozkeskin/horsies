@@ -1,10 +1,11 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """The driver of a case on the test runtime (design 3.2, 3.3).
 
-Window `w` starts when the clock jumps to `base + w * TIME_UNIT`. The window's outside events are sent in case order, then
-the window settles: the driver steps the engine one step at a time (so it counts steps and arms each fault before its step
-index), and between two idle runs it advances the clock by `SETTLE_STEP` until a run to idle does no work past
-`SETTLE_ZONE`. A case that leaves the grid is a harness failure (`GridViolation`), reported apart from product failures.
+Window `w` starts at `base + w * TIME_UNIT`. The outside events of a later window are sent in case order `EVENT_HEADROOM`
+before its start, and no engine step runs between them and the jump to the start. Then the window settles: the driver steps
+the engine one step at a time (so it counts steps and arms each fault before its step index), and between two idle runs it
+advances the clock by `SETTLE_STEP` until a run to idle does no work past `SETTLE_ZONE`. A case that leaves the grid is a
+harness failure (`GridViolation`), reported apart from product failures.
 
 The driver reads the state of the engine only through the public surfaces: the run lists, the inputs, the health.
 """
@@ -18,6 +19,7 @@ from typing import Final, Literal
 
 import horsies
 from tests.e2e.generated.bounds import (
+    EVENT_HEADROOM_SECONDS,
     IDLE_STEPS,
     KEY_KEEP_LONG_UNITS,
     MAX_WINDOWS,
@@ -54,6 +56,7 @@ SETTLE_STEP: Final = timedelta(seconds=SETTLE_STEP_SECONDS)
 SETTLE_ZONE: Final = timedelta(seconds=SETTLE_ZONE_SECONDS)
 TIME_UNIT: Final = timedelta(seconds=TIME_UNIT_SECONDS)
 WINDOW_REAL_MAXIMUM: Final = timedelta(seconds=WINDOW_REAL_SECONDS_MAXIMUM)
+EVENT_HEADROOM: Final = timedelta(seconds=EVENT_HEADROOM_SECONDS)
 RUN_TO_IDLE_REAL_MAXIMUM: Final = timedelta(seconds=RUN_TO_IDLE_REAL_SECONDS_MAXIMUM)
 
 
@@ -559,20 +562,25 @@ async def _windows(
     ended_all = False
     for window in range(MAX_WINDOWS):
         window_started = time.monotonic()
-        if window > 0:
-            failure = await _jump_to(runtime, base + TIME_UNIT * window, window)
+        window_start = base + TIME_UNIT * window
+        window_events = [(index, event) for index, event in enumerate(case.events) if event.window == window]
+        if window > 0 and window_events:
+            failure = await _jump_to(runtime, window_start - EVENT_HEADROOM, window)
             if failure is not None:
                 return failure
-        for index, event in enumerate(case.events):
-            if event.window == window:
-                sent = (
-                    await repeat_start(runtime.app, pal, case, index, event)
-                    if isinstance(event.kind, RepeatStart)
-                    else await send_event(runtime.app, pal, index, event)
-                )
-                if isinstance(sent, EngineFailure):
-                    return sent
-                events.append(sent)
+        for index, event in window_events:
+            sent = (
+                await repeat_start(runtime.app, pal, case, index, event)
+                if isinstance(event.kind, RepeatStart)
+                else await send_event(runtime.app, pal, index, event)
+            )
+            if isinstance(sent, EngineFailure):
+                return sent
+            events.append(sent)
+        if window > 0:
+            failure = await _jump_to(runtime, window_start, window)
+            if failure is not None:
+                return failure
         settled = await _settle(runtime, counter, window, window_started)
         if isinstance(settled, (EngineFailure, GridViolation)):
             return settled

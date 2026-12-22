@@ -1,0 +1,113 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "mixed",
+    "program": {
+      "end": {
+        "completes_when": {
+          "refs": [
+            {
+              "ended": false,
+              "node": "n0",
+              "t": "Ref"
+            },
+            {
+              "ended": false,
+              "node": "n1",
+              "t": "Ref"
+            }
+          ],
+          "t": "AllOf"
+        },
+        "output": "n0",
+        "t": "GraphEnd"
+      },
+      "nodes": [
+        {
+          "bind": [],
+          "id": "n0",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_declared",
+            "path": "r.n0",
+            "script": [
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "code": "ERR_A",
+                "t": "ScriptDeclaredError"
+              },
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n1",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_declared",
+            "path": "r.n1",
+            "script": [
+              {
+                "code": "ERR_B",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "path": "r",
+      "t": "Graph"
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93b1cd",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/cause",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "graph_retries_keep_the_begin_order_of_their_nodes",
+  "reason": "C2, R5: n0 and n1 are due at one instant, so either begins first, and their retries keep that order. n1 fails its last attempt and ends the graph: before the last attempt of n0 when n1 began first, after it when n0 did (seed 73997201869).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "/cause",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

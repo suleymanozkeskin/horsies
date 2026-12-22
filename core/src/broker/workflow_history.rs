@@ -33,15 +33,19 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use tokio_postgres::types::ToSql;
+use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
-    WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
-    WorkflowStepKind,
+    is_valid_workflow_uuid, look_up_run_in, RunLookup, WorkflowAbsenceReason, WorkflowReadError,
+    WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation, WorkflowStepKind,
 };
 use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
-use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement, WorkDeadline};
+use crate::core::value_codec::ValueCodec;
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 
 static HISTORY_CHECKOUT: TypedStatement =
@@ -248,6 +252,61 @@ fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
     })
 }
 
+/// A run and one page of its history sources, as of one moment.
+pub(crate) struct RunHistory {
+    pub(crate) detail: WorkflowRunDetail,
+    pub(crate) sources: HistorySourceRows,
+}
+
+/// Reads the run `workflow_run_id` and one page of its history sources, after
+/// `after`, in one snapshot. A run can end while a caller reads it: its row
+/// and its events then both hold the end, or neither does.
+///
+/// Reads only. Each list holds at most `size + 1` rows. `Absent`: the run was
+/// not found, or retention dropped it.
+///
+/// Errors: [`WorkflowReadError`] for a failed statement, a row outside its
+/// check, or a value that `codec` cannot decode.
+pub(crate) async fn read_run_history(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    after: Option<HistoryPosition>,
+    size: usize,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowReadOutcome<RunHistory>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_CHECKOUT, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let run = match look_up_run_in(&mut tx, log, workflow_run_id, None, codec, deadline).await? {
+        RunLookup::Found(run) => run,
+        RunLookup::NotInLeaves(missing) => {
+            roll_back(tx, deadline).await?;
+            let reason = missing.reason(&mut conn, log, deadline).await?;
+            return Ok(WorkflowReadOutcome::Absent(reason));
+        }
+    };
+    let sources = read_sources_in(&mut tx, log, run.location(), after, size, deadline).await?;
+    roll_back(tx, deadline).await?;
+    match sources {
+        Some(sources) => Ok(WorkflowReadOutcome::Found(RunHistory {
+            detail: run.into_detail(codec)?,
+            sources,
+        })),
+        None => Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunDroppedByRetention,
+        )),
+    }
+}
+
 /// Reads one page of the history sources of the run at `location`, after
 /// `after`, in one snapshot.
 ///
@@ -269,30 +328,39 @@ pub async fn read_history_sources(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let Some(leaves) = workflow_run_leaves_in(&mut tx, log, location, deadline).await? else {
-        roll_back(tx, deadline).await?;
-        return Ok(WorkflowReadOutcome::Absent(
-            WorkflowAbsenceReason::RunDroppedByRetention,
-        ));
+    let sources = read_sources_in(&mut tx, log, location, after, size, deadline).await?;
+    roll_back(tx, deadline).await?;
+    Ok(match sources {
+        Some(sources) => WorkflowReadOutcome::Found(sources),
+        None => WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention),
+    })
+}
+
+/// Reads one page of the history sources in the snapshot of `tx`. `None`: the
+/// leaves of the run are gone.
+async fn read_sources_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    after: Option<HistoryPosition>,
+    size: usize,
+    deadline: WorkDeadline,
+) -> Result<Option<HistorySourceRows>, WorkflowReadError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(None);
     };
     let limit = i64::try_from(size.saturating_add(1)).unwrap_or(i64::MAX);
-    let read = async {
-        let events = read_events(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let signals = read_signals(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let wake_ups =
-            read_wake_ups(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let state_events = read_state_events(&mut tx, log, &leaves, location, deadline).await?;
-        Ok::<_, WorkflowReadError>(HistorySourceRows {
-            location,
-            events,
-            signals,
-            wake_ups,
-            state_events,
-        })
-    }
-    .await;
-    roll_back(tx, deadline).await?;
-    read.map(WorkflowReadOutcome::Found)
+    let events = read_events(tx, log, &leaves, location, after, limit, deadline).await?;
+    let signals = read_signals(tx, log, &leaves, location, after, limit, deadline).await?;
+    let wake_ups = read_wake_ups(tx, log, &leaves, location, after, limit, deadline).await?;
+    let state_events = read_state_events(tx, log, &leaves, location, deadline).await?;
+    Ok(Some(HistorySourceRows {
+        location,
+        events,
+        signals,
+        wake_ups,
+        state_events,
+    }))
 }
 
 /// Runs `sql` with the run, the class, the limit and the keyset values.

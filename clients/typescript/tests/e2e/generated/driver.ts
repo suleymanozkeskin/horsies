@@ -3,6 +3,7 @@
 import * as H from "../../../horsies/src/index.ts";
 
 import {
+  EVENT_HEADROOM_SECONDS,
   IDLE_STEPS,
   MAX_WINDOWS,
   RUN_TO_IDLE_REAL_SECONDS_MAXIMUM,
@@ -748,26 +749,34 @@ async function windows(
 
   for (let window = 0; window < MAX_WINDOWS; window += 1) {
     const windowStarted = performance.now();
+    const windowStartMs = baseMs + TIME_UNIT_SECONDS * 1000 * window;
+    const windowEvents = [...case_.events.entries()].filter(([, event]) => event.window === window);
 
-    if (window > 0) {
-      const jumpFailure = await jumpTo(runtime, baseMs + TIME_UNIT_SECONDS * 1000 * window, window);
+    if (window > 0 && windowEvents.length > 0) {
+      const jumpFailure = await jumpTo(runtime, windowStartMs - EVENT_HEADROOM_SECONDS * 1000, window);
 
       if (jumpFailure !== null) {
         return jumpFailure;
       }
     }
 
-    for (const [index, event] of case_.events.entries()) {
-      if (event.window === window) {
-        const sent = event.kind.t === "RepeatStart"
-          ? await repeatStart(runtime.app, pal, case_, index, event)
-          : await sendEvent(runtime.app, pal, index, event);
+    for (const [index, event] of windowEvents) {
+      const sent = event.kind.t === "RepeatStart"
+        ? await repeatStart(runtime.app, pal, case_, index, event)
+        : await sendEvent(runtime.app, pal, index, event);
 
-        if (isEngineFailure(sent)) {
-          return sent;
-        }
+      if (isEngineFailure(sent)) {
+        return sent;
+      }
 
-        events.push(sent);
+      events.push(sent);
+    }
+
+    if (window > 0) {
+      const jumpFailure = await jumpTo(runtime, windowStartMs, window);
+
+      if (jumpFailure !== null) {
+        return jumpFailure;
       }
     }
 

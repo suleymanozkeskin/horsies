@@ -1,0 +1,101 @@
+{
+  "case": {
+    "events": [
+      {
+        "kind": {
+          "path": "r",
+          "running_steps": "STOP_RUNNING_STEPS",
+          "t": "CancelRun"
+        },
+        "t": "Event",
+        "window": 1
+      }
+    ],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "mixed",
+    "program": {
+      "body": [
+        {
+          "label": "L3",
+          "limit": "per_creating_run",
+          "t": "StartStepList",
+          "works": [
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s5.m0",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            }
+          ]
+        },
+        {
+          "kind": "queued",
+          "on_fail": {
+            "t": "OnFailContinue"
+          },
+          "t": "RunStep",
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.s6",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "BodyRaises"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 1
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93ad0a",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/cause",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "quarantined_run_parks_unstarted_fanout_step",
+  "reason": "D34p: the end of r.s6 wakes the body, which raises. The step queued beside r.s6 may not have begun by then; it keeps its state with no attempt until the cancel ends it (seed 73997200650).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "/cause",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}
