@@ -294,7 +294,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
 
               assert.equal(r5Quarantine.reason, "STEP_INPUT_CHANGED", JSON.stringify(r5Quarantine));
               // The detail names the changed field, and no value of it.
-              // guarantee: D37p
+              // guarantee: D31p
               assert.equal(
                 r5Quarantine.detail,
                 'step 2: the task step "ver02_assess" has another input than in the record. Changed: rules.',

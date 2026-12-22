@@ -470,11 +470,12 @@ test("obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_of_a
       assert.equal(metricTotal(metrics, "horsies_workflow_hooks_started_total", { family: "workflow" }), 0, hooks);
       // guarantee: E10p
       assert.equal(metricTotal(metrics, "horsies_workflow_hooks_not_started_total"), 0);
-      // guarantee: E10p
       await harness.waitUntil(
         async () => (isDeepStrictEqual(await openWaits(web), noWait) ? true : undefined),
         { bound: harness.STEP_BOUND, what: "the metrics route giving no open wait of any kind" },
       );
+      // guarantee: E10p
+      assert.deepEqual(await openWaits(web), noWait);
 
       const exitCode = await worker.terminate();
 

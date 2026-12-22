@@ -232,8 +232,9 @@ async def test_obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_h
         async def no_wait_open() -> bool | None:
             return True if await open_waits() == no_wait else None
 
-        # guarantee: E10p
         await wait_until(no_wait_open, bound=STEP_BOUND, what='the metrics route giving no open wait of any kind')
+        # guarantee: E10p
+        assert await open_waits() == no_wait
 
         exit_code = worker.terminate()
         assert exit_code == 0, (exit_code, worker.log_tail())

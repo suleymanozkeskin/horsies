@@ -178,7 +178,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         r5_quarantine = await wait_quarantined(app, runs[R5], what='R5 quarantined by build 4')
         assert r5_quarantine.reason is horsies.QuarantineReason.STEP_INPUT_CHANGED, r5_quarantine
         # The detail names the changed field, and no value of it.
-        # guarantee: D37p
+        # guarantee: D31p
         assert r5_quarantine.detail == (
             'step 2: the task step "ver02_assess" has another input than in the record. Changed: rules.'
         ), r5_quarantine

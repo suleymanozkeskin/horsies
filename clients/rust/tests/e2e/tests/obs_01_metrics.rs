@@ -588,13 +588,14 @@ async fn obs_01_the_metrics_count_the_open_waits_the_signals_and_the_end_hooks_o
         metric_total(&metrics, "horsies_workflow_hooks_not_started_total", &[]),
         0.0
     );
-    // guarantee: E10p
     wait_until(
         async || (open_waits(&web).await == waits_for_first(0.0)).then_some(()),
         STEP_BOUND,
         "the metrics route giving no open wait of any kind",
     )
     .await;
+    // guarantee: E10p
+    assert_eq!(open_waits(&web).await, waits_for_first(0.0));
 
     let exit = scenario
         .workers

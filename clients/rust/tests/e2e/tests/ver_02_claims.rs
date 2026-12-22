@@ -421,7 +421,7 @@ async fn scenario(mode: Mode) {
         "{r5_quarantine:?}"
     );
     // The detail names the changed field, and no value of it.
-    // guarantee: D37p
+    // guarantee: D31p
     assert_eq!(
         r5_quarantine.detail,
         "step 2: the task step \"ver02_assess\" has another input than in the record. Changed: rules.",
