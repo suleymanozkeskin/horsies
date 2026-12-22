@@ -30,7 +30,9 @@ use crate::broker::terminalization::{
 };
 use crate::broker::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
+use crate::core::defaults::{
+    END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
+};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
@@ -55,6 +57,7 @@ mod retention_ports;
 pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
+pub(crate) use owner_gone::read_begun_attempts_of_runs;
 pub use owner_gone::{
     declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
     DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
@@ -65,6 +68,12 @@ pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
+
+/// The most batches of expired key rows that one pass deletes. Engine tuning:
+/// the count of [`PURGE_MAX_BATCHES_PER_PASS`]. A larger count clears a backlog
+/// in fewer passes and holds the later steps of the pass longer; no answer
+/// depends on it, since every read takes an expired key row for no row.
+pub const EXPIRED_KEY_BATCHES_PER_PASS: u32 = PURGE_MAX_BATCHES_PER_PASS;
 
 /// Default batch size for claim-lease expiry, deadline expiry, and state-7
 /// arrival passes inside [`run_reaper_pass`].
@@ -184,6 +193,33 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
      DELETE FROM horsies.horsies_schedule_fire_refusals r \
      USING victim v \
      WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
+    &[ParameterType::Int8],
+);
+
+/// Deletes key rows whose run ended and whose keep window passed longer ago
+/// than the window of the request records, oldest first: a repeat of a keyed
+/// batch reads the row of a key that its first call met. A key kept forever
+/// expires at infinity and the key of an open run has no expiry, so neither is
+/// one. A row that a keyed call holds locked is skipped: the call moves the
+/// key to its new run.
+static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
+    "sweep_expired_idempotency_keys",
+    "WITH settings AS ( \
+         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
+         FROM horsies.horsies_cluster_settings \
+         LIMIT 1 \
+     ), \
+     victim AS ( \
+         SELECT k.key_digest \
+         FROM horsies.horsies_idempotency_keys k \
+         WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
+         ORDER BY k.expires_at ASC \
+         LIMIT $1 \
+         FOR UPDATE SKIP LOCKED \
+     ) \
+     DELETE FROM horsies.horsies_idempotency_keys k \
+     USING victim v \
+     WHERE k.key_digest = v.key_digest",
     &[ParameterType::Int8],
 );
 
@@ -470,9 +506,41 @@ pub struct OperationalSweepReport {
     pub operator_commands_deleted: u64,
     pub operator_commands_sweep_mark: Option<DateTime<Utc>>,
     pub schedule_fire_refusals_deleted: u64,
+    pub expired_keys_deleted: u64,
 }
 
-/// Prunes bounded batches from all five unpartitioned operational tables.
+/// Deletes the key rows that [`SWEEP_EXPIRED_KEYS`] names in batches of `batch_size`
+/// rows, each its own transaction, until a batch is short or
+/// [`EXPIRED_KEY_BATCHES_PER_PASS`] batches ran; the next pass goes on with
+/// the rest. Returns the count of deleted rows.
+///
+/// Errors: a failed statement; the batches before it stay deleted.
+pub(crate) async fn sweep_expired_keys(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i64,
+) -> Result<u64, BrokerError> {
+    let limit = batch_size.max(1);
+    let statement = &SWEEP_EXPIRED_KEYS;
+    let mut deleted = 0_u64;
+    for _batch in 0..EXPIRED_KEY_BATCHES_PER_PASS {
+        log.log(statement);
+        let batch = pool
+            .execute(
+                CheckoutClass::Reserved,
+                &statement.bind().value(&limit).finish(),
+                pool.worker_parent_work_deadline(),
+            )
+            .await?;
+        deleted = deleted.saturating_add(batch);
+        if batch < limit.unsigned_abs() {
+            break;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Prunes bounded batches from all six unpartitioned operational tables.
 pub async fn sweep_operational_tables(
     pool: &CorePool,
     log: StatementLog,
@@ -538,6 +606,8 @@ pub async fn sweep_operational_tables(
         )
         .await?;
 
+    let expired_keys_deleted = sweep_expired_keys(pool, log, limit).await?;
+
     Ok(OperationalSweepReport {
         worker_states_deleted,
         child_incidents_deleted,
@@ -546,6 +616,7 @@ pub async fn sweep_operational_tables(
         operator_commands_deleted,
         operator_commands_sweep_mark,
         schedule_fire_refusals_deleted,
+        expired_keys_deleted,
     })
 }
 
@@ -689,6 +760,27 @@ fn collect_step<T, E: std::fmt::Display>(
     }
 }
 
+/// The reap step: it fails also when a release of a dead worker failed on its
+/// own, although the pass reaped the others.
+fn collect_reap_step(
+    outcome: &StepOutcome<ReapWorkersReport, BrokerError>,
+    failures: &mut Vec<RecoveryStepFailure>,
+    succeeded: &mut Vec<RecoveryStep>,
+) {
+    let step = RecoveryStep::ReapDeadWorkers;
+    let failed_releases = outcome.done().map(|report| &report.failed_releases);
+    match failed_releases.and_then(|failed| Some((failed.count(), failed.first()?))) {
+        Some((count, first)) => failures.push(RecoveryStepFailure {
+            step,
+            cause: format!(
+                "failed releases of dead workers: {count}; the first, of worker {}: {}",
+                first.worker_id, first.cause
+            ),
+        }),
+        None => collect_step(step, outcome, failures, succeeded),
+    }
+}
+
 fn collect_partition_sub_step<T>(
     step: RecoveryStep,
     outcome: &SubStepOutcome<T>,
@@ -733,12 +825,7 @@ impl ReaperPassReport {
             &mut failures,
             &mut succeeded,
         );
-        collect_step(
-            RecoveryStep::ReapDeadWorkers,
-            &self.reaped,
-            &mut failures,
-            &mut succeeded,
-        );
+        collect_reap_step(&self.reaped, &mut failures, &mut succeeded);
         collect_step(
             RecoveryStep::LeaseExpiry,
             &self.lease_expired_returned,
@@ -942,7 +1029,9 @@ impl PassRun<'_> {
     }
 }
 
-/// Runs the death declaration and the reap of the dead workers' entries.
+/// Runs the death declaration and the reap of the dead workers' entries. The
+/// worker stop cuts the reap, which can hold many releases: the next pass of
+/// any worker goes on with the rest.
 async fn run_worker_steps(
     context: &ReaperPassContext<'_>,
     memory: &mut ReaperPassMemory,
@@ -962,14 +1051,17 @@ async fn run_worker_steps(
         run.report.declared_dead = run.settle(declared);
     }
     if run.may_run() {
-        let reaped = reap_unreaped_workers(
+        let reap = reap_unreaped_workers(
             context.main_pool,
             context.log,
             options.reap,
             Some(context.release_hook),
-        )
-        .await;
-        run.report.reaped = run.settle(reaped);
+        );
+        tokio::select! {
+            biased;
+            () = context.stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            reaped = reap => run.report.reaped = run.settle(reaped),
+        }
     }
 }
 
@@ -1015,7 +1107,9 @@ async fn run_task_steps(
     }
 }
 
-/// Runs the run limit grow and idle key steps that `options` turns on.
+/// Runs the run limit grow and idle key steps that `options` turns on. The
+/// worker stop cuts the grow pass, which can hold many batches: the next pass of
+/// any worker goes on with the rest.
 async fn run_limit_steps(
     main_pool: &CorePool,
     log: StatementLog,
@@ -1025,8 +1119,13 @@ async fn run_limit_steps(
     if !options.run_grow_pass {
         run.report.grow_pass = StepOutcome::Off;
     } else if run.may_run() {
-        let result = run_grow_pass(main_pool, log, options.grow_batch).await;
-        run.report.grow_pass = run.settle(result);
+        let stop = run.stop;
+        let grow = run_grow_pass(main_pool, log, options.grow_batch);
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => run.report.end = PassEnd::StoppedByWorker,
+            grown = grow => run.report.grow_pass = run.settle(grown),
+        }
     }
     if !options.run_idle_key_sweep {
         run.report.idle_keys_swept = StepOutcome::Off;
@@ -1723,8 +1822,8 @@ mod dead_worker_releaser_tests {
             .get(0);
         assert_eq!(free_before, 0);
 
-        // Observe dead worker, then advance past death_span with max_entries_per_step = 1
-        // so first reap pass releases ONLY 1 of 2 wake-ups and MUST keep reaped_at NULL!
+        // Observe the dead worker, then advance past its death span. The reap reads one entry at a
+        // time, and one pass releases both wake-ups and stamps reaped_at.
         let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
@@ -1770,35 +1869,9 @@ mod dead_worker_releaser_tests {
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(
             p2.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
+            2
         );
-        assert!(
-            p2.reaped.expect_done().workers[0].reaped_at.is_none(),
-            "reaped_at MUST remain NULL while dead worker still owns a state-2 wake-up"
-        );
-
-        // Second reap pass releases the remaining wake-up and stamps reaped_at!
-        let p3 = run_reaper_pass(
-            ReaperPassContext {
-                main_pool: &pool,
-                session_pool: &pool,
-                log: StatementLog::Off,
-                self_worker_id: Some(peer.worker_id),
-                release_hook: &releaser,
-                relay_inputs: ReaperRelayInputs { codec: None },
-                stop: &CancellationToken::new(),
-            },
-            &mut memory,
-            t0 + Duration::from_millis(200),
-            &opts,
-        )
-        .await
-        .expect_no_failed_step();
-        assert_eq!(
-            p3.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            1
-        );
-        assert!(p3.reaped.expect_done().workers[0].reaped_at.is_some());
+        assert!(p2.reaped.expect_done().workers[0].reaped_at.is_some());
 
         // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
         let free_after: i64 = db

@@ -1,6 +1,6 @@
 //! Helpers of the run end tests: the durable workflow spec, signal sends,
-//! step reads, a wake-up pump of one workflow, and a claim of a task attempt
-//! that does not begin it.
+//! step reads, a wake-up pump of one workflow, a claim of a task attempt that
+//! does not begin it, and a refusal of every end write.
 
 #![deny(
     clippy::too_many_lines,
@@ -267,4 +267,24 @@ pub(crate) async fn queue_entry_of(
             due_at: row.get("due_at"),
             claims: row.get("claims"),
         })
+}
+
+/// From here each insert of a task run end or of a superseded attempt fails
+/// as the loser of a deadlock does: with a cause that may clear.
+pub(crate) async fn refuse_end_writes(client: &tokio_postgres::Client) {
+    client
+        .batch_execute(
+            "CREATE FUNCTION horsies.test_refuse_end_write() RETURNS trigger \
+             LANGUAGE plpgsql AS $body$ \
+             BEGIN \
+                 RAISE EXCEPTION 'a test refuses the end write' USING ERRCODE = '40P01'; \
+             END $body$; \
+             CREATE TRIGGER test_refuse_end BEFORE INSERT ON horsies.horsies_task_run_ends \
+                 FOR EACH ROW EXECUTE FUNCTION horsies.test_refuse_end_write(); \
+             CREATE TRIGGER test_refuse_superseded_attempt \
+                 BEFORE INSERT ON horsies.horsies_task_run_superseded_attempts \
+                 FOR EACH ROW EXECUTE FUNCTION horsies.test_refuse_end_write()",
+        )
+        .await
+        .expect("install the refusal of the end writes");
 }

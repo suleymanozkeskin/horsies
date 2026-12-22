@@ -31,7 +31,7 @@ fn timed_out() -> ReadEnd {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         exit_facts: None,
         error_code: BuiltInCode::TaskTimeout.as_str().to_owned(),
-        error_message: "Task timed out after 100000 microseconds".to_owned(),
+        error_message: Some("Task timed out after 100000 microseconds".to_owned()),
         error_data: None,
         retry_delay: Some(Duration::from_secs(1)),
         retry_placement: RetryPlacement::SameClass,

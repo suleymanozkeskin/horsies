@@ -862,6 +862,7 @@ fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
 fn begun_attempt() -> PreparedBegunAttempt {
     let at = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
     PreparedBegunAttempt {
+        hold: crate::worker::held_claims::HeldClaims::default().hold(Uuid::from_u128(42), 5),
         task_run_id: Uuid::from_u128(42),
         worker_id: 1,
         claim_generation: 5,

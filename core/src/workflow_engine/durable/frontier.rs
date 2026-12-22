@@ -10,15 +10,14 @@
 //!   3. Run-limit key advisory locks (`LOCK_NS_LIMIT_KEY = 1213354828`) in
 //!      ascending key order.
 //!   4. In-flight queue / open-wait / inbox rows.
-//! - Child workflow cascades (`Pause`, `Resume`, `Cancel`) run in ascending
-//!   `horsies_workflow_run_lock_key(child_id)` order under `S(child)` in a
-//!   separate follow-up transaction so parent `X(parent)` never nests another
-//!   workflow run lock out of order.
+//! - A frontier decides the commands to its child runs (`Pause`, `Resume`,
+//!   `Cancel`) and holds no lock of a child. They are delivered after its
+//!   commit (`crate::workflow_engine::child_cascade`).
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,7 +37,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::broker::terminalization::{end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, EndingTaskPolicy, QuarantineReason, WorkflowEventKind,
@@ -69,6 +68,9 @@ use crate::worker::executor::wake_up_host::{
     SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::child_cascade::{
+    deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
+};
 use crate::workflow_engine::durable::body_panic::{settle_raw_body_end, CaughtBody};
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
@@ -95,13 +97,16 @@ use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
 use crate::workflow_engine::durable::step_deadline::{
-    resolve_child_deadline, resolve_step_deadline,
+    child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
 };
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
 use crate::workflow_engine::durable::step_hooks::{resolve_step_end_hooks, StepCall};
+use crate::workflow_engine::durable::steps_between_attempts::{
+    end_step_between_attempts_in, EndByWakeUp, StepBetweenAttempts,
+};
 use crate::workflow_engine::durable::version_move::{
     end_wake_up_of_unsettled_move, settle_move_replay, MoveReplay, UnsettledMove,
 };
@@ -144,6 +149,7 @@ use crate::workflow_engine::step_events::{
     StepEventScope, StepStateChange,
 };
 use crate::workflow_engine::steps::child_entry_deadline;
+use crate::workflow_engine::stop_notices::owe_stop_notices_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     suspend_before_inline_retry, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
@@ -166,17 +172,6 @@ static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_workflow_run_excl",
     "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
-);
-
-static LOCK_WORKFLOW_RUNS_SHARED_ASC: TypedStatement = TypedStatement::new(
-    "durable_frontier_lock_workflow_runs_shared_asc",
-    "SELECT pg_advisory_xact_lock_shared($1, k) \
-     FROM ( \
-         SELECT DISTINCT horsies.horsies_workflow_run_lock_key(id) AS k \
-         FROM unnest($2::uuid[]) AS u(id) \
-         ORDER BY 1 \
-     ) s",
-    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
@@ -627,12 +622,6 @@ static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid, ParameterType::Timestamptz],
 );
 
-static OWE_RUN_CHANGE: TypedStatement = TypedStatement::new(
-    "durable_frontier_owe_run_change",
-    "SELECT horsies.horsies_owe_run_change($1)",
-    &[ParameterType::Uuid],
-);
-
 static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_unpark_waiting_step_tasks",
     "UPDATE horsies.horsies_attempt_queue \
@@ -679,49 +668,6 @@ static CALL_END_WORKFLOW_RUN: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,
         ParameterType::Bool,
     ],
-);
-
-static CALL_ARM_WAKE_UP: TypedStatement = TypedStatement::new(
-    "durable_frontier_call_arm_wake_up",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, $3, $4, $5, $6, $7) AS status",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Timestamptz,
-        ParameterType::Int4,
-        ParameterType::Uuid,
-    ],
-);
-
-static INSERT_INBOX_COMMAND: TypedStatement = TypedStatement::new(
-    "durable_frontier_insert_inbox_command",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
-         workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
-         kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ( \
-         $1, nextval('horsies.horsies_workflow_run_inbox_seq'), NULL, NULL, NULL, \
-         4::smallint, NULL, $2, NULL, $3 \
-     )",
-    &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int2,
-    ],
-);
-
-static RESOLVE_WORKFLOW_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
-    "durable_frontier_resolve_wake_up_route",
-    "SELECT r.route_id, v.wake_up_priority \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_claim_routes r \
-       ON r.kind = 2 \
-      AND r.workflow_version_id = v.workflow_version_id \
-      AND r.queue_id = v.wake_up_queue_id \
-      AND r.execution_mode = CASE WHEN $2::smallint = 2 THEN 1::smallint ELSE v.execution_mode END \
-     WHERE v.workflow_version_id = $1",
-    &[ParameterType::Int4, ParameterType::Int2],
 );
 
 // ---------------------------------------------------------------------------
@@ -1090,13 +1036,6 @@ struct InboxItemRow {
     other_run_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum ChildCascadeAction {
-    Pause { child_run_id: Uuid },
-    Resume { child_run_id: Uuid },
-    Cancel { child_run_id: Uuid, policy: i16 },
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct LeafNames {
     pub(super) run_leaf: String,
@@ -1110,6 +1049,17 @@ pub(super) struct LeafNames {
 }
 
 impl LeafNames {
+    /// The run of the wake-up `begun` as the parent of its child runs. Pure.
+    fn parent_run(&self, begun: &BegunWakeUp) -> ParentRun<'_> {
+        ParentRun {
+            run: WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            },
+            run_leaf: &self.run_leaf,
+        }
+    }
+
     /// The scope of the step change events that the wake-up `begun` writes.
     pub(super) fn step_event_scope<'leaf>(
         &'leaf self,
@@ -1602,6 +1552,8 @@ impl DurableContext {
             let mut limit_key_digest: Option<Uuid> = None;
             let mut limit_wait_seq: Option<i64> = None;
             let mut queue_state: i16 = 1;
+            let deadline_at_start = resolve_step_deadline(req.deadline, db_now)
+                .map_err(DurableBodyError::InvalidCall)?;
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
@@ -1733,9 +1685,9 @@ impl DurableContext {
                 }
             }
 
-            let (step_deadline, deadline_scope) = resolve_step_deadline(req.deadline, due_at)
-                .map_err(DurableBodyError::InvalidCall)?
-                .columns();
+            let (run_due_at, resolved_deadline) =
+                step_timing(req.deadline, db_now, deadline_at_start, due_at);
+            let (step_deadline, deadline_scope) = resolved_deadline.columns();
 
             let _ = execute_in(
                 &mut tx,
@@ -1758,7 +1710,7 @@ impl DurableContext {
                     .value(&self.wake_up.workflow_run_id())
                     .value(&limit_key_digest)
                     .value(&db_now)
-                    .value(&due_at)
+                    .value(&run_due_at)
                     .value(&task_name_id)
                     .value(&route_id)
                     .value(&options_id)
@@ -2267,6 +2219,8 @@ impl DurableContext {
             let mut limit_key_digest: Option<Uuid> = None;
             let mut limit_wait_seq: Option<i64> = None;
             let mut queue_state: i16 = 1;
+            let deadline_at_start = resolve_child_deadline(req.deadline, run_deadline, db_now)
+                .map_err(DurableBodyError::InvalidCall)?;
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
@@ -2430,8 +2384,13 @@ impl DurableContext {
             )
             .await?;
 
-            let resolved_deadline = resolve_child_deadline(req.deadline, run_deadline, due_at)
-                .map_err(DurableBodyError::InvalidCall)?;
+            let (run_due_at, resolved_deadline) = child_timing(
+                req.deadline,
+                run_deadline,
+                (db_now, deadline_at_start),
+                due_at,
+            );
+            let entry_due_at = first_wake_up_due(due_at, resolved_deadline);
 
             let _ = execute_in(
                 &mut tx,
@@ -2444,7 +2403,7 @@ impl DurableContext {
                     .value(&req_digest)
                     .value(&limit_key_digest)
                     .value(&db_now)
-                    .value(&due_at)
+                    .value(&run_due_at)
                     .value(&child_version_id)
                     .value(&step_seq)
                     .value(&child_seg)
@@ -2468,7 +2427,7 @@ impl DurableContext {
                     .bind()
                     .value(&child_run_id)
                     .value(&limit_key_digest)
-                    .value(&due_at)
+                    .value(&entry_due_at)
                     .value(&parked_at)
                     .value(&limit_wait_seq)
                     .value(&route_id)
@@ -2989,7 +2948,8 @@ impl DurableContext {
             self.wake_up.retention_class_id(),
         );
 
-        let mut cascades: Vec<ChildCascadeAction> = Vec::new();
+        let mut cascades = ChildCascades::default();
+        let mut owes_notices = false;
         let mut newly_cancelled_members: Vec<(i32, DateTime<Utc>, i32)> = Vec::new();
 
         let result = async {
@@ -3186,9 +3146,8 @@ impl DurableContext {
                         if let Some(&mseq) = by_tid.get(&tid) {
                             cancel_step_seqs.push(mseq);
                         }
-                    } else if matches!(st, 3 | 5) {
+                    } else if st == 3 {
                         running_tids.push(tid);
-                        remaining_members += 1;
                     }
                 }
 
@@ -3212,7 +3171,7 @@ impl DurableContext {
                 }
 
                 if !cancel_items.is_empty() {
-                    let batch_out = end_task_run_batch_in_tx(
+                    let batch_out = end_task_runs_in_tx(
                         &mut tx,
                         self.log,
                         Some(self.codec.as_ref()),
@@ -3224,6 +3183,7 @@ impl DurableContext {
                     .map_err(BrokerError::from)?;
 
                     let mut applied_seqs: Vec<i32> = Vec::new();
+                    owes_notices |= batch_out.emitted_notices;
                     for (tid, item_out) in &batch_out.results {
                         if matches!(
                             item_out,
@@ -3233,8 +3193,6 @@ impl DurableContext {
                             if let Some(&mseq) = by_tid.get(tid) {
                                 applied_seqs.push(mseq);
                             }
-                        } else {
-                            remaining_members += 1;
                         }
                     }
 
@@ -3306,15 +3264,26 @@ impl DurableContext {
                         deadline,
                     )
                     .await?;
+                    owe_stop_notices_in(&mut tx, self.log, &running_tids, deadline).await?;
+                    owes_notices = true;
+                }
+
+                // A task member that this call did not end stays open in the journal: its
+                // attempt runs, or its end waits in the inbox for the next wake-up.
+                let ended_now: BTreeSet<i32> = newly_cancelled_members
+                    .iter()
+                    .map(|(mseq, _, _)| *mseq)
+                    .collect();
+                for (mseq, _) in &open_task_members {
+                    if !ended_now.contains(mseq) {
+                        remaining_members += 1;
+                    }
                 }
             }
 
             // Open child workflows: queue cancel cascades; each stays remaining until inbox kind=3 arrives.
             for &(_mseq, cid) in &open_child_members {
-                cascades.push(ChildCascadeAction::Cancel {
-                    child_run_id: cid,
-                    policy: EndingTaskPolicy::IncludeRunning.to_db_code(),
-                });
+                cascades.send(cid, ChildCommand::Cancel(EndingTaskPolicy::IncludeRunning));
                 remaining_members += 1;
             }
 
@@ -3538,17 +3507,20 @@ impl DurableContext {
         match result {
             Ok((step_row, new_open_steps, new_next_rank, finished_now)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
+                crash_site(CrashPoint::AfterFrontierCommit);
+                if owes_notices {
+                    self.note_owed_notices();
+                }
                 if !cascades.is_empty() {
-                    deliver_child_cascades(
+                    Box::pin(deliver_child_cascades(
+                        &self.pool,
                         &mut conn,
                         self.log,
-                        &self.leaves.run_leaf,
-                        self.wake_up.retention_class_id(),
+                        self.leaves.parent_run(self.wake_up.begun()),
                         &cascades,
-                        deadline,
-                    )
+                    ))
                     .await?;
-                    self.emitted_notices = true;
+                    self.note_owed_notices();
                 }
                 for (mseq, ended_at, rank) in newly_cancelled_members {
                     self.cursor.update_step_state(
@@ -4144,8 +4116,6 @@ impl DurableContext {
                 step_seq,
                 task_run_id,
                 error_code,
-                error_message,
-                error_data,
                 stored_envelope,
                 ended_at,
                 ended_rank,
@@ -4177,19 +4147,12 @@ impl DurableContext {
                     step_seq,
                     outcome_kind: 2,
                     error_code_id: None,
-                    error_code: Some(error_code.clone()),
+                    error_code: Some(error_code),
                     envelope: Some(stored_envelope),
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
-                Ok(DurableStepOutcome::Failed {
-                    error_code,
-                    error_message,
-                    error_data,
-                    ended_at: Some(ended_at),
-                    deadline_cause,
-                })
+                self.recorded_step_outcome(step_seq)
             }
             InlineStepOutcome::StoppedByWakeUpTimeLimit {
                 step_seq,
@@ -4405,8 +4368,6 @@ impl DurableContext {
                 step_seq,
                 task_run_id,
                 error_code,
-                error_message,
-                error_data,
                 stored_envelope,
                 ended_at,
                 ended_rank,
@@ -4438,19 +4399,12 @@ impl DurableContext {
                     step_seq,
                     outcome_kind: 2,
                     error_code_id: None,
-                    error_code: Some(error_code.clone()),
+                    error_code: Some(error_code),
                     envelope: Some(stored_envelope),
                     signal_seq: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                let deadline_cause = crate::catalog::DeadlineCause::from_str_code(&error_code);
-                Ok(DurableStepOutcome::Failed {
-                    error_code,
-                    error_message,
-                    error_data,
-                    ended_at: Some(ended_at),
-                    deadline_cause,
-                })
+                self.recorded_step_outcome(step_seq)
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
@@ -4729,6 +4683,23 @@ impl DurableContext {
             Ok(replayed @ ReplayDecision::Replayed(_)) => Ok(replayed),
             Err(mismatch) => Err(self.replay_mismatch_error(mismatch)),
         }
+    }
+
+    /// The outcome of the ended step `step_seq` as its record gives it. The
+    /// record of a failure can hold less than the body raised (a cut message,
+    /// no data over the stored value limit), so the first run of the body reads
+    /// the record too: it gets the outcome that each replay gets.
+    ///
+    /// Errors: a record that cannot be read quarantines the run.
+    fn recorded_step_outcome(&self, step_seq: i32) -> Result<DurableStepOutcome, DurableBodyError> {
+        self.cursor
+            .decode_outcome(
+                step_seq,
+                self.codec.as_ref(),
+                self.root_workflow_run_id,
+                CodecRole::Output,
+            )
+            .map_err(|mismatch| self.replay_mismatch_error(mismatch))
     }
 
     /// The body error of a replay mismatch: the quarantine with its detail.
@@ -5507,14 +5478,14 @@ where
         .saturating_add(phase1_steps_recorded);
 
     if !child_cascades.is_empty() {
-        deliver_child_cascades(
+        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
+        Box::pin(deliver_child_cascades(
+            &pool,
             &mut conn,
             log,
-            &leaves.run_leaf,
-            begun.retention_class_id,
+            leaves.parent_run(begun),
             &child_cascades,
-            deadline,
-        )
+        ))
         .await?;
     }
     let origin = run.run_origin();
@@ -5522,12 +5493,14 @@ where
         true => origin.clone(),
         false => {
             let root = (run.root_workflow_run_id, begun.retention_class_id);
+            // The delivery to many children can use the time of the first phase.
+            let deadline = pool.worker_parent_work_deadline();
             load_root_origin_on(&mut conn, log, &leaves.run_leaf, root, deadline).await?
         }
     };
     drop(conn);
 
-    if emitted_notices {
+    if emitted_notices || !child_cascades.is_empty() {
         NoticePump::poke(&options.notice_pump);
     }
 
@@ -5601,6 +5574,7 @@ where
 
     // If run is ENDING (state 4), drain open steps & children, and finish if open_steps == 0.
     if run.state == 4 {
+        let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
         let outcome = drive_ending_drain(
             &pool,
             log,
@@ -5704,6 +5678,9 @@ where
         let _user_phase = options.phase.enter(WakeUpPhase::ReplayOrUserCode);
         CaughtBody::watching(drive(handle.clone()), handle.clone()).await
     };
+    // The engine writes the end of the turn: a time limit that passes from here
+    // on did not pass in the code of the run.
+    let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
     let body_res = settle_raw_body_end(&handle, raw_end).await;
     let mut ctx = handle.context().lock().await;
     // A refusal of `new_segment` that no call wrote yet is written now.
@@ -6692,10 +6669,11 @@ async fn drive_ending_drain(
                 run.ending_task_policy,
             )?;
             let pol = ending.task_policy().to_db_code();
-            let mut cascades: Vec<ChildCascadeAction> = Vec::new();
+            let mut cascades = ChildCascades::default();
             let mut emitted_notices = false;
             let mut open_wait_seqs_to_delete: Vec<i32> = Vec::new();
             let mut open_task_steps: Vec<(i32, Uuid)> = Vec::new();
+            let mut steps_between_attempts: Vec<StepBetweenAttempts> = Vec::new();
 
             for step in steps_snapshot {
                 if step.state.is_ended() {
@@ -6779,10 +6757,7 @@ async fn drive_ending_drain(
                         let child_policy = meta.when_parent_ends;
                         match child_policy {
                             ChildAtParentEnd::Cancel => {
-                                cascades.push(ChildCascadeAction::Cancel {
-                                    child_run_id: cid,
-                                    policy: pol,
-                                });
+                                cascades.send(cid, ChildCommand::Cancel(ending.task_policy()));
                             }
                             ChildAtParentEnd::KeepRunning => {
                                 // Release the detached child step (`state = 8`)!
@@ -6850,10 +6825,23 @@ async fn drive_ending_drain(
                             }
                         }
                     }
+                    // Its attempts run inside a wake-up of this run, and this
+                    // wake-up drains: no attempt is in flight.
+                    DurableStepKind::InlineTask | DurableStepKind::DatabaseTask => {
+                        let Some(task_run_id) = step.task_run_id else {
+                            return Err(started_step_without_work(
+                                begun.workflow_run_id,
+                                step,
+                                "task_run_id",
+                            ));
+                        };
+                        steps_between_attempts.push(StepBetweenAttempts {
+                            step_seq: step.step_seq,
+                            task_run_id,
+                        });
+                    }
                     // No open work of these kinds is ended by the drain here.
-                    DurableStepKind::InlineTask
-                    | DurableStepKind::DatabaseTask
-                    | DurableStepKind::SignalWait
+                    DurableStepKind::SignalWait
                     | DurableStepKind::RecordedCommand
                     | DurableStepKind::PublishedValue
                     | DurableStepKind::RecordedValue
@@ -6968,7 +6956,7 @@ async fn drive_ending_drain(
                 }
 
                 if !cancel_items.is_empty() {
-                    let batch_out = end_task_run_batch_in_tx(
+                    let batch_out = end_task_runs_in_tx(
                         &mut tx,
                         log,
                         Some(codec),
@@ -7056,7 +7044,30 @@ async fn drive_ending_drain(
                         deadline,
                     )
                     .await?;
+                    owe_stop_notices_in(&mut tx, log, &running_tids, deadline).await?;
+                    emitted_notices = true;
                 }
+            }
+
+            // The limit key locks of the hooks are held in both branches above.
+            for step in steps_between_attempts {
+                end_step_between_attempts_in(
+                    &mut tx,
+                    log,
+                    own_run,
+                    &leaves.steps_leaf,
+                    step,
+                    EndByWakeUp {
+                        run_locked_at: db_now,
+                        ended_rank: run.next_ended_rank,
+                    },
+                    deadline,
+                )
+                .await?;
+                run.next_ended_rank += 1;
+                run.open_steps = (run.open_steps - 1).max(0);
+                drain_ended.push(step.step_seq);
+                emitted_notices = true;
             }
 
             let upd_run_sql = format!(
@@ -7122,14 +7133,13 @@ async fn drive_ending_drain(
     };
 
     if !cascades.is_empty() {
-        deliver_child_cascades(
+        Box::pin(deliver_child_cascades(
+            pool,
             &mut conn,
             log,
-            &leaves.run_leaf,
-            begun.retention_class_id,
+            leaves.parent_run(begun),
             &cascades,
-            deadline,
-        )
+        ))
         .await?;
     }
     drop(conn);
@@ -7428,7 +7438,7 @@ async fn quarantine_durable_run(
 }
 
 // ---------------------------------------------------------------------------
-// Low-level leaf readers & child cascade delivery
+// Low-level leaf readers
 // ---------------------------------------------------------------------------
 
 /// The statement that reads a [`DurableRunRow`].
@@ -7559,17 +7569,12 @@ pub(super) async fn load_durable_run_row_in(
 /// The statement that reads a [`ChildRunRow`].
 const LOAD_CHILD_RUN_ROW: &str = "durable_load_child_run_row";
 
-/// The facts of a child run, of either form, that its durable parent reads:
-/// a graph child holds no segment, so its parent never reads one.
+/// The facts of an ended child run, of either form, that its durable parent
+/// reads: a graph child holds no segment, so its parent never reads one.
 #[derive(Debug, Clone)]
 pub(super) struct ChildRunRow {
     pub(super) id: Uuid,
     pub(super) state: i16,
-    pub(super) workflow_version_id: i32,
-    pub(super) pending_version_id: Option<i32>,
-    pub(super) wake_up_placement: i16,
-    pub(super) run_limit_id: Option<i32>,
-    pub(super) limit_key_digest: Option<Uuid>,
     pub(super) result_or_error: Option<Vec<u8>>,
 }
 
@@ -7584,9 +7589,7 @@ pub(super) async fn load_child_run_row_in(
     deadline: WorkDeadline,
 ) -> Result<Option<ChildRunRow>, BrokerError> {
     let sql = format!(
-        "SELECT \
-             id, state, workflow_version_id, pending_version_id, wake_up_placement, \
-             run_limit_id, limit_key_digest, result_or_error \
+        "SELECT id, state, result_or_error \
          FROM horsies.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2"
     );
@@ -7611,11 +7614,6 @@ pub(super) async fn load_child_run_row_in(
     Ok(Some(ChildRunRow {
         id: get_col(row, LOAD_CHILD_RUN_ROW, "id")?,
         state: get_col(row, LOAD_CHILD_RUN_ROW, "state")?,
-        workflow_version_id: get_col(row, LOAD_CHILD_RUN_ROW, "workflow_version_id")?,
-        pending_version_id: get_col(row, LOAD_CHILD_RUN_ROW, "pending_version_id")?,
-        wake_up_placement: get_col(row, LOAD_CHILD_RUN_ROW, "wake_up_placement")?,
-        run_limit_id: get_col(row, LOAD_CHILD_RUN_ROW, "run_limit_id")?,
-        limit_key_digest: get_col(row, LOAD_CHILD_RUN_ROW, "limit_key_digest")?,
         result_or_error: get_col(row, LOAD_CHILD_RUN_ROW, "result_or_error")?,
     }))
 }
@@ -7839,129 +7837,6 @@ async fn load_active_segment_outcomes_in(
         });
     }
     Ok(out)
-}
-
-async fn deliver_child_cascades(
-    conn: &mut crate::db::PooledConnection,
-    log: StatementLog,
-    run_leaf: &str,
-    retention_class_id: i16,
-    cascades: &[ChildCascadeAction],
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    if cascades.is_empty() {
-        return Ok(());
-    }
-    let mut by_child: BTreeMap<Uuid, ChildCascadeAction> = BTreeMap::new();
-    for &action in cascades {
-        let cid = match action {
-            ChildCascadeAction::Pause { child_run_id }
-            | ChildCascadeAction::Resume { child_run_id }
-            | ChildCascadeAction::Cancel { child_run_id, .. } => child_run_id,
-        };
-        by_child.insert(cid, action);
-    }
-    let child_ids: Vec<Uuid> = by_child.keys().copied().collect();
-
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let res = async {
-        let _ = query_in(
-            &mut tx,
-            log,
-            &LOCK_WORKFLOW_RUNS_SHARED_ASC
-                .bind()
-                .value(&LOCK_NS_WORKFLOW_RUN)
-                .value(&child_ids)
-                .finish(),
-            deadline,
-        )
-        .await?;
-        let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, log, deadline).await?;
-
-        for (cid, action) in by_child {
-            let Some(child_run) =
-                load_child_run_row_in(&mut tx, log, run_leaf, cid, retention_class_id, deadline)
-                    .await?
-            else {
-                continue;
-            };
-            if child_run.state >= 7 {
-                continue;
-            }
-            let (command, policy): (i16, Option<i16>) = match action {
-                ChildCascadeAction::Pause { .. } => (8, None),
-                ChildCascadeAction::Resume { .. } => (7, None),
-                ChildCascadeAction::Cancel { policy, .. } => (3, Some(policy)),
-            };
-            let _ = execute_in(
-                &mut tx,
-                log,
-                &INSERT_INBOX_COMMAND
-                    .bind()
-                    .value(&cid)
-                    .value(&command)
-                    .value(&policy)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-
-            if matches!(child_run.state, 1 | 2 | 4) {
-                let eff_ver = child_run
-                    .pending_version_id
-                    .unwrap_or(child_run.workflow_version_id);
-                let rrows = query_in(
-                    &mut tx,
-                    log,
-                    &RESOLVE_WORKFLOW_WAKE_UP_ROUTE
-                        .bind()
-                        .value(&eff_ver)
-                        .value(&child_run.wake_up_placement)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                if let Some(rrow) = first_row(rrows) {
-                    let route_id: i32 = column(&rrow, &RESOLVE_WORKFLOW_WAKE_UP_ROUTE, "route_id")?;
-                    let prio: i16 =
-                        column(&rrow, &RESOLVE_WORKFLOW_WAKE_UP_ROUTE, "wake_up_priority")?;
-                    let _ = query_in(
-                        &mut tx,
-                        log,
-                        &CALL_ARM_WAKE_UP
-                            .bind()
-                            .value(&cid)
-                            .value(&retention_class_id)
-                            .value(&route_id)
-                            .value(&prio)
-                            .value(&db_now)
-                            .value(&child_run.run_limit_id)
-                            .value(&child_run.limit_key_digest)
-                            .finish(),
-                        deadline,
-                    )
-                    .await?;
-                }
-            }
-        }
-        Ok::<(), BrokerError>(())
-    }
-    .await;
-
-    match res {
-        Ok(()) => {
-            tx.commit(deadline).await.map_err(BrokerError::from)?;
-            Ok(())
-        }
-        Err(err) => {
-            let _ = roll_back(tx, deadline).await;
-            Err(err)
-        }
-    }
 }
 
 /// The quarantine of a task step whose start meets the deployment cause

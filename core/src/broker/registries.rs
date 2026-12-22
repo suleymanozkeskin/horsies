@@ -36,8 +36,10 @@ use conflicts::{
     refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, RunLimitDefinition,
     ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
 };
+use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 
 pub(crate) mod conflicts;
+mod permit_pools;
 
 #[cfg(test)]
 mod tests;
@@ -1416,8 +1418,8 @@ pub async fn takeover_dead_task_registrations(
 /// `registered_by` worker is not live (`dead_at` or `stopped_at` set) and any cluster
 /// setting value differs from `settings`.
 ///
-/// When the compare-and-swap updates the row and `settings.cluster_cap` is set,
-/// the cluster permit pool and stripes are synchronized in the same transaction.
+/// When the compare-and-swap updates the row, the cluster permit pool follows
+/// `settings.cluster_cap` in the same transaction.
 /// Returns `true` if `worker_id` won the compare-and-swap and updated the row.
 pub async fn takeover_dead_cluster_settings(
     client: &mut Client,
@@ -2023,137 +2025,6 @@ async fn ensure_retention_class(
     };
     cache.insert(decl, id);
     Ok(id)
-}
-
-async fn ensure_permit_pool(
-    tx: &Transaction<'_>,
-    kind: PermitPoolKind,
-    queue_id: Option<i16>,
-    permit_limit: i32,
-    configured_stripes: Option<i16>,
-) -> Result<i16, RegistrationError> {
-    let stripe_count = resolve_stripe_count("permit pool", permit_limit, configured_stripes)?;
-    let existing = match kind {
-        PermitPoolKind::Queue => {
-            let qid = queue_id.ok_or(RegistrationError::InvariantBroken(
-                RegistryInvariant::PermitPoolWithoutQueue,
-            ))?;
-            tx.query_opt(
-                "SELECT pool_id, permit_limit, stripe_count \
-                 FROM horsies.horsies_queue_permit_pools \
-                 WHERE kind = 1 AND queue_id = $1",
-                &[&qid],
-            )
-            .await?
-        }
-        PermitPoolKind::Cluster => {
-            tx.query_opt(
-                "SELECT pool_id, permit_limit, stripe_count \
-                 FROM horsies.horsies_queue_permit_pools \
-                 WHERE kind = 2",
-                &[],
-            )
-            .await?
-        }
-    };
-
-    match existing {
-        None => {
-            let pool_id = next_smallint_id(tx, "horsies_queue_permit_pools", "pool_id").await?;
-            let kind_code = kind.as_i16();
-            tx.execute(
-                "INSERT INTO horsies.horsies_queue_permit_pools \
-                     (pool_id, permit_limit, queue_id, kind, stripe_count) \
-                 VALUES ($1, $2, $3, $4, $5)",
-                &[
-                    &pool_id,
-                    &permit_limit,
-                    &queue_id,
-                    &kind_code,
-                    &stripe_count,
-                ],
-            )
-            .await?;
-            for (stripe, capacity) in distribute_permits(permit_limit, stripe_count) {
-                tx.execute(
-                    "INSERT INTO horsies.horsies_queue_permit_stripes \
-                         (pool_id, stripe, capacity, free) \
-                     VALUES ($1, $2, $3, $3)",
-                    &[&pool_id, &stripe, &capacity],
-                )
-                .await?;
-            }
-            Ok(pool_id)
-        }
-        Some(row) => {
-            let pool_id: i16 = row.get(0);
-            let old_limit: i32 = row.get(1);
-            let old_stripes: i16 = row.get(2);
-            if old_limit == permit_limit && old_stripes == stripe_count {
-                return Ok(pool_id);
-            }
-
-            let locked_rows = tx
-                .query(
-                    "SELECT stripe, capacity, free \
-                     FROM horsies.horsies_queue_permit_stripes \
-                     WHERE pool_id = $1 \
-                     ORDER BY stripe ASC \
-                     FOR UPDATE",
-                    &[&pool_id],
-                )
-                .await?;
-            let mut existing_stripes: BTreeMap<i16, (i32, i32)> = BTreeMap::new();
-            for srow in locked_rows {
-                let s: i16 = srow.get(0);
-                let cap: i32 = srow.get(1);
-                let free: i32 = srow.get(2);
-                existing_stripes.insert(s, (cap, free));
-            }
-
-            tx.execute(
-                "UPDATE horsies.horsies_queue_permit_pools \
-                 SET permit_limit = $2, stripe_count = $3 \
-                 WHERE pool_id = $1",
-                &[&pool_id, &permit_limit, &stripe_count],
-            )
-            .await?;
-
-            for (stripe, new_cap) in distribute_permits(permit_limit, stripe_count) {
-                if let Some(&(old_cap, old_free)) = existing_stripes.get(&stripe) {
-                    let held = old_cap - old_free;
-                    let effective_cap = new_cap.max(held);
-                    let new_free = effective_cap - held;
-                    tx.execute(
-                        "UPDATE horsies.horsies_queue_permit_stripes \
-                         SET capacity = $3, free = $4 \
-                         WHERE pool_id = $1 AND stripe = $2",
-                        &[&pool_id, &stripe, &effective_cap, &new_free],
-                    )
-                    .await?;
-                } else {
-                    tx.execute(
-                        "INSERT INTO horsies.horsies_queue_permit_stripes \
-                             (pool_id, stripe, capacity, free) \
-                         VALUES ($1, $2, $3, $3)",
-                        &[&pool_id, &stripe, &new_cap],
-                    )
-                    .await?;
-                }
-            }
-
-            if stripe_count < old_stripes {
-                tx.execute(
-                    "DELETE FROM horsies.horsies_queue_permit_stripes \
-                     WHERE pool_id = $1 AND stripe > $2 AND free = capacity",
-                    &[&pool_id, &stripe_count],
-                )
-                .await?;
-            }
-
-            Ok(pool_id)
-        }
-    }
 }
 
 async fn ensure_task_options(
@@ -2907,7 +2778,7 @@ async fn register_worker_in_tx(
         ids.error_codes.insert(code.clone(), error_code_id);
     }
 
-    // 7. Queues and queue permit pools / stripes.
+    // 7. Queues.
     for q in &req.queues {
         let permit_cap_kind = match q.permit_limit {
             Some(_) => PermitCapKind::Capped,
@@ -2948,34 +2819,9 @@ async fn register_worker_in_tx(
             }
         };
         ids.queues.insert(q.name.clone(), queue_id);
-
-        if let Some(limit) = q.permit_limit {
-            let pool_id = ensure_permit_pool(
-                tx,
-                PermitPoolKind::Queue,
-                Some(queue_id),
-                limit,
-                q.stripe_count,
-            )
-            .await?;
-            ids.queue_permit_pools.insert(q.name.clone(), pool_id);
-        }
     }
 
-    // 8. Cluster permit pool when cluster_cap is set.
-    if let Some(cluster_cap) = req.cluster_settings.cluster_cap {
-        let pool_id = ensure_permit_pool(
-            tx,
-            PermitPoolKind::Cluster,
-            None,
-            cluster_cap.limit,
-            cluster_cap.stripes,
-        )
-        .await?;
-        ids.cluster_permit_pool = Some(pool_id);
-    }
-
-    // 9. Run limits (refuse place_reuse_after / when_full changes; never overwrite max_open).
+    // 8. Run limits (refuse place_reuse_after / when_full changes; never overwrite max_open).
     for limit in &req.run_limits {
         let declared_reuse_us: Option<i64> = match limit.place_reuse_after {
             Some(d) => Some(duration_to_micros("place_reuse_after", d)?),
@@ -3059,7 +2905,7 @@ async fn register_worker_in_tx(
         ids.run_limits.insert(limit.name.clone(), run_limit_id);
     }
 
-    // 10. Task options, task names, attempt routes, and task published value names.
+    // 9. Task options, task names, attempt routes, and task published value names.
     for task in &req.tasks {
         let options_id = ensure_task_options(tx, &task.options, &mut ids.task_options).await?;
         let queue_id = match task.queue_name() {
@@ -3186,7 +3032,7 @@ async fn register_worker_in_tx(
         }
     }
 
-    // 11. Workflows, signal names, and workflow published value names.
+    // 10. Workflows, signal names, and workflow published value names.
     for wf in &req.workflows {
         let form_code = wf.form.as_i16();
         let existing = tx
@@ -3269,7 +3115,7 @@ async fn register_worker_in_tx(
         }
     }
 
-    // 12. Workflow versions Pass 1: resolve/insert version rows (new rows start with
+    // 11. Workflow versions Pass 1: resolve/insert version rows (new rows start with
     //     hook_target_ids = NULL so forward/mutual hook targets satisfy the FK).
     let mut version_states: Vec<RegisteredVersionPass1> =
         Vec::with_capacity(req.workflow_versions.len());
@@ -3414,7 +3260,7 @@ async fn register_worker_in_tx(
         version_states.push(state);
     }
 
-    // 13. Workflow versions Pass 2: write the hook targets (ascending key), then attach or
+    // 12. Workflow versions Pass 2: write the hook targets (ascending key), then attach or
     //     verify hook_target_ids.
     ensure_hook_targets(
         tx,
@@ -3460,7 +3306,7 @@ async fn register_worker_in_tx(
         }
     }
 
-    // 14. Workflow versions Pass 3: wake-up routes + route priorities, wait edges,
+    // 13. Workflow versions Pass 3: wake-up routes + route priorities, wait edges,
     //     and worker-served version memberships.
     let mut served_version_ids = BTreeSet::new();
     for (wv, state) in req.workflow_versions.iter().zip(version_states.iter()) {
@@ -3567,7 +3413,7 @@ async fn register_worker_in_tx(
         .await?;
     }
 
-    // 15. Verify run-limit wait acyclicity across all active source versions.
+    // 14. Verify run-limit wait acyclicity across all active source versions.
     let cycle: Option<String> = tx
         .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
         .await?
@@ -3576,7 +3422,7 @@ async fn register_worker_in_tx(
         return Err(RegistrationError::RunLimitWaitCycle { cycle });
     }
 
-    // 16. Code-owned schedules: upsert declared list, delete unlisted code schedules + state
+    // 15. Code-owned schedules: upsert declared list, delete unlisted code schedules + state
     //     while preserving horsies_schedule_names rows.
     let db_now: Option<DateTime<Utc>> = match req.code_schedules.is_empty() {
         true => None,
@@ -3836,7 +3682,7 @@ async fn register_worker_in_tx(
     )
     .await?;
 
-    // 17. Singleton cluster settings (newest registration wins).
+    // 16. Singleton cluster settings (newest registration wins).
     tx.execute(
         "INSERT INTO horsies.horsies_cluster_settings ( \
              registered_at, stored_value_limit, registered_by, cluster_cap, \
@@ -3865,7 +3711,43 @@ async fn register_worker_in_tx(
     )
     .await?;
 
+    // 17. The permit pools of the queues and of the cluster, last: the claims and the ends of a
+    //     changed pool wait for the commit, and a new pool counts the entries that run now.
+    register_permit_pools(tx, req, &mut ids).await?;
+
     Ok(ids)
+}
+
+/// Writes the permit pools of the declared queues and of the cluster, and
+/// keeps their ids in `ids`.
+async fn register_permit_pools(
+    tx: &Transaction<'_>,
+    req: &RegistrationRequest,
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    let mut declared =
+        BTreeMap::from([(PoolOwner::Cluster, cluster_cap_of(&req.cluster_settings)?)]);
+    for queue in &req.queues {
+        let queue_id = lookup_queue_id(tx, &queue.name, &ids.queues).await?;
+        let cap = DeclaredCap::of(queue.permit_limit, queue.stripe_count)?;
+        let _none = declared.insert(PoolOwner::Queue { queue_id }, cap);
+    }
+    let pool_ids = settle_permit_pools(tx, &declared).await?;
+    ids.cluster_permit_pool = pool_ids.get(&PoolOwner::Cluster).copied();
+    for (name, &queue_id) in &ids.queues {
+        if let Some(&pool_id) = pool_ids.get(&PoolOwner::Queue { queue_id }) {
+            let _none = ids.queue_permit_pools.insert(name.clone(), pool_id);
+        }
+    }
+    Ok(())
+}
+
+/// The declared cap of the cluster.
+fn cluster_cap_of(settings: &ClusterSettingsDeclaration) -> Result<DeclaredCap, RegistrationError> {
+    DeclaredCap::of(
+        settings.cluster_cap.map(|cap| cap.limit),
+        settings.cluster_cap.and_then(|cap| cap.stripes),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -4123,16 +4005,8 @@ async fn takeover_dead_cluster_settings_in_tx(
         .is_some();
 
     if updated {
-        if let Some(cluster_cap) = settings.cluster_cap {
-            let _ = ensure_permit_pool(
-                tx,
-                PermitPoolKind::Cluster,
-                None,
-                cluster_cap.limit,
-                cluster_cap.stripes,
-            )
-            .await?;
-        }
+        let declared = BTreeMap::from([(PoolOwner::Cluster, cluster_cap_of(settings)?)]);
+        let _pool_ids = settle_permit_pools(tx, &declared).await?;
     }
 
     Ok(updated)

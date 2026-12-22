@@ -13,6 +13,7 @@
 )]
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -25,6 +26,9 @@ use crate::broker::ops::list_runs::RunSubject;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
+use crate::broker::workflow_reads::WorkflowStepState;
+use crate::catalog::WorkflowRunState;
+use crate::core::codec::{MAX_INT_DIGITS, MAX_VALUE_JSON_DEPTH};
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
@@ -34,9 +38,12 @@ use crate::workflow_engine::durable::{
     DurableTurnOutcome,
 };
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
-use crate::workflow_engine::port_tests::run_end_support::{durable_spec, queue_entry_of};
+use crate::workflow_engine::port_tests::run_end_support::{
+    durable_spec, queue_entry_of, send_test_signal, step_of,
+};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
 };
@@ -48,6 +55,12 @@ const PLAIN_TASK: &str = "t.plain";
 const GRAPH: &str = "g.tenant";
 const DURABLE: &str = "dur.tenant";
 const KEYED_CHILD: &str = "dur.tenant_child";
+/// A graph whose keyed node 2 takes the whole value of node 1: a run of
+/// [`ORDER_CHILD`], or a signal [`ORDER`].
+const ORDERS: &str = "g.orders";
+const ORDER: &str = "order";
+/// A graph of the default configuration, with no limit.
+const ORDER_CHILD: &str = "wf.child";
 /// The input of every keyed run, and the plain canonical JSON of its key.
 const INPUT: &[u8] = br#"{"tenant":"acme"}"#;
 const KEY_JSON: &[u8] = br#""acme""#;
@@ -83,6 +96,14 @@ async fn harness() -> GraphTestHarness {
             WaitTarget::Task(KEYED_TASK.to_owned()),
             WaitTarget::Workflow(KEYED_CHILD.to_owned()),
         ]))
+        .with_workflow(
+            WorkflowSpecConfig::graph(ORDERS)
+                .with_signal(ORDER, 8)
+                .with_step_definitions(vec![
+                    WaitTarget::Workflow(ORDER_CHILD.to_owned()),
+                    WaitTarget::Task(KEYED_TASK.to_owned()),
+                ]),
+        )
         .with_workflow(
             durable_spec(KEYED_CHILD)
                 .with_run_limit(binding().expect("binding"))
@@ -275,6 +296,149 @@ async fn a_whole_value_keyed_child_workflow_takes_the_key_of_the_real_upstream_v
         stored_key(&h, RunSubject::WorkflowRun(child_id)).await,
         DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, br#""initech""#).limit_key_digest
     );
+    h.teardown().await;
+}
+
+/// A run of the keyed task with the whole value of the node `source`, step 1.
+fn keyed_by_the_value_of(source: GraphNodeSpec) -> GraphBlueprint {
+    let mut keyed = GraphTaskNodeSpec::new(KEYED_TASK);
+    keyed.run_limit_key_field = Some(KEY_FIELD.to_owned());
+    keyed.input_bindings.push(NodeInputBinding::NodeValue {
+        field: String::new(),
+        source_step_seq: 1,
+    });
+    GraphBlueprint {
+        nodes: vec![
+            source,
+            GraphNodeSpec::task(2, "keyed", keyed, vec![GraphEdge::succeeded(1)]),
+        ],
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    }
+}
+
+/// Every value that a step can store gives its key: the value with the most
+/// levels of arrays and objects, and the value with the longest integer.
+#[tokio::test]
+async fn a_node_keyed_by_a_value_at_the_bounds_of_a_stored_value_takes_its_key() {
+    let mut h = harness().await;
+    h.register_builder(GRAPH, 1, |ctx| {
+        // A task with no handler returns its input.
+        let mut source = GraphTaskNodeSpec::new(PLAIN_TASK);
+        source.static_input = Some(ctx.stored_input.clone());
+        let order = GraphNodeSpec::task(1, "order", source, vec![]);
+        Ok(keyed_by_the_value_of(order))
+    });
+    // The object of the value is its first level.
+    let arrays = MAX_VALUE_JSON_DEPTH - 1;
+    let deepest = "[".repeat(arrays) + &"]".repeat(arrays);
+    let longest = "9".repeat(MAX_INT_DIGITS);
+    let mut runs = Vec::new();
+    let mut states = Vec::new();
+    for note in [deepest, longest] {
+        let value = format!(r#"{{"note":{note},"tenant":"acme"}}"#);
+        let run = h.start_graph(GRAPH, 1, value.as_bytes()).await;
+        let _ = h.drive_until_quiescent(None, 50).await;
+        states.push(h.read_run(run, None).await.run.state);
+        runs.push(run);
+    }
+
+    assert_eq!(
+        states,
+        [WorkflowRunState::Completed; 2],
+        "the deepest value, the longest integer"
+    );
+    for run in runs {
+        let keyed = step_task_run(&h, run, 2).await;
+        assert_eq!(
+            stored_key(&h, RunSubject::TaskRun(keyed)).await,
+            DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, KEY_JSON).limit_key_digest
+        );
+    }
+    h.teardown().await;
+}
+
+/// Runs the wake-up of `run` that ends node 1, then the next one: the first
+/// learns the key of node 2 after it took its limit key locks, so node 2 stays
+/// ready; the second locks the key and starts node 2 under it.
+async fn node_2_starts_in_the_slice_that_locks_its_key(h: &GraphTestHarness, run: Uuid) {
+    let turn = h.pump_one_wake_up(None).await;
+    let order = step_of(h, run, "order").await;
+    assert_eq!(order.state, WorkflowStepState::Succeeded, "{turn:?}");
+    let keyed = step_of(h, run, "keyed").await;
+    assert_eq!(keyed.state, WorkflowStepState::Ready, "{turn:?}");
+
+    let turn = h.pump_one_wake_up(None).await;
+    let keyed = step_of(h, run, "keyed").await;
+    assert_eq!(keyed.state, WorkflowStepState::Started, "{turn:?}");
+    let task_run = step_task_run(h, run, 2).await;
+    assert_eq!(
+        stored_key(h, RunSubject::TaskRun(task_run)).await,
+        DeclaredRunLimitBinding::input_field(LIMIT, KEY_FIELD, KEY_JSON).limit_key_digest
+    );
+    assert_eq!(entry_state(h, task_run).await, HOLDS_PLACE);
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+}
+
+/// The key of a node that takes the value of a child is known when the end of
+/// the child is recorded.
+#[tokio::test]
+async fn a_node_keyed_by_the_value_of_a_child_starts_in_the_slice_that_locks_its_key() {
+    let mut h = harness().await;
+    h.register_builder(ORDER_CHILD, 1, |_| {
+        let only = GraphNodeSpec::task(1, "only", GraphTaskNodeSpec::new(PLAIN_TASK), vec![]);
+        Ok(GraphBlueprint {
+            nodes: vec![only],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h.register_builder(ORDERS, 1, |_| {
+        let child = GraphChildNodeSpec::new(ORDER_CHILD);
+        let order = GraphNodeSpec::child(1, "order", child, vec![]);
+        Ok(keyed_by_the_value_of(order))
+    });
+    let run = h.start_graph(ORDERS, 1, b"{}").await;
+    for build in ["the graph", "the child graph"] {
+        let built = h.pump_one_wake_up(None).await;
+        assert!(built.is_some(), "the build of {build}");
+    }
+    let only = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the task of the child");
+    h.finish_running_attempt(&only, TaskHandlerOutcome::ok_bytes(INPUT), None)
+        .await;
+    let ended = h.pump_one_wake_up(None).await;
+    assert!(ended.is_some(), "the wake-up that ends the child run");
+
+    node_2_starts_in_the_slice_that_locks_its_key(&h, run).await;
+    h.teardown().await;
+}
+
+/// The key of a node that takes the payload of a signal is known when the
+/// signal is consumed: here in the build, from the buffer of the run.
+#[tokio::test]
+async fn a_node_keyed_by_the_value_of_a_signal_starts_in_the_slice_that_locks_its_key() {
+    let mut h = harness().await;
+    h.register_builder(ORDERS, 1, |_| {
+        let wait = GraphSignalWaitNodeSpec {
+            signal_name: ORDER.to_owned(),
+            match_key_digest: None,
+            until: GraphTimerTarget::after_duration(Duration::from_secs(3_600)),
+            publish_as: None,
+        };
+        let order = GraphNodeSpec::signal_wait(1, "order", wait, vec![]);
+        Ok(keyed_by_the_value_of(order))
+    });
+    let run = h.start_graph(ORDERS, 1, b"{}").await;
+    let _buffered = send_test_signal(&h, run, ORDERS, ORDER, INPUT)
+        .await
+        .expect("the signal is buffered before the build");
+
+    node_2_starts_in_the_slice_that_locks_its_key(&h, run).await;
     h.teardown().await;
 }
 

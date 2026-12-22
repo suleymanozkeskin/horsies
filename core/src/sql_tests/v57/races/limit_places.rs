@@ -115,6 +115,68 @@ fn completed(fx: &TaskSendFixture, fence: AttemptFence) -> EndTaskRunItem {
     EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()))
 }
 
+/// One batch ends the holder of the place and the first waiter of the line, as
+/// the ending of a workflow run does with its open steps: the place goes to the
+/// next waiter that still runs, and to no run of the batch.
+#[tokio::test]
+async fn a_batch_that_ends_a_holder_and_a_waiter_gives_the_place_to_a_run_that_still_waits() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    register_built_in_codes(&observer).await;
+    let (holder, _holds) = sent(&fx, &limited_item(&fx, "holder")).await;
+    let (first, _waits) = sent(&fx, &limited_item(&fx, "first")).await;
+    let (second, _waits) = sent(&fx, &limited_item(&fx, "second")).await;
+    assert!(holder < first, "the batch ends its items in run id order");
+    end_batch(&fx, &[cancelled(&fx, holder), cancelled(&fx, first)]).await;
+    assert_eq!(place_holder(&observer).await, Some(second));
+    assert_eq!(entry_state(&observer, second).await, Some(1));
+    assert_eq!(
+        key_rows(&observer).await,
+        KeyRows {
+            places_held: 1,
+            waiters: 0,
+            keys: 1
+        }
+    );
+    end_batch(&fx, &[cancelled(&fx, second)]).await;
+    assert_eq!(
+        key_rows(&observer).await,
+        KeyRows {
+            places_held: 0,
+            waiters: 0,
+            keys: 0
+        }
+    );
+}
+
+fn cancelled(fx: &TaskSendFixture, run: Uuid) -> EndTaskRunItem {
+    let cause = CancelTaskRunCause::Operator;
+    let (by, code) = (cause.ended_by(), cause.error_code());
+    EndTaskRunItem::cancelled(run, fx.period_14d_class, by, code)
+}
+
+/// Ends `items` in one batch and commits it.
+async fn end_batch(fx: &TaskSendFixture, items: &[EndTaskRunItem]) {
+    let deadline = fx.core.caller_work_deadline();
+    let mut conn = checkout_batch(&fx.core, checkout_statement(), deadline)
+        .await
+        .expect("a connection");
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .expect("begin");
+    let options = EndBatchOptions::default();
+    let written =
+        end_task_run_batch_in_tx(&mut tx, StatementLog::Off, None, items, options, deadline)
+            .await
+            .expect("the ends");
+    assert!(written
+        .results
+        .iter()
+        .all(|(_, outcome)| outcome.is_applied_or_already()));
+    tx.commit(deadline).await.expect("commit the ends");
+}
+
 #[tokio::test]
 async fn an_arrival_that_waits_for_a_held_end_joins_the_line_behind_the_promoted_waiter() {
     let fx = TaskSendFixture::new().await;

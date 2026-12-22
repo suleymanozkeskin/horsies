@@ -72,6 +72,7 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
     case 'KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT':
     case 'SEAT_OCCUPANT_LEASE_EXPIRED':
     case 'SEAT_DEFECT':
+    case 'DATABASE_CALL_FAILED':
       return 'lost';
   }
 }

@@ -345,15 +345,6 @@ const KNOWN_SITES: &[Known] = &[
         count: 1,
         allowed: Allowed::NotUserValue("the metadata of a call: `op` and `args` members of the wire, and a user value of the args is a slot of the value area"),
     },
-    Known {
-        file: "core/src/workflow_engine/steps/root_dispatch.rs",
-        item: "whole_value_key_text",
-        kind: SiteKind::TypedLetParse,
-        count: 1,
-        allowed: Allowed::NotUserValue(
-            "the run limit key field of an input: only that field is read, through `canonical_key_text_of_value` (a JSON string or a signed 64-bit integer, held exactly; every other value is refused), and the parsed input is dropped; the input keeps its text",
-        ),
-    },
 ];
 
 // ---------------------------------------------------------------------------
@@ -1297,7 +1288,7 @@ fn every_read_into_value_of_active_core_modules_is_listed() {
 
 #[test]
 fn each_listed_site_has_a_reason_and_a_file_of_a_scanned_crate() {
-    assert_eq!(KNOWN_SITES.len(), 25);
+    assert_eq!(KNOWN_SITES.len(), 24);
     for site in KNOWN_SITES {
         assert!(!site.allowed.reason().is_empty(), "{}", site.file);
         assert!(site.count > 0, "{}", site.file);

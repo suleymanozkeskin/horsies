@@ -18,8 +18,9 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
@@ -30,9 +31,14 @@ use crate::broker::registries::{
 };
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::SendOnce;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
+use crate::worker::recovery::{
+    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperRelayInputs,
+    TaskEndDeadWorkerReleaser,
+};
 
 /// One day on the test clock.
 const DAY: Duration = Duration::from_secs(86_400);
@@ -227,4 +233,97 @@ async fn a_finished_row_lands_in_the_leaf_of_its_class() {
         };
         assert_eq!(leaf, want, "class {class}");
     }
+}
+
+/// Sends one task run of the 14 day class under `once` and returns its id.
+async fn send_keyed(fx: &TaskSendFixture, once: SendOnce) -> Uuid {
+    let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"n":1}"#.to_vec());
+    item.once = Some(once);
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    match send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send")
+    .item
+    {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+/// One full reaper pass with its default options.
+async fn full_reaper_pass(fx: &TaskSendFixture) {
+    let releaser = TaskEndDeadWorkerReleaser::new(
+        crate::broker::pools::open_pools_with_held_pump_for_test_url(fx.pool.url()),
+    );
+    let _report = run_reaper_pass(
+        ReaperPassContext {
+            main_pool: &fx.core,
+            session_pool: &fx.core,
+            log: StatementLog::Off,
+            self_worker_id: Some(fx.ids.worker_id),
+            release_hook: &releaser,
+            relay_inputs: ReaperRelayInputs { codec: None },
+            stop: &CancellationToken::new(),
+        },
+        &mut ReaperPassMemory::new(Duration::from_secs(75)),
+        Instant::now(),
+        &ReaperPassOptions::default(),
+    )
+    .await
+    .expect_no_failed_step();
+}
+
+/// Moves the end of the keep window of the key of the ended run `run` to
+/// `days` ago.
+async fn window_ended(fx: &TaskSendFixture, run: Uuid, days: i32) {
+    let moved = sql::query(
+        "UPDATE horsies.horsies_idempotency_keys \
+         SET expires_at = horsies.horsies_now() - make_interval(days => $2) \
+         WHERE subject_id = $1 AND state = 2",
+    )
+    .bind(run)
+    .bind(days)
+    .execute(&fx.pool)
+    .await
+    .expect("move the end of the window")
+    .rows_affected();
+    assert_eq!(moved, 1);
+}
+
+/// The pass deletes a key row whose window ended longer ago than the window of
+/// the request records, which the fixture declares as seven days. A key whose
+/// window ended six days ago, a key inside its window, a key kept forever and
+/// the key of an open run stay.
+#[tokio::test]
+async fn the_pass_deletes_only_the_key_rows_past_their_window() {
+    let fx = TaskSendFixture::new().await;
+    let keyed = |name: &str| SendOnce::new(name, 86_400).expect("a one day key");
+    let past = send_keyed(&fx, keyed("past")).await;
+    let read_by_repeats = send_keyed(&fx, keyed("read by repeats")).await;
+    let inside = send_keyed(&fx, keyed("inside")).await;
+    let forever = send_keyed(&fx, SendOnce::forever("forever").expect("a forever key")).await;
+    let open = send_keyed(&fx, keyed("open")).await;
+    for ended in [past, read_by_repeats, inside, forever] {
+        fx.end_task_run_completed(ended, fx.period_14d_class).await;
+    }
+    window_ended(&fx, past, 8).await;
+    window_ended(&fx, read_by_repeats, 6).await;
+
+    full_reaper_pass(&fx).await;
+
+    let mut left: Vec<Uuid> =
+        sql::query_scalar("SELECT subject_id FROM horsies.horsies_idempotency_keys")
+            .fetch_all(&fx.pool)
+            .await
+            .expect("read the key rows");
+    left.sort();
+    let mut kept = vec![read_by_repeats, inside, forever, open];
+    kept.sort();
+    assert_eq!(left, kept, "the key row of {past} is past its window");
 }

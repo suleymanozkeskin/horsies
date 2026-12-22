@@ -98,6 +98,17 @@ fn child_by_task(dir: &TestDir) -> HashMap<Uuid, String> {
         .collect()
 }
 
+/// The open child that slot 0 of `board` serves.
+fn served_by(board: &PoolBoard) -> Option<ProcessId> {
+    match board.phase(0) {
+        SlotPhase::Serving { pid, runs: _ } => Some(pid),
+        SlotPhase::Booting
+        | SlotPhase::Closing { .. }
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
+    }
+}
+
 async fn stop_shared(pool: SharedPool, spawner: Spawner) {
     let _ = pool.stop(Duration::from_secs(5)).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
@@ -593,7 +604,7 @@ async fn a_child_that_ends_itself_drains_beside_a_replacement() {
         || board.draining_children(0).is_empty(),
     )
     .await;
-    assert!(matches!(board.phase(0), SlotPhase::Serving { pid, .. } if pid == replacement));
+    assert_eq!(served_by(&board), Some(replacement));
     stop_shared(pool, spawner).await;
 }
 
@@ -1115,7 +1126,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
         || board.draining_child(0) == DrainingChild::NoChild,
     )
     .await;
-    assert!(matches!(board.phase(0), SlotPhase::Serving { pid, .. } if pid == replacement));
+    assert_eq!(served_by(&board), Some(replacement));
     assert_eq!(pool.taken().taken, 0);
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
@@ -1246,7 +1257,7 @@ async fn a_child_closed_by_a_second_cancel_drains_beside_a_replacement_that_serv
         || board.draining_child(0) == DrainingChild::NoChild,
     )
     .await;
-    assert!(matches!(board.phase(0), SlotPhase::Serving { pid, .. } if pid == replacement));
+    assert_eq!(served_by(&board), Some(replacement));
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
 }
@@ -1355,7 +1366,7 @@ async fn two_closed_children_drain_beside_one_open_replacement() {
         || board.draining_children(0).is_empty(),
     )
     .await;
-    assert!(matches!(board.phase(0), SlotPhase::Serving { pid, .. } if pid == third));
+    assert_eq!(served_by(&board), Some(third));
     stop_shared(pool, spawner).await;
 }
 

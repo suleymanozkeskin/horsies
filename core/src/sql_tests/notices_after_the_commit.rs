@@ -335,9 +335,10 @@ async fn owe_refuses_what_pg_notify_refuses_and_the_empty_payload() {
 
 /// At a stride id (a multiple of 1024) the write reads the oldest owed id.
 /// One below the bound (65536) the notice is stored; at the bound it is not,
-/// and its channel gets an overflow row. While an overflow row exists, no
-/// notice is stored and each channel gets one row. The drain sends the owed
-/// notices, then one gap notice (the empty payload) per overflowed channel.
+/// and its channel gets an overflow row. While an overflow row exists, each
+/// write reads the bound, and each channel past it gets one row. The drain
+/// sends the owed notices, then one gap notice (the empty payload) per
+/// overflowed channel.
 #[tokio::test]
 async fn at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_channel() {
     let database = BaselineDatabase::create(&[]).await;
@@ -381,6 +382,78 @@ async fn at_the_bound_a_write_overflows_and_the_drain_sends_one_gap_notice_per_c
     assert_eq!(outbox_rows(&session).await, (0, 0));
     owe(&session, "chan_a", "stored again").await;
     assert_eq!(outbox_rows(&session).await, (1, 0), "the overflow ended");
+}
+
+/// Brings the outbox to its bound with one old row, and writes the notice of
+/// `channel` that overflows; commits both.
+async fn overflow(session: &Session, channel: &str) {
+    let oldest: i64 = 1;
+    execute(session, "the oldest row", OLD_ROW_SQL, &[&oldest]).await;
+    let at_bound: i64 = 66_559;
+    execute(session, "next id 66560", SET_NEXT_ID_SQL, &[&at_bound]).await;
+    owe(session, channel, "overflows").await;
+    assert_eq!(outbox_rows(session).await, (1, 1));
+}
+
+/// A write past the bound is covered by the overflow row of its channel. A
+/// drain that runs while that write is open sends the gap notice of the
+/// writes before it; the listener that reads at that notice does not see the
+/// open write. So a drain after its commit sends the gap notice again, and
+/// then no overflow row is left. A new write is stored as soon as the outbox
+/// is drained, also while the open write holds the overflow row.
+#[tokio::test]
+async fn a_write_that_is_open_during_the_drain_of_its_overflowed_channel_gets_its_own_gap_notice() {
+    let database = BaselineDatabase::create(&[]).await;
+    let (writer, drainer) = (database.session().await, database.session().await);
+    let listener = listener(&database).await;
+    overflow(&drainer, "chan_a").await;
+    writer.run_script("BEGIN", "BEGIN").await;
+    owe(&writer, "chan_a", "covered by the overflow row").await;
+
+    let _taken = drain(&drainer, 10).await;
+    assert_eq!(
+        received(&listener).await,
+        [notice("chan_head", "first"), notice("chan_a", "")],
+        "the notices of the committed writes"
+    );
+    owe(&drainer, "chan_b", "stored").await;
+    let held = outbox_rows(&drainer).await;
+
+    writer.run_script("COMMIT", "COMMIT").await;
+    let _taken = drain(&drainer, 10).await;
+    assert_eq!(
+        received(&listener).await,
+        [notice("chan_b", "stored"), notice("chan_a", "")],
+        "the gap notice of the write that committed after the first drain"
+    );
+    assert_eq!(held, (1, 1), "the open write held its overflow row");
+    assert_eq!(outbox_rows(&drainer).await, (0, 0));
+}
+
+/// A transaction that reads one snapshot can see an overflow row that a drain
+/// took since. The write does not fail for it: it adds a row of its own.
+#[tokio::test]
+async fn a_repeatable_read_write_that_sees_a_taken_overflow_row_adds_its_own() {
+    let database = BaselineDatabase::create(&[]).await;
+    let (writer, drainer) = (database.session().await, database.session().await);
+    let listener = listener(&database).await;
+    overflow(&drainer, "chan_a").await;
+    writer
+        .run_script("BEGIN", "BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await;
+    assert_eq!(outbox_rows(&writer).await, (1, 1), "the snapshot");
+    assert_eq!(drain(&drainer, 10).await, (1, 1));
+    let _earlier = received(&listener).await;
+
+    let oldest: i64 = 2;
+    execute(&writer, "an old row", OLD_ROW_SQL, &[&oldest]).await;
+    owe(&writer, "chan_a", "past the bound").await;
+    writer.run_script("COMMIT", "COMMIT").await;
+    assert_eq!(drain(&drainer, 10).await, (1, 1));
+    assert_eq!(
+        received(&listener).await,
+        [notice("chan_head", "first"), notice("chan_a", "")]
+    );
 }
 
 /// Between two stride ids the bound is not read: a write past the bound is

@@ -20,10 +20,9 @@ use crate::broker::outbox::task_caller::{outbox_rerun_with_origin, rerun_in_call
 use crate::broker::outbox::{CallerSendOutcome, DeferredCallRecord, HeldCallOrigin};
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::PrepareSendConfig;
 use crate::core::history::rerun::{
-    prepare_task_rerun_on_pool, to_rerun_command_payload, CallerCommit, CallerRerunOutcome,
-    CallerTransaction, PrepareTaskRerunOutcome,
+    prepare_task_rerun_on_pool, rerun_send_config, to_rerun_command_payload, CallerCommit,
+    CallerRerunOutcome, CallerTransaction, PrepareTaskRerunOutcome,
 };
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
@@ -169,7 +168,7 @@ impl RerunTaskRunInCaller {
         } = target;
         let site = caller_site(CallName::Rerun);
         let prelude = prelude_site(CallName::Rerun);
-        let config = PrepareSendConfig::default().with_codec(codec);
+        let config = rerun_send_config(codec);
         let request = rerun.request();
         let inline = matches!(database, CallerDatabase::Horsies) && request.once.is_none();
         let prepared = match prepare_task_rerun_on_pool(pool, log, request, &config, inline)

@@ -1,7 +1,7 @@
 //! Live PostgreSQL tests for graph dataflow: `node.value()`, `values_of()`,
 //! `node.outcome()`, `outcomes_of()`, `NodeSkipped` inspection without
-//! downstream skipping, arbitrary-precision JSON byte preservation, opaque
-//! custom-`ValueCodec` byte copying without decoding, and atomic `publish_as`.
+//! downstream skipping, arbitrary-precision JSON byte preservation, values
+//! under a custom `ValueCodec`, and atomic `publish_as`.
 
 use std::sync::{Arc, Mutex};
 
@@ -11,15 +11,15 @@ use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome, Workf
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::core::value_codec::{
-    CodecContext, CodecRole, CodecRoot, ValueCodec, CODEC_HEADER_CUSTOM,
+    CodecContext, CodecRole, ValueCodec, ValueCodecError, CODEC_HEADER_CUSTOM,
 };
-use crate::workflow_engine::args_merge::{NodeInputBinding, UpstreamStepOutcome};
+use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::port_tests::support::{
-    plain_stored, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
-    WorkflowSpecConfig, XorCodec,
+    plain_stored, GraphTestHarness, HarnessConfig, SealingCodec, TaskExecContext,
+    TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
 
@@ -212,42 +212,21 @@ async fn a_whole_value_binding_reencodes_its_plain_value_for_the_input_role() {
     h.teardown().await;
 }
 
+/// A named field takes the plain value of an earlier node under a codec: the
+/// input of the node is one value of the input role, which the claim of its
+/// attempt decodes, and the value keeps every digit.
 #[tokio::test]
-async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() {
+async fn a_named_field_takes_the_plain_value_of_an_earlier_node_under_a_codec() {
     let mut h = GraphTestHarness::default_harness().await;
-    let codec = XorCodec::new(0x5A);
-    let secret_payload = br#"{"secret":"do_not_decode_in_engine","n":999}"#;
-
-    let observed_bag_bytes: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
-    let obs_clone = Arc::clone(&observed_bag_bytes);
-
-    h.on_task("t.a", move |_| TaskHandlerOutcome::ok_bytes(secret_payload));
+    let codec = SealingCodec;
+    let secret = br#"{"secret":"sealed","n":123456789012345678901234567890}"#;
+    let claimed: Arc<Mutex<Option<Result<String, ValueCodecError>>>> = Arc::default();
+    let seen = Arc::clone(&claimed);
+    h.on_task("t.a", move |_| TaskHandlerOutcome::ok_bytes(secret));
     h.on_task("t.b", move |ctx: &TaskExecContext| {
-        // Downstream receives an opaque HGI1 input bag containing the EXACT 0x01 ciphertext bytes!
-        let bag = ctx.opaque_bag();
-        let field_entry = bag
-            .fields
-            .iter()
-            .find(|f| f.field == "upstream")
-            .expect("upstream field in HGI1 bag");
-        let copied_bytes = match field_entry.entries.first().expect("one upstream entry") {
-            UpstreamStepOutcome::Succeeded { stored_value, .. } => stored_value.clone(),
-            other => panic!("expected Succeeded opaque entry, got {other:?}"),
-        };
-        *obs_clone.lock().unwrap() = Some(copied_bytes.clone());
-
-        // Consumer decrypts with its own codec and emits a new secret value.
-        assert_eq!(copied_bytes[0], CODEC_HEADER_CUSTOM);
-        let decoded = codec
-            .decode(
-                &copied_bytes[1..],
-                &CodecContext::new(CodecRole::Output, ctx.tree_root),
-            )
-            .unwrap();
-        assert_eq!(decoded, secret_payload);
+        *seen.lock().unwrap() = Some(ctx.claimed_text(&codec));
         TaskHandlerOutcome::ok_bytes(br#"{"final":"encrypted_ok"}"#)
     });
-
     h.register_builder("wf.main", 1, |_| {
         let mut consumer = GraphTaskNodeSpec::new("t.b");
         consumer.input_bindings.push(NodeInputBinding::NodeValue {
@@ -266,22 +245,15 @@ async fn custom_value_codec_bytes_are_copied_opaquely_without_engine_decoding() 
     let run_id = h
         .start_graph_with_codec("wf.main", 1, br#"{"seed":1}"#, Some(&codec))
         .await;
-    // Notice: drive wake-ups with `codec = Some(&codec)` for root input decode during build,
-    // while downstream step assembly NEVER decodes producer's 0x01 output bytes!
     let _ = h.drive_until_quiescent(Some(&codec), 50).await;
 
-    let copied = observed_bag_bytes
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("consumer observed opaque bytes");
-    let expected_cipher = codec.encode(
-        secret_payload,
-        &CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(run_id)),
+    let claimed = claimed.lock().unwrap().clone();
+    assert_eq!(
+        claimed,
+        Some(Ok(
+            r#"{"upstream":{"secret":"sealed","n":123456789012345678901234567890}}"#.to_owned()
+        ))
     );
-    assert_eq!(copied[0], CODEC_HEADER_CUSTOM);
-    assert_eq!(&copied[1..], expected_cipher.as_slice());
-
     let detail = h.read_run(run_id, Some(&codec)).await;
     assert_eq!(detail.run.state, WorkflowRunState::Completed);
     assert_eq!(

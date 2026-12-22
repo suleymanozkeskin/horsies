@@ -1,6 +1,8 @@
-//! Two-session races at the suspend of a durable wake-up and at the timeout
-//! of a graph signal wait: a signal or a step end that meets a held suspend
-//! re-arms the wake-up and is taken once, in both orders.
+//! Two-session races at the suspend of a durable wake-up, at the re-arm of a
+//! graph wake-up and at the timeout of a graph signal wait: a signal or a step
+//! end that meets a held suspend re-arms the wake-up and is taken once, in both
+//! orders, and a step end that waits for the slice of a graph is handled at
+//! once.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,10 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tokio::sync::oneshot;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::harness::{count, wait_until_blocked_by, Holder, LockWait};
+use super::harness::{count, wait_until_blocked_by, wait_until_lock_waiters, Holder, LockWait};
 use super::support::{
     caller_signal, checkout_statement, declared, durable_run_waiting_on, pid_in, signals_fixture,
     until_hour, APPROVAL, DURABLE, GO, GRAPH,
@@ -36,7 +39,7 @@ use crate::workflow_engine::durable::{
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTimerTarget,
+    GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, RunningTestAttempt, TaskHandlerOutcome,
@@ -46,7 +49,7 @@ use crate::workflow_engine::signals::{
     apply_signal_locked_in_tx, commit_signal_tx, lock_run_exclusive_in, send_signal,
     SignalApplyOutcome, SignalDedup, SignalDelivery, SignalSendAnswer,
 };
-use crate::workflow_engine::steps::execute_graph_wake_up;
+use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::wake_up::{
     suspend_wake_up, BegunWakeUp, SuspendWakeUpRequest, WakeUpReleaseOutcome,
 };
@@ -56,6 +59,10 @@ use crate::workflow_engine::wake_up::{
 /// a run refuses a clock more than five minutes from its id.
 const FAST_GRAPH: &str = "wf.sig_fast";
 const FAST_WAIT_SECONDS: i64 = 1;
+
+/// A graph with two tasks beside a sleep of one hour, and a third task that
+/// needs the second one.
+const SLEEP_GRAPH: &str = "wf.sleep_beside";
 
 /// The rounds of the loops that race a sender against a suspend or a timer.
 const STRESS_ROUNDS: usize = 200;
@@ -424,6 +431,109 @@ async fn a_durable_suspend_that_waits_for_a_held_step_end_is_released_and_the_en
         "a step end that commits before the suspend keeps the wake-up"
     );
     assert_the_step_end_is_taken_once(&h, run).await;
+    h.teardown().await;
+}
+
+async fn sleep_graph_fixture() -> GraphTestHarness {
+    let cfg = HarnessConfig::default().with_workflow(WorkflowSpecConfig::graph(SLEEP_GRAPH));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder(SLEEP_GRAPH, 1, |_| {
+        let hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
+        let task = |step_seq, node_id: &str, name: &str, needs| {
+            GraphNodeSpec::task(step_seq, node_id, GraphTaskNodeSpec::new(name), needs)
+        };
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::sleep(1, "sleep", hour, vec![]),
+                task(2, "first", "t.a", vec![]),
+                task(3, "second", "t.b", vec![]),
+                task(4, "third", "t.c", vec![GraphEdge::succeeded(3)]),
+            ],
+            end: GraphEndRule::all_of(
+                Some(4),
+                vec![
+                    GraphEdge::succeeded(1),
+                    GraphEdge::succeeded(2),
+                    GraphEdge::succeeded(4),
+                ],
+            ),
+        })
+    });
+    h
+}
+
+/// A run of [`SLEEP_GRAPH`] with its first task ended and its second task
+/// running, and the wake-up of that end begun.
+async fn sleep_graph_at_its_first_end(
+    h: &GraphTestHarness,
+) -> (Uuid, BegunWakeUp, RunningTestAttempt) {
+    let run = h.start_graph(SLEEP_GRAPH, 1, b"{}").await;
+    let (_, built) = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    assert!(
+        matches!(built, GraphWakeUpOutcome::ReArmed { .. }),
+        "the graph is built and its sleep is open: {built:?}"
+    );
+    let one = h.claim_and_begin_one_task().await.expect("one task runs");
+    let other = h.claim_and_begin_one_task().await.expect("both tasks run");
+    let (first, second) = match one.ctx.task_name == "t.a" {
+        true => (one, other),
+        false => (other, one),
+    };
+    let done = TaskHandlerOutcome::Completed(b"1".to_vec());
+    h.finish_running_attempt(&first, done, None).await;
+    let begun = h.begin_next_wake_up_of(SLEEP_GRAPH).await;
+    (run, begun, second)
+}
+
+/// The slice of a graph wake-up and its re-arm are two transactions. The end
+/// of a step that waits for the slice commits between them: the re-arm finds
+/// it in the inbox and names no later time.
+#[tokio::test]
+async fn a_step_end_that_waits_for_a_graph_slice_is_handled_at_once_and_not_at_the_next_timer() {
+    let h = sleep_graph_fixture().await;
+    let (run, begun, second) = sleep_graph_at_its_first_end(&h).await;
+    let observer = h.db.connect().await;
+    let gate = Holder::connect(h.db.url()).await;
+    gate.lock_run_session(run).await;
+    let (slice_waits, end_the_second) = oneshot::channel::<()>();
+    let (wake_up, (), ()) = tokio::join!(
+        execute_graph_wake_up(
+            &h.pool,
+            StatementLog::Off,
+            None,
+            &begun,
+            &h.builders,
+            h.wake_up_options.clone(),
+            None,
+        ),
+        async {
+            end_the_second.await.expect("the slice waits for the gate");
+            let done = TaskHandlerOutcome::Completed(b"1".to_vec());
+            h.finish_running_attempt(&second, done, None).await;
+        },
+        async {
+            let _slice = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
+            slice_waits.send(()).expect("end the second task");
+            wait_until_lock_waiters(&observer, LockWait::Advisory, 2).await;
+            gate.unlock_run_session(run).await;
+        }
+    );
+    let outcome = wake_up.expect("the wake-up");
+    assert!(
+        matches!(outcome, GraphWakeUpOutcome::ReArmed { .. }),
+        "the slice saw the end of the first task and the open sleep: {outcome:?}"
+    );
+    let (state, due_at) = wake_up_entry(&observer, run)
+        .await
+        .expect("a wake-up entry: the sleep is open");
+    assert_eq!(state, 1, "the entry waits for a claim");
+    assert!(
+        due_at <= database_now(&observer).await,
+        "the end of the second task waits in the inbox, and the entry is due at {due_at}"
+    );
+    let _applied = h.pump_one_wake_up(None).await.expect("the wake-up is due");
+    let third = h.claim_and_begin_one_task().await.expect("the third task");
+    assert_eq!(third.ctx.task_name, "t.c");
     h.teardown().await;
 }
 

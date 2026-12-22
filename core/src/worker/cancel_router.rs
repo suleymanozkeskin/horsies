@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -27,7 +27,7 @@ use crate::broker::error::BrokerError;
 use crate::core::task::AttemptStopCause;
 use crate::db::{CorePool, PayloadEvent, PayloadSubscription};
 use crate::worker::executor::protocol::{
-    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMicros,
+    BoundedText, CancelRunCause, ProcessId, RunLease, RunLeaseMicros, MAX_RUN_LEASE_MICROS,
 };
 use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::Admission;
@@ -164,11 +164,52 @@ impl CancelBell {
     }
 }
 
+/// The seat occupant lease that the beats of the worker gave last. A frame
+/// to a child carries the time that the lease has left when the frame is
+/// sent, so the lease of the child never reaches past the self-stop window
+/// of the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SeatLease {
+    /// No beat runs beside the registry: nothing bounds its children.
+    #[default]
+    NotGiven,
+    /// `left` was left at `at`, on the monotonic clock of the worker.
+    Given { at: Instant, left: Duration },
+}
+
+impl SeatLease {
+    /// The lease with `left` left now; a lease that ended (`None`) has no time
+    /// left.
+    pub fn given_now(left: Option<Duration>) -> Self {
+        Self::Given {
+            at: Instant::now(),
+            left: left.unwrap_or(Duration::ZERO),
+        }
+    }
+
+    /// The lease of a frame that is sent at `now`: the time that is left, cut
+    /// to whole microseconds and to the bound of the frame. A child that
+    /// holds an occupant ends itself at a lease of zero. Pure.
+    pub fn run_lease_at(self, now: Instant) -> RunLease {
+        let Self::Given { at, left } = self else {
+            return RunLease::NotEnforced;
+        };
+        let left = left.saturating_sub(now.saturating_duration_since(at));
+        let micros = u64::try_from(left.as_micros())
+            .unwrap_or(u64::MAX)
+            .min(MAX_RUN_LEASE_MICROS);
+        match RunLeaseMicros::new(micros) {
+            Some(remaining_micros) => RunLease::Until { remaining_micros },
+            None => panic!("the lease of {micros} microseconds is cut to the bound of its frame"),
+        }
+    }
+}
+
 /// Optional child-process control hook attached to a held dispatch so the
 /// liveness beat writer and watchdog can forward seat leases and kill children.
 pub trait HeldChildControl: Send + Sync {
     /// Forwards an updated seat-occupant lease to the child's lease line.
-    fn update_seat_lease(&self, lease: Option<Duration>);
+    fn update_seat_lease(&self, lease: SeatLease);
     /// Sends SIGKILL (or equivalent) to the child during fail-closed self-stop.
     fn kill_for_self_stop(&self) -> bool;
     /// Optional OS process id of the child hosting this seat occupant.
@@ -188,7 +229,7 @@ struct DispatchEntry {
 #[derive(Default)]
 struct LiveDispatchesState {
     closed: bool,
-    current_lease: Option<Duration>,
+    current_lease: SeatLease,
     entries: HashMap<AttemptFenceKey, DispatchEntry>,
 }
 
@@ -338,14 +379,14 @@ impl LiveDispatches {
             .collect()
     }
 
-    /// Reads the current [`RunLease`] to stamp onto a newly dispatched run frame.
+    /// The lease of a run frame that is sent now ([`SeatLease::run_lease_at`]).
     pub fn current_run_lease(&self) -> RunLease {
         let lease = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .current_lease;
-        duration_to_run_lease(lease)
+        lease.run_lease_at(Instant::now())
     }
 
     fn take_stop(&self, key: AttemptFenceKey) -> StopTake {
@@ -378,6 +419,7 @@ impl LiveDispatches {
 
 impl LeaseSink for LiveDispatches {
     fn on_lease_updated(&self, lease: Option<Duration>) {
+        let lease = SeatLease::given_now(lease);
         let controls: Vec<Arc<dyn HeldChildControl>> = {
             let mut guard = self
                 .inner
@@ -393,21 +435,6 @@ impl LeaseSink for LiveDispatches {
         for control in controls {
             control.update_seat_lease(lease);
         }
-    }
-}
-
-/// Converts an optional remaining seat-occupant lease duration into a protocol
-/// [`RunLease`] value.
-pub fn duration_to_run_lease(lease: Option<Duration>) -> RunLease {
-    let Some(duration) = lease else {
-        return RunLease::NotEnforced;
-    };
-    let micros = u64::try_from(duration.as_micros())
-        .unwrap_or(u64::MAX)
-        .max(1);
-    match RunLeaseMicros::new(micros) {
-        Some(remaining_micros) => RunLease::Until { remaining_micros },
-        None => RunLease::NotEnforced,
     }
 }
 
@@ -652,6 +679,16 @@ pub struct HeldOccupants {
     pub wake_ups: LiveWakeUps,
 }
 
+impl HeldOccupants {
+    /// Gives both registries a lease with `left` left now, and forwards it to
+    /// every held child. The boot gives the self-stop window of the worker
+    /// before the first beat commits, so no frame goes out with no lease.
+    pub fn give_lease(&self, left: Option<Duration>) {
+        self.attempts.on_lease_updated(left);
+        self.wake_ups.on_lease_updated(left);
+    }
+}
+
 impl ChildKillHook for HeldOccupants {
     fn kill_held_children(&self, reason: &SelfStopReason, kill_wait: Duration) -> ChildKillOutcome {
         let attempts = self.attempts.kill_held_children(reason, kill_wait);
@@ -694,8 +731,7 @@ impl HeldOccupantsAfterBeat {
 
 impl LeaseSink for HeldOccupantsAfterBeat {
     fn on_lease_updated(&self, lease: Option<Duration>) {
-        self.held.attempts.on_lease_updated(lease);
-        self.held.wake_ups.on_lease_updated(lease);
+        self.held.give_lease(lease);
         self.bell.ring();
     }
 }
@@ -922,7 +958,7 @@ struct WakeUpEntry {
 #[derive(Default)]
 struct LiveWakeUpsState {
     closed: bool,
-    current_lease: Option<Duration>,
+    current_lease: SeatLease,
     entries: HashMap<WakeUpFenceKey, WakeUpEntry>,
 }
 
@@ -1109,13 +1145,15 @@ impl LiveWakeUps {
         self.len() == 0
     }
 
+    /// The lease of a wake-up frame that is sent now
+    /// ([`SeatLease::run_lease_at`]).
     pub fn current_run_lease(&self) -> RunLease {
         let lease = self
             .inner
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .current_lease;
-        duration_to_run_lease(lease)
+        lease.run_lease_at(Instant::now())
     }
 
     fn take_signal(&self, key: WakeUpFenceKey) -> Option<WakeUpSignal> {
@@ -1140,6 +1178,7 @@ impl LiveWakeUps {
 
 impl LeaseSink for LiveWakeUps {
     fn on_lease_updated(&self, lease: Option<Duration>) {
+        let lease = SeatLease::given_now(lease);
         let controls: Vec<Arc<dyn HeldChildControl>> = {
             let mut guard = self
                 .inner

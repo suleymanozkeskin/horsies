@@ -444,7 +444,9 @@ pub const fn decide_solo_probation(
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => {
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => {
             if clamped >= MAX_SUSPECT_COUNT {
                 SoloProbationDecision::IsolatedForLife {
                     next_suspect_count: MAX_SUSPECT_COUNT,

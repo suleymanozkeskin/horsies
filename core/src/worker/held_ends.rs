@@ -68,7 +68,8 @@ pub const HELD_ENDS_BYTE_BOUND: ByteSize = ByteSize::from_mebibytes(512);
 /// Whose end the store holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndSubject {
-    /// The end of an attempt of this task run.
+    /// A write about an attempt of this task run: its end, its release, or
+    /// the begin of its fresh-process confirmation.
     TaskRun(Uuid),
     /// The end of a wake-up of this workflow run.
     WakeUp(Uuid),

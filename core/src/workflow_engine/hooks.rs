@@ -59,6 +59,8 @@ mod pure_tests;
 pub mod read;
 pub mod reference;
 pub mod resolve;
+#[cfg(test)]
+pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
 pub(crate) mod start;
 pub(crate) mod steps;

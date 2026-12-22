@@ -71,7 +71,7 @@ pub(super) fn timed_out(retry: RetryPlacement, cancel: TimeoutCancel) -> Attempt
 struct Failure {
     seat_end: SeatEndCode,
     code: String,
-    message: String,
+    message: Option<String>,
     retry_delay: Option<Duration>,
 }
 
@@ -133,7 +133,7 @@ fn a_task_error_keeps_its_own_code_message_and_data() {
             seat_end: SeatEndCode::BodyEnded,
             exit_facts: None,
             error_code: "CUSTOM_ERR".to_owned(),
-            error_message: "slow down".to_owned(),
+            error_message: Some("slow down".to_owned()),
             error_data: Some(br#"{"after":7}"#.to_vec()),
             retry_delay: None,
             retry_placement: RetryPlacement::SameClass,
@@ -159,7 +159,7 @@ fn a_timeout_reads_as_task_timeout_with_its_text_for_every_cancel() {
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
                 exit_facts: None,
                 error_code: "TASK_TIMEOUT".to_owned(),
-                error_message: "Task timed out after 1000000 microseconds".to_owned(),
+                error_message: Some("Task timed out after 1000000 microseconds".to_owned()),
                 error_data: None,
                 retry_delay: None,
                 retry_placement: RetryPlacement::Isolated,
@@ -226,8 +226,9 @@ fn a_text_that_is_no_task_result_reads_as_return_not_a_task_result() {
         assert!(
             failure
                 .message
-                .starts_with("Undecodable task result envelope"),
-            "{}",
+                .as_deref()
+                .is_some_and(|message| message.starts_with("Undecodable task result envelope")),
+            "{:?}",
             failure.message
         );
         assert_eq!(failure.retry_delay, None, "{text}");

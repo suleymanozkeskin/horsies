@@ -80,10 +80,10 @@ pub const CRON_MONTH_FIRST: i64 = 1;
 /// The last ordinal of the month field of a cron pattern (December).
 pub const CRON_MONTH_LAST: i64 = 12;
 
-/// The first ordinal of the day-of-week field of a cron pattern (Monday).
+/// The first ordinal of the day-of-week field of a cron pattern (Sunday).
 pub const CRON_WEEKDAY_FIRST: i64 = 0;
 
-/// The last ordinal of the day-of-week field of a cron pattern (Sunday).
+/// The last ordinal of the day-of-week field of a cron pattern (Saturday).
 pub const CRON_WEEKDAY_LAST: i64 = 6;
 
 /// The ordinal span of the month field of a cron pattern.
@@ -638,14 +638,23 @@ pub enum Month {
     December,
 }
 
-/// Canonical ordinal for enum-domain cron fields.
+/// Canonical ordinal for enum-domain cron fields: the number of the value in
+/// a crontab text.
 ///
-/// Month is January=1..December=12; Weekday is Monday=0..Sunday=6 (matching
-/// `chrono::Weekday::num_days_from_monday`). A single source of truth shared by
+/// Month is January=1..December=12; Weekday is Sunday=0..Saturday=6 (matching
+/// `chrono::Weekday::num_days_from_sunday`). A single source of truth shared by
 /// validation and the scheduler matcher.
 pub trait CronOrdinal: Copy {
     /// Ordinal value used for range/step semantics.
     fn cron_ordinal(self) -> i64;
+
+    /// The ordinal of this value as the last value of a range that starts at
+    /// `start`: a week that starts after Sunday ends with the Sunday 7.
+    fn ordinal_as_range_end(self, start: Self) -> i64;
+
+    /// The ordinal in the domain of the field of the ordinal `reached` in a
+    /// range: the Sunday 7 is the Sunday 0.
+    fn domain_ordinal(reached: i64) -> i64;
 }
 
 impl CronOrdinal for Month {
@@ -665,19 +674,43 @@ impl CronOrdinal for Month {
             Month::December => 12,
         }
     }
+
+    fn ordinal_as_range_end(self, _start: Self) -> i64 {
+        self.cron_ordinal()
+    }
+
+    fn domain_ordinal(reached: i64) -> i64 {
+        reached
+    }
 }
+
+/// The days of a week: the ordinal of the Sunday that ends a week.
+const CRON_WEEKDAYS: i64 = CRON_WEEKDAY_LAST + 1;
 
 impl CronOrdinal for Weekday {
     fn cron_ordinal(self) -> i64 {
         match self {
-            Weekday::Monday => 0,
-            Weekday::Tuesday => 1,
-            Weekday::Wednesday => 2,
-            Weekday::Thursday => 3,
-            Weekday::Friday => 4,
-            Weekday::Saturday => 5,
-            Weekday::Sunday => 6,
+            Weekday::Sunday => 0,
+            Weekday::Monday => 1,
+            Weekday::Tuesday => 2,
+            Weekday::Wednesday => 3,
+            Weekday::Thursday => 4,
+            Weekday::Friday => 5,
+            Weekday::Saturday => 6,
         }
+    }
+
+    fn ordinal_as_range_end(self, start: Self) -> i64 {
+        let ends_a_week_after_its_start =
+            self.cron_ordinal() == CRON_WEEKDAY_FIRST && start.cron_ordinal() != CRON_WEEKDAY_FIRST;
+        match ends_a_week_after_its_start {
+            true => CRON_WEEKDAYS,
+            false => self.cron_ordinal(),
+        }
+    }
+
+    fn domain_ordinal(reached: i64) -> i64 {
+        reached % CRON_WEEKDAYS
     }
 }
 
@@ -925,7 +958,7 @@ fn validate_enum_terms<T: CronOrdinal + std::fmt::Debug>(
                 if *step == 0 {
                     return Err(invalid_cron_field(field, "range step must be >= 1"));
                 }
-                if start.cron_ordinal() > end.cron_ordinal() {
+                if start.cron_ordinal() > end.ordinal_as_range_end(*start) {
                     return Err(invalid_cron_field(
                         field,
                         &format!(
@@ -1097,9 +1130,9 @@ pub fn expand_enum_field<T: CronOrdinal>(
             CronEnumTerm::EnumRange { start, end, step } => {
                 let step = (*step as i64).max(1);
                 let mut value = start.cron_ordinal();
-                let end = end.cron_ordinal();
+                let end = end.ordinal_as_range_end(*start);
                 while value <= end {
-                    result.insert(value);
+                    result.insert(T::domain_ordinal(value));
                     value += step;
                 }
             }

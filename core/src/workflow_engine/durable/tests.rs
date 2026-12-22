@@ -136,6 +136,9 @@ impl DurableFixture {
                     BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
                         .as_str()
                         .to_owned(),
+                    BuiltInCode::InlineStepStoppedByDatabaseFailure
+                        .as_str()
+                        .to_owned(),
                     BuiltInCode::ResultTooLarge.as_str().to_owned(),
                     "APP_DECLARED_ERR".to_owned(),
                 ],
@@ -1529,13 +1532,15 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     let body_started = Arc::new(tokio::sync::Notify::new());
     let body_started_in = Arc::clone(&body_started);
     let tight_opts = DurableRunOptions {
-        wake_up_time_limit: Duration::from_millis(120),
+        // The limit counts from the start of the wake-up: the begin of the step
+        // must fit in it on a loaded host, or the body never starts.
+        wake_up_time_limit: Duration::from_secs(2),
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let pool = Arc::clone(&fx.pool);
 
-    let turn = tokio::spawn(async move {
+    let mut turn = tokio::spawn(async move {
         run_durable_wake_up(pool, StatementLog::Off, &begun, &tight_opts, |ctx| {
             let body_started_in = Arc::clone(&body_started_in);
             Box::pin(async move {
@@ -1564,7 +1569,10 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     // Wait until the inline body is running under WakeUpPhase::InlineStep, then
     // lock the workflow run row on a separate connection so the step's
     // `finish_inline_failure_tx` blocks deterministically on Postgres.
-    body_started.notified().await;
+    tokio::select! {
+        () = body_started.notified() => {}
+        ended = &mut turn => panic!("the wake-up ended before the inline body started: {ended:?}"),
+    }
     let lock_client = fx.db.client();
     lock_client.batch_execute("BEGIN").await.unwrap();
     let _locked = lock_client

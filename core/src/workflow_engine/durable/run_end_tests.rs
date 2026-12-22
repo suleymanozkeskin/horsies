@@ -505,6 +505,69 @@ async fn a_return_leaves_a_sent_run_running() {
 }
 
 // ---------------------------------------------------------------------------
+// The members of a `stop_steps`
+// ---------------------------------------------------------------------------
+
+/// Stops the step `t.slow` and opens a new segment, which needs every step of
+/// the segment ended.
+fn stops_and_goes_on(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let step = ctx
+            .start_task(DurableTaskRequest::new("t.slow", b"1".to_vec()))
+            .await?;
+        ctx.stop_steps(&[step]).await?;
+        ctx.new_segment(b"{}".to_vec(), None)
+    })
+}
+
+/// The attempt of a member can end while the body runs. Its end then waits in
+/// the inbox, and the member is open in the journal: `stop_steps` waits for it.
+#[tokio::test]
+async fn a_stop_of_a_step_whose_end_waits_in_the_inbox_waits_until_the_step_ended() {
+    let h = harness().await;
+    let run = h.start_graph(MAIN, 1, b"{}").await;
+    let begun = try_begin_wake_up_of(&h, MAIN)
+        .await
+        .expect("the first wake-up of the run");
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let first_turn = run_begun(&h, &begun, move |ctx| {
+        Box::pin(async move {
+            let step = ctx
+                .start_task(DurableTaskRequest::new("t.slow", b"1".to_vec()))
+                .await?;
+            let _ = started_tx.send(());
+            let _ = release_rx.await;
+            ctx.stop_steps(&[step]).await?;
+            ctx.new_segment(b"{}".to_vec(), None)
+        })
+    });
+    let (report, _ended) = tokio::join!(first_turn, async {
+        started_rx.await.expect("the step is started");
+        let ended = finish_next_attempt(&h).await;
+        release_tx.send(()).expect("release the body");
+        ended
+    });
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+        "the stop waits for the end in the inbox: {:?}",
+        report.outcome
+    );
+
+    let second = h.durable_turn_of(MAIN, stops_and_goes_on).await;
+    assert!(
+        matches!(
+            second.outcome,
+            DurableTurnOutcome::NewSegment { new_segment: 2, .. }
+        ),
+        "the new segment opens after the stop: {:?}",
+        second.outcome
+    );
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Active);
+    h.teardown().await;
+}
+
+// ---------------------------------------------------------------------------
 // Run limits of steps and children
 // ---------------------------------------------------------------------------
 
