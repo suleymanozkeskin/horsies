@@ -283,19 +283,23 @@ A step that the record holds is not run again. A step that was started before a 
 
 Replay needs a body that makes the same calls in the same order, given the same recorded answers. The body therefore:
 
-- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value.
+- reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value. The first run and each replay give the value as the record holds it, read back as the return type of `compute`. A function that names no return type (a `lambda`) gives plain JSON: a dataclass comes back as a `dict`.
 - does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 
-`horsies check` scans the body for direct reads of a clock, randomness, files and the network. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+`horsies check` scans the body for reads of a clock, randomness, the environment and files, for calls of the network and of a database, for threads and asyncio tasks, for a loop over a set, and for a handler that catches `BaseException`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
-The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+The body scan reads the source of the body, and of each plain function that the body gives its context. It finds a call by the function that the name means, so renamed imports of the module do not hide it. It cannot see a call through other helpers, through type aliases or through a name that the body binds itself (an import inside the body too), and it cannot see a body whose source it cannot read. The scan runs no code of the app, so it does not see an object that a property or the `__getattr__` of a module gives. A step or child call that the scan cannot name needs `waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 
 ## Declare Wait Targets
 
 The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waits_on`. `waits_on=(task_or_workflow, ...)` on `@horsies.durable_function` declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function. `@horsies.graph` accepts `waits_on` too.
 
 `horsies check` and `AsyncHorsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waits_on`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waits_on`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+`horsies check` does not compare `waits_on` with the calls of the body. A step to a target outside the list quarantines the run with `STEP_NOT_IN_DEFINITIONS`. A non-empty `waits_on` also turns off the `WAIT_TARGETS_NOT_DECLARED` refusal for every call that the scan cannot name.
+
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 <!-- check: skip partial -- shows a step chosen by a helper and its declared wait target -->
 ```python
@@ -308,10 +312,12 @@ The wait edges of a durable function version are the tasks and child workflows t
 )
 async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResult[Receipt, OrderError]:
     picked = pick_card_task(order)
-    outcome = await ctx.run_step(picked, order)
-    if isinstance(outcome, Completed):
-        return Ok(Receipt(order.order_id))
-    return Err(OrderRefused(order_id=order.order_id))
+    match await ctx.run_step(picked, order):
+        case Completed():
+            return Ok(Receipt(order.order_id))
+        case failed:
+            ignore(failed)  # every failure of the step gives the one error of this function
+            return Err(OrderRefused(order_id=order.order_id))
 ```
 
 ## The Calls of the Context
