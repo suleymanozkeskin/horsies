@@ -18,16 +18,15 @@ use super::filter::{
     RunsBefore, TaskRunScope, TaskTarget, WorkflowRunScope, WorkflowTarget,
 };
 use super::statements::{
-    CHILDREN_OF, LIVE_TASK_RUNS, NOT_COMPLETED_WORKFLOW_RUNS, OPEN_WORKFLOW_RUNS, STEPS_OF,
-    TASK_RERUNS, TASK_RUNS, WORKFLOW_RERUNS, WORKFLOW_RUNS,
+    CHILDREN_OF, LIVE_TASK_RUNS, NOT_COMPLETED_WORKFLOW_RUNS, STEPS_OF, TASK_RERUNS, TASK_RUNS,
+    WORKFLOW_RERUNS, WORKFLOW_RUNS,
 };
 use super::summary::{decode_summary, RunForm, RunState, RunSummary};
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::repeat::FeedPositionText;
-use crate::catalog::{QuarantineReason, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
+use crate::catalog::{QuarantineReason, TaskRunStateCode, WorkflowRunState};
 use crate::core::defaults::LIVE_SCAN_MAXIMUM;
-use crate::core::history::periods::boundary_uuid_from_millis;
 use crate::core::history::reads::pages::PageRequestError;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{BoundStatement, CorePool, Row, TypedStatement};
@@ -152,39 +151,6 @@ fn before_of(before: RunsBefore) -> Option<DateTime<Utc>> {
     match before {
         RunsBefore::NoBound => None,
         RunsBefore::Before(at) => Some(at),
-    }
-}
-
-/// The lowest id whose birth time is not before the bound; none with no
-/// bound. An id holds its birth time in whole milliseconds. A bound before
-/// 1970 is before every id.
-pub(super) fn first_id_not_before(before: RunsBefore) -> Option<Uuid> {
-    match before {
-        RunsBefore::NoBound => None,
-        RunsBefore::Before(at) => {
-            let whole = at.timestamp_millis();
-            let part_left = i64::from(at.timestamp_subsec_nanos() % 1_000_000 != 0);
-            let millis = u64::try_from(whole.saturating_add(part_left)).unwrap_or(0);
-            Some(boundary_uuid_from_millis(millis))
-        }
-    }
-}
-
-/// The list statement of `scope`: the walk of the open runs for a state of a
-/// run that did not end, the walk of every run for the others.
-pub(super) fn workflow_runs_statement(scope: WorkflowRunScope) -> &'static TypedStatement {
-    match scope {
-        WorkflowRunScope::InState(
-            WorkflowRunStateCode::Active
-            | WorkflowRunStateCode::Paused
-            | WorkflowRunStateCode::Quarantined
-            | WorkflowRunStateCode::Ending
-            | WorkflowRunStateCode::QuarantinedWhileEnding
-            | WorkflowRunStateCode::QuarantinedWhilePaused,
-        ) => &OPEN_WORKFLOW_RUNS,
-        WorkflowRunScope::InState(WorkflowRunStateCode::Ended)
-        | WorkflowRunScope::EveryRun
-        | WorkflowRunScope::EndedAs(_) => &WORKFLOW_RUNS,
     }
 }
 
@@ -435,10 +401,8 @@ async fn workflow_runs(
     let (run, class) = id_cursor_parts(request.after)?;
     let (name, version) = name_of_workflow(target);
     let states = workflow_state_codes(scope);
-    let first_left_out = first_id_not_before(before);
     let (before, limit) = (before_of(before), fetch_rows(request));
-    let statement = workflow_runs_statement(scope);
-    let bound = statement
+    let bound = WORKFLOW_RUNS
         .bind()
         .value(&name)
         .value(&version)
@@ -447,9 +411,8 @@ async fn workflow_runs(
         .value(&run)
         .value(&class)
         .value(&limit)
-        .value(&first_left_out)
         .finish();
-    let rows = fetch(pool, log, statement, bound).await?;
+    let rows = fetch(pool, log, &WORKFLOW_RUNS, bound).await?;
     let (page, more) = split_page(rows.rows, request.size());
     let next = next_cursor(&page, more, after_id);
     Ok(finish_page(
