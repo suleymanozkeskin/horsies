@@ -94,7 +94,7 @@ def _no_stop() -> bool:
 class LineWriter:
     """Writes the lines of one body, and of the work that it leaves, into the file of its run."""
 
-    __slots__ = ('_case', '_run', '_number', '_path', '_stop_is_requested', '_saw_the_request')
+    __slots__ = ('_case', '_run', '_number', '_path', '_stop_is_requested', '_stopped_at')
 
     def __init__(
         self, path: Path, *, case: str, run: str, number: int, stop_is_requested: Callable[[], bool] = _no_stop
@@ -104,7 +104,7 @@ class LineWriter:
         self._run = run
         self._number = number
         self._stop_is_requested = stop_is_requested
-        self._saw_the_request = False
+        self._stopped_at: list[float] = []
 
     @staticmethod
     def of_the_next_body(path: Path, *, case: str, run: str) -> LineWriter:
@@ -127,11 +127,20 @@ class LineWriter:
         earlier = {line.pid for line in lines_of(self._path) if line.run == self._run}
         self.write(Mark.STARTS, beside=tuple(pid for pid in sorted(earlier) if lives(pid)))
 
+    def is_stopped(self, mark: Mark) -> None:
+        """Writes what stopped the body: a request, a cancel or a refusal."""
+        self._stopped_at.append(time.monotonic())
+        self.write(mark)
+
     def runs(self) -> None:
-        if not self._saw_the_request and self._stop_is_requested():
-            self._saw_the_request = True
-            self.write(Mark.REQUEST)
+        # The first stop is the one that a body can read. After a cancel it asks no more.
+        if not self._stopped_at and self._stop_is_requested():
+            self.is_stopped(Mark.REQUEST)
         self.write(Mark.RUNS)
+
+    def _went_on_for(self, seconds: float) -> bool:
+        """Whether the body went on for `seconds` after its last stop."""
+        return bool(self._stopped_at) and time.monotonic() - self._stopped_at[-1] >= seconds
 
     @contextlib.contextmanager
     def until_the_end(self) -> Generator[None]:
@@ -148,7 +157,7 @@ class LineWriter:
             try:
                 await asyncio.sleep(BETWEEN_TWO_LINES)
             except asyncio.CancelledError:
-                self.write(Mark.CANCEL)
+                self.is_stopped(Mark.CANCEL)
                 raise
             self.runs()
 
@@ -156,17 +165,33 @@ class LineWriter:
         """Runs for `seconds`, whatever cancels come."""
         until = time.monotonic() + seconds
         while time.monotonic() < until:
-            try:
-                await asyncio.sleep(BETWEEN_TWO_LINES)
-            except asyncio.CancelledError:  # kein-slop: ignore[no-swallowed-failure] -- the body of the case ignores every cancel: the suite checks what ends it
-                self.write(Mark.CANCEL)
-                continue
-            self.runs()
+            await self._run_on()
+
+    async def run_on_after_its_stop(self, seconds: float, *, at_most: float) -> None:
+        """Runs until `seconds` after its last stop, whatever stops come. With no stop it runs for `at_most`."""
+        until = time.monotonic() + at_most
+        while time.monotonic() < until and not self._went_on_for(seconds):
+            await self._run_on()
+
+    async def _run_on(self) -> None:
+        try:
+            await asyncio.sleep(BETWEEN_TWO_LINES)
+        except asyncio.CancelledError:  # kein-slop: ignore[no-swallowed-failure] -- the body of the case ignores every cancel: the suite checks what ends it
+            self.is_stopped(Mark.CANCEL)
+            return
+        self.runs()
 
     def block_for(self, seconds: float) -> None:
         """Runs for `seconds` on the thread of the caller."""
         until = time.monotonic() + seconds
         while time.monotonic() < until:
+            time.sleep(BETWEEN_TWO_LINES)
+            self.runs()
+
+    def block_after_its_stop(self, seconds: float, *, at_most: float) -> None:
+        """`run_on_after_its_stop` on the thread of the caller."""
+        until = time.monotonic() + at_most
+        while time.monotonic() < until and not self._went_on_for(seconds):
             time.sleep(BETWEEN_TWO_LINES)
             self.runs()
 

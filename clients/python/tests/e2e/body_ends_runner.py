@@ -19,7 +19,7 @@ import psycopg
 import horsies
 from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import body_ends_programs as programs
-from tests.e2e.body_ends_cases import BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
+from tests.e2e.body_ends_cases import Beside, BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
 from tests.e2e.body_ends_checks import (
     SEAT_IS_TAKEN_WITHIN,
     StartedBeside,
@@ -29,11 +29,13 @@ from tests.e2e.body_ends_checks import (
 from tests.e2e.body_ends_lines import FILE_OF_LINES, Body, LineReader, lives
 from tests.e2e.body_ends_programs import Crew, DurableRun, StepOfARun, TaskRun, Work
 from tests.e2e.scenarios.harness import WorkerProcess, Workers, open_app, serving_worker_id, when_range_open
-from tests.e2e.scenarios.invariants import events_of, history, steps, task_run_id_of_step
+from tests.e2e.scenarios.invariants import HistoryEvents, events_of, history, steps, task_run_id_of_step
 
 RUN_ENDS_WITHIN: Final[timedelta] = timedelta(seconds=60)
 """How long a run of a case may take on a loaded machine. The longest one needs about 15 s: the time limit of a wake-up, its
 cancel grace of 5 s, a new child, and the next wake-up."""
+RUN_ENDS_AFTER_A_DRAIN_WITHIN: Final[timedelta] = timedelta(seconds=180)
+"""The same for a run that waits for a drain: another worker starts first, and the body waits for its stop up to 150 s."""
 BODY_STARTS_WITHIN: Final[float] = 30.0
 WORKER_ENDS_WITHIN: Final[float] = 30.0
 CHILD_ENDS_WITHIN: Final[float] = 30.0
@@ -46,6 +48,13 @@ BETWEEN_TWO_FOLLOWERS: Final[float] = 0.3
 """Seconds. Engine tuning: more followers find a seat that is free too early sooner, and take more seats from the cases."""
 WAITING_FOR_EACH_SEAT: Final[int] = 2
 """Followers that wait beside those that hold a seat. While one of them learns of its end and is sent again, the other waits."""
+LINES_OF_WORKERS: Final[tuple[tuple[Crew, ...], ...]] = (
+    (Crew.ONE_SEAT,),
+    (Crew.MAIN, Crew.SHORT_WAKE_UPS),
+    (Crew.TWO_SEATS, Crew.DRAINS),
+)
+"""The workers of a line run one after the other, and the lines beside each other. The start of a child takes about a second of
+a processor: with all workers at once, a case that waits for a new child would wait for the children of the others first."""
 CASES_AT_ONCE: Final[int] = 6
 """The cases that the main worker runs beside each other. It has more seats of each kind than these cases need."""
 
@@ -65,10 +74,10 @@ class Showing:
 
 
 def showings_of(cases: Sequence[Case]) -> tuple[Showing, ...]:
-    in_two_seats = (*programs.cases_beside_a_neighbour(cases), *programs.cases_that_leave_work_in_a_child_that_stays(cases))
+    in_two_seats_too = programs.cases_that_leave_work_in_a_child_that_stays(cases)
     return (
         *(Showing(case, crew) for case in cases for crew in programs.crews_of(case)),
-        *(Showing(case, Crew.TWO_SEATS) for case in in_two_seats),
+        *(Showing(case, Crew.TWO_SEATS) for case in in_two_seats_too),
     )
 
 
@@ -77,17 +86,24 @@ def showings_of(cases: Sequence[Case]) -> tuple[Showing, ...]:
 
 @dataclass(frozen=True)
 class EndedAt:
-    """The recorded end of what held the seat of the first body: its attempt, or its wake-up."""
+    """The first recorded end of what the first body worked for: its attempt, its wake-up, or its run."""
 
     at: float
 
 
 @dataclass(frozen=True)
 class EndComesFirst:
-    """The end is recorded while the body may still run: the cancel of an operator, and the end of the run of a durable body."""
+    """The body ended its run. The run ends at once, and the seat waits for the work that the body left."""
 
 
-type RecordedEnd = EndedAt | EndComesFirst
+@dataclass(frozen=True)
+class WakeUpGoesOn:
+    """The body has no recorded end: the next body ran in the same wake-up. `ended_at`: the end of that wake-up."""
+
+    ended_at: float
+
+
+type RecordedEnd = EndedAt | EndComesFirst | WakeUpGoesOn
 
 
 @dataclass(frozen=True)
@@ -167,8 +183,8 @@ def _end_of_run(outcome: object) -> str:  # SAFETY: a wait answers one closed un
             return str(outcome)
 
 
-def _recorded(case: Case, ended_at: datetime) -> RecordedEnd:
-    return EndComesFirst() if case.stop is Stop.OPERATOR_CANCEL else EndedAt(ended_at.timestamp())
+def events_with_times[E: horsies.WorkflowRunEvent](events: HistoryEvents, kind: type[E]) -> list[tuple[datetime, E]]:
+    return [(at, event) for at, event in events if isinstance(event, kind)]
 
 
 def _statements_of(url: str, run: str) -> tuple[int, ...]:
@@ -186,6 +202,7 @@ class CrewRun:
 
     crew: Crew
     app: horsies.AsyncHorsies
+    workers: Workers
     worker: WorkerProcess
     database_url: str
     reader: LineReader
@@ -215,7 +232,7 @@ class CrewRun:
             return NotSeen(f'{type(failed).__name__}: {failed}')
 
     async def _run(self, case: Case) -> Sight:
-        if self.crew is Crew.TWO_SEATS and case.does is Does.GOES_ON_FOR_A_TIME:
+        if case.beside is Beside.A_RUN_WITH_TIME:
             await self._start_a_neighbour(case)
         work = Work(case=case.id, run=case.id, does=case.does, path=self._path(case.id))
         program = programs.program_of(case)
@@ -226,23 +243,20 @@ class CrewRun:
                 sent = await when_range_open(lambda: self.app.send(task, work))
                 assert isinstance(sent, horsies.Sent), sent
                 await self._stop(case, sent.run)
-                end = _end_of_run(await self.app.wait(sent.run, max_wait=RUN_ENDS_WITHIN))
+                end = _end_of_run(await self.app.wait(sent.run, max_wait=self._run_ends_within()))
                 attempt = await self._first_attempt(sent.run)
-                first_end, recorded = _code_of(attempt), _recorded(case, attempt.end.ended_at)
+                first_end, recorded = _code_of(attempt), EndedAt(attempt.end.ended_at.timestamp())
             case StepOfARun(function=function):
                 run = await self._started(function, work)
-                end = _end_of_run(await self.app.wait(run, max_wait=RUN_ENDS_WITHIN))
+                end = _end_of_run(await self.app.wait(run, max_wait=self._run_ends_within()))
                 step = next(iter(await steps(self.app, run)))
-                first_end = _code_of(await self._first_attempt(horsies.TaskRunRef.of_id(task_run_id_of_step(step))))
-                recorded = _recorded(case, (await self._first_wake_up(run)).ended_at)
+                attempt = await self._first_attempt(horsies.TaskRunRef.of_id(task_run_id_of_step(step)))
+                first_end, recorded = _code_of(attempt), EndedAt(await self._end_of_a_step(case, run, attempt))
             case DurableRun(function=function):
                 run = await self._started(function, work)
-                end = _end_of_run(await self.app.wait(run, max_wait=RUN_ENDS_WITHIN))
-                if case.then is Then.NOTHING:
-                    first_end, recorded = end, EndComesFirst()
-                else:
-                    wake_up = await self._first_wake_up(run)
-                    first_end, recorded = wake_up.ended_how.value, _recorded(case, wake_up.ended_at)
+                await self._stop(case, run)
+                end = _end_of_run(await self.app.wait(run, max_wait=self._run_ends_within()))
+                first_end, recorded = await self._end_of_a_wake_up(case, run, end)
             case _:
                 assert_never(program)
         assert self.reader.bodies_of_run(case.id), f'no body of the case wrote a line, and the run ended {end}'
@@ -250,25 +264,43 @@ class CrewRun:
         statements = await asyncio.to_thread(_statements_of, self.database_url, case.id) if case.body is BodyKind.DATABASE_STEP else ()
         return Sight(first_end=first_end, recorded=recorded, end=end, child=child, statements=statements)
 
+    def _run_ends_within(self) -> timedelta:
+        return RUN_ENDS_AFTER_A_DRAIN_WITHIN if self.crew is Crew.DRAINS else RUN_ENDS_WITHIN
+
     async def _started(self, function: programs.DurableProgram, work: Work) -> horsies.DurableRunRef[Work, int, None]:
         started = await when_range_open(lambda: self.app.start(function, work))
         assert isinstance(started, horsies.Started), started
         return started.run
 
-    async def _stop(self, case: Case, run: horsies.AnyTaskRunRef) -> None:
-        """Asks the first body to stop, when the case does it from outside."""
-        match case.stop:
-            case Stop.NOTHING | Stop.TIMEOUT | Stop.SUSPEND | Stop.WAKE_UP_TIME_LIMIT:
-                return
-            case Stop.OPERATOR_CANCEL:
+    async def _stop(self, case: Case, run: horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef) -> None:
+        """Asks the first body to stop, when the case does it from outside. The drain is one for all cases of a worker."""
+        if case.stop is not Stop.OPERATOR_CANCEL:
+            return
+        await self._first_body_starts(case.id)
+        if isinstance(run, horsies.TaskRunRef):
+            cancelled = await self.app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='the case stops it')
+        else:
+            cancelled = await self.app.cancel(
+                run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='the case stops it'
+            )
+        assert isinstance(cancelled, horsies.Applied), cancelled
+
+    async def drain(self, cases: Sequence[Case]) -> None:
+        """Stops the worker when the first body of each of `cases` runs and another worker serves. A body that does not start, and
+        a worker that does not end by itself, are problems of the worker: they must not hide what the cases did."""
+        try:
+            for case in cases:
                 await self._first_body_starts(case.id)
-                cancelled = await self.app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='the case stops it')
-                assert isinstance(cancelled, horsies.Applied), cancelled
-            case Stop.WORKER_DRAIN:
-                await self._first_body_starts(case.id)
-                self.worker.process.send_signal(signal.SIGTERM)
-            case _:
-                assert_never(case.stop)
+            other = self.workers.start(programs.WORKER_AFTER_THE_DRAIN, name='after-the-drain')
+            _ = await serving_worker_id(self.app, other.pid)
+        except AssertionError as failed:
+            self.problems.append(f'the drain came too early: {failed}')
+        self.worker.process.send_signal(signal.SIGTERM)
+        until = time.monotonic() + WORKER_ENDS_WITHIN
+        while self.worker.alive() and time.monotonic() < until:
+            await asyncio.sleep(BETWEEN_TWO_LOOKS)
+        if self.worker.process.poll() != 0:
+            self.problems.append(f'the worker did not end by itself with 0 after its signal: {self.worker.process.returncode}')
 
     async def _first_attempt(self, run: horsies.AnyTaskRunRef) -> horsies.AttemptEnded:
         found = await self.app.attempts(run)
@@ -276,6 +308,32 @@ class CrewRun:
         first = next((attempt for attempt in found.value if attempt.number == 1), None)
         assert isinstance(first, horsies.AttemptEnded), f'the first attempt has no end: {found.value}'
         return first
+
+    async def _end_of_a_step(self, case: Case, run: horsies.AnyWorkflowRunRef, attempt: horsies.AttemptEnded) -> float:
+        """The end of an inline step waits for its body, and the end of its wake-up also for the work that the body left. The
+        body of a database step is in the transaction of its attempt, whose record has the time of the begin."""
+        wake_up = (await self._first_wake_up(run)).ended_at.timestamp()
+        is_inline = case.body in (BodyKind.INLINE_STEP, BodyKind.BLOCKING_INLINE_STEP)
+        return min(attempt.end.ended_at.timestamp(), wake_up) if is_inline and case.does is not Does.LEAVES_WORK else wake_up
+
+    async def _end_of_a_wake_up(self, case: Case, run: horsies.AnyWorkflowRunRef, end: str) -> tuple[str, RecordedEnd]:
+        """The end of the first body of a durable function, and the first recorded end of what it worked for."""
+        if case.stop is Stop.NOTHING and case.then is Then.NOTHING:
+            return end, EndComesFirst()
+        wake_up = await self._first_wake_up(run)
+        # A wake-up that ends its run has the end of the run.
+        first_end = end if wake_up.ended_how is horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED else wake_up.ended_how.value
+        ended_at = wake_up.ended_at.timestamp()
+        match case.then:
+            case Then.NOTHING:
+                run_ended_at, _ = next(iter(events_with_times(await history(self.app, run), horsies.WorkflowRunEndedEvent)))
+                return first_end, EndedAt(min(run_ended_at.timestamp(), ended_at))
+            case Then.SAME_WAKE_UP:
+                return first_end, WakeUpGoesOn(ended_at)
+            case Then.RETRY | Then.NEXT_WAKE_UP:
+                return first_end, EndedAt(ended_at)
+            case _:
+                assert_never(case.then)
 
     async def _first_wake_up(self, run: horsies.AnyWorkflowRunRef) -> horsies.WakeUpEndedEvent:
         ended = events_of(await history(self.app, run), horsies.WakeUpEndedEvent)
@@ -296,9 +354,7 @@ class CrewRun:
         )
         first, *_ = self.reader.bodies_of_run(case.id)
         if case.stop is Stop.WORKER_DRAIN:
-            # The child ends with its worker, and the worker ends by itself. The child stayed when the body reached its end in it.
-            await self._until(lambda: not self.worker.alive(), seconds=WORKER_ENDS_WITHIN, what='the worker ended after its signal')
-            assert self.worker.process.returncode == 0, f'the worker ended with the code {self.worker.process.returncode}'
+            # The child ends with its worker. It stayed when the body reached its end in it.
             return ChildAfter.STAYS if first.wrote_its_end else ChildAfter.REPLACED
         until = time.monotonic() + (CHILD_SERVES_ON_FOR if case.child is ChildAfter.STAYS else CHILD_ENDS_WITHIN)
         while time.monotonic() < until:
@@ -429,7 +485,9 @@ async def _sights_of(run: CrewRun, cases: Sequence[Case]) -> dict[str, Sight | N
             async with run.wanted():
                 return await _show_in_two_seats(run, cases)
         case Crew.DRAINS:
-            return await _show_beside_each_other(run, cases)
+            async with run.followed():
+                sights, _ = await asyncio.gather(_show_beside_each_other(run, cases), run.drain(cases))
+                return sights
         case _:
             assert_never(run.crew)
 
@@ -450,9 +508,9 @@ async def _show_crew(crew: Crew, cases: Sequence[Case], folder: Path) -> CrewSho
         async with open_app(programs.definitions_of(crew), url) as app:
             _ = await serving_worker_id(app, worker.pid)
             await asyncio.to_thread(_make_the_table_of_statements, url)
-            run = CrewRun(crew=crew, app=app, worker=worker, database_url=url, reader=reader, folder=folder)
+            run = CrewRun(crew=crew, app=app, workers=workers, worker=worker, database_url=url, reader=reader, folder=folder)
             sights = await _sights_of(run, cases)
-            missing = [] if crew is Crew.DRAINS else await run.missing_children()
+            missing = [] if worker.process.poll() == 0 else await run.missing_children()
         left_behind = await asyncio.to_thread(workers.close)
     finally:
         _ = await asyncio.to_thread(workers.close)
@@ -463,7 +521,11 @@ async def _show_crew(crew: Crew, cases: Sequence[Case], folder: Path) -> CrewSho
 
 
 async def show_all(showings: Sequence[Showing], folder: Path) -> Mapping[Crew, CrewShown]:
-    """Runs all `showings`. The workers run beside each other."""
-    cases = {crew: [showing.case for showing in showings if showing.crew is crew] for crew in Crew}
-    shown = await asyncio.gather(*(_show_crew(crew, own, folder / crew.value) for crew, own in cases.items() if own))
-    return {one.crew: one for one in shown}
+    """Runs all `showings` on their workers (`LINES_OF_WORKERS`)."""
+
+    async def show_line(crews: Sequence[Crew]) -> list[CrewShown]:
+        cases = {crew: [showing.case for showing in showings if showing.crew is crew] for crew in crews}
+        return [await _show_crew(crew, own, folder / crew.value) for crew, own in cases.items() if own]
+
+    lines = await asyncio.gather(*map(show_line, LINES_OF_WORKERS))
+    return {one.crew: one for line in lines for one in line}

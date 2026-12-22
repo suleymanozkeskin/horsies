@@ -13,6 +13,9 @@
 //! each kind all the time. A run of a case goes before them, so a second body that starts too early gets the next free
 //! seat.
 //!
+//! Three crews of workers run beside each other: one worker with a child for each case, one whose shared children have
+//! two seats, for the bodies that have a neighbour, and two workers of which one drains.
+//!
 //! A Rust body ends when its future finished, or when the drop of its future is over. A destructor is part of the drop,
 //! so a body that goes on after its cancel is one whose destructor takes its time.
 
@@ -29,11 +32,12 @@ use horsies::{
     BlockingDurableFunctionSpec, BlockingTask, BlockingTaskSpec, BuiltInCode, CallerConnection,
     CallerTransaction, CancelScope, Client, CommandOutcome, Config, Database, DatabaseStepSpec,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
-    DurableRunRef, Execution, IsolatedProcesses, NoError, PROCESS_LOSS_CODES, PageRequest, Retry,
-    RunDeadline, RunId, RunStop, SendOutcome, SharedAsyncProcesses, SharedProcessSpec,
-    SharedThreadProcesses, StartOutcome, StepFacts, StepRun, StopRequestAnswer, StopRequested,
-    Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec, Timestamp, WaitAnswer, WakeUpEndCode, Worker,
-    WorkflowContext, WorkflowPolicy, WorkflowRunEvent, blocking,
+    DurableRunEndReason, DurableRunRef, Execution, IsolatedProcesses, NoError, NotCompleted,
+    PROCESS_LOSS_CODES, PageRequest, Retry, RunDeadline, RunId, RunStop, RunningSteps, SendOutcome,
+    SharedAsyncProcesses, SharedProcessSpec, SharedThreadProcesses, StartOutcome, StepFacts,
+    StepRun, StopRequestAnswer, StopRequested, Task, TaskCall, TaskRunId, TaskRunRef, TaskSpec,
+    Timestamp, WaitAnswer, WaitError, WakeUpEndCode, Worker, WorkflowContext, WorkflowPolicy,
+    WorkflowRunEvent, blocking,
 };
 use horsies_test_support::checks::Checks;
 use horsies_test_support::database::TestDatabase;
@@ -51,8 +55,10 @@ const LIST: &str = "../../../core/tests/fixtures/body_ends/cases.toml";
 const WAIT: Duration = Duration::from_secs(90);
 /// The bound of each wait for what follows the end of a run. A child that the worker replaces drains in [`DRAIN`].
 const SETTLES: Duration = Duration::from_secs(30);
-/// The time that a child gets to end its runs when it takes no new ones.
-const DRAIN: Duration = Duration::from_secs(10);
+/// The time that a child gets to end its runs when it takes no new ones: longer than [`NEIGHBOUR_HOLDS`].
+const DRAIN: Duration = Duration::from_secs(20);
+/// The time that a worker gives its runs at its own end: longer than [`GOES_ON`].
+const SHUTDOWN: Duration = Duration::from_secs(6);
 /// The time between two lines of a body that runs.
 const TICK: Duration = Duration::from_millis(50);
 /// The timeout of the bodies whose case passes it: the smallest one.
@@ -76,10 +82,17 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 /// How long a durable body sleeps when its case suspends it.
 const SUSPEND: Duration = Duration::from_millis(300);
 const WAKE_UP_TIME_LIMIT: Duration = Duration::from_secs(15);
+/// Longer than [`GOES_ON`]: a wake-up runs its body again only while its time slice has time left.
+const WAKE_UP_TIME_SLICE: Duration = Duration::from_secs(8);
+/// The calls of a body that a call stops. They take longer than the stop needs to come, and less than the time limit.
+const CALLS: usize = 100;
 /// The time between two tries, or two looks, of a test.
 const BETWEEN_TWO_LOOKS: Duration = Duration::from_millis(200);
 /// How long a follower holds its seat.
 const FOLLOWER_HOLDS: Duration = Duration::from_secs(1);
+/// How long a neighbour holds its seat: longer than a body beside it runs, which is 7 s at the most ([`SHORT_TIMEOUT`],
+/// [`GRACE`] and [`GOES_ON`]).
+const NEIGHBOUR_HOLDS: Duration = Duration::from_secs(12);
 /// The followers of each seat. So they wait for about 50 s, and the longest case has its first body for about 20 s.
 const FOLLOWERS_OF_A_SEAT: usize = 50;
 /// The most runs of one batch.
@@ -150,6 +163,8 @@ enum Stop {
     Timeout,
     OperatorCancel,
     Suspend,
+    WaitForAStep,
+    NewSegment,
     WakeUpTimeLimit,
     WorkerDrain,
 }
@@ -168,6 +183,16 @@ enum Does {
     BlocksItsLoop,
     LeavesWork,
     LeavesWorkThatEndsAtItsCancel,
+    LeavesWorkThatNeverEnds,
+}
+
+/// What else runs in the child of the first body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum Beside {
+    Nothing,
+    /// A run that has time left and goes on for longer than the body.
+    ARunWithTime,
 }
 
 /// What follows the first body of a run.
@@ -177,6 +202,8 @@ enum Then {
     Nothing,
     Retry,
     NextWakeUp,
+    /// The wake-up runs the body again.
+    SameWakeUp,
 }
 
 /// What becomes of the child process of the first body.
@@ -195,12 +222,11 @@ struct Case {
     body: BodyOf,
     stop: Stop,
     does: Does,
+    beside: Beside,
     /// The code of the first attempt or of the first wake-up.
     end: String,
     then: Then,
     child: ChildAfter,
-    /// Why the case needs a child with no other run in it.
-    alone: Option<String>,
     /// The clients that do not have the case, each with the reason.
     #[serde(default)]
     not_in: BTreeMap<String, String>,
@@ -502,9 +528,9 @@ impl Lines {
         lines
     }
 
-    /// The first line of the follower `run`, in the file `path`.
-    fn of_follower(path: &str, run: &TaskRunId) -> Lines {
-        let mut lines = Lines::open(Path::new(path), "a_follower", &run.to_string(), 1);
+    /// The first line of `run`, which only holds a seat, in the file `path`.
+    fn of_holder(path: &str, run: &TaskRunId) -> Lines {
+        let mut lines = Lines::open(Path::new(path), "a_holder", &run.to_string(), 1);
         lines.write("START");
         lines
     }
@@ -716,7 +742,10 @@ async fn play_the_first(
             lines.go_on_for(WITHOUT_END).await;
         }
         (Does::BlocksItsLoop, _) => lines.block_for(WITHOUT_END),
-        (Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel, _) => no_left_work(job),
+        (
+            Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel | Does::LeavesWorkThatNeverEnds,
+            _,
+        ) => no_left_work(job),
     }
     Ok(returned())
 }
@@ -756,7 +785,9 @@ fn play_the_first_blocking(
         Does::EndsAtTheCancel | Does::NeverEnds | Does::BlocksItsLoop => {
             lines.block_for(WITHOUT_END);
         }
-        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel => no_left_work(job),
+        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel | Does::LeavesWorkThatNeverEnds => {
+            no_left_work(job)
+        }
     }
     Ok(returned())
 }
@@ -958,7 +989,7 @@ impl DurableFunction for DatabaseStepFlow {
     }
 }
 
-/// The lines of a durable body that sleeps once. Its first body goes on in its destructor when the case says so.
+/// The lines of a durable body that a call stops. Its first body goes on in its destructor when the case says so.
 fn lines_of_a_body_that_suspends(job: &Job) -> Lines {
     let mut lines = Lines::of_next_body(job);
     if lines.is_first() && job.does == Does::GoesOnForATime {
@@ -1024,6 +1055,12 @@ async fn lines_until_the_step(job: &Job) -> Lines {
     lines
 }
 
+/// The timeout of an inline step that can still run at the time limit of its wake-up: below that limit, as the check
+/// asks, and above the time that the own code before the step leaves.
+fn timeout_below_the_limit() -> Duration {
+    WAKE_UP_TIME_LIMIT.saturating_sub(Duration::from_secs(1))
+}
+
 /// An inline step whose first attempt waits until something stops it, in the case whose body goes on.
 struct WaitsForTheLimit;
 
@@ -1034,9 +1071,7 @@ impl Task for WaitsForTheLimit {
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        // Below the time limit of the wake-up, as the check asks, and above the time that the limit leaves.
-        let timeout = WAKE_UP_TIME_LIMIT.saturating_sub(Duration::from_secs(1));
-        TaskSpec::new(Execution::Shared, timeout).retry(Retry::none())
+        TaskSpec::new(Execution::Shared, timeout_below_the_limit()).retry(Retry::none())
     }
     async fn run(attempt: Attempt, does: Does) -> Result<String, AttemptStop<NoError>> {
         if attempt.number() == 1 && does == Does::GoesOnForATime {
@@ -1069,75 +1104,194 @@ impl DurableFunction for PassesItsTimeLimit {
     }
 }
 
-/// Waits for a seat of a shared async child, and holds it for [`FOLLOWER_HOLDS`]. The input is the file of its lines.
-struct AsyncFollower;
+/// The step of the durable bodies below: it returns at once.
+struct ReturnsAtOnce;
 
 #[horsies::task]
-impl Task for AsyncFollower {
-    const NAME: &'static str = "body_ends_async_follower";
-    type Input = String;
+impl Task for ReturnsAtOnce {
+    const NAME: &'static str = "body_ends_returns_at_once";
+    type Input = ();
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, WAKE_UP_TIME_LIMIT / 3)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<String, AttemptStop<NoError>> {
+        Ok(returned())
+    }
+}
+
+/// Waits once for a task step. Its wake-up keeps the seat, and runs the body again when the step has ended.
+struct WaitsForAStep;
+
+#[horsies::workflow]
+impl DurableFunction for WaitsForAStep {
+    const NAME: &'static str = "body_ends_waits_for_a_step";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        let mut lines = lines_of_a_body_that_suspends(&job);
+        let step = ctx.run_step(ReturnsAtOnce::call(()));
+        let _output = lines.beside(step).await?;
+        lines.end_by_the_code();
+        Ok(returned())
+    }
+}
+
+/// Has calls in turns with its own code. The drain of its worker and the cancel of its run stop it at its next call. A
+/// later body makes the same calls with no pause, so a call that failed at the stop fails the run.
+struct MakesCalls;
+
+#[horsies::workflow]
+impl DurableFunction for MakesCalls {
+    const NAME: &'static str = "body_ends_makes_calls";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        let mut lines = lines_of_a_body_that_suspends(&job);
+        for _call in 0..CALLS {
+            if lines.is_first() {
+                lines.go_on_for(TICK).await;
+            }
+            let step = ctx.run_inline_step(ReturnsAtOnce::inline_call(()));
+            let _output = step.await?;
+        }
+        lines.end_by_the_code();
+        Ok(returned())
+    }
+}
+
+/// An inline step that still runs when its wake-up passes the time limit.
+struct LimitedStep;
+
+#[horsies::task]
+impl Task for LimitedStep {
+    const NAME: &'static str = "body_ends_limited_step";
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, timeout_below_the_limit())
+            .cancel_grace(GRACE)
+            .retry(second_attempt())
+    }
+    async fn run(attempt: Attempt, job: Job) -> Result<String, AttemptStop<NoError>> {
+        play(&attempt, &job).await
+    }
+}
+
+/// Goes on for a time before the first attempt of its step, so that the time limit of the wake-up passes before the
+/// timeout of the step.
+async fn own_code_before_the_step(job: &Job) {
+    if bodies_of(&lines_in(Path::new(&job.lines))).is_empty() {
+        tokio::time::sleep(WAKE_UP_TIME_LIMIT / 3).await;
+    }
+}
+
+/// Runs [`LimitedStep`] as an inline step.
+struct LimitedStepFlow;
+
+#[horsies::workflow]
+impl DurableFunction for LimitedStepFlow {
+    const NAME: &'static str = "body_ends_limited_step_flow";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        own_code_before_the_step(&job).await;
+        Ok(ctx.run_inline_step(LimitedStep::inline_call(job)).await?)
+    }
+}
+
+/// The input of a run that only holds a seat: a follower, or the neighbour of a body.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Hold {
+    /// The file of its lines.
+    lines: String,
+    time: Duration,
+}
+
+/// Holds a seat of a shared async child.
+struct AsyncHolder;
+
+#[horsies::task]
+impl Task for AsyncHolder {
+    const NAME: &'static str = "body_ends_async_holder";
+    type Input = Hold;
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Shared, LONG_TIMEOUT)
     }
-    async fn run(attempt: Attempt, file: String) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_follower(&file, attempt.run());
-        tokio::time::sleep(FOLLOWER_HOLDS).await;
+    async fn run(attempt: Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        tokio::time::sleep(hold.time).await;
         lines.end_by_the_code();
         Ok(returned())
     }
 }
 
-/// [`AsyncFollower`] for a seat of a shared thread child.
-struct ThreadFollower;
+/// [`AsyncHolder`] for a seat of a shared thread child.
+struct ThreadHolder;
 
 #[horsies::task]
-impl BlockingTask for ThreadFollower {
-    const NAME: &'static str = "body_ends_thread_follower";
-    type Input = String;
+impl BlockingTask for ThreadHolder {
+    const NAME: &'static str = "body_ends_thread_holder";
+    type Input = Hold;
     type Output = String;
     type Error = NoError;
     fn spec() -> BlockingTaskSpec<Self> {
         BlockingTaskSpec::new(Execution::Shared, LONG_TIMEOUT)
     }
-    fn run(attempt: blocking::Attempt, file: String) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_follower(&file, attempt.run());
-        std::thread::sleep(FOLLOWER_HOLDS);
+    fn run(attempt: blocking::Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        std::thread::sleep(hold.time);
         lines.end_by_the_code();
         Ok(returned())
     }
 }
 
-/// [`AsyncFollower`] for an isolated child.
-struct IsolatedFollower;
+/// [`AsyncHolder`] for an isolated child.
+struct IsolatedHolder;
 
 #[horsies::task]
-impl Task for IsolatedFollower {
-    const NAME: &'static str = "body_ends_isolated_follower";
-    type Input = String;
+impl Task for IsolatedHolder {
+    const NAME: &'static str = "body_ends_isolated_holder";
+    type Input = Hold;
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
         TaskSpec::new(Execution::Isolated, LONG_TIMEOUT)
     }
-    async fn run(attempt: Attempt, file: String) -> Result<String, AttemptStop<NoError>> {
-        let mut lines = Lines::of_follower(&file, attempt.run());
-        tokio::time::sleep(FOLLOWER_HOLDS).await;
+    async fn run(attempt: Attempt, hold: Hold) -> Result<String, AttemptStop<NoError>> {
+        let mut lines = Lines::of_holder(&hold.lines, attempt.run());
+        tokio::time::sleep(hold.time).await;
         lines.end_by_the_code();
         Ok(returned())
     }
 }
 
-/// A call of the follower that waits for a seat of `kind`. It writes its lines into `file`.
-fn follower(kind: SeatKind, file: &str) -> TaskCall<String, String, NoError> {
-    let file = file.to_owned();
-    let call = match kind {
-        SeatKind::SharedAsync => AsyncFollower::call(file),
-        SeatKind::SharedThread => ThreadFollower::call(file),
-        SeatKind::Isolated => IsolatedFollower::call(file),
-    };
-    call.priority(FOLLOWER_PRIORITY)
+/// A call of the task that holds a seat of `kind`.
+fn holder(kind: SeatKind, hold: Hold) -> TaskCall<Hold, String, NoError> {
+    match kind {
+        SeatKind::SharedAsync => AsyncHolder::call(hold),
+        SeatKind::SharedThread => ThreadHolder::call(hold),
+        SeatKind::Isolated => IsolatedHolder::call(hold),
+    }
 }
 
 fn definitions() -> Definitions {
@@ -1149,9 +1303,11 @@ fn definitions() -> Definitions {
         .task::<IsolatedTask>()
         .task::<ShortIsolatedTask>()
         .task::<WaitsForTheLimit>()
-        .task::<AsyncFollower>()
-        .blocking_task::<ThreadFollower>()
-        .task::<IsolatedFollower>()
+        .task::<ReturnsAtOnce>()
+        .task::<LimitedStep>()
+        .task::<AsyncHolder>()
+        .blocking_task::<ThreadHolder>()
+        .task::<IsolatedHolder>()
         .database_step_task::<MarkingStep>()
         .durable_function::<InlineStepFlow>()
         .blocking_durable_function::<BlockingInlineStepFlow>()
@@ -1159,20 +1315,24 @@ fn definitions() -> Definitions {
         .durable_function::<Sleeper>()
         .blocking_durable_function::<BlockingSleeper>()
         .durable_function::<PassesItsTimeLimit>()
+        .durable_function::<WaitsForAStep>()
+        .durable_function::<MakesCalls>()
+        .durable_function::<LimitedStepFlow>()
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The worker
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The child processes of a worker.
+/// The workers of a stage, and their child processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Crew {
     /// A child for each case that runs beside the others, and [`SPARE_CHILDREN`] of each kind. So a second body that
     /// starts too early finds a seat while the first one still runs.
     ForAllCases,
-    /// One child of each kind, for the case that stops its worker.
-    ForOneCase,
+    /// Two workers with one child of each kind. The one that runs the first body of the case drains, and the other one
+    /// serves on.
+    ForADrain,
     /// One child of each kind. The shared ones have two seats.
     OfTwoSeats,
 }
@@ -1181,7 +1341,7 @@ impl Crew {
     const fn text(self) -> &'static str {
         match self {
             Self::ForAllCases => "all",
-            Self::ForOneCase => "one",
+            Self::ForADrain => "drain",
             Self::OfTwoSeats => "two_seats",
         }
     }
@@ -1189,39 +1349,80 @@ impl Crew {
     fn of_text(text: &str) -> Crew {
         match text {
             "all" => Self::ForAllCases,
-            "one" => Self::ForOneCase,
+            "drain" => Self::ForADrain,
             "two_seats" => Self::OfTwoSeats,
             other => panic!("{CREW_VARIABLE} is {other}"),
+        }
+    }
+
+    const fn workers(self) -> usize {
+        match self {
+            Self::ForAllCases | Self::OfTwoSeats => 1,
+            Self::ForADrain => 2,
         }
     }
 
     /// The seats of each shared child.
     const fn seats(self) -> usize {
         match self {
-            Self::ForAllCases | Self::ForOneCase => 1,
+            Self::ForAllCases | Self::ForADrain => 1,
             Self::OfTwoSeats => 2,
         }
     }
 
-    /// The children with seats of `kind`.
+    /// Whether `case` runs with this crew. Pure.
+    fn runs(self, case: &Case) -> bool {
+        match self {
+            Self::ForAllCases => case.stop != Stop::WorkerDrain && case.beside == Beside::Nothing,
+            Self::ForADrain => case.stop == Stop::WorkerDrain,
+            Self::OfTwoSeats => {
+                case.beside == Beside::ARunWithTime || IN_TWO_SEATS.contains(&case.id.as_str())
+            }
+        }
+    }
+
+    /// The children of each worker with seats of `kind`.
     fn children(self, kind: SeatKind) -> usize {
         match self {
             Self::ForAllCases => {
                 let of_the_kind = cases_of_rust()
                     .iter()
-                    .filter(|case| SeatKind::of(case.body) == kind)
+                    .filter(|case| self.runs(case) && SeatKind::of(case.body) == kind)
                     .count();
                 of_the_kind + SPARE_CHILDREN
             }
-            Self::ForOneCase | Self::OfTwoSeats => 1,
+            Self::ForADrain | Self::OfTwoSeats => 1,
         }
     }
 
-    /// The name of the check `name` on a worker with this crew.
-    fn name_of(self, name: &str) -> String {
+    /// The name of the check `name` with this crew.
+    fn name(self, name: &str) -> String {
         match self {
-            Self::ForAllCases | Self::ForOneCase => name.to_owned(),
+            Self::ForAllCases | Self::ForADrain => name.to_owned(),
             Self::OfTwoSeats => format!("{name}_in_a_child_with_two_seats"),
+        }
+    }
+
+    /// The name of the check of `case` with this crew. A case with a neighbour runs only in a child with two seats.
+    fn name_of(self, case: &Case) -> String {
+        match case.beside {
+            Beside::Nothing => self.name(&case.id),
+            Beside::ARunWithTime => case.id.clone(),
+        }
+    }
+
+    /// `cases` in groups that run beside each other. The cases of one group run one after the other: with one child for
+    /// each kind of seat, a case has that child for itself.
+    fn groups(self, cases: Vec<Case>) -> Vec<Vec<Case>> {
+        match self {
+            Self::ForAllCases => cases.into_iter().map(|case| vec![case]).collect(),
+            Self::ForADrain | Self::OfTwoSeats => SeatKind::ALL
+                .iter()
+                .map(|kind| {
+                    let of_the_kind = |case: &&Case| SeatKind::of(case.body) == *kind;
+                    cases.iter().filter(of_the_kind).cloned().collect()
+                })
+                .collect(),
         }
     }
 }
@@ -1243,14 +1444,15 @@ fn worker_config(url: String, crew: Crew) -> Config {
     let isolated = IsolatedProcesses::new(setting(crew.children(SeatKind::Isolated)));
     let policy = WorkflowPolicy::new(3)
         .wake_up_time_limit(WAKE_UP_TIME_LIMIT)
-        .wake_up_time_slice(Duration::from_secs(5))
+        .wake_up_time_slice(WAKE_UP_TIME_SLICE)
         .linger(Duration::from_secs(1));
     Config::new(Database::new(url)).worker(
         Worker::new("body_ends")
             .shared_async(shared_async.database_step_connections(1))
             .shared_thread(shared_thread)
             .isolated(isolated)
-            .workflows(policy),
+            .workflows(policy)
+            .shutdown_wait_limit(SHUTDOWN),
     )
 }
 
@@ -1289,13 +1491,16 @@ enum Program {
     Sleeper,
     BlockingSleeper,
     PassesItsTimeLimit,
+    WaitsForAStep,
+    MakesCalls,
+    LimitedStepFlow,
 }
 
 /// The program of `case`. `Err`: the suite has none for it. Pure.
 fn program_of(case: &Case) -> Result<Program, String> {
     if matches!(
         case.does,
-        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel
+        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel | Does::LeavesWorkThatNeverEnds
     ) {
         return Err(format!("{}: no program leaves work", case.id));
     }
@@ -1304,15 +1509,24 @@ fn program_of(case: &Case) -> Result<Program, String> {
             Ok(Program::AsyncTask)
         }
         (BodyOf::SharedAsyncTask, Stop::Timeout) => Ok(Program::ShortAsyncTask),
-        (BodyOf::SharedThreadTask, Stop::Nothing | Stop::OperatorCancel) => Ok(Program::ThreadTask),
+        (BodyOf::SharedThreadTask, Stop::Nothing | Stop::OperatorCancel | Stop::WorkerDrain) => {
+            Ok(Program::ThreadTask)
+        }
         (BodyOf::SharedThreadTask, Stop::Timeout) => Ok(Program::ShortThreadTask),
         (BodyOf::IsolatedTask, Stop::Nothing | Stop::OperatorCancel) => Ok(Program::IsolatedTask),
         (BodyOf::IsolatedTask, Stop::Timeout) => Ok(Program::ShortIsolatedTask),
         (BodyOf::InlineStep, Stop::Timeout) => Ok(Program::InlineStepFlow),
+        (BodyOf::InlineStep, Stop::WakeUpTimeLimit) => Ok(Program::LimitedStepFlow),
         (BodyOf::BlockingInlineStep, Stop::Timeout) => Ok(Program::BlockingInlineStepFlow),
         (BodyOf::DatabaseStep, Stop::Timeout) => Ok(Program::DatabaseStepFlow),
         (BodyOf::DurableBody, Stop::Suspend) => Ok(Program::Sleeper),
         (BodyOf::DurableBody, Stop::WakeUpTimeLimit) => Ok(Program::PassesItsTimeLimit),
+        (BodyOf::DurableBody, Stop::WaitForAStep) => Ok(Program::WaitsForAStep),
+        // It is in its own code for ever, and the worker ends it before its time limit.
+        (BodyOf::DurableBody, Stop::WorkerDrain) if case.does == Does::NeverEnds => {
+            Ok(Program::PassesItsTimeLimit)
+        }
+        (BodyOf::DurableBody, Stop::WorkerDrain | Stop::OperatorCancel) => Ok(Program::MakesCalls),
         (BodyOf::BlockingDurableBody, Stop::Suspend) => Ok(Program::BlockingSleeper),
         (body, stop) => Err(format!("{}: no program for {body:?} and {stop:?}", case.id)),
     }
@@ -1379,6 +1593,9 @@ async fn begun(client: &Client, program: Program, job: &Job) -> Result<Run, Stri
         Program::Sleeper => started(client, || Sleeper::call(job())).await,
         Program::BlockingSleeper => started(client, || BlockingSleeper::call(job())).await,
         Program::PassesItsTimeLimit => started(client, || PassesItsTimeLimit::call(job())).await,
+        Program::WaitsForAStep => started(client, || WaitsForAStep::call(job())).await,
+        Program::MakesCalls => started(client, || MakesCalls::call(job())).await,
+        Program::LimitedStepFlow => started(client, || LimitedStepFlow::call(job())).await,
     }
 }
 
@@ -1439,13 +1656,34 @@ async fn until(what: &str, is_so: impl Fn() -> bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A worker process on a database of its own, a client of that database, and the folder of the lines.
+/// Stops `worker`. Gives what is wrong with it: it has `children` child processes before, it ends well, and none of
+/// them outlives it.
+async fn stop(worker: &mut TestProcess, children: usize) -> Vec<String> {
+    let mut problems = Vec::new();
+    let has_them = || worker.child_pids().len() >= children;
+    let complete = until(&format!("the worker has {children} children"), has_them).await;
+    problems.extend(complete.err());
+    let pids = worker.child_pids();
+    let stopped = worker.stop().await;
+    if !matches!(stopped, StopEnd::Exited(status) if status.success()) {
+        problems.push(format!("the worker ended with {stopped:?}"));
+    }
+    let all_are_gone = || !pids.iter().any(|pid| process_exists(*pid));
+    let gone = until("each child process ends with the worker", all_are_gone).await;
+    problems.extend(gone.err());
+    problems
+}
+
+/// The worker processes of a crew on a database of their own, a client of that database, and the folder of the lines.
 struct Stage {
     crew: Crew,
     client: Client,
-    worker: TestProcess,
+    /// The workers that serve.
+    workers: Vec<TestProcess>,
+    /// The last output lines of each worker that ended.
+    ended: Vec<String>,
     lines: PathBuf,
-    // The last field: the worker ends before its database goes.
+    // The last field: the workers end before their database goes.
     database: TestDatabase,
 }
 
@@ -1463,16 +1701,16 @@ impl Stage {
         let config = Config::new(Database::new(database.url().to_owned()));
         let client = Client::create(definitions(), config).expect("the client");
         let program = std::env::current_exe().expect("the path of the test program");
-        let worker = TestProcess::spawn(
-            "body_ends",
-            &program,
-            std::iter::empty::<&str>(),
-            &[(URL_VARIABLE, database.url()), (CREW_VARIABLE, crew.text())],
-        );
+        let variables = [(URL_VARIABLE, database.url()), (CREW_VARIABLE, crew.text())];
+        let no_words = std::iter::empty::<&str>;
+        let workers = (0..crew.workers())
+            .map(|_number| TestProcess::spawn("body_ends", &program, no_words(), &variables))
+            .collect();
         Stage {
             crew,
             client,
-            worker,
+            workers,
+            ended: Vec::new(),
             lines,
             database,
         }
@@ -1494,6 +1732,17 @@ impl Stage {
     /// The followers that got a seat of `kind`.
     fn followers(&self, kind: SeatKind) -> Vec<Body> {
         bodies_of(&lines_in(&self.file_of_followers(kind)))
+    }
+
+    fn file_of_the_neighbour(&self, case: &Case) -> PathBuf {
+        self.lines.join(format!("neighbour_of_{}.lines", case.id))
+    }
+
+    fn all_children_of_a_worker(&self) -> usize {
+        SeatKind::ALL
+            .iter()
+            .map(|kind| self.crew.children(*kind))
+            .sum()
     }
 
     /// The bodies of all cases, in the order of their first lines.
@@ -1535,12 +1784,16 @@ impl Stage {
 
     /// Sends `count` followers for the seats of `kind`.
     async fn send_followers(&self, kind: SeatKind, count: usize) -> Result<(), String> {
-        let file = self.file_of_followers(kind).display().to_string();
+        let hold = Hold {
+            lines: self.file_of_followers(kind).display().to_string(),
+            time: FOLLOWER_HOLDS,
+        };
         let since = Instant::now();
         let mut last = "no send was made".to_owned();
         while since.elapsed() < WAIT {
-            let calls: Vec<TaskCall<String, String, NoError>> =
-                (0..count).map(|_number| follower(kind, &file)).collect();
+            let calls: Vec<TaskCall<Hold, String, NoError>> = (0..count)
+                .map(|_number| holder(kind, hold.clone()).priority(FOLLOWER_PRIORITY))
+                .collect();
             match self.client.send_batch(calls).await {
                 BatchSendOutcome::BatchSent(_sent) => return Ok(()),
                 BatchSendOutcome::NotSent(refused) => last = format!("{refused:?}"),
@@ -1553,14 +1806,45 @@ impl Stage {
         Err(format!("the followers were refused for {WAIT:?}: {last}"))
     }
 
-    /// Sends the followers of each seat of the worker. Gives the time from which all of them wait.
+    /// Sends the followers of each seat of the workers. Gives the time from which all of them wait.
     async fn send_all_followers(&self) -> Result<u64, String> {
         for kind in SeatKind::ALL {
-            let seats = self.crew.children(kind) * self.crew.seats();
+            let seats = self.crew.workers() * self.crew.children(kind) * self.crew.seats();
             let count = BATCH.min(seats * FOLLOWERS_OF_A_SEAT);
             self.send_followers(kind, count).await?;
         }
         Ok(now())
+    }
+
+    /// Starts the neighbour of the first body of `case`, and waits until it runs. It gets a seat of the only child of
+    /// its kind, and the body gets the other one.
+    async fn start_a_neighbour(&self, case: &Case) -> Result<(), String> {
+        let file = self.file_of_the_neighbour(case);
+        let hold = Hold {
+            lines: file.display().to_string(),
+            time: NEIGHBOUR_HOLDS,
+        };
+        match self
+            .client
+            .send(holder(SeatKind::of(case.body), hold))
+            .await
+        {
+            SendOutcome::Sent(_sent) => {}
+            other => return Err(format!("the neighbour was not sent: {other:?}")),
+        }
+        until("the neighbour runs", || !lines_in(&file).is_empty()).await
+    }
+
+    /// Waits until each worker runs a follower.
+    async fn each_worker_serves(&self) -> Result<(), String> {
+        let each_runs_one = || {
+            let followers = SeatKind::ALL.iter().flat_map(|kind| self.followers(*kind));
+            let pids: Vec<u32> = followers.map(|follower| follower.pid).collect();
+            self.workers
+                .iter()
+                .all(|worker| worker.child_pids().iter().any(|pid| pids.contains(pid)))
+        };
+        until("each worker runs a follower", each_runs_one).await
     }
 
     /// Waits until a body of `case` started. Gives the first one, as its lines show it now.
@@ -1590,22 +1874,23 @@ impl Stage {
         self.first_body(case).await
     }
 
-    /// Cancels the task run of a case, as an operator does.
+    /// Cancels the run of a case, as an operator does.
     async fn cancel(&self, run: &Run) -> Result<(), String> {
-        let Run::Task(run) = run else {
-            return Err("only a task run has a case that an operator cancels".to_owned());
-        };
-        let cancelled = self
-            .client
-            .cancel(run, CancelScope::StopIfRunning, "a case of the suite")
-            .await;
-        match cancelled {
-            CommandOutcome::Applied { .. } => Ok(()),
-            other => Err(format!("the cancel: {other:?}")),
+        let reason = "a case of the suite";
+        match run {
+            Run::Task(run) => {
+                let scope = CancelScope::StopIfRunning;
+                applied(self.client.cancel(run, scope, reason).await)
+            }
+            Run::Durable(run) => {
+                let steps = RunningSteps::StopRunningSteps;
+                applied(self.client.cancel(run, steps, reason).await)
+            }
         }
     }
 
-    /// Waits for the end of `run`: `COMPLETED`, or the text of its reason.
+    /// Waits for the end of `run`: `COMPLETED`, `CANCELLED` for a cancelled workflow run, or the text of another
+    /// reason.
     async fn end_of(&self, run: &Run) -> Result<String, String> {
         let answer = match run {
             Run::Task(run) => match self.client.wait(run, WAIT).await {
@@ -1616,6 +1901,10 @@ impl Stage {
             Run::Durable(run) => match self.client.wait(run, WAIT).await {
                 Ok(WaitAnswer::Completed(_)) => Ok("COMPLETED".to_owned()),
                 Ok(WaitAnswer::StillOpen(open)) => Err(format!("{open:?}")),
+                Err(WaitError::NotCompleted(NotCompleted {
+                    reason: DurableRunEndReason::Cancelled(_),
+                    ..
+                })) => Ok("CANCELLED".to_owned()),
                 Err(ended) => Ok(ended.to_string()),
             },
         };
@@ -1653,10 +1942,11 @@ impl Stage {
         Err(format!("no step made a task run: {steps:?}"))
     }
 
-    /// The ends of the wake-ups of `run`, in their order.
+    /// The ends of the wake-ups of `run`, in their order. The one that ended the run has the end of the run, `end`.
     async fn wake_ups(
         &self,
         run: &DurableRunRef<Job, String, NoError>,
+        end: &str,
     ) -> Result<Vec<RecordedEnd>, String> {
         match self.client.history(run, PageRequest::first(100)).await {
             Ok(page) => Ok(page
@@ -1667,7 +1957,13 @@ impl Stage {
                         ended_how,
                         ended_at,
                         ..
-                    } => Some(RecordedEnd::new(code_of_wake_up(*ended_how), *ended_at)),
+                    } => {
+                        let code = match ended_how {
+                            WakeUpEndCode::WorkflowRunEnded => end.to_owned(),
+                            other => code_of_wake_up(*other),
+                        };
+                        Some(RecordedEnd::new(code, *ended_at))
+                    }
                     _ => None,
                 })
                 .collect()),
@@ -1676,15 +1972,30 @@ impl Stage {
     }
 
     /// The recorded ends of the bodies of `case`: of the attempts of its task or step, or of the wake-ups of its
-    /// durable run.
-    async fn recorded_ends(&self, case: &Case, run: &Run) -> Result<Vec<RecordedEnd>, String> {
+    /// durable run, which ended with `end`.
+    async fn recorded_ends(
+        &self,
+        case: &Case,
+        run: &Run,
+        end: &str,
+    ) -> Result<Vec<RecordedEnd>, String> {
         match (run, case.body) {
             (Run::Task(run), _) => self.attempts(run).await,
             (Run::Durable(run), BodyOf::DurableBody | BodyOf::BlockingDurableBody) => {
-                self.wake_ups(run).await
+                self.wake_ups(run, end).await
             }
             (Run::Durable(run), _) => self.step_attempts(run).await,
         }
+    }
+
+    /// Runs `case`, and gives what is not as the list says. The followers wait since `waiting_since`.
+    async fn show(&self, case: &Case, waiting_since: u64) -> Result<(), String> {
+        match case.beside {
+            Beside::Nothing => {}
+            Beside::ARunWithTime => self.start_a_neighbour(case).await?,
+        }
+        let run = self.begin(case).await?;
+        self.follow(case, &run, waiting_since).await
     }
 
     /// Follows the run of `case` to its end, and gives what is not as the list says. The followers wait since
@@ -1695,7 +2006,7 @@ impl Stage {
             self.cancel(run).await?;
         }
         let end = self.end_of(run).await?;
-        let ends = self.recorded_ends(case, run).await?;
+        let ends = self.recorded_ends(case, run, &end).await?;
         let first = self.first_body_over(case).await?;
         let child = self.wrong_child(case, &first).await;
         let seat = self.unasked_seat(case, &first, waiting_since).await;
@@ -1705,6 +2016,10 @@ impl Stage {
         problems.extend(wrong_lines(case, &bodies, &ends));
         problems.extend(child);
         problems.extend(seat);
+        if case.beside == Beside::ARunWithTime {
+            let neighbours = bodies_of(&lines_in(&self.file_of_the_neighbour(case)));
+            problems.extend(missing_neighbour(&neighbours, &first));
+        }
         if case.body == BodyOf::DatabaseStep {
             problems.extend(self.wrong_marks().await);
         }
@@ -1786,29 +2101,29 @@ impl Stage {
         (numbers != [2]).then(|| format!("the step committed the marks {numbers:?}"))
     }
 
-    /// Stops the worker. Gives what is wrong with it: it has all its child processes before, it ends well, and none of
-    /// them outlives it.
-    async fn stop(&mut self) -> Vec<String> {
-        let children: usize = SeatKind::ALL
-            .iter()
-            .map(|kind| self.crew.children(*kind))
-            .sum();
-        let mut problems = Vec::new();
-        let has_them = || self.worker.child_pids().len() >= children;
-        let complete = until(&format!("the worker has {children} children"), has_them).await;
-        problems.extend(complete.err());
-        let pids = self.worker.child_pids();
-        let stopped = self.worker.stop().await;
-        if !matches!(stopped, StopEnd::Exited(status) if status.success()) {
-            problems.push(format!("the worker ended with {stopped:?}"));
-        }
-        let all_are_gone = || !pids.iter().any(|pid| process_exists(*pid));
-        let gone = until("each child process ends with the worker", all_are_gone).await;
-        problems.extend(gone.err());
+    /// Stops the worker whose child runs `first`, and waits for its end. Gives what is wrong with it.
+    async fn drain_the_worker_of(&mut self, first: &Body) -> Vec<String> {
+        let runs_it = |worker: &TestProcess| worker.child_pids().contains(&first.pid);
+        let Some(at) = self.workers.iter().position(runs_it) else {
+            return vec![format!("no worker has the child process {}", first.pid)];
+        };
+        let mut worker = self.workers.remove(at);
+        let problems = stop(&mut worker, self.all_children_of_a_worker()).await;
+        self.ended.push(worker.report());
         problems
     }
 
-    /// The result of a case with `problems`. The text of a failed one shows its bodies and the last lines of the
+    /// Stops each worker that serves. Gives what is wrong with them.
+    async fn stop_all(&mut self) -> Vec<String> {
+        let children = self.all_children_of_a_worker();
+        let mut problems = Vec::new();
+        for worker in &mut self.workers {
+            problems.extend(stop(worker, children).await);
+        }
+        problems
+    }
+
+    /// The result of a case with `problems`. The text of a failed one shows its bodies and the last lines of each
     /// worker.
     fn result_of(&self, problems: &[String], bodies: &[Body]) -> Result<(), String> {
         if problems.is_empty() {
@@ -1827,7 +2142,10 @@ impl Stage {
                 body.end
             );
         }
-        let _written = write!(text, "\n{}", self.worker.report());
+        let reports = self.workers.iter().map(TestProcess::report);
+        for report in self.ended.iter().cloned().chain(reports) {
+            let _written = write!(text, "\n{report}");
+        }
         Err(text)
     }
 }
@@ -1845,6 +2163,24 @@ impl Drop for Stage {
     }
 }
 
+/// Fails unless the command was applied.
+fn applied<N: std::fmt::Debug>(outcome: CommandOutcome<N>) -> Result<(), String> {
+    match outcome {
+        CommandOutcome::Applied { .. } => Ok(()),
+        other => Err(format!("the cancel: {other:?}")),
+    }
+}
+
+/// What is wrong when none of `neighbours` ran in the child of `first` from its first line to its last one: then the
+/// body was alone. Pure.
+fn missing_neighbour(neighbours: &[Body], first: &Body) -> Option<String> {
+    let ran_beside_it = neighbours.iter().any(|one| {
+        let went_on = one.end == BodyEnd::WithItsProcess || one.last > first.last;
+        one.pid == first.pid && one.first < first.first && went_on
+    });
+    (!ran_beside_it).then(|| "no run with time left ran beside the first body".to_owned())
+}
+
 /// What is wrong with the ends of a run of `case`: `end` is the end of the run, `ends` are the ends of its attempts or
 /// wake-ups, and `bodies` is the count of its bodies. Pure.
 fn wrong_ends(case: &Case, end: &str, ends: &[RecordedEnd], bodies: usize) -> Vec<String> {
@@ -1854,7 +2190,8 @@ fn wrong_ends(case: &Case, end: &str, ends: &[RecordedEnd], bodies: usize) -> Ve
     let as_the_list_says = match case.then {
         Then::Nothing => codes == [first] && bodies == 1,
         Then::Retry => codes == [first, "COMPLETED"] && bodies == 2,
-        Then::NextWakeUp => codes.first() == Some(&first) && bodies >= 2,
+        Then::NextWakeUp => codes.first() == Some(&first) && codes.len() >= 2 && bodies >= 2,
+        Then::SameWakeUp => codes == [first] && bodies == 2,
     };
     if !as_the_list_says {
         problems.push(format!(
@@ -1909,7 +2246,9 @@ fn wrong_row(case: &Case, first: &Body) -> Option<String> {
         Does::GoesOnForATime => went_on(case, first),
         Does::NeverEnds => !ended,
         // The client has no call that starts work of a run.
-        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel => false,
+        Does::LeavesWork | Does::LeavesWorkThatEndsAtItsCancel | Does::LeavesWorkThatNeverEnds => {
+            false
+        }
     };
     (!did_it).then(|| {
         format!(
@@ -1969,97 +2308,120 @@ fn needs_a_new_child(case: &Case) -> bool {
 
 type CaseResult = (String, Result<(), String>);
 
-/// Runs `cases` beside each other on one worker with `crew`.
+/// Runs `cases` on one worker with `crew`, beside each other where the crew allows it.
 async fn on_one_worker(crew: Crew, cases: Vec<Case>) -> Vec<CaseResult> {
     let stage = Arc::new(Stage::start(crew).await);
     // No child ran anything before the first cases.
     let (first, others): (Vec<Case>, Vec<Case>) = cases.into_iter().partition(needs_a_new_child);
-    let mut begun = stage.begin_each(first).await;
+    let begun = stage.begin_each(first).await;
     let waiting_since = match stage.send_all_followers().await {
         Ok(since) => since,
-        Err(cause) => return vec![(crew.name_of("runs_wait_for_each_seat"), Err(cause))],
+        Err(cause) => return vec![(crew.name("runs_wait_for_each_seat"), Err(cause))],
     };
-    begun.extend(stage.begin_each(others).await);
-    let mut results: Vec<CaseResult> = Vec::new();
-    let mut running: JoinSet<CaseResult> = JoinSet::new();
+    let mut running: JoinSet<Vec<CaseResult>> = JoinSet::new();
     for (case, run) in begun {
-        let name = crew.name_of(&case.id);
-        match run {
-            Ok(run) => {
-                let stage = Arc::clone(&stage);
-                let _task = running.spawn(async move {
-                    let followed = stage.follow(&case, &run, waiting_since).await;
-                    (name, followed)
-                });
-            }
-            Err(cause) => results.push((name, Err(cause))),
-        }
+        let stage = Arc::clone(&stage);
+        let _task = running.spawn(async move {
+            let followed = match run {
+                Ok(run) => stage.follow(&case, &run, waiting_since).await,
+                Err(cause) => Err(cause),
+            };
+            vec![(crew.name_of(&case), followed)]
+        });
     }
+    for group in crew.groups(others) {
+        let stage = Arc::clone(&stage);
+        let _task = running.spawn(async move {
+            let mut results: Vec<CaseResult> = Vec::new();
+            for case in group {
+                let shown = stage.show(&case, waiting_since).await;
+                results.push((crew.name_of(&case), shown));
+            }
+            results
+        });
+    }
+    let mut results: Vec<CaseResult> = Vec::new();
     while let Some(joined) = running.join_next().await {
-        results.push(joined.expect("the check of a case ends"));
+        results.extend(joined.expect("the check of a case ends"));
     }
     let mut stage = Arc::into_inner(stage).expect("the check of each case ended");
     results.push((
-        crew.name_of("the_worker_keeps_its_children_and_ends_with_them"),
-        verdict(&stage.stop().await),
+        crew.name("the_worker_keeps_its_children_and_ends_with_them"),
+        verdict(&stage.stop_all().await),
     ));
     results.push((
-        crew.name_of("no_body_starts_on_a_seat_beside_another_one"),
+        crew.name("no_body_starts_on_a_seat_beside_another_one"),
         verdict(&wrong_seats(&stage.all_bodies(), crew.seats())),
     ));
     results
 }
 
-/// Runs `case`, whose worker drains while the body runs. One more run waits for the seat, and the worker does not take
-/// it.
+/// Runs `case`, whose worker drains while the first body runs. Another worker serves on, and runs wait for the seats of
+/// both.
 async fn on_a_worker_that_drains(case: &Case) -> Result<(), String> {
-    let mut stage = Stage::start(Crew::ForOneCase).await;
-    let kind = SeatKind::of(case.body);
+    let mut stage = Stage::start(Crew::ForADrain).await;
+    let waiting_since = stage.send_all_followers().await?;
+    stage.each_worker_serves().await?;
     let run = stage.begin(case).await?;
-    let _first = stage.first_body(case).await?;
-    stage.send_followers(kind, 1).await?;
-    let mut problems = stage.stop().await;
+    let started = stage.first_body(case).await?;
+    let mut problems = stage.drain_the_worker_of(&started).await;
     let end = stage.end_of(&run).await?;
-    let ends = stage.recorded_ends(case, &run).await?;
+    let ends = stage.recorded_ends(case, &run, &end).await?;
+    let first = stage.first_body_over(case).await?;
+    problems.extend(stage.unasked_seat(case, &first, waiting_since).await);
+    problems.extend(stage.stop_all().await);
     let bodies = stage.bodies_of_case(case);
     problems.extend(wrong_ends(case, &end, &ends, bodies.len()));
     problems.extend(wrong_lines(case, &bodies, &ends));
-    // The child ends with its worker, so it stayed when it did not cut the body.
-    if bodies.first().map(|body| body.end) != Some(BodyEnd::LastLine) {
-        problems.push("the body was cut".to_owned());
-    }
-    if !stage.followers(kind).is_empty() {
-        problems.push("the worker took another run while it drained".to_owned());
-    }
+    problems.extend(wrong_drain(case, &first, &stage.all_bodies()));
     stage.result_of(&problems, &bodies)
+}
+
+/// What is wrong with the child of `first`, the first body of `case`, whose worker drained. `all` are the bodies of all
+/// workers. The child ends with its worker, so it stayed when the body reached its end in it. A worker that drains
+/// takes no other run. Pure.
+fn wrong_drain(case: &Case, first: &Body, all: &[Body]) -> Vec<String> {
+    let mut problems = bodies_beside_each_other(all, 1);
+    let child = match first.end {
+        BodyEnd::LastLine => ChildAfter::Stays,
+        BodyEnd::WithItsProcess => ChildAfter::Replaced,
+    };
+    if child != case.child {
+        problems.push(format!(
+            "the child {child:?}, and the list says {:?}",
+            case.child
+        ));
+    }
+    let later = |body: &&Body| body.pid == first.pid && body.first > first.last;
+    problems.extend(all.iter().find(later).map(|body| {
+        format!(
+            "the worker that drained ran body {} of {} later",
+            body.number, body.case
+        )
+    }));
+    problems
 }
 
 /// The cases that run also in a child with two seats, one for each kind of shared child. The body goes on after its
 /// stop, and the child serves on: a seat that is free too early gives the child a third body.
-const BESIDE_A_NEIGHBOUR: [&str; 2] = [
+const IN_TWO_SEATS: [&str; 2] = [
     "inline_step_goes_on_after_its_timeout",
     "shared_thread_task_goes_on_after_the_cancel_of_an_operator",
 ];
 
-/// The cases that the command line asks for on a worker with `crew`, of those that `belong` to it.
-fn asked_for(checks: &Checks, crew: Crew, belong: impl Fn(&Case) -> bool) -> Vec<Case> {
+/// The cases of `crew` that the command line asks for.
+fn asked_for(checks: &Checks, crew: Crew) -> Vec<Case> {
     cases_of_rust()
         .into_iter()
-        .filter(|case| belong(case) && checks.wants(&crew.name_of(&case.id)))
+        .filter(|case| crew.runs(case) && checks.wants(&crew.name_of(case)))
         .collect()
 }
 
 /// Runs each case that the command line asks for.
 async fn live(checks: &mut Checks) {
-    let draining = asked_for(checks, Crew::ForOneCase, |case| {
-        case.stop == Stop::WorkerDrain
-    });
-    let others = asked_for(checks, Crew::ForAllCases, |case| {
-        case.stop != Stop::WorkerDrain
-    });
-    let beside_a_neighbour = asked_for(checks, Crew::OfTwoSeats, |case| {
-        BESIDE_A_NEIGHBOUR.contains(&case.id.as_str())
-    });
+    let draining = asked_for(checks, Crew::ForADrain);
+    let others = asked_for(checks, Crew::ForAllCases);
+    let in_two_seats = asked_for(checks, Crew::OfTwoSeats);
     let drains = async {
         let mut results: Vec<CaseResult> = Vec::new();
         for case in draining {
@@ -2068,12 +2430,12 @@ async fn live(checks: &mut Checks) {
         }
         results
     };
-    let (drains, others, beside_a_neighbour) = tokio::join!(
+    let (drains, others, in_two_seats) = tokio::join!(
         drains,
         when_any(Crew::ForAllCases, others),
-        when_any(Crew::OfTwoSeats, beside_a_neighbour),
+        when_any(Crew::OfTwoSeats, in_two_seats),
     );
-    for (name, result) in drains.into_iter().chain(others).chain(beside_a_neighbour) {
+    for (name, result) in drains.into_iter().chain(others).chain(in_two_seats) {
         checks.report(&name, result);
     }
 }
@@ -2278,6 +2640,52 @@ fn a_line_after_the_recorded_end_is_a_problem() -> Result<(), String> {
     has(&ends_at(49_999), 1)
 }
 
+fn a_wake_up_that_runs_its_body_again_has_one_end() -> Result<(), String> {
+    let case = case_of("durable_body_goes_on_after_a_wait_for_a_step");
+    let ends_with = |codes: &[&str], bodies: usize| -> Vec<String> {
+        let ends: Vec<RecordedEnd> = codes
+            .iter()
+            .map(|code| RecordedEnd {
+                code: (*code).to_owned(),
+                at: 0,
+            })
+            .collect();
+        wrong_ends(&case, "COMPLETED", &ends, bodies)
+    };
+    has(&ends_with(&["COMPLETED"], 2), 0)?;
+    has(&ends_with(&["COMPLETED"], 1), 1)?;
+    // The second body ran in another wake-up.
+    has(&ends_with(&["SUSPENDED", "COMPLETED"], 2), 1)
+}
+
+fn a_body_that_has_no_neighbour_all_the_time_is_a_problem() -> Result<(), String> {
+    let first = body_with("1000 START, 4000 END");
+    let beside = |lines: &str| -> Vec<String> {
+        missing_neighbour(&bodies_in(lines), &first)
+            .into_iter()
+            .collect()
+    };
+    has(&beside("n s 1 10 500000 START\nn s 1 10 5000000 END"), 0)?;
+    // It ended before the body.
+    has(&beside("n s 1 10 500000 START\nn s 1 10 3000000 END"), 1)?;
+    // It ran in another child.
+    has(&beside("n s 1 11 500000 START\nn s 1 11 5000000 END"), 1)
+}
+
+fn a_later_body_in_a_child_whose_worker_drained_is_a_problem() -> Result<(), String> {
+    let case = case_of("shared_async_task_ends_while_its_worker_drains");
+    let drained = |lines: &str| -> Vec<String> {
+        let all = bodies_in(lines);
+        let first = all.first().expect("the lines of a body");
+        wrong_drain(&case, first, &all)
+    };
+    let first = "a r 1 10 1000 START\na r 1 10 4000 END";
+    has(&drained(&format!("{first}\nb s 1 11 2000 START")), 0)?;
+    has(&drained(&format!("{first}\nb s 1 10 5000 START")), 1)?;
+    // The worker cut the body, and the list says that it reached its end.
+    has(&drained("a r 1 10 1000 START\na r 1 10 4000 RUNS"), 1)
+}
+
 fn every_case_of_the_list_that_rust_has_has_a_program() -> Result<(), String> {
     let cases = cases_of_rust();
     let missing: Vec<String> = cases
@@ -2290,14 +2698,14 @@ fn every_case_of_the_list_that_rust_has_has_a_program() -> Result<(), String> {
     }
 }
 
-fn a_case_beside_a_neighbour_goes_on_in_a_child_that_stays() -> Result<(), String> {
-    let others: Vec<String> = BESIDE_A_NEIGHBOUR
+fn a_case_in_two_seats_goes_on_in_a_child_that_stays() -> Result<(), String> {
+    let others: Vec<String> = IN_TWO_SEATS
         .into_iter()
         .map(case_of)
         .filter(|case| {
             case.does != Does::GoesOnForATime
                 || case.child != ChildAfter::Stays
-                || case.alone.is_some()
+                || case.beside != Beside::Nothing
         })
         .map(|case| case.id)
         .collect();
@@ -2305,7 +2713,7 @@ fn a_case_beside_a_neighbour_goes_on_in_a_child_that_stays() -> Result<(), Strin
 }
 
 fn the_client_accepts_the_definitions_and_the_settings() -> Result<(), String> {
-    for crew in [Crew::ForAllCases, Crew::ForOneCase, Crew::OfTwoSeats] {
+    for crew in [Crew::ForAllCases, Crew::ForADrain, Crew::OfTwoSeats] {
         let no_server = "postgres://postgres@127.0.0.1:1/none".to_owned();
         if let Err(invalid) = Client::create(definitions(), worker_config(no_server, crew)) {
             return Err(format!("{crew:?}: {:?}", invalid.problems));
@@ -2318,7 +2726,7 @@ fn main() {
     if let Ok(url) = std::env::var(URL_VARIABLE) {
         return runtime().block_on(serve(url));
     }
-    let with_no_worker: [(&str, fn() -> Result<(), String>); 13] = [
+    let with_no_worker: [(&str, fn() -> Result<(), String>); 16] = [
         (
             "bodies_one_after_the_other_are_no_problem",
             bodies_one_after_the_other_are_no_problem,
@@ -2360,12 +2768,24 @@ fn main() {
             a_line_after_the_recorded_end_is_a_problem,
         ),
         (
+            "a_wake_up_that_runs_its_body_again_has_one_end",
+            a_wake_up_that_runs_its_body_again_has_one_end,
+        ),
+        (
+            "a_body_that_has_no_neighbour_all_the_time_is_a_problem",
+            a_body_that_has_no_neighbour_all_the_time_is_a_problem,
+        ),
+        (
+            "a_later_body_in_a_child_whose_worker_drained_is_a_problem",
+            a_later_body_in_a_child_whose_worker_drained_is_a_problem,
+        ),
+        (
             "every_case_of_the_list_that_rust_has_has_a_program",
             every_case_of_the_list_that_rust_has_has_a_program,
         ),
         (
-            "a_case_beside_a_neighbour_goes_on_in_a_child_that_stays",
-            a_case_beside_a_neighbour_goes_on_in_a_child_that_stays,
+            "a_case_in_two_seats_goes_on_in_a_child_that_stays",
+            a_case_in_two_seats_goes_on_in_a_child_that_stays,
         ),
         (
             "the_client_accepts_the_definitions_and_the_settings",

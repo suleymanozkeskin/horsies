@@ -8,7 +8,7 @@ import { TOML } from "bun";
 import { describe, test } from "bun:test";
 
 import { casesOf, programOf, type BodyEndCase } from "../support/body_end_cases.ts";
-import { mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan } from "../support/body_end_checks.ts";
+import { besideOf, mostAtOnce, rowOf, seatOf, startedBeside, startedWhileItRan } from "../support/body_end_checks.ts";
 import { bodiesOf, type BodyLife, type BodyLine } from "../support/body_end_lines.ts";
 
 const LIST = path.resolve(import.meta.dirname, "../../../../core/tests/fixtures/body_ends/cases.toml");
@@ -91,7 +91,7 @@ describe("a body that starts beside another one", () => {
 });
 
 describe("the row of a case", () => {
-  const caseOf = (does: BodyEndCase["does"], body: BodyEndCase["body"] = "SHARED_ASYNC_TASK", stop: BodyEndCase["stop"] = "NOTHING"): BodyEndCase => ({ id: "a case", body, stop, does, end: "", next: "NOTHING", child: "STAYS" });
+  const caseOf = (does: BodyEndCase["does"], body: BodyEndCase["body"] = "SHARED_ASYNC_TASK", stop: BodyEndCase["stop"] = "NOTHING"): BodyEndCase => ({ id: "a case", body, stop, does, end: "", next: "NOTHING", child: "STAYS", beside: "NOTHING" });
   const seen = (does: BodyEndCase["does"], lines: MadeUpBody["lines"], ...rest: readonly [BodyEndCase["body"]?, BodyEndCase["stop"]?]): string => rowOf(caseOf(does, ...rest), bodyOf({ from: 0, ...(lines === undefined ? {} : { lines }) }));
 
   test("is done when the lines show it", () => {
@@ -109,7 +109,9 @@ describe("the row of a case", () => {
         seen("GOES_ON_FOR_A_TIME", [["ENDS", 4_000]], "DATABASE_STEP", "TIMEOUT"),
         seen("LEAVES_WORK", [["ENDS", 1], ["WORK_RUNS", 50], ["WORK_ENDS", 3_000]]),
         seen("LEAVES_WORK", [["WORK_RUNS", 50], ["ENDS", 100]], "DURABLE_BODY", "SUSPEND"),
+        seen("LEAVES_WORK", [["WORK_RUNS", 50], ["ENDS", 100]], "DURABLE_BODY", "WAIT_FOR_A_STEP"),
         seen("LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL", [["ENDS", 1], ["WORK_RUNS", 500]]),
+        seen("LEAVES_WORK_THAT_NEVER_ENDS", [["ENDS", 1], ["WORK_RUNS", 500]]),
       ].filter((row) => row !== "DONE"),
       [],
     );
@@ -129,6 +131,8 @@ describe("the row of a case", () => {
         seen("LEAVES_WORK", [["ENDS", 50]]),
         seen("LEAVES_WORK", [["ENDS", 1], ["WORK_RUNS", 50], ["WORK_ENDS", 100]]),
         seen("LEAVES_WORK", [["WORK_RUNS", 50], ["WORK_ENDS", 90], ["ENDS", 100]], "DURABLE_BODY", "SUSPEND"),
+        // The body ended by itself, so its work has a grace that is longer than the work.
+        seen("LEAVES_WORK", [["WORK_RUNS", 50], ["ENDS", 100]], "DURABLE_BODY", "NEW_SEGMENT"),
         seen("LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL", [["ENDS", 1], ["WORK_RUNS", 50], ["WORK_ENDS", 100]]),
       ].filter((row) => row === "DONE"),
       [],
@@ -138,6 +142,7 @@ describe("the row of a case", () => {
 
 describe("the seat of a case", () => {
   const body = bodyOf({ from: 0, lines: [["ENDS", 1_000]] });
+  const goesOnFor3Seconds = bodyOf({ from: 0, lines: [["SEES_ITS_STOP", 1_000], ["ENDS", 4_000]] });
 
   /** The seat of `body` when one run waits from `sentAt` and starts at `from`. */
   const seat = (child: BodyEndCase["child"], sentAt: number, from: number, processId = 100): string =>
@@ -150,11 +155,34 @@ describe("the seat of a case", () => {
     assert.equal(seatOf(body, "STAYS", [bodyOf({ run: "a run", from: 1_020 })], [{ sentAt: 500, startedAt: "NOT_STARTED" }]), "TAKEN_AFTER_IT");
   });
 
-  test("is no proof when no run waited, when none came to the seat, or when it came late", () => {
+  test("is taken late by a run that would have come beside the body: only a body that went on shows it", () => {
+    const next = (after: BodyLife, from: number): string => seatOf(after, "STAYS", [after, bodyOf({ run: "a run", from })], [{ sentAt: 0, startedAt: "NOT_STARTED" }]);
+
+    assert.equal(next(goesOnFor3Seconds, 6_900), "TAKEN_AFTER_IT");
+    assert.match(next(goesOnFor3Seconds, 7_100), /only 3100 ms after a body that went on for 3000 ms/);
+    assert.equal(next(body, 7_100), "TAKEN_AFTER_IT");
+  });
+
+  test("is no proof when no run waited, or when none came to the seat", () => {
     assert.match(seat("STAYS", 1_010, 1_020), /no run waited/);
     assert.match(seat("STAYS", 500, 600), /no run waited/);
     assert.match(seat("STAYS", 500, 1_020, 200), /no run came to the seat/);
-    assert.match(seat("STAYS", 500, 4_000), /only 3000 ms after the body/);
+  });
+});
+
+describe("the run beside a body", () => {
+  const body = bodyOf({ from: 100, lines: [["ENDS", 1_000]] });
+
+  test("is named when it held the other seat of the process the whole time", () => {
+    assert.equal(besideOf(body, bodyOf({ run: "beside it", from: 0, lines: [["ENDS", 1_500]] })), "A_RUN_WITH_TIME");
+    assert.equal(besideOf(body, "NO_NEIGHBOUR"), "NOTHING");
+  });
+
+  test("is not named when it had another process, started later, ended sooner, or was killed", () => {
+    assert.match(besideOf(body, bodyOf({ run: "beside it", processId: 200, from: 0, lines: [["ENDS", 1_500]] })), /another process/);
+    assert.match(besideOf(body, bodyOf({ run: "beside it", from: 150, lines: [["ENDS", 1_500]] })), /not run the whole time/);
+    assert.match(besideOf(body, bodyOf({ run: "beside it", from: 0, lines: [["ENDS", 900]] })), /not run the whole time/);
+    assert.match(besideOf(body, bodyOf({ run: "beside it", from: 0, lines: [["RUNS", 1_500]] })), /not run the whole time/);
   });
 });
 
@@ -173,6 +201,7 @@ describe("the list of cases", () => {
       body = "SHARED_ASYNC_TASK"
       stop = "NOTHING"
       does = "FLIES"
+      beside = "NOTHING"
       end = "COMPLETED"
       then = "NOTHING"
       child = "STAYS"

@@ -8,16 +8,11 @@ import { TIMEOUT_MS } from "./body_end_cases.ts";
 import { textOfBody, type BodyLife } from "./body_end_lines.ts";
 
 /** The least time that a body goes on after its stop, or that the work of a body goes on after its end. It is longer than
- * the shortest wait of a retry (1 s) and than `SEAT_TAKEN_WITHIN_MS`: a retry or another run that waits for nothing starts
- * in this time. */
+ * the shortest wait of a retry (1 s): a retry or another run that waits for nothing starts in this time. */
 const GOES_ON_FOR_MS = 2_500;
 
 /** The most time from what ends a body to its end. */
 const ENDS_WITHIN_MS = 1_000;
-
-/** The most time from the end of a body, and of its work, to the next run on its seat, while other runs wait for that
- * seat. */
-const SEAT_TAKEN_WITHIN_MS = 2_000;
 
 /** A body that started beside other ones. `SAME_RUN`: an earlier body of its run still ran. `NO_FREE_SEAT`: as many bodies
  * as its process has seats still ran there. */
@@ -84,7 +79,8 @@ export function rowOf(bodyCase: BodyEndCase, body: BodyLife): string {
     case "LEAVES_WORK":
       return leavesWork(bodyCase, body);
     case "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL":
-      return body.endedAt !== "NOT_ENDED" && body.work !== "NO_WORK" && body.work.lastLineAt > body.endedAt && !body.work.isOver ? "DONE" : "no host stopped work that ran after the end of the body";
+    case "LEAVES_WORK_THAT_NEVER_ENDS":
+      return body.endedAt !== "NOT_ENDED" && body.work !== "NO_WORK" && body.work.lastLineAt > body.endedAt && !body.work.isOver ? "DONE" : "the host or the end of the process stopped no work that ran after the end of the body";
   }
 }
 
@@ -115,7 +111,23 @@ function leavesWork({ stop }: BodyEndCase, { endedAt, work }: BodyLife): string 
     return "it did not end while work of it ran";
   }
 
-  return stop !== "NOTHING" || work.lastLineAt - endedAt >= GOES_ON_FOR_MS ? "DONE" : `its work ran for only ${String(work.lastLineAt - endedAt)} ms after its end`;
+  const endedByItself = stop === "NOTHING" || stop === "NEW_SEGMENT";
+
+  return !endedByItself || work.lastLineAt - endedAt >= GOES_ON_FOR_MS ? "DONE" : `its work ran for only ${String(work.lastLineAt - endedAt)} ms after its end`;
+}
+
+/** What ran beside `body` in its child process, in the word of the list, or what the lines of `neighbour` do not show: it
+ * held its seat from before the body to after its last line, and ended by itself. */
+export function besideOf(body: BodyLife, neighbour: BodyLife | "NO_NEIGHBOUR"): string {
+  if (neighbour === "NO_NEIGHBOUR") {
+    return "NOTHING";
+  }
+
+  if (neighbour.processId !== body.processId) {
+    return "the run beside it has another process";
+  }
+
+  return neighbour.startedAt <= body.startedAt && neighbour.endedAt !== "NOT_ENDED" && neighbour.endedAt >= body.lastLineAt ? "A_RUN_WITH_TIME" : "the run beside it did not run the whole time";
 }
 
 /** A run that waits for a seat: when the test sent it, and when its body started. */
@@ -124,9 +136,17 @@ export interface WaitingRun {
   readonly startedAt: number | "NOT_STARTED";
 }
 
+/** How long `body`, or its work, went on after its stop. A body that saw no stop ended by itself. Pure. */
+function wentOnFor({ stopSeenAt, endedAt, lastLineAt }: BodyLife): number {
+  const stoppedAt = stopSeenAt === "NOT_SEEN" ? endedAt : stopSeenAt;
+
+  return stoppedAt === "NOT_ENDED" ? 0 : lastLineAt - stoppedAt;
+}
+
 /** Whether another run could have taken the seat of `body` while it ran: `TAKEN_AFTER_IT`, or what the lines do not show.
- * A run waited for a seat of that kind the whole time, and the next run came to the seat soon after the body. `bodies`: all
- * bodies of the worker. `waiting`: the runs that waited for a seat of that kind. */
+ * A run waited for a seat of that kind the whole time, and another run came to the seat after the body. When the body went
+ * on for a time after its stop, that run came in less time: it had come beside the body to a seat that was free at the
+ * stop. `bodies`: all bodies of the worker. `waiting`: the runs that waited for a seat of that kind. */
 export function seatOf(body: BodyLife, child: BodyEndCase["child"], bodies: readonly BodyLife[], waiting: readonly WaitingRun[]): string {
   if (!waiting.some(({ sentAt, startedAt }) => sentAt < body.lastLineAt && (startedAt === "NOT_STARTED" || body.lastLineAt <= startedAt))) {
     return "no run waited for the seat";
@@ -143,7 +163,7 @@ export function seatOf(body: BodyLife, child: BodyEndCase["child"], bodies: read
     return "no run came to the seat after the body";
   }
 
-  const after = Math.min(...next) - body.lastLineAt;
+  const [after, wentOn] = [Math.min(...next) - body.lastLineAt, wentOnFor(body)];
 
-  return after <= SEAT_TAKEN_WITHIN_MS ? "TAKEN_AFTER_IT" : `the next run came to the seat only ${String(after)} ms after the body`;
+  return wentOn < GOES_ON_FOR_MS || after < wentOn ? "TAKEN_AFTER_IT" : `the next run came to the seat only ${String(after)} ms after a body that went on for ${String(wentOn)} ms`;
 }
