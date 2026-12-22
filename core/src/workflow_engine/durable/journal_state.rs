@@ -1402,13 +1402,19 @@ fn read_codec_role(stored: &Value) -> Result<CodecRole, String> {
 /// The failure of a stored task end: its code and message from the metadata,
 /// its error data from its slot. Pure.
 ///
-/// Errors: error data of a task end that has no failure, or a missing slot.
+/// Errors: a failed end with no failure, or a failure of another end; error data of
+/// a task end that has no failure; a missing slot.
 fn unpack_task_failure(
     outcome: TaskEndOutcome,
     failure: Option<EndFailure>,
     error_data_slot: Option<u32>,
     slots: &[&[u8]],
 ) -> Result<Option<TaskEndFailure>, String> {
+    if matches!(outcome, TaskEndOutcome::Failed) != failure.is_some() {
+        return Err(format!(
+            "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
+        ));
+    }
     let stored_error_data = unpack_opt_slot(
         slots,
         error_data_slot,
@@ -1475,11 +1481,6 @@ fn unpack_ended_observed_fact(
         } => {
             let (cancel_cause, deadline_cause) =
                 unpack_opt_causes(cancel_cause.as_ref(), deadline_cause.as_ref())?;
-            if matches!(outcome, TaskEndOutcome::Failed) != failure.is_some() {
-                return Err(format!(
-                    "the stored task end with the outcome {outcome:?} holds the failure {failure:?}"
-                ));
-            }
             let failure = unpack_task_failure(outcome, failure, error_data_slot, slots)?;
             Ok(StoredObservedFact::TaskEnded {
                 outcome,
