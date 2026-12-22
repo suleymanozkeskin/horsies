@@ -133,7 +133,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=(NIGHTLY_PING,))
 - A pattern is `interval(every)`, `hourly(minute=)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
   `monthly(day=, hour=, minute=)` or `cron('5-field expression')`. It fires in the IANA zone that you give.
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
-- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `deadline_after=`.
 - Run schedules by giving an app that serves (a worker) a `scheduler=Scheduler()` (or `check_interval=`). Several schedulers never fire one slot twice.
 - Code schedules come from `Definitions.schedules`. Data schedules come from `app.schedules.create(name, target, input, pattern=, timezone=, catch_up=, reason=)`.

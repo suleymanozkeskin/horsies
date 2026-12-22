@@ -2629,7 +2629,7 @@ promise = "A refused fire of one schedule does not stop the next schedule. A rep
 id = "SC9"
 area = "Scheduler"
 status = "released"
-promise = "catch_up fires the newest missed fire times oldest first."
+promise = "catch_up fires the newest missed fire times oldest first. A missed fire time of a day that takes no new run any more is a refused fire with the cause ID_RANGE_CLOSED, and the schedule goes on."
 
 [[promises]]
 id = "SC10"

@@ -200,7 +200,7 @@ pub fn schedule_definitions() -> Definitions {
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`,
   `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone that you give (`chrono_tz::Tz`).
-- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`).
   Set the options on the schedule: `Schedule::new(..).priority(n).deadline_after(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
