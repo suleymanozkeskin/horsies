@@ -144,6 +144,7 @@ describe("a live worker ends and refuses as the spec says", () => {
           `detail of the wrong return type: ${task.name}`,
         );
       }
+
       assert.equal(codeOf(await endOf(client, UNDECLARED, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, FRACTIONAL, 1)), "RETURN_TYPE_MISMATCH");
       assert.equal(codeOf(await endOf(client, TEXT_INPUT, "not an integer")), "STORED_INPUT_UNREADABLE");
@@ -181,6 +182,7 @@ describe("a live worker ends and refuses as the spec says", () => {
       // The type check accepts both values, since a value with more members fits a type with fewer: only the send refuses them.
       const noteOnTheTicket = { seat: 3, line: { quantity: 1 }, note: "extra" };
       const noteOnTheLine = { seat: 3, line: { quantity: 1, note: "extra" } };
+
       const extras: ReadonlyArray<{ readonly input: { seat: number; line: { quantity: number } }; readonly path: string }> = [
         { input: noteOnTheTicket, path: "note" },
         { input: noteOnTheLine, path: "line.note" },

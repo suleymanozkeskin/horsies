@@ -39,6 +39,7 @@ interface Sample {
 }
 
 type Metrics = Map<string, Sample[]>;
+
 type WebUi = ReturnType<H.Horsies["ops"]["webUi"]>;
 
 function parseMetrics(text: string): Metrics {
