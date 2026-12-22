@@ -255,12 +255,16 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
         end = await wait_end(app, p1.root)
 
         # outcome_everywhere: the five ends.
+        # guarantee: W3
+        # guarantee: X01p
         assert end == horsies.Completed(pipeline.Published(label='P1')), end
         await inv.check_workflow_end(app, p1.root, horsies.RunEndKind.COMPLETED, end)
         p1_children: list[tuple[Any, object]] = [(p1.root, end)]
         for tree in (p1,):
             for child, value in ((tree.transform, 'clean'), (tree.normalize, 'normalize'), (tree.load, 'load')):
                 done = await app.wait(child, max_wait=timedelta(0))
+                # guarantee: W4
+                # guarantee: X06p
                 assert done == horsies.Completed(pipeline.Done(stage=value, label='P1')), (child, done)
                 await inv.check_workflow_end(app, child, horsies.RunEndKind.COMPLETED, done)
                 p1_children.append((child, done))
@@ -287,7 +291,9 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
                 (tree.load, 1, prog.load_step),
             ):
                 found_step = await app.step(run, step, definition)
+                # guarantee: G6
                 assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                # guarantee: G7
                 assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (tree.label, run, step, found_step.value.facts)
         for run, step, definition in (
             (p3.root, 'extract', prog.extract),
@@ -296,7 +302,9 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
             (p3.load, 1, prog.load_step),
         ):
             found_step = await app.step(run, step, definition)
+            # guarantee: G9
             assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+            # guarantee: G20
             assert found_step.value.facts.end is horsies.RunEndKind.COMPLETED, (run, step, found_step.value.facts)
 
         # P1: the pause and the resume, once each, on the root and on every child (the history of each run).
@@ -304,21 +312,26 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
             horsies.StateChangeCause.PAUSED_BY_OPERATOR, horsies.StateChangeCause.RESUMED_BY_OPERATOR,
         ]
         causes = await inv.state_causes(app, p1.root)
+        # guarantee: G21
         assert [c for c in causes if c in pause_cycle] == pause_cycle, f'P1 root state changes: {causes}'
         for child in (p1.transform, p1.normalize, p1.load):
             child_causes = await inv.state_causes(app, child)
             wanted = [horsies.StateChangeCause.PAUSED_BY_PARENT, horsies.StateChangeCause.RESUMED_BY_PARENT]
             kept = [c for c in child_causes if c in wanted or c in pause_cycle]
+            # guarantee: R31p
             assert kept == wanted, f'P1 child {child.id} state changes: {child_causes}'
         for tree in (p2, p3, p4, p5):
             causes = await inv.state_causes(app, tree.root)
+            # guarantee: R42p
             assert not any(c in pause_cycle for c in causes), f'{tree.label}: paused without a command: {causes}'
 
         # Pause and resume change state: no CommandAppliedEvent is written for a state-changing command.
+        # guarantee: R36p
         assert inv.events_of(await inv.history(app, p1.root), horsies.CommandAppliedEvent) == [], 'P1 command events'
 
         # The publish node of P1 recorded no start before the resume.
         publish_step = await app.step(p1.root, 'publish', prog.publish)
+        # guarantee: G4
         assert isinstance(publish_step, horsies.Found), publish_step
         number = publish_step.value.facts.number
         events = await inv.history(app, p1.root)
@@ -326,10 +339,12 @@ async def test_ctl_01_pipeline_graphs_with_child_graphs_and_a_child_durable_func
                           and e.cause is horsies.StateChangeCause.RESUMED_BY_OPERATOR)
         for index, (_, event) in enumerate(events):
             if isinstance(event, horsies.StepRecordedEvent) and event.step == number and event.state is horsies.StepStateCode.STARTED:
+                # guarantee: G8
                 assert index > resumed_at, f'P1: publish started at event {index}, before the resume at {resumed_at}'
 
         # cancel_after_end: a cancel of the ended P1.
         late = await app.cancel(p1.root, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='after the end')
+        # guarantee: R38p
         assert isinstance(late, horsies.NotApplied) and isinstance(late.reason, horsies.RunAlreadyEnded), late
 
         # effects_once, bodies_bounded, history_matches_effects.
@@ -525,6 +540,7 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
         ledger.open_gate(url, gate_name('verify', 'C3'))
 
         # outcome_everywhere.
+        # guarantee: R36p
         assert end_c1 == horsies.Completed(claims.Settled(label='C1', evidence='c1-evidence')), end_c1
         await inv.check_workflow_end(app, c1, horsies.RunEndKind.COMPLETED, end_c1)
         await inv.check_workflow_not_completed(
@@ -544,13 +560,16 @@ async def test_ctl_05_a_paused_durable_run_takes_signals_timers_and_ends_but_sta
             if isinstance(e, horsies.StepRecordedEvent) and e.kind is horsies.StepKind.SLEEP
             and e.state is horsies.StepStateCode.SUCCEEDED
         ]
+        # guarantee: R37p
         assert ended and paused_at < ended[0] < resumed_at, f'C1: sleep succeeded at {ended}, paused {paused_at}..{resumed_at}'
         first_record: dict[horsies.StepKind, int] = {}
         for i, (_, e) in enumerate(events):
             if isinstance(e, horsies.StepRecordedEvent):
                 first_record.setdefault(e.kind, i)
         order = (horsies.StepKind.CHILD, horsies.StepKind.SLEEP, horsies.StepKind.WAIT_FOR_FIRST)
+        # guarantee: G20
         assert all(kind in first_record for kind in order), first_record
+        # guarantee: G6
         assert [first_record[kind] for kind in order] == sorted(first_record[kind] for kind in order), first_record
         assert first_record[horsies.StepKind.CHILD] < paused_at, first_record
         assert first_record[horsies.StepKind.SLEEP] < paused_at, first_record

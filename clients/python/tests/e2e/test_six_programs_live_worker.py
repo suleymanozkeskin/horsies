@@ -94,6 +94,7 @@ async def _running_worker(
         for child in still_alive:
             with contextlib.suppress(psutil.NoSuchProcess):
                 child.kill()
+        # guarantee: R44p
         assert not still_alive, f'leaked worker child processes: {[c.pid for c in still_alive]}'
 
 

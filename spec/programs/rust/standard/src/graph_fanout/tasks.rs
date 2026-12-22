@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use horsies::{
-    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry, Task, TaskSpec,
+    Attempt, AttemptStop, Execution, NoError, NodeOutcome, PROCESS_LOSS_CODES, Retention, Retry,
+    Task, TaskSpec,
 };
 
 use crate::graph_fanout::clients::FILE_PROCESSOR;
@@ -27,12 +28,20 @@ impl Task for ProcessFile {
             .cancel_grace(Duration::from_secs(2))
     }
 
-    async fn run(_attempt: Attempt, input: ProcessFileInput) -> Result<FileProcessed, AttemptStop<FileError>> {
+    async fn run(
+        _attempt: Attempt,
+        input: ProcessFileInput,
+    ) -> Result<FileProcessed, AttemptStop<FileError>> {
         let outcome = FILE_PROCESSOR.process(&input.file_name).await;
         if outcome.corrupt {
-            return Err(AttemptStop::Failed(FileError::FileCorrupt { file_name: input.file_name, reason: outcome.reason }));
+            return Err(AttemptStop::Failed(FileError::FileCorrupt {
+                file_name: input.file_name,
+                reason: outcome.reason,
+            }));
         }
-        Ok(FileProcessed { byte_count: outcome.byte_count })
+        Ok(FileProcessed {
+            byte_count: outcome.byte_count,
+        })
     }
 }
 
@@ -52,7 +61,10 @@ impl Task for Summarize {
             .retention(Retention::days(14))
     }
 
-    async fn run(_attempt: Attempt, input: SummarizeInput) -> Result<BatchSummary, AttemptStop<NoError>> {
+    async fn run(
+        _attempt: Attempt,
+        input: SummarizeInput,
+    ) -> Result<BatchSummary, AttemptStop<NoError>> {
         let mut good_files = 0;
         let mut corrupt_files = 0;
         let mut unfinished_files = 0;
@@ -66,9 +78,16 @@ impl Task for Summarize {
                     total_bytes += file.byte_count;
                 }
                 NodeOutcome::Failed(FileError::FileCorrupt { .. }) => corrupt_files += 1,
-                NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => unfinished_files += 1,
+                NodeOutcome::NotCompleted(_) | NodeOutcome::NodeNotEnded(_) => {
+                    unfinished_files += 1
+                }
             }
         }
-        Ok(BatchSummary { good_files, corrupt_files, unfinished_files, total_bytes })
+        Ok(BatchSummary {
+            good_files,
+            corrupt_files,
+            unfinished_files,
+            total_bytes,
+        })
     }
 }

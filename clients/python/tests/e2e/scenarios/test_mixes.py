@@ -118,6 +118,7 @@ async def test_mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_wor
         ledger.open_gate(scenario.url, SCORE_GATE)
         end = await app.wait(root, max_wait=RECOVERY_BOUND)
 
+        # guarantee: X1
         assert end == horsies.Completed(expected_recorded(claim_id)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}})
@@ -128,6 +129,7 @@ async def test_mix_01_intake_waiting_on_isolated_and_thread_steps_survives_a_wor
         inv.check_tokens_grow(scenario.url, 'score')
         for name, run in (('scan', scan_run), ('score', score_run)):
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=name)
+            # guarantee: X2
             assert lost == 1, f'{name} stood at its gate at the kill and lost {lost} attempts'
         await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
         await inv.check_no_stuck_run(app)
@@ -144,6 +146,7 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         root, scan_run, score_run = await claim_at_its_gates(scenario, app, worker.pid, claim_id)
         scan_pid = start_pid(scenario.url, 'scan', claim_id, 1)
         score_pid = start_pid(scenario.url, 'score', claim_id, 1)
+        # guarantee: X5
         assert scan_pid != score_pid, 'the isolated scan and the thread score ran in one process'
         kill_child(worker, scan_pid)
         await wait_body_starts(scenario.url, 'scan', claim_id, 2)  # the retry stands at the gate again
@@ -151,6 +154,7 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         ledger.open_gate(scenario.url, SCORE_GATE)
         end = await app.wait(root, max_wait=STEP_BOUND)
 
+        # guarantee: X7
         assert end == horsies.Completed(expected_recorded(claim_id)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, {'scan': {claim_id}, 'score': {claim_id}, 'record': {claim_id}})
@@ -159,13 +163,19 @@ async def test_mix_01_intake_survives_the_kill_of_the_isolated_child_of_its_scan
         )
         inv.check_tokens_grow(scenario.url, 'scan')
         scan_attempts = await inv.attempts(app, scan_run)
+        # guarantee: C16
         assert len(scan_attempts) == 2, scan_attempts
         lost = scan_attempts[0]
+        # guarantee: R31p
         assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        # guarantee: D60p
         assert lost.end.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
+        # guarantee: R14
         assert lost.worker == worker_id, f'the loss is on {lost.worker}, the worker is {worker_id}'
+        # guarantee: RR4
         assert len(await inv.attempts(app, score_run)) == 1, 'the thread step of the neighbour mode lost an attempt'
         events = await inv.history(app, root)
+        # guarantee: RR5
         assert lost_wake_up_codes(events) == [], f'a wake-up of intake was lost: {lost_wake_up_codes(events)}'
         await inv.check_no_stuck_run(app)
 
@@ -436,6 +446,7 @@ async def test_mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a
             ledger.open_gate(scenario.url, gate)
         end = await app.wait(root, max_wait=RECOVERY_BOUND)
 
+        # guarantee: X1
         assert end == horsies.Completed(expected_closed(period)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, all_books_effects(period))
@@ -444,6 +455,7 @@ async def test_mix_02_the_ledger_graph_with_nodes_on_three_seat_kinds_survives_a
         )
         for node, run in runs.items():
             lost = inv.check_lost_then_retried(await inv.attempts(app, run), worker=killed, subject=node)
+            # guarantee: X5
             assert lost == 1, f'{node} stood at its gate at the kill and lost {lost} attempts'
             inv.check_tokens_grow(scenario.url, node)
         await inv.check_lost_wake_ups(app, root, killed, require_loss=False)
@@ -460,6 +472,7 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
         worker_id = await live_worker_id(app, worker.pid)
         root, runs = await books_at_their_gates(scenario, app, period)
         pids = {node: start_pid(scenario.url, node, period, 1) for node in BOOKS_NODES}
+        # guarantee: X7
         assert len(set(pids.values())) == len(pids), f'two nodes ran in one process: {pids}'
         kill_child(worker, pids['transform'])
         await wait_body_starts(scenario.url, 'transform', period, 2)  # the retry stands at the gate
@@ -467,6 +480,7 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
             ledger.open_gate(scenario.url, gate)
         end = await app.wait(root, max_wait=STEP_BOUND)
 
+        # guarantee: G4
         assert end == horsies.Completed(expected_closed(period)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         inv.check_effects_once(scenario.url, all_books_effects(period))
@@ -476,10 +490,14 @@ async def test_mix_02_the_kill_of_the_shared_async_child_costs_only_its_node(sce
         )
         inv.check_tokens_grow(scenario.url, 'transform')
         attempts = await inv.attempts(app, runs['transform'])
+        # guarantee: G9
         assert len(attempts) == 2, attempts
         lost = attempts[0]
+        # guarantee: C16
         assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        # guarantee: R14
         assert lost.end.code in SHARED_CHILD_DEATH_CODES, lost
+        # guarantee: RR4
         assert lost.worker == worker_id
         for node in ('extract', 'load'):
             assert len(await inv.attempts(app, runs[node])) == 1, f'{node} of another mode lost an attempt'
@@ -729,6 +747,7 @@ async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durab
             await wait_body_starts(scenario.url, 'pack', f'{dispatch_id}:{item}', 1)
         victim = start_pid(scenario.url, 'pack', f'{dispatch_id}:a', 1)
         other = start_pid(scenario.url, 'pack', f'{dispatch_id}:b', 1)
+        # guarantee: X1
         assert victim != other, 'two isolated pack bodies ran in one process'
         kill_child(worker, victim)
         await wait_body_starts(scenario.url, 'pack', f'{dispatch_id}:a', 2)  # the retry stands at the gate
@@ -749,13 +768,19 @@ async def test_mix_03_the_kill_of_an_isolated_pack_child_leaves_the_thread_durab
             },
         )
         attempts = await inv.attempts(app, runs['a'])
+        # guarantee: X7
         assert len(attempts) == 2, attempts
         lost = attempts[0]
+        # guarantee: W3
         assert isinstance(lost, horsies.AttemptEnded) and isinstance(lost.end, horsies.AttemptEndedByHorsies), lost
+        # guarantee: R32p
         assert lost.end.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, lost
+        # guarantee: C16
         assert lost.worker == worker_id
+        # guarantee: D60p
         assert len(await inv.attempts(app, runs['b'])) == 1, 'the other pack lost an attempt'
         for run in (root, order, graph):
+            # guarantee: RR4
             assert lost_wake_up_codes(await inv.history(app, run)) == [], f'a wake-up of {run.id} was lost'
 
 

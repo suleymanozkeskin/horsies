@@ -857,17 +857,14 @@ fn decode_signal<P: Value, R>(signal: ReceivedSignal) -> SignalReceived<P, R> {
     }
 }
 
-fn decode_pending_list<A>(pending: &[Pending<A>], members: Vec<WaitAllMemberAnswer>) -> Vec<A> {
+fn decode_pending_list<P: WaitAllMember>(
+    pending: &[P],
+    members: Vec<WaitAllMemberAnswer>,
+) -> Vec<P::Answer> {
     pending
         .iter()
         .zip(members)
-        .map(|(item, answer)| match answer {
-            WaitAllMemberAnswer::Step(outcome) => item.decode_outcome(outcome),
-            other => crate::link::defect(
-                "wait_all_list".to_owned(),
-                format!("a pending item got the answer {other:?}"),
-            ),
-        })
+        .map(|(item, answer)| ops::WaitAllPendingOps::decode_pending_item(item, answer))
         .collect()
 }
 
@@ -904,7 +901,7 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     }
 }
 
-/// A step or a child run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// A step that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
 pub struct Pending<A> {
     handle: DurableHandle,
     decode: fn(DurableStepOutcome) -> A,
@@ -940,6 +937,37 @@ impl<A> Clone for Pending<A> {
         Pending {
             handle: self.handle,
             decode: self.decode,
+        }
+    }
+}
+
+/// A child workflow run that the code started and has not waited for yet (`wait_all`, `wait_first`, `stop_steps`).
+/// `R` is the typed run ref of the child (`DurableRunRef` or `GraphRunRef`).
+pub struct ChildPending<A, R> {
+    pending: Pending<A>,
+    /// The typed run ref of the child run.
+    pub run: R,
+}
+
+impl<A, R> fmt::Debug for ChildPending<A, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChildPending")
+            .field("pending", &self.pending)
+            .finish()
+    }
+}
+
+impl<A, R> ChildPending<A, R> {
+    pub(crate) fn of_core(pending: Pending<A>, run: R) -> ChildPending<A, R> {
+        ChildPending { pending, run }
+    }
+}
+
+impl<A, R: Clone> Clone for ChildPending<A, R> {
+    fn clone(&self) -> Self {
+        ChildPending {
+            pending: self.pending.clone(),
+            run: self.run.clone(),
         }
     }
 }
@@ -993,6 +1021,13 @@ pub(crate) mod ops {
         fn handles(&self) -> Vec<DurableHandle>;
         fn to_pending_wires(&self) -> Vec<WaitMemberWire>;
         fn decode_pending_tuple(&self, answers: Vec<WaitAllMemberAnswer>) -> Self::TupleAnswers;
+    }
+
+    pub trait WaitAllPendingOps {
+        type PendingAnswer;
+        fn core_handle(&self) -> DurableHandle;
+        fn pending_wire(&self) -> WaitMemberWire;
+        fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> Self::PendingAnswer;
     }
 }
 
@@ -1085,6 +1120,70 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
 impl<A> AnyWaitMember for Pending<A> {
     type Answer = A;
 }
+
+impl<A, R> Sealed for ChildPending<A, R> {}
+impl<A, R> ops::AnyWaitMemberOps for ChildPending<A, R> {
+    type MemberAnswer = A;
+
+    fn to_wait_member_wire(
+        &self,
+        call: CallName,
+        specs: &CallSpecs,
+    ) -> Result<WaitMemberWire, InvalidCall> {
+        ops::AnyWaitMemberOps::to_wait_member_wire(&self.pending, call, specs)
+    }
+
+    fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
+        ops::AnyWaitMemberOps::decode_first(&self.pending, answer, codec)
+    }
+
+    fn decode_all_item(&self, answer: WaitAllMemberAnswer, codec: &dyn CoreValueCodec) -> A {
+        ops::AnyWaitMemberOps::decode_all_item(&self.pending, answer, codec)
+    }
+}
+impl<A, R> AnyWaitMember for ChildPending<A, R> {
+    type Answer = A;
+}
+
+impl<A> ops::WaitAllPendingOps for Pending<A> {
+    type PendingAnswer = A;
+
+    fn core_handle(&self) -> DurableHandle {
+        Pending::core_handle(self)
+    }
+
+    fn pending_wire(&self) -> WaitMemberWire {
+        durable_calls::pending_handle_wire(self)
+    }
+
+    fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
+        match answer {
+            WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
+            other => crate::link::defect(
+                "wait_all".to_owned(),
+                format!("a pending member got the answer {other:?}, which is no step end"),
+            ),
+        }
+    }
+}
+impl<A> WaitAllMember for Pending<A> {}
+
+impl<A, R> ops::WaitAllPendingOps for ChildPending<A, R> {
+    type PendingAnswer = A;
+
+    fn core_handle(&self) -> DurableHandle {
+        Pending::core_handle(&self.pending)
+    }
+
+    fn pending_wire(&self) -> WaitMemberWire {
+        durable_calls::pending_handle_wire(&self.pending)
+    }
+
+    fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
+        ops::WaitAllPendingOps::decode_pending_item(&self.pending, answer)
+    }
+}
+impl<A, R> WaitAllMember for ChildPending<A, R> {}
 
 /// A signal that a wait took. Reply with `ctx.reply(&received, value)`; a second reply is a defect (a panic).
 #[derive(Debug, Clone)]
@@ -1314,8 +1413,15 @@ pub trait WaitFirstMembers:
     type AllAnswers;
 }
 
-/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`]s; `wait_all` answers their ends in
-/// order.
+/// One pending member of `wait_all` and `stop_steps`: a [`Pending`] step or a [`ChildPending`] child. Sealed: a
+/// program cannot add a pending kind.
+pub trait WaitAllMember:
+    AnyWaitMember + ops::WaitAllPendingOps<PendingAnswer = Self::Answer>
+{
+}
+
+/// The members of `wait_all` and `stop_steps`: a tuple of 1 to 8 [`Pending`] steps or [`ChildPending`] children;
+/// `wait_all` answers their ends in order.
 pub trait WaitAllMembers: Sealed + ops::WaitAllMembersOps<TupleAnswers = Self::Answers> {
     type Answers;
 }
@@ -1481,29 +1587,32 @@ macro_rules! first_of {
             type Answer = $name<$($param::Answer),+>;
             type AllAnswers = ($($param::Answer,)+);
         }
-        impl<$($param),+> ops::WaitAllMembersOps for ($(Pending<$param>,)+) {
-            type TupleAnswers = ($($param,)+);
+        impl<$($param: WaitAllMember),+> ops::WaitAllMembersOps for ($($param,)+) {
+            type TupleAnswers = ($($param::Answer,)+);
 
             fn handles(&self) -> Vec<DurableHandle> {
-                vec![$(self.$idx.core_handle(),)+]
+                vec![$(ops::WaitAllPendingOps::core_handle(&self.$idx),)+]
             }
 
             fn to_pending_wires(&self) -> Vec<WaitMemberWire> {
-                vec![$(durable_calls::pending_handle_wire(&self.$idx),)+]
+                vec![$(ops::WaitAllPendingOps::pending_wire(&self.$idx),)+]
             }
 
             fn decode_pending_tuple(&self, answers: Vec<WaitAllMemberAnswer>) -> Self::TupleAnswers {
                 let mut answers = answers.into_iter();
                 ($(
                     match answers.next() {
-                        Some(WaitAllMemberAnswer::Step(outcome)) => self.$idx.decode_outcome(outcome),
-                        other => crate::link::defect("wait_all".to_owned(), format!("a pending member got {other:?}")),
+                        Some(answer) => ops::WaitAllPendingOps::decode_pending_item(&self.$idx, answer),
+                        None => crate::link::defect(
+                            "wait_all".to_owned(),
+                            "the core answered fewer members than the wait has".to_owned(),
+                        ),
                     },
                 )+)
             }
         }
-        impl<$($param),+> WaitAllMembers for ($(Pending<$param>,)+) {
-            type Answers = ($($param,)+);
+        impl<$($param: WaitAllMember),+> WaitAllMembers for ($($param,)+) {
+            type Answers = ($($param::Answer,)+);
         }
     };
 }
@@ -1948,7 +2057,7 @@ impl WorkflowContext {
         &self,
         call: S,
         when_parent_ends: ChildAtParentEnd,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -1960,7 +2069,7 @@ impl WorkflowContext {
         call: S,
         when_parent_ends: ChildAtParentEnd,
         hooks: impl IntoIterator<Item = EndHook<ChildStepEndHookInput<S>>>,
-    ) -> Pending<ChildOutcome<S::Run>>
+    ) -> ChildPending<ChildOutcome<S::Run>, S::Run>
     where
         S::Run: StartCallRunTypes,
     {
@@ -2126,11 +2235,11 @@ impl WorkflowContext {
             },
         }
     }
-    /// Waits for every pending member of one type (1 to 10,000).
-    pub async fn wait_all_list<A>(&self, pending: Vec<Pending<A>>) -> Vec<A> {
+    /// Waits for every pending step or child member of one type (1 to 10,000).
+    pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
             WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
@@ -2141,14 +2250,14 @@ impl WorkflowContext {
         }
     }
     /// As `wait_all_list`, bounded by `until`.
-    pub async fn wait_all_list_until<A>(
+    pub async fn wait_all_list_until<P: WaitAllMember>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         until: impl TimeBound,
-    ) -> FirstOf1<Vec<A>> {
+    ) -> FirstOf1<Vec<P::Answer>> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let bound = crate::sealed::BoundSource::to_bound(&until);
         match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
@@ -2165,15 +2274,15 @@ impl WorkflowContext {
         }
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
-    pub async fn wait_all_list_or_signal<A, S: 'static>(
+    pub async fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
         &self,
-        pending: Vec<Pending<A>>,
+        pending: Vec<P>,
         early: WaitMember<S>,
         until: impl TimeBound,
-    ) -> FirstOf2<Vec<A>, S> {
+    ) -> FirstOf2<Vec<P::Answer>, S> {
         let wires = pending
             .iter()
-            .map(durable_calls::pending_handle_wire)
+            .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
@@ -2194,8 +2303,11 @@ impl WorkflowContext {
         durable_calls::stop_steps(&self.inner, pending.handles()).await;
     }
     /// As `stop_steps`, for a list (1 to 1,000).
-    pub async fn stop_steps_list<A>(&self, items: Vec<Pending<A>>) {
-        let handles = items.iter().map(Pending::core_handle).collect();
+    pub async fn stop_steps_list<P: WaitAllMember>(&self, items: Vec<P>) {
+        let handles = items
+            .iter()
+            .map(ops::WaitAllPendingOps::core_handle)
+            .collect();
         durable_calls::stop_steps(&self.inner, handles).await;
     }
     /// Durable sleep until `until` (a `Duration` from now, or an instant).

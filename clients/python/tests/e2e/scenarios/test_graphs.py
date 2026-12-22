@@ -113,6 +113,7 @@ async def read_node(
         'horsies.NodeReadOutcome[horsies.StepState[object, object, object]] | horsies.StepReadOutcome[horsies.StepState[object, object, object]]',
         await app.step(run, node, definition),  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
     )
+    # guarantee: G1
     assert isinstance(found, horsies.Found), f'node {node}: {found}'
     return found.value
 
@@ -121,15 +122,21 @@ async def check_open_graph(app: horsies.AsyncHorsies, prog: Program, run: horsie
     """While `fetch` stands at its gate: the graph reads open, only `fetch` has started, and every other node is
     pending without a run (a join does not begin before its parents ended)."""
     waited = await app.wait(run, max_wait=OPEN_PROBE)
+    # guarantee: G2
     assert isinstance(waited, horsies.StillOpen), f'a wait on an open graph read {waited}'
+    # guarantee: G3
     assert waited.state is horsies.WorkflowRunStateCode.ACTIVE, waited
     state = await app.state(run)
+    # guarantee: G4
     assert isinstance(state, horsies.Found) and state.value.state == horsies.WorkflowRunOpen(code=waited.state), state
     steps = await inv.steps(app, run)
+    # guarantee: G11
     assert sorted(s.node for s in steps) == sorted(ALL_DAG_NODES), [s.node for s in steps]
     for step in steps:
+        # guarantee: E7
         assert isinstance(step, horsies.StepOpen), f'node {step.node} is not open while fetch holds the graph: {step}'
         if step.node == 'fetch':
+            # guarantee: G17
             assert step.state is horsies.StepStateCode.STARTED, step
         else:
             assert step.run == horsies.StepRunNotMadeYet(), f'node {step.node} has a run before its parents ended: {step}'

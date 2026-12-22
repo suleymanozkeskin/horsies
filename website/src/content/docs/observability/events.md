@@ -1,6 +1,6 @@
 ---
 title: Lifecycle Events
-section: python
+section: shared
 summary: The events of the feed - the event types and their fields - and the two ways to read them - the durable feed reader and the best-effort on_notice handler, with the handler child, its bounds and its drops.
 related: [overview, metrics, tracing, ../monitoring/broker-methods, ../workers/event-handlers]
 tags: [observability, events, feed, on_notice, handler child]
@@ -17,13 +17,21 @@ Two surfaces give the same events:
 | `app.feed` | Durable. A named reader resumes after a crash. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) | Audit, billing, anything that must not miss an event |
 | `app.ops.on_notice(handler)` | Best effort. A handler gets the events that this worker committed. It is not durable | Your own metrics, alerts, logs |
 
+The form of the handler registration:
+
+| Client | Form |
+|--------|------|
+| Python | `app.ops.on_notice(handler)` |
+| TypeScript | `app.ops.onNotice(handler)` |
+| Rust | `app.ops().on_notice(handler)` |
+
 ## Why and When
 
 Use `on_notice` to send what a worker does to another system. Delivery is best effort, so a handler is for telemetry. The task tables, the history tables and the feed stay the record of each run.
 
 ## How To
 
-`app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
+In Python, `app.ops.on_notice(handler)` registers a `def` function that takes one `FeedEvent`. Register it on the app of the worker, at module level in `app.py`, before the worker serves. The handler takes every event type: match on the ones that it uses.
 
 `app.py` uses `tasks.py` and `producer.py` of the [Overview](/horsies/observability/overview/):
 
@@ -135,7 +143,7 @@ An event holds ids, names, codes, numbers and times. It never holds task input, 
 
 ## The Handler Child
 
-The worker starts one handler child when the app has an `on_notice` handler, or when `Telemetry(otlp_trace_endpoint=...)` is set. With neither, it starts no child and builds no event.
+The worker starts one handler child when the app has an `on_notice` handler, or when the OTLP trace endpoint of `Telemetry` is set. With neither, it starts no child and builds no event.
 
 | Step | Behaviour |
 |------|-----------|

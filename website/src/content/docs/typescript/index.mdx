@@ -8,7 +8,7 @@ tags: [typescript, overview, npm, node, bun]
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python ignores an unknown key unless the model sets `extra='forbid'`, Rust ignores it unless the type sets `deny_unknown_fields`, and TypeScript refuses it. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task bodies on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). The package loads the core as a prebuilt native addon. This section states the API of the package.
+The `horsies` npm package is the TypeScript client of the horsies core. The Python client, the Rust client and the TypeScript client run on one core, written in Rust, so a TypeScript app has the behaviour and the guarantees that the shared pages state, with these client differences. Every client refuses an unknown task parameter. Inside a nested value that a task reads, Python and TypeScript refuse an unknown key, and Rust ignores it unless the type sets `deny_unknown_fields`. The TypeScript client runs `SHARED_ASYNC`, `SHARED_THREAD` and `ISOLATED` task bodies on Node and Bun; a workflow with `execution: "SHARED_THREAD"` is refused (`EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`). The package loads the core as a prebuilt native addon. This section states the API of the package.
 
 A database belongs to one client: the core refuses a database that another client installed.
 
@@ -20,7 +20,7 @@ Every call that can fail returns an outcome with a `kind`, for example `SENT`, `
   <LinkCard title="First Graph" href="/horsies/typescript/quick-start/first-graph/" description="Three tasks wired into a graph, started and read" />
   <LinkCard title="First Durable Function" href="/horsies/typescript/quick-start/first-durable-function/" description="A function that runs a task, waits for a signal, and runs a second task" />
   <LinkCard title="Running a Worker" href="/horsies/typescript/quick-start/running-a-worker/" description="Child process groups, execution kinds, the horsies worker command, the stop" />
-  <LinkCard title="CLI Reference" href="/horsies/typescript/cli/" description="horsies check, horsies check --live, horsies worker; exit codes" />
+  <LinkCard title="CLI Reference" href="/horsies/typescript/cli/" description="horsies check, horsies check --live, horsies worker, get-docs, skills install; exit codes" />
   <LinkCard title="Wire Types" href="/horsies/typescript/tasks/wire-types/" description="The h.* kinds and the stored form of each kind" />
   <LinkCard title="Defining Tasks" href="/horsies/typescript/tasks/defining-tasks/" description="defineTask, implement, execution kinds, retries" />
   <LinkCard title="Task Errors" href="/horsies/typescript/tasks/errors/" description="Declared errors and the codes of the core" />
@@ -50,7 +50,7 @@ Every call that can fail returns an outcome with a `kind`, for example `SENT`, `
 | Package | `horsies` |
 | Module format | ES modules only |
 | Entry point | `horsies` |
-| Command | `horsies` (`check`, `worker`) |
+| Command | `horsies` (`check`, `worker`, `get-docs`, `skills install`, `--version`) |
 | Runtimes | Node 26 or later, Bun 1.4 or later |
 | TypeScript | 6.0 or later, for the published types |
 | Native addon | One prebuilt platform package, `@horsies/native-<platform>`, that the package manager selects |

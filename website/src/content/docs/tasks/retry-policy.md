@@ -261,7 +261,7 @@ A task with process-loss codes in `on` is only correct when its outside effects 
 
 ## Reading the Attempts
 
-`app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order. A run that ended after a retry has one entry per attempt. A retried run keeps one run id.
+`app.attempts(run)` gives `Found(tuple of AttemptFacts)` in attempt order. A run that ended after a retry has one entry per attempt. An attempt that a drain released (`AttemptReleasedAtDrain`) keeps its number, and the next claim shows the same number again. A retried run keeps one run id.
 
 ## Next Steps
 

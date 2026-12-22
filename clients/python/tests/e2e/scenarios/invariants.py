@@ -180,6 +180,26 @@ def check_effects_once(url: str, expected: dict[str, set[str]]) -> None:
     assert repeats == [], f'effects applied a second time: {repeats}'
 
 
+def check_refusals(url: str, expected: set[tuple[str, str, int]]) -> list[ledger.Refusal]:
+    """The effect ledger refused exactly the stale writes named by `(effect, key, attempt)`, each with a fencing
+    token strictly below the fence that a later attempt took."""
+    refusals = ledger.refusals(url)
+    got = {(r.effect, r.key, r.attempt) for r in refusals}
+    assert got == expected, f'refused stale writes: {sorted(got)}, expected {sorted(expected)}'
+    fences = {(f.effect, f.key): (f.fencing_token, f.attempt) for f in ledger.effects(url)}
+    for refusal in refusals:
+        assert (refusal.effect, refusal.key) in fences, f'refusal without an applied effect: {refusal}'
+        token, attempt = fences[(refusal.effect, refusal.key)]
+        assert refusal.fencing_token < token, (
+            f'{refusal.effect} {refusal.key}: refused attempt {refusal.attempt} with token {refusal.fencing_token}, '
+            f'but the fence token is {token}'
+        )
+        assert refusal.attempt < attempt, (
+            f'{refusal.effect} {refusal.key}: refused attempt {refusal.attempt}, applied attempt {attempt}'
+        )
+    return refusals
+
+
 def check_body_starts(url: str, expected: dict[tuple[str, str], int]) -> None:
     """bodies_bounded: each body started exactly as often as the faults and the retry policies give."""
     counted = Counter((start.body, start.key) for start in ledger.body_starts(url))
@@ -303,23 +323,52 @@ def check_attempt_starts(
             )
 
 
+async def _list_runs_every_page(app: horsies.AsyncHorsies, run_filter: horsies.RunFilter, *, subject: str) -> list[Any]:  # kein-slop: ignore[no-any-returns] -- the listed items are run refs of task or workflow kinds; the check only counts them and prints them in the failure
+    """Every run that `run_filter` lists, read across all pages up to `PAGE_BOUND`."""
+    items: list[Any] = []
+    after: horsies.PageCursor | None = None
+    for _ in range(PAGE_BOUND):
+        found = await app.ops.list_runs(run_filter, page_size=PAGE_SIZE, after=after)
+        assert isinstance(found, horsies.Found), f'{subject}: {found}'
+        items.extend(found.value.items)
+        after = found.value.next_page
+        if after is None:
+            return items
+    raise AssertionError(f'{subject}: more than {PAGE_BOUND} pages')
+
+
+async def open_wake_up_count(app: horsies.AsyncHorsies) -> int:
+    """The number of wake-ups that live workers report as running now."""
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    return sum(
+        facts.wake_ups_running
+        for facts in health.value.workers
+        if isinstance(facts, horsies.WorkerFacts) and facts.state is horsies.WorkerStateCode.LIVE
+    )
+
+
 async def check_no_stuck_run(app: horsies.AsyncHorsies) -> None:
-    """no_stuck_run: no task run is claimed or running, and no workflow run is open."""
-    live = await app.ops.list_runs(horsies.RunFilter.live_task_runs(), page_size=PAGE_SIZE)
-    assert isinstance(live, horsies.Found), live
-    assert live.value.items == (), f'task runs still claimed or running: {live.value.items}'
+    """no_stuck_run: no task run is claimed or running, no task run waits for a workflow run, no workflow run is open
+    (in any open or quarantine state), and no wake-up is open on a live worker."""
+    live = await _list_runs_every_page(app, horsies.RunFilter.live_task_runs(), subject='live task runs')
+    assert live == [], f'task runs still claimed or running: {live}'
     for code in (
         horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING, horsies.WorkflowRunStateCode.PAUSED,
-        horsies.WorkflowRunStateCode.QUARANTINED,
+        horsies.WorkflowRunStateCode.QUARANTINED, horsies.WorkflowRunStateCode.QUARANTINED_WHILE_PAUSED,
+        horsies.WorkflowRunStateCode.QUARANTINED_WHILE_ENDING,
     ):
-        found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=code), page_size=PAGE_SIZE)
-        assert isinstance(found, horsies.Found), found
-        assert found.value.items == (), f'workflow runs still {code.value}: {found.value.items}'
-    waiting = await app.ops.list_runs(
-        horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=PAGE_SIZE
-    )
-    assert isinstance(waiting, horsies.Found), waiting
-    assert waiting.value.items == (), f'task runs still waiting: {waiting.value.items}'
+        found = await _list_runs_every_page(
+            app, horsies.RunFilter.workflow_runs(state=code), subject=f'workflow runs in {code.value}'
+        )
+        assert found == [], f'workflow runs still {code.value}: {found}'
+    for task_code in (horsies.TaskRunStateCode.WAITING, horsies.TaskRunStateCode.WAITS_FOR_WORKFLOW_RUN):
+        waiting = await _list_runs_every_page(
+            app, horsies.RunFilter.task_runs(state=task_code), subject=f'task runs in {task_code.value}'
+        )
+        assert waiting == [], f'task runs still {task_code.value}: {waiting}'
+    running_wake_ups = await open_wake_up_count(app)
+    assert running_wake_ups == 0, f'{running_wake_ups} wake-ups still open on live workers'
 
 
 async def draining_children(app: horsies.AsyncHorsies) -> list[horsies.ChildProcessFacts]:
@@ -416,6 +465,7 @@ async def feed_end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
             raise AssertionError(f'{run.id}: feed reader {reader} not registered: {registered}')
     try:
         deadline = time.monotonic() + FEED_END_BOUND.total_seconds()
+        found: horsies.WorkflowRunEndedEvent | None = None
         while True:
             read = await app.feed.read(reader, after=position, max_wait=FEED_READ_WAIT)
             match read:
@@ -425,19 +475,36 @@ async def feed_end_event(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
                         item.event for item in events
                         if isinstance(item.event, horsies.WorkflowRunEndedEvent) and item.event.run == run.id
                     ]
-                    if len(ends) > 1:
-                        raise AssertionError(f'{run.id}: {len(ends)} end events in the feed: {ends}')
+                    if len(ends) > 1 or (ends and found is not None):
+                        raise AssertionError(f'{run.id}: more than one end event in the feed: {found}, {ends}')
                     if ends:
-                        return ends[0]
+                        found = ends[0]
                 case horsies.FeedEmpty(position=last_position):
                     position = last_position
+                    if found is not None:
+                        return found
                 case _:
                     raise AssertionError(f'{run.id}: feed read failed: {read}')
             if time.monotonic() >= deadline:
+                if found is not None:
+                    return found
                 raise AssertionError(f'{run.id}: no end event in the feed within {FEED_END_BOUND.total_seconds()} s')
     finally:
         removed = await app.feed.unregister(reader)
         assert isinstance(removed, (horsies.ReaderRemoved, horsies.ReaderAlreadyAbsent)), removed
+
+
+def expected_workflow_end_cause(waited: object) -> object:  # SAFETY: `waited` is the wait outcome of a workflow run, of any outcome class; the function matches its outcome
+    """The cause that a workflow run's end event carries for this wait outcome."""
+    match waited:
+        case horsies.Completed():
+            return None
+        case horsies.NotCompleted(horsies.EndJoinNotMet()):
+            return horsies.WorkflowFailureCause.END_JOIN_NOT_MET
+        case horsies.NotCompleted(reason):
+            return reason.code
+        case _ as other:
+            raise AssertionError(f'not an ended workflow outcome: {other!r}')
 
 
 async def _check_feed_end(
@@ -531,6 +598,10 @@ async def check_workflow_end(app: horsies.AsyncHorsies, run: horsies.AnyWorkflow
     assert state.value.state == horsies.RunEnded(end=end), f'{run.id}: state {state.value.state}, expected {end}'
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
+    expected_cause = expected_workflow_end_cause(outcome)
+    assert event.cause == expected_cause, (
+        f'{run.id}: end event cause {event.cause!r}, expected {expected_cause!r} for {outcome!r}'
+    )
     await _check_feed_end(app, run, event)
     if isinstance(run, horsies.GraphRunRef):
         await check_graph_end_order(app, run)
@@ -550,10 +621,13 @@ def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
     previous_number: int | None = None
     previous_worker: horsies.WorkerId | None = None
     previous_recovery_loss = False
+    previous_released_at_drain = False
     for attempt in facts:
         number = attempt.number
         if previous_number is not None:
-            assert number >= previous_number, f'{subject}: attempt {number} follows attempt {previous_number}'
+            assert number > previous_number or (number == previous_number and previous_released_at_drain), (
+                f'{subject}: attempt {number} follows attempt {previous_number}'
+            )
         previous_number = number
         claimed = attempt.claimed_at
         began = attempt.began_at
@@ -588,6 +662,7 @@ def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
             and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
             and attempt.end.ended_by is horsies.EndedBy.RECOVERY
         )
+        previous_released_at_drain = isinstance(attempt, horsies.AttemptReleasedAtDrain)
 
 
 def check_lost_then_retried(
@@ -603,14 +678,14 @@ def check_lost_then_retried(
     for attempt in facts[:-1]:
         assert isinstance(attempt, horsies.AttemptEnded), f'{subject}: an earlier attempt is not ended: {attempt}'
         end = attempt.end
-        if isinstance(end, horsies.AttemptEndedByHorsies) and end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER:
+        if isinstance(end, horsies.AttemptEndedByHorsies) and end.code in LOSS_ATTEMPT_CODES:
             assert end.ended_by is horsies.EndedBy.RECOVERY, f'{subject}: loss not ended by recovery: {attempt}'
             assert attempt.worker == worker, f'{subject}: loss on {attempt.worker}, the killed worker is {worker}'
             lost += 1
     last = facts[-1]
     assert isinstance(last, horsies.AttemptEnded), f'{subject}: the last attempt is not ended: {last}'
     assert not (
-        isinstance(last.end, horsies.AttemptEndedByHorsies) and last.end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
+        isinstance(last.end, horsies.AttemptEndedByHorsies) and last.end.code in LOSS_ATTEMPT_CODES
     ), f'{subject}: the last attempt is a loss: {last}'
     if last_completed:
         assert isinstance(last.end, horsies.AttemptCompleted), f'{subject}: the last attempt did not complete: {last}'
@@ -721,10 +796,26 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
 
 
 async def check_origin(app: horsies.AsyncHorsies, run: horsies.AnyRunRef, origin: object) -> None:  # SAFETY: `origin` is the origin that the run must have, of any origin class; the function compares it with the read
-    """lineage: the origin of a task or workflow run (its state; the root origin is read inside the run's own code)."""
+    """lineage: the origin of a task or workflow run (its state; the root origin is body-only and is checked through
+    `check_recorded_origin` on the values that the run's own body recorded)."""
     state = await app.state(run)
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == origin, f'{run.id}: origin {state.value.origin}, expected {origin}'
+
+
+def check_recorded_origin(
+    recorded: str, *, origin: object, root_origin: object, subject: str
+) -> None:  # SAFETY: `origin` and `root_origin` are origins of any origin class; the function compares their text with the recorded text
+    """lineage, for origins that a task body recorded: the recorded text ends with `origin|root_origin` of the run."""
+    match recorded.rsplit(':', 1)[-1].split('|'):
+        case [recorded_origin, recorded_root]:
+            pass
+        case _:
+            raise AssertionError(f'{subject}: recorded origin {recorded!r} is not an origin|root_origin pair')
+    assert recorded_origin == f'{origin!r}' and recorded_root == f'{root_origin!r}', (
+        f'{subject}: recorded origin {recorded_origin}, root origin {recorded_root}; '
+        f'expected {origin!r}, {root_origin!r}'
+    )
 
 
 async def check_end_reads(
@@ -742,6 +833,10 @@ async def check_end_reads(
     if isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)):
         event = await end_event(app, run)
         assert event.end is end, f'{subject}: end event {event}, expected {end}'
+        expected_cause = expected_workflow_end_cause(waited)
+        assert event.cause == expected_cause, (
+            f'{subject}: end event cause {event.cause!r}, expected {expected_cause!r} for {waited!r}'
+        )
         await _check_feed_end(app, run, event)
         if isinstance(run, horsies.GraphRunRef):
             await check_graph_end_order(app, run)
@@ -848,6 +943,10 @@ async def check_workflow_not_completed(
     assert state.value.state == horsies.RunEnded(end=end), f'{run.id}: state {state.value.state}, expected {end}'
     event = await end_event(app, run)
     assert event.end is end, f'{run.id}: end event {event}, expected {end}'
+    expected_cause = expected_workflow_end_cause(waited)
+    assert event.cause == expected_cause, (
+        f'{run.id}: end event cause {event.cause!r}, expected {expected_cause!r} for {waited!r}'
+    )
     await _check_feed_end(app, run, event)
     if isinstance(run, horsies.GraphRunRef):
         await check_graph_end_order(app, run)

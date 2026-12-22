@@ -51,8 +51,8 @@ pub async fn send_with_the_order(
 ```
 
 - A caller-transaction call gives `Result<..., reason>`. It gives no `Maybe`: the caller's commit decides.
-- An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason::CallerTransactionFailed(..))`.
-- A send batch and a rerun are also written in the caller's transaction.
+- An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
+- An unkeyed send batch and an unkeyed rerun are also written in the caller's transaction.
 - Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 
@@ -64,14 +64,14 @@ then writes one outbox row in that transaction; a worker relays the row to the h
 
 - `RelayWake` is required: `RelayWake::ListenOnDatabaseUrl`, `RelayWake::ListenOnSessionUrl(url)` or `RelayWake::Poll(every)` (at least 100 ms).
 - `AppDatabase::schema(name)` names the schema that holds the outbox table; the default is `public`.
-- `app.ops().install_outbox("billing").await` installs the outbox table and its queue index. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. The schema itself must exist.
+- `app.ops().install_outbox("billing").await` installs the outbox table and its queue index. The answer is `OutboxInstalled`, `OutboxAlreadyCurrent` or `OutboxNotInstalled(reason)`. The schema itself must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
 - An outbox row uses payload version 4 (the names form). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them.
 - The outbox relay sends the row as a new call after commit. A rollback of the app transaction rolls back its outbox rows with it.
 
 ## Install at Startup
 
-The first operation of a client installs the schema of the horsies database, or validates the schema that is there.
-`Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
+The first worker (`serve`) installs the schema of the horsies database, or validates the schema that is there. A client
+with no worker installs nothing. `Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
 before the first outbox transaction on it. The live check reports an outbox schema that is missing or old.
 
 The reasons and their retry conditions are on [Errors Reference](/horsies/tasks/errors/). The shared behaviour of

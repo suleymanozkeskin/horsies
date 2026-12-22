@@ -285,8 +285,6 @@ pub enum QuarantineDetail {
         record: UnreadableRecord,
         cause: DetailText,
     },
-    /// 8: the graph builder of the run's version is not on the worker.
-    GraphBuilderNotOnWorker { workflow: DetailText, version: i16 },
     /// 9: a wake-up ended with no recorded end.
     WakeUpEndNotRecorded { wake_up_generation: i64 },
     /// 10: a new segment names a version that is not registered.
@@ -339,7 +337,6 @@ impl QuarantineDetail {
             Self::StepNotInDefinitions { .. } => QuarantineReason::StepNotInDefinitions,
             Self::SegmentFull { .. } => QuarantineReason::SegmentFull,
             Self::RecordUnreadable { .. } => QuarantineReason::RecordUnreadable,
-            Self::GraphBuilderNotOnWorker { .. } => QuarantineReason::GraphBuilderNotOnWorker,
             Self::WakeUpEndNotRecorded { .. } => QuarantineReason::WakeUpEndNotRecorded,
             Self::NewSegmentVersionNotRegistered { .. } => {
                 QuarantineReason::NewSegmentVersionNotRegistered
@@ -462,7 +459,6 @@ impl QuarantineDetail {
                 step_limit,
             } => data.step(*step_seq).step(*segment).step(*step_limit),
             Self::RecordUnreadable { record, .. } => data.code(record_code(*record)),
-            Self::GraphBuilderNotOnWorker { version, .. } => data.small(*version),
             Self::WakeUpEndNotRecorded { wake_up_generation } => data.large(*wake_up_generation),
             Self::NewSegmentVersionNotRegistered { requested_version } => {
                 data.small(*requested_version)
@@ -629,10 +625,6 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::RecordUnreadable { record, cause } => {
             format!("{} did not read: {}", record_words(*record), cause.as_str())
         }
-        D::GraphBuilderNotOnWorker { workflow, version } => format!(
-            "the graph builder of the workflow {:?} version {version} is not on the worker",
-            workflow.as_str()
-        ),
         D::WakeUpEndNotRecorded { wake_up_generation } => {
             format!("the wake-up of generation {wake_up_generation} ended with no recorded end")
         }

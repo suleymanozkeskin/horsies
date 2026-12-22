@@ -59,7 +59,8 @@ class TestRuntime:
         InvalidConfig | InvalidCall[TestCreateInvalid] | DeployError[TestCreateDeploy] | TransientError[TestCreateTransient]
     ]:
         """Makes a fresh schema in the test database at `url` and registers `definitions` with no worker profile
-        (`wake_up_crash_limit` 1 to 1,000; `give_up_after` above 0, default 5 s: the bound of the app's calls). Refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test
+        (`wake_up_crash_limit` 1 to 1,000; `give_up_after` 0 or more, default 5 s: the bound of the app's calls; zero is one
+        try). Refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`) and a test
         database that another live runtime holds (`TEST_DATABASE_IN_USE`)."""
     async def __aenter__(self) -> Self: ...
     async def __aexit__(

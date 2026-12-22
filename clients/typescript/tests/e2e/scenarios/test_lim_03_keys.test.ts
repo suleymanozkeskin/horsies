@@ -87,6 +87,7 @@ async function readFeed(
       return items;
     }
 
+    // guarantee: S4
     assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
 
     if (window.kind !== "FEED_WINDOW") {
@@ -134,6 +135,7 @@ function madeOf(outcome: unknown): Answer {
     | undefined;
 
   if (value === undefined || typeof value.kind !== "string") {
+    // guarantee: S5
     assert.fail(`a keyed call gave ${JSON.stringify(outcome)}`);
   }
 
@@ -149,10 +151,12 @@ function madeOf(outcome: unknown): Answer {
     return { kind: "CONFLICT", run: value.run };
   }
 
+  // guarantee: S6
   assert.fail(`a keyed call gave ${JSON.stringify(outcome)}`);
 }
 
 function made(answer: Answer): Made {
+  // guarantee: R03p
   assert.equal(answer.kind, "MADE", JSON.stringify(answer));
 
   if (answer.kind !== "MADE") {
@@ -163,23 +167,31 @@ function made(answer: Answer): Made {
 }
 
 function assertSameRunRef(actual: AnyRun, expected: AnyRun, subject: string): void {
+  // guarantee: R05p
   assert.ok(
     invariants.isSameId(actual.id, expected.id),
     `${subject}: run ${actual.id.toText()}, expected ${expected.id.toText()}`,
   );
 
   if ("form" in expected) {
+    // guarantee: P8-9
     assert.ok("form" in actual, `${subject}: expected a workflow run, got a task run ${actual.id.toText()}`);
+    // guarantee: S8
     assert.equal(actual.form, expected.form, subject);
+    // guarantee: S20
     assert.equal(actual.workflowName, expected.workflowName, subject);
+    // guarantee: S22
     assert.equal(actual.workflowVersion, expected.workflowVersion, subject);
   } else {
+    // guarantee: H8
     assert.ok(!("form" in actual), `${subject}: expected a task run, got a workflow run ${actual.id.toText()}`);
+    // guarantee: R04p
     assert.equal(actual.taskName, expected.taskName, subject);
   }
 }
 
 function assertKeyedEnded(found: RunForKeyOutcome, run: AnyRun, subject: string): void {
+  // guarantee: R06p
   assert.equal(found.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
   assert.notEqual(found.value, undefined, `${subject}: ${JSON.stringify(found)}`);
   const value = found.value;

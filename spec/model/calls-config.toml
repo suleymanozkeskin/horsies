@@ -15,7 +15,7 @@ inputs = [
   { name = "telemetry", type = "Telemetry", default = "text logs, no metrics, no traces" },
   { name = "value_codec", type = "ValueCodec", default = "none" },
   { name = "refuse_sends_and_starts", type = "bool", default = "false" },
-  { name = "give_up_after", type = "duration", default = "5 s", bound = "> 0" },
+  { name = "give_up_after", type = "duration", default = "5 s", bound = ">= 0; 0 is one try, with no repeat" },
 ]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidConfig"] }]
 
@@ -50,7 +50,7 @@ name = "run"
 family = "value"
 languages = ["rust"]
 inputs = [{ name = "client", type = "Client" }]
-returns = "std::process::ExitCode: runs worker, check [--live], --help, --version on client and closes the client before returning"
+returns = "std::process::ExitCode: runs worker, check [--live], --help, --version on client and closes the client before returning; in a child process of a worker it serves the child, and the child host ends the process"
 note = "Rust host entry: a Rust app compiles to its own binary and calls horsies::cli::run(client) from main; Python and TypeScript expose the same commands as package executables."
 
 [[call]]
@@ -90,7 +90,7 @@ family = "work_or_fail"
 inputs = [
   { name = "definitions", type = "Definitions" }, { name = "url", type = "text" },
   { name = "wake_up_crash_limit", type = "count", default = "3", bound = "1..1,000" },
-  { name = "give_up_after", type = "duration", default = "5 s", bound = "> 0" },
+  { name = "give_up_after", type = "duration", default = "5 s", bound = ">= 0; 0 is one try, with no repeat" },
 ]
 outcomes = ["Ok", { name = "Err", reasons = ["InvalidConfig", "InvalidCall", "DeployError", "TransientError"] }]
 codes = ["test_create"]

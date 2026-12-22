@@ -803,7 +803,7 @@ async fn decision_without_end(
 /// builder, at the run's first wake-up, in its user code phase.
 async fn graph_turn(
     turn: WakeUpTurn,
-    builder: Option<Arc<dyn GraphBuilder>>,
+    builder: Arc<dyn GraphBuilder>,
     context: WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
     let builders = builders_of(&turn, builder, &context.phase);
@@ -843,21 +843,18 @@ async fn graph_turn(
 
 /// The builders that the graph engine reads for the wake-up of `turn`:
 /// the child's builder of the version, run in the user code phase of
-/// `phase`; none when the child has no builder for the version (the engine
-/// quarantines the run at its first wake-up).
+/// `phase`.
 fn builders_of(
     turn: &WakeUpTurn,
-    builder: Option<Arc<dyn GraphBuilder>>,
+    builder: Arc<dyn GraphBuilder>,
     phase: &WakeUpPhaseTracker,
 ) -> GraphBuilderRegistry {
     let mut builders = GraphBuilderRegistry::new();
-    if let Some(builder) = builder {
-        let phased = UserCodePhase {
-            builder,
-            phase: phase.clone(),
-        };
-        builders.register(turn.code_name.clone(), turn.code_version, Arc::new(phased));
-    }
+    let phased = UserCodePhase {
+        builder,
+        phase: phase.clone(),
+    };
+    builders.register(turn.code_name.clone(), turn.code_version, Arc::new(phased));
     builders
 }
 

@@ -20,7 +20,7 @@ One core, written in Rust, serves the Python, the TypeScript and the Rust client
 | Worker parent | `horsies worker`. It claims runs, hands each to a seat, writes the end of each attempt, and runs the scheduler and the relay when the app has them. | Claims, ends, beats, schedule fires, relay passes. |
 | Child process | Runs task bodies and workflow wake-ups. Three kinds: shared async, shared thread, isolated. | Its own database connections for database step tasks only. |
 | PostgreSQL | The only store. It holds runs, the registry of definitions, queues, limits, schedules, workers, the event feed and the history. | |
-| Web UI | An ASGI app that a host process mounts. It reads, and it writes when commands are on. | See [Web UI Overview](/horsies/monitoring/web-ui-overview/). |
+| Web UI | A request handler that a host process mounts (Python: an ASGI app). It reads, and it writes when commands are on. | See [Web UI Overview](/horsies/monitoring/web-ui-overview/). |
 
 ```text
 Producer                     PostgreSQL                         Worker parent            Child process
@@ -38,7 +38,7 @@ Producer                     PostgreSQL                         Worker parent   
 
 ## Execution Modes
 
-A task declares `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of its body (`async def` or `def`) completes the mode.
+In Python and Rust, a task declares `SHARED` or `ISOLATED`, and the kind of its body (async or blocking) picks the seat. In Python the declaration is `execution=Execution.SHARED` or `Execution.ISOLATED`, and the body is `async def` or `def`. In TypeScript, a task declares `SHARED_ASYNC`, `SHARED_THREAD` or `ISOLATED`.
 
 | Mode | Seat | Child process |
 |------|------|---------------|
@@ -60,7 +60,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 
 - The worker parent writes a heartbeat every `beat_interval` from a dedicated OS thread with its own connection. A stall of task code, of the async runtime or of the main connection pool does not stop it.
 - A second thread watches the clock that does not jump with a host suspend. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
-- A reaper declares a worker dead after `self_stop_after` plus `liveness_margin` with no beat. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+- A reaper declares a worker dead after the death span with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 - All times that decide a lease or a deadline are database times.
 
 ## Workflows
@@ -78,12 +78,13 @@ The scheduler is a loop in a worker process. A fire is one transaction that writ
 
 ## Caller Transactions and the Outbox
 
-A send or a signal can join the transaction of the caller, so that the run exists exactly when the caller's own writes commit.
+A send or a signal can join the transaction of the caller.
 
-- The caller's database is the horsies database: the command is held in `horsies_caller_commands`, in the caller's transaction.
-- The caller's database is another database (`AppDatabase`): the command is written to an outbox table in that database, in the caller's transaction.
+- An unkeyed send, an unkeyed send batch and an unkeyed rerun on the horsies database are written in the caller's transaction. The run exists exactly when the caller's own writes commit.
+- Every other call is held. On the horsies database, the command is held in `horsies_caller_commands`, in the caller's transaction.
+- When the caller's database is another database (`AppDatabase`), every call is written to an outbox table in that database, in the caller's transaction.
 
-A relay in a worker applies each held command to the horsies database. For a separate outbox, one relay applies the rows at a time, oldest first.
+A relay in a worker applies each held command to the horsies database after the commit. For a separate outbox, one relay applies the rows at a time, oldest first.
 
 A relay pass ends after 64 answered commands. A relay wake (a notice, a safety pass or a poll interval) starts the next pass.
 

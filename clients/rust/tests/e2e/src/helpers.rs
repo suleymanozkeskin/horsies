@@ -1,7 +1,7 @@
 //! Shared reads and waits of the scenarios: the open steps of a run, the suspension of a run, the child runs of a step,
 //! the starts and effects of the ledger, and the end of a run with a message that names its cause.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -104,10 +104,10 @@ pub async fn check_attempts_match_ledger(
     runs: &[AttemptsOfBody],
     effect_of_body: &[(&str, &str)],
 ) {
-    let effects: BTreeSet<(String, String)> = match ledger::effects(url).await {
+    let effects: BTreeMap<(String, String), ledger::Effect> = match ledger::effects(url).await {
         Ok(found) => found
             .into_iter()
-            .map(|effect| (effect.effect, effect.key))
+            .map(|effect| ((effect.effect.clone(), effect.key.clone()), effect))
             .collect(),
         Err(error) => panic!("read the effects of the ledger: {error}"),
     };
@@ -115,30 +115,51 @@ pub async fn check_attempts_match_ledger(
     for run in runs {
         let (body, key) = (&run.label.0, &run.label.1);
         invariants::check_attempt_sequence(&run.attempts, &format!("{body} {key}"));
-        let started = starts
+        let starts_here: Vec<ledger::BodyStart> = starts
             .iter()
             .filter(|start| &start.body == body && &start.key == key)
-            .count();
+            .cloned()
+            .collect();
+        invariants::check_attempt_starts(&starts_here, &run.attempts, &format!("{body} {key}"));
         assert_eq!(
             run.attempts.len(),
-            started,
-            "{body} {key}: {} attempts, {started} body starts",
-            run.attempts.len()
+            starts_here.len(),
+            "{body} {key}: {} attempts, {} body starts",
+            run.attempts.len(),
+            starts_here.len()
         );
-        let completed = run
+        let completed: Vec<u32> = run
             .attempts
             .iter()
-            .filter(|attempt| matches!(attempt, AttemptRead::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. })))
-            .count();
+            .filter_map(|attempt| match attempt {
+                AttemptRead::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. }) => {
+                    Some(ended.number)
+                }
+                AttemptRead::Ended(_) | AttemptRead::Open(_) | AttemptRead::ReleasedAtDrain(_) => {
+                    None
+                }
+            })
+            .collect();
         let effect = effect_of_body
             .iter()
             .find(|(named, _)| named == body)
             .map_or(body.as_str(), |(_, effect)| *effect);
-        let applied = usize::from(effects.contains(&(effect.to_owned(), key.clone())));
+        let applied = effects.get(&(effect.to_owned(), key.clone()));
         assert_eq!(
-            completed, applied,
-            "{body} {key}: {completed} completed attempts, {applied} effects applied"
+            completed.len(),
+            usize::from(applied.is_some()),
+            "{body} {key}: {} completed attempts, {} effects applied",
+            completed.len(),
+            usize::from(applied.is_some())
         );
+        if let Some(effect) = applied {
+            assert_eq!(
+                completed,
+                vec![effect.attempt],
+                "{body} {key}: completed attempts {completed:?}, but the effect was applied by attempt {}",
+                effect.attempt
+            );
+        }
     }
 }
 

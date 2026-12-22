@@ -4,7 +4,7 @@ export const TASK_SENT_NAME = "horsies.task.sent";
 
 export const TASK_SENT_UNIT = "1";
 
-export const TASK_SENT_DESCRIPTION = "Sends of tasks from this producer, by result.";
+export const TASK_SENT_DESCRIPTION = "Send calls from this producer, by task, queue and result. A call counts once, so a batch of tasks adds 1.";
 
 export const TASK_SEND_DURATION_NAME = "horsies.task.send.duration";
 

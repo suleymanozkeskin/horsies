@@ -37,6 +37,7 @@ function onePosition(
     }
   }
 
+  // guarantee: G6
   assert.equal(found.length, 1, `${subject}: ${String(found.length)} events`);
   const position = found[0];
 

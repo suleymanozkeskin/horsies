@@ -20,4 +20,4 @@ Horsies is a typed task queue and a durable workflow engine. PostgreSQL holds al
 - [CLI Reference](cli.md)
 - [Documentation Standard](DOCUMENTATION_STANDARD.md)
 
-Full end-user docs live in `website/src/content/docs`.
+The full docs are at https://suleymanozkeskin.github.io/horsies/. Run `horsies get-docs` to download the docs of the installed version.

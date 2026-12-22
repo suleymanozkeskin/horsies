@@ -15,7 +15,7 @@
 
 use crate::check::defaults::DefinitionDefaults;
 use crate::check::exit_code::{CheckExitCode, NotRunCause};
-use crate::check::types::{CheckPassed, CheckProblem, CheckSeverity};
+use crate::check::types::{CheckPassed, CheckProblem, CheckSeverity, ProblemLocation};
 
 /// The output stream of one report line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +78,27 @@ pub fn format_problem_line(problem: &CheckProblem) -> String {
     )
 }
 
+/// The text of the source-location line of a problem:
+/// `  --> file:line:column` or `  --> no source: <cause>`. Pure.
+pub fn format_problem_location_line(problem: &CheckProblem) -> String {
+    match &problem.location {
+        ProblemLocation::AtSource(source) => format!(
+            "  --> {}:{}:{}",
+            source.file(),
+            source.line(),
+            source.column()
+        ),
+        ProblemLocation::NoSource(cause) => {
+            format!("  --> no source: {}", cause.explanation())
+        }
+    }
+}
+
+/// The text of the suggested-fix line of a problem: `  = fix: <remedy>`. Pure.
+pub fn format_problem_remedy_line(problem: &CheckProblem) -> String {
+    format!("  = fix: {}", problem.remedy())
+}
+
 /// The text of one default line: `[DEFAULT] option (subject): value`. Pure.
 pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
     format!("[DEFAULT] {} ({subject}): {value}", option.to_lowercase())
@@ -86,6 +107,10 @@ pub fn format_default_line(subject: &str, option: &str, value: &str) -> String {
 fn push_problems(lines: &mut Vec<CheckReportLine>, problems: &[CheckProblem]) {
     for problem in problems {
         lines.push(CheckReportLine::stderr(format_problem_line(problem)));
+        lines.push(CheckReportLine::stderr(format_problem_location_line(
+            problem,
+        )));
+        lines.push(CheckReportLine::stderr(format_problem_remedy_line(problem)));
     }
 }
 
@@ -205,6 +230,7 @@ mod tests {
     use crate::check::client_problem::CheckSubject;
     use crate::check::defaults::UsedDefault;
     use crate::check::problem_code::CheckProblemCode;
+    use crate::check::types::{NoSourceCause, SourceLocation};
 
     fn finding() -> CheckProblem {
         CheckProblem::new(
@@ -212,6 +238,7 @@ mod tests {
             CheckSeverity::Finding,
             "task t",
             "no source",
+            ProblemLocation::no_source(NoSourceCause::NotCaptured),
         )
     }
 
@@ -219,8 +246,20 @@ mod tests {
         CheckProblem::new(
             CheckProblemCode::IdleTransactionTimeoutOff,
             CheckSeverity::Problem,
-            "task t",
+            "server",
             "off",
+            ProblemLocation::no_source(NoSourceCause::ServerSetting),
+        )
+    }
+
+    fn finding_at_source() -> CheckProblem {
+        let source = SourceLocation::new("app/flows.py", 42, 9).expect("a source location");
+        CheckProblem::new(
+            CheckProblemCode::WaitTargetsNotDeclared,
+            CheckSeverity::Problem,
+            "workflow import_catalog version 1",
+            "the body has unresolved step or child targets (run_step) and declares no waits_on",
+            ProblemLocation::at_source(source),
         )
     }
 
@@ -245,9 +284,60 @@ mod tests {
                 CheckReportLine::stderr(
                     "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task t): no source".to_owned()
                 ),
+                CheckReportLine::stderr(
+                    "  --> no source: the client could not read the site".to_owned()
+                ),
+                CheckReportLine::stderr(
+                    "  = fix: Ship the source of the body with the app, so that the check can scan it."
+                        .to_owned()
+                ),
                 CheckReportLine::stdout("check passed: 2 definitions, 1 builders".to_owned()),
                 CheckReportLine::stdout(
                     "[DEFAULT] queue (task t): default (priority 50)".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_problem_at_source_prints_the_source_line_and_the_remedy_line() {
+        let report = render_static_check_refused(&[finding_at_source()]);
+        assert_eq!(report.exit_code, CheckExitCode::Problems);
+        assert_eq!(
+            report.lines,
+            vec![
+                CheckReportLine::stderr(
+                    "[PROBLEM] WAIT_TARGETS_NOT_DECLARED (workflow import_catalog version 1): \
+                     the body has unresolved step or child targets (run_step) and declares no waits_on"
+                        .to_owned()
+                ),
+                CheckReportLine::stderr("  --> app/flows.py:42:9".to_owned()),
+                CheckReportLine::stderr(
+                    "  = fix: Name each step or child target directly at its call site, or list \
+                     every possible target in `waits_on`."
+                        .to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_problem_with_no_source_prints_its_cause_and_the_remedy_line() {
+        let report = render_static_check_refused(&[blocking()]);
+        assert_eq!(report.exit_code, CheckExitCode::Problems);
+        assert_eq!(
+            report.lines,
+            vec![
+                CheckReportLine::stderr(
+                    "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (server): off".to_owned()
+                ),
+                CheckReportLine::stderr(
+                    "  --> no source: a setting of the database server".to_owned()
+                ),
+                CheckReportLine::stderr(
+                    "  = fix: Set `idle_in_transaction_session_timeout` on the server, below the \
+                     wake-up time limit."
+                        .to_owned()
                 ),
             ]
         );
@@ -262,6 +352,13 @@ mod tests {
             vec![
                 CheckReportLine::stderr(
                     "[FINDING] BODY_SOURCE_NOT_AVAILABLE (task t): no source".to_owned()
+                ),
+                CheckReportLine::stderr(
+                    "  --> no source: the client could not read the site".to_owned()
+                ),
+                CheckReportLine::stderr(
+                    "  = fix: Ship the source of the body with the app, so that the check can scan it."
+                        .to_owned()
                 ),
                 CheckReportLine::stdout("installation id: inst-1".to_owned()),
                 CheckReportLine::stdout("live check passed".to_owned()),
@@ -282,11 +379,11 @@ mod tests {
         let transient =
             render_live_check_not_run(&[finding()], NotRunCause::TransientFault, "DB", "down");
         assert_eq!(transient.exit_code, CheckExitCode::Transient);
-        assert_eq!(transient.lines.len(), 2);
-        assert_eq!(transient.lines[1].text, "transient error (DB): down");
+        assert_eq!(transient.lines.len(), 4);
+        assert_eq!(transient.lines[3].text, "transient error (DB): down");
         let deploy =
             render_live_check_not_run(&[finding()], NotRunCause::DeployRefusal, "SCH", "missing");
         assert_eq!(deploy.exit_code, CheckExitCode::Problems);
-        assert_eq!(deploy.lines[1].text, "deploy error (SCH): missing");
+        assert_eq!(deploy.lines[3].text, "deploy error (SCH): missing");
     }
 }

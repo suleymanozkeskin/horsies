@@ -67,11 +67,14 @@ async def wait_worker_state(
 async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run ref of each step of the batch, by key: the steps of the run in the order of its code."""
     tasks = sorted((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK), key=lambda s: s.number)
+    # guarantee: L12
     assert len(tasks) == len(STEP_ORDER), f'{len(tasks)} task steps: {tasks}'
     refs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for key, step in zip(STEP_ORDER, tasks, strict=True):
+        # guarantee: D54p
         assert isinstance(step.run, horsies.StepHasRun), f'step of {key}: {step}'
         definition = prog.held if key in HELD_KEYS else prog.quick
+        # guarantee: D55p
         assert isinstance(step.run.run, horsies.TaskRunId), f'step of {key}: {step}'
         refs[key] = definition.ref(step.run.run)
     return refs
@@ -93,10 +96,12 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
 
         # Step 1: the remote drain of A. Its running step is let finish; it claims nothing new; B takes the rest.
         drained = await app.ops.drain_worker(id_a, reason='flt05: rolling restart')
+        # guarantee: R10
         assert isinstance(drained, horsies.Applied), drained
         worker_b = scenario.workers.start(locator, name='wB')
         id_b = await live_worker_id(app, worker_b.pid)
         await wait_worker_state(app, worker_a.pid, horsies.WorkerStateCode.DRAIN_REQUESTED, what='A in DRAIN_REQUESTED')
+        # guarantee: P4
         assert not any(e.effect == 'held' for e in ledger.effects(scenario.url)), 'the step of A ended before its gate opened'
         ledger.open_gate(scenario.url, hold_gate(DRAIN_KEY))
         a_exit = await wait_until(

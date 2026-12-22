@@ -249,6 +249,7 @@ async fn scenario(mode: Mode) {
         .into_iter()
         .filter(|start| start.body != "blocker")
         .collect();
+    // guarantee: C2
     assert!(
         not_blocker.is_empty(),
         "a step began on the held seat: {not_blocker:?}"
@@ -275,7 +276,9 @@ async fn scenario(mode: Mode) {
     for (body, keys) in expected_claim_groups() {
         let group = &order[position..position + keys.len()];
         let group_keys: BTreeSet<String> = group.iter().map(|(_, key)| key.clone()).collect();
+        // guarantee: C4
         assert_eq!(group_keys, keys, "claim order {order:?}");
+        // guarantee: D62p
         assert!(
             group.iter().all(|(name, _)| name == body),
             "claim order {order:?}"
@@ -286,7 +289,9 @@ async fn scenario(mode: Mode) {
         .iter()
         .map(|(body, key)| (body.as_str(), key.clone()))
         .collect();
+    // guarantee: C11
     assert_eq!(remaining, expected_bulk_order(), "claim order {order:?}");
+    // guarantee: D12p
     assert_eq!(sweep_end, completed_ran("sweep", SWEEP_PRIORITIES.len()));
     assert_eq!(rush_end, completed_ran("rush", URGENT_STEPS as usize + 1));
 

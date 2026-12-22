@@ -303,7 +303,8 @@ async def _run_below_w(
             tag='below_w',
         )
 
-        # Hold below W while topping up freed slots and checking worker backend count every 1 s.
+        # Hold below W while claiming freed slots, evicting any worker backend that reconnected,
+        # and checking the remaining worker backend count every 1 s.
         last_top_up = time.monotonic()
         while True:
             now = time.monotonic()
@@ -311,18 +312,20 @@ async def _run_below_w(
             if remaining <= 0.0:
                 break
             if now - last_top_up >= HOG_TOP_UP_INTERVAL_S:
-                await asyncio.to_thread(hog.top_up)
-                _, wb_sample = await asyncio.to_thread(hog.active_counts, WORKER_APP_NAMES)
+                wb_sample = await asyncio.to_thread(
+                    hog.top_up_evicting_worker,
+                    worker_app_names=WORKER_APP_NAMES,
+                )
                 max_worker_backends = max(max_worker_backends, wb_sample)
                 last_top_up = now
             await asyncio.sleep(min(HOG_TOP_UP_INTERVAL_S, remaining))
 
-        await asyncio.to_thread(hog.top_up)
-        probe_53300_end, probe_src_end = await asyncio.to_thread(hog.probe_exhausted_sqlstate)
-        active_end, worker_backends_end = await asyncio.to_thread(
-            hog.active_counts,
-            WORKER_APP_NAMES,
+        worker_backends_end = await asyncio.to_thread(
+            hog.top_up_evicting_worker,
+            worker_app_names=WORKER_APP_NAMES,
         )
+        probe_53300_end, probe_src_end = await asyncio.to_thread(hog.probe_exhausted_sqlstate)
+        active_end, _ = await asyncio.to_thread(hog.active_counts, WORKER_APP_NAMES)
         max_worker_backends = max(max_worker_backends, worker_backends_end)
         worker_state_during = env.docker.inspect('worker')
         worker_running_during = (
@@ -526,7 +529,10 @@ async def _run_past_w(
         while time.monotonic() < deadline:
             now = time.monotonic()
             if now - last_top_up >= HOG_TOP_UP_INTERVAL_S:
-                await asyncio.to_thread(hog.top_up)
+                await asyncio.to_thread(
+                    hog.top_up_evicting_worker,
+                    worker_app_names=WORKER_APP_NAMES,
+                )
                 last_top_up = now
             state = await asyncio.to_thread(env.docker.inspect, 'worker')
             worker_state_during = state
@@ -565,7 +571,10 @@ async def _run_past_w(
                     child_state_during = sampled
             await asyncio.sleep(PAST_W_POLL_S)
 
-        await asyncio.to_thread(hog.top_up)
+        await asyncio.to_thread(
+            hog.top_up_evicting_worker,
+            worker_app_names=WORKER_APP_NAMES,
+        )
         probe_53300_end, probe_src_end = await asyncio.to_thread(hog.probe_exhausted_sqlstate)
         active_end, worker_backends_end = await asyncio.to_thread(
             hog.active_counts,

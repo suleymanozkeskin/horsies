@@ -29,12 +29,12 @@ const HELD_PROBE_REGIONS = new Set(
   Array.from({ length: PROBE_REGIONS - PROBES_NEEDED }, (_, n) => String(PROBES_NEEDED + n)),
 );
 
-function maxOverlap(intervals: readonly (readonly [Date, Date])[]): number {
+function maxOverlap(intervals: readonly (readonly [number, number])[]): number {
   const points: [number, number][] = [];
 
   for (const [begin, end] of intervals) {
-    points.push([begin.getTime(), 1]);
-    points.push([end.getTime(), -1]);
+    points.push([begin, 1]);
+    points.push([end, -1]);
   }
 
   points.sort((left, right) => (left[0] === right[0] ? left[1] - right[1] : left[0] - right[0]));
@@ -71,6 +71,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             app.start(prog.reprice, { skus: SKU_COUNT, gated: GATED_SKUS })
           );
 
+          // guarantee: D15p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {
@@ -84,6 +85,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             async () => {
               const firstWorker = workers[0];
 
+              // guarantee: D17p
               assert.ok(firstWorker !== undefined, "no first worker");
               const firstPids = pidsOf(firstWorker);
               const held = (await ledger.bodyStarts(url, "price")).some((start) => firstPids.has(start.pid));
@@ -113,7 +115,9 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
                 pageSize: invariants.PAGE_SIZE,
               });
 
+              // guarantee: D57p
               assert.equal(held.kind, "FOUND", JSON.stringify(held));
+              // guarantee: D13p
               assert.equal(waiting.kind, "FOUND", JSON.stringify(waiting));
 
               if (held.kind !== "FOUND" || waiting.kind !== "FOUND") {
@@ -134,9 +138,11 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
             { bound: harness.STEP_BOUND, what: "four places held, thirty-six runs waiting" },
           );
 
+          // guarantee: D16p
           assert.equal(stands, LIMIT_MAX_OPEN, `${String(stands)} price bodies started under a limit of ${String(LIMIT_MAX_OPEN)}`);
           const atGate = await ledger.bodyStarts(url, "price");
 
+          // guarantee: D05p
           assert.deepEqual(
             new Set(atGate.map((start) => start.key)),
             new Set(["0", "1", "2", "3"]),
@@ -146,6 +152,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           // Kill W1: the bodies that it held at the kill retry on W2 or W3.
           const victim = workers[0];
 
+          // guarantee: R2
           assert.ok(victim !== undefined, "no first worker");
           const victimPids = pidsOf(victim);
 
@@ -267,7 +274,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
 
           assert.deepEqual([...starts.keys()].sort(), [...ALL_SKUS].sort());
           assert.deepEqual([...applied.keys()].sort(), [...ALL_SKUS].sort());
-          const openSpans: [Date, Date][] = [];
+          const openSpans: [number, number][] = [];
 
           for (const sku of ALL_SKUS) {
             const begin = starts.get(sku)?.[0];
@@ -439,7 +446,7 @@ describe("DUR-03 a per-creating-run limit paces forty steps through a worker kil
           let lastEffect = 0;
 
           for (const at of applied.values()) {
-            lastEffect = Math.max(lastEffect, at.getTime());
+            lastEffect = Math.max(lastEffect, at);
           }
 
           const endedAll = (await invariants.history(app, run))

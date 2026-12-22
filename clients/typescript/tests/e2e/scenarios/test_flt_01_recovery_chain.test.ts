@@ -43,6 +43,7 @@ async function waitStepRun(
 ): Promise<H.TaskRunId | H.WorkflowRunId> {
   const made = await invariants.stepRunId(app, root, nodeId, definition);
 
+  // guarantee: G4
   assert.ok(made !== undefined, `node ${nodeId} made no run`);
 
   if (made === undefined) {
@@ -78,6 +79,7 @@ describe("FLT-01 the recovery chain", () => {
           await helpersH.liveWorkerId(app, second.pid);
           const end = await helpersH.waitForEnd(app, root, { bound: helpersI.RECOVERED_WORK_BOUND });
 
+          // guarantee: G2
           assert.deepEqual(
             end,
             { kind: "COMPLETED", value: EXPECTED_F },
@@ -90,9 +92,13 @@ describe("FLT-01 the recovery chain", () => {
           const e = await helpersI.nodeRead(app, root, "E", prog.after);
           const f = await helpersI.nodeRead(app, root, "F", prog.finish);
 
+          // guarantee: R10
           assert.deepEqual(a.outcome, { kind: "COMPLETED", value: { chainId: CHAIN, name: "A" } }, JSON.stringify(a));
+          // guarantee: RR4
           assert.deepEqual(b.outcome, { kind: "COMPLETED", value: { chainId: CHAIN, name: "B" } }, JSON.stringify(b));
+          // guarantee: C4
           assert.deepEqual(e.outcome, { kind: "COMPLETED", value: EXPECTED_E }, JSON.stringify(e));
+          // guarantee: L2
           assert.deepEqual(f.outcome, { kind: "COMPLETED", value: EXPECTED_F }, JSON.stringify(f));
 
           const lostNodes = {

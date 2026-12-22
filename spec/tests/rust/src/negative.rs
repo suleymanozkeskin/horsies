@@ -33,7 +33,9 @@ pub mod t02 {
         let key = Once::keep(format!("charge-{}", order.account), Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
             KeyedSendOutcome::Sent(_sent) => "sent".to_string(),
-            KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => format!("{either:?}"),
+            KeyedSendOutcome::KeyConflict(either) | KeyedSendOutcome::NotSent(either) => {
+                format!("{either:?}")
+            }
             KeyedSendOutcome::MaybeSent(_maybe) => "not confirmed yet".to_string(),
         }
     }
@@ -100,7 +102,9 @@ pub mod t07 {
     /// `request_end` takes only a `DurableRunRef`: a graph run there fails the build (E0308).
     pub async fn case(app: &Client, id: WorkflowRunId) {
         let run = Batch::ref_of(id);
-        let _ = app.request_end(&run, Duration::from_secs(60), "operator stop").await;
+        let _ = app
+            .request_end(&run, Duration::from_secs(60), "operator stop")
+            .await;
     }
 }
 
@@ -111,7 +115,10 @@ pub mod t08 {
     use std::time::Duration;
     /// `send_batch` takes unkeyed calls only; a keyed item goes to `send_batch_keyed` (E0308).
     pub async fn case(app: &Client, nudge: Nudge) {
-        let keyed_item = (Notify::call(nudge), Once::keep("k", Duration::from_secs(60)));
+        let keyed_item = (
+            Notify::call(nudge),
+            Once::keep("k", Duration::from_secs(60)),
+        );
         let _ = app.send_batch(vec![keyed_item]).await;
     }
 }
@@ -172,7 +179,11 @@ pub mod t13 {
     use horsies::{Definitions, TestRuntime, TestSettings};
     /// A test runtime exists only inside `TestRuntime::run`; there is no `create` and no close on drop (E0599).
     pub async fn case() {
-        let _ = TestRuntime::create(Definitions::new().task::<Notify>(), TestSettings::new("postgres://test")).await;
+        let _ = TestRuntime::create(
+            Definitions::new().task::<Notify>(),
+            TestSettings::new("postgres://test"),
+        )
+        .await;
     }
 }
 
@@ -276,7 +287,9 @@ pub mod t21 {
     pub async fn case(app: &Client, order: Order) {
         let key = Once::keep("k", Duration::from_secs(60));
         match app.send_keyed(Charge::call(order), key).await {
-            KeyedSendOutcome::Sent(_) | KeyedSendOutcome::KeyConflict(_) | KeyedSendOutcome::NotSent(_) => {}
+            KeyedSendOutcome::Sent(_)
+            | KeyedSendOutcome::KeyConflict(_)
+            | KeyedSendOutcome::NotSent(_) => {}
             KeyedSendOutcome::MaybeSent(maybe) => {
                 let _ = app.repeat(maybe).await;
             }
@@ -290,7 +303,9 @@ pub mod t22 {
     use horsies::{CallAnswer, Client, DeferredSend, KeyedSendOutcome, TaskRunRef};
     /// `call_answer` gives the outcome of its own verb: an unkeyed held send never answers `KeyConflict` (E0308).
     pub async fn case(app: &Client, call: DeferredSend<TaskRunRef<Order, Receipt, ChargeError>>) {
-        if let Ok(CallAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) = app.call_answer(&call).await {}
+        if let Ok(CallAnswer::Resolved(KeyedSendOutcome::KeyConflict(_))) =
+            app.call_answer(&call).await
+        {}
     }
 }
 
@@ -312,7 +327,10 @@ pub mod t24 {
     use horsies::{Attempt, AttemptStop, EndRunCancelled};
     /// A task body takes no end request: `AttemptStop` has no conversion from the cancelled end of a durable body
     /// (E0277).
-    pub fn case(_attempt: Attempt, ended: EndRunCancelled) -> Result<Receipt, AttemptStop<ChargeError>> {
+    pub fn case(
+        _attempt: Attempt,
+        ended: EndRunCancelled,
+    ) -> Result<Receipt, AttemptStop<ChargeError>> {
         Err(ended)?
     }
 }
@@ -344,8 +362,15 @@ pub mod t27 {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, SignalOutcome};
     /// A signal with a dedup key is repaired by the same call again: its `MaybeSignaled` is not `Repeatable` (E0277).
-    pub async fn case(app: &Client, run: &DurableRunRef<Order, Receipt, OrderError>, approval: Approval) {
-        if let SignalOutcome::MaybeSignaled(maybe) = app.signal(run, APPROVAL.with(approval).dedup_key("k")).await {
+    pub async fn case(
+        app: &Client,
+        run: &DurableRunRef<Order, Receipt, OrderError>,
+        approval: Approval,
+    ) {
+        if let SignalOutcome::MaybeSignaled(maybe) = app
+            .signal(run, APPROVAL.with(approval).dedup_key("k"))
+            .await
+        {
             let _ = app.repeat(maybe).await;
         }
     }
@@ -360,7 +385,10 @@ pub mod t28 {
     pub async fn case(app: &Client, order: Order) -> bool {
         match app.send(Charge::call(order)).await {
             SendOutcome::NotSent(SendReason::TransientError(error)) => {
-                matches!(error.code, SendTransient::DatabaseStatementCompletionUnknown)
+                matches!(
+                    error.code,
+                    SendTransient::DatabaseStatementCompletionUnknown
+                )
             }
             _ => false,
         }
@@ -374,7 +402,10 @@ pub mod t29 {
     /// A fault of a statement on the caller connection aborts the caller's transaction: a call there answers
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
-        matches!(tx.send(Charge::call(order)).await, Err(TransactionSendReason::TransientError(_)))
+        matches!(
+            tx.send(Charge::call(order)).await,
+            Err(TransactionSendReason::TransientError(_))
+        )
     }
 }
 
@@ -527,7 +558,10 @@ pub mod end_hook_input_mismatch {
     use std::time::Duration;
     /// A run end hook's input is the `RunEndHookInput` of that workflow (E0308).
     pub fn case(spec: DurableFunctionSpec<Fulfill>) -> DurableFunctionSpec<Fulfill> {
-        spec.end_hook(EndHook::task(BatchEnded::definition(), Some(Duration::from_secs(60))))
+        spec.end_hook(EndHook::task(
+            BatchEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -547,7 +581,11 @@ pub mod reply_to_signal_without_reply {
     use horsies::{SignalReceived, WorkflowContext};
     use std::convert::Infallible;
     /// A signal with no reply (`Infallible`) takes no reply (E0277).
-    pub async fn case(ctx: WorkflowContext, received: SignalReceived<Nudge, Infallible>, value: Infallible) {
+    pub async fn case(
+        ctx: WorkflowContext,
+        received: SignalReceived<Nudge, Infallible>,
+        value: Infallible,
+    ) {
         ctx.reply(&received, value).await;
     }
 }
@@ -599,7 +637,9 @@ pub mod send_of_another_input {
     use horsies::{Task, TaskCall};
     /// A call takes the task's own input type (E0308).
     pub fn case() -> TaskCall<Order, Receipt, ChargeError> {
-        Charge::call(Nudge { text: "x".to_string() })
+        Charge::call(Nudge {
+            text: "x".to_string(),
+        })
     }
 }
 
@@ -619,7 +659,13 @@ pub mod reply_of_another_type {
     use horsies::{SignalReceived, WorkflowContext};
     /// A reply has the signal's reply type (E0308).
     pub async fn case(ctx: WorkflowContext, received: SignalReceived<Approval, Ack>) {
-        ctx.reply(&received, Nudge { text: "x".to_string() }).await;
+        ctx.reply(
+            &received,
+            Nudge {
+                text: "x".to_string(),
+            },
+        )
+        .await;
     }
 }
 
@@ -628,7 +674,10 @@ pub mod sealed_reason {
     use horsies::{ReasonSubject, RunNotFound};
     /// Only horsies makes a reason (E0639).
     pub fn case(subject: ReasonSubject) -> RunNotFound {
-        RunNotFound { subject, detail: String::new() }
+        RunNotFound {
+            subject,
+            detail: String::new(),
+        }
     }
 }
 
@@ -658,7 +707,12 @@ pub mod wait_first_of_nine_members {
     /// `wait_first` takes at most 8 members (E0277).
     pub async fn case(ctx: WorkflowContext) {
         let a = || NUDGE.arrival();
-        let _ = ctx.wait_first((a(), a(), a(), a(), a(), a(), a(), a(), a()), Duration::from_secs(1)).await;
+        let _ = ctx
+            .wait_first(
+                (a(), a(), a(), a(), a(), a(), a(), a(), a()),
+                Duration::from_secs(1),
+            )
+            .await;
     }
 }
 
@@ -669,7 +723,9 @@ pub mod task_call_as_wait_member {
     use std::time::Duration;
     /// A wait member is an arrival, a `ChangeOf` or a pending step, not a call (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
-        let _ = ctx.wait_first((Charge::call(order),), Duration::from_secs(1)).await;
+        let _ = ctx
+            .wait_first((Charge::call(order),), Duration::from_secs(1))
+            .await;
     }
 }
 
@@ -748,7 +804,10 @@ pub mod graph_end_hook_with_declared_error {
     use std::time::Duration;
     /// A graph declares no error: its end hook input is `GraphRunEndHookInput` (E0308).
     pub fn case(spec: GraphSpec<Batch>) -> GraphSpec<Batch> {
-        spec.end_hook(EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60))))
+        spec.end_hook(EndHook::task(
+            FulfillEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -824,7 +883,9 @@ pub mod signal_payload_of_another_signal {
     use horsies::SignalCall;
     /// A signal takes its own payload type (E0308).
     pub fn case() -> SignalCall<Approval, Ack> {
-        APPROVAL.with(Nudge { text: "x".to_string() })
+        APPROVAL.with(Nudge {
+            text: "x".to_string(),
+        })
     }
 }
 
@@ -874,7 +935,10 @@ pub mod blocking_body_as_async {
         fn spec() -> BlockingTaskSpec<Self> {
             BlockingTaskSpec::new(Execution::Shared, Duration::from_secs(1))
         }
-        async fn run(_attempt: blocking::Attempt, _input: Order) -> Result<Receipt, AttemptStop<ChargeError>> {
+        async fn run(
+            _attempt: blocking::Attempt,
+            _input: Order,
+        ) -> Result<Receipt, AttemptStop<ChargeError>> {
             Err(ChargeError::GatewayTimeout.into())
         }
     }
@@ -908,7 +972,9 @@ pub mod step_end_hook_input_mismatch {
     /// A step end hook's input is the `StepEndHookInput` of that step (E0271).
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let hook = EndHook::task(FulfillEnded::definition(), Some(Duration::from_secs(60)));
-        let _ = ctx.run_step_with_end_hooks(Charge::call(order), [hook]).await;
+        let _ = ctx
+            .run_step_with_end_hooks(Charge::call(order), [hook])
+            .await;
     }
 }
 
@@ -950,7 +1016,19 @@ pub mod wait_all_of_nine {
     /// `wait_all` takes at most 8 members; `wait_all_list` takes more (E0277).
     pub async fn case(ctx: WorkflowContext, order: Order) {
         let p = ctx.start_step(Charge::call(order)).await;
-        let _ = ctx.wait_all((p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p.clone(), p)).await;
+        let _ = ctx
+            .wait_all((
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p.clone(),
+                p,
+            ))
+            .await;
     }
 }
 
@@ -981,7 +1059,9 @@ pub mod command_match_forgets_command_reason {
     pub fn case(reason: N) -> &'static str {
         match reason {
             N::RunAlreadyEnded(_) => "ended",
-            N::RunNotFound(_) | N::RunDroppedByRetention(_) | N::RunNotFoundMayStillCommit(_) => "gone",
+            N::RunNotFound(_) | N::RunDroppedByRetention(_) | N::RunNotFoundMayStillCommit(_) => {
+                "gone"
+            }
             N::RunOfAnotherDefinition(_) | N::InvalidCall(_) => "call",
             N::DeployError(_) | N::TransientError(_) => "later",
         }
@@ -1062,7 +1142,9 @@ pub mod key_read_of_another_kind {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, RunForKeyAnswer, RunForKeyReason, Task};
     /// A key read answers a ref of its definition's run kind (E0308).
-    pub async fn case(app: &Client) -> Result<RunForKeyAnswer<DurableRunRef<Order, Receipt, OrderError>>, RunForKeyReason> {
+    pub async fn case(
+        app: &Client,
+    ) -> Result<RunForKeyAnswer<DurableRunRef<Order, Receipt, OrderError>>, RunForKeyReason> {
         app.run_for_key(Charge::definition(), "k").await
     }
 }
@@ -1072,7 +1154,10 @@ pub mod step_read_of_another_type {
     use crate::fixtures::*;
     use horsies::{Client, DurableRunRef, NodeOutcome, StepState, Task};
     /// A step read is typed by the definition that it names (E0308).
-    pub async fn case(app: &Client, run: DurableRunRef<Order, Receipt, OrderError>) -> Option<StepState<NodeOutcome<String, ChargeError>>> {
+    pub async fn case(
+        app: &Client,
+        run: DurableRunRef<Order, Receipt, OrderError>,
+    ) -> Option<StepState<NodeOutcome<String, ChargeError>>> {
         app.step(&run, 1, Charge::definition()).await.ok()
     }
 }
@@ -1094,7 +1179,11 @@ pub mod transaction_start_is_held {
     use horsies::{Client, DurableFunction, DurableRunRef, Started};
     /// A start in a caller transaction is held (horsies applies it after the commit), never written inline: it
     /// answers `StartHeld`, not `Started` (E0308).
-    pub async fn case(app: &Client, connection: &mut TestConnection, order: Order) -> Option<Started<DurableRunRef<Order, Receipt, OrderError>>> {
+    pub async fn case(
+        app: &Client,
+        connection: &mut TestConnection,
+        order: Order,
+    ) -> Option<Started<DurableRunRef<Order, Receipt, OrderError>>> {
         let mut tx = app.transaction(connection);
         tx.start(Fulfill::call(order)).await.ok()
     }
@@ -1106,8 +1195,13 @@ pub mod by_id_value_decoded {
     use horsies::{Client, TaskRunId, TaskRunRef, TaskRunStateCode, WaitAnswer};
     use std::time::Duration;
     /// A ref by id leaves values encoded (E0308).
-    pub async fn case(app: &Client, id: TaskRunId) -> Option<WaitAnswer<Receipt, TaskRunStateCode>> {
-        app.wait(&TaskRunRef::of_id(id), Duration::from_secs(1)).await.ok()
+    pub async fn case(
+        app: &Client,
+        id: TaskRunId,
+    ) -> Option<WaitAnswer<Receipt, TaskRunStateCode>> {
+        app.wait(&TaskRunRef::of_id(id), Duration::from_secs(1))
+            .await
+            .ok()
     }
 }
 
@@ -1118,7 +1212,13 @@ pub mod schedule_target_database_step {
     use horsies::{DatabaseStepTask, Schedule, SchedulePattern};
     /// A schedule fires a task or a workflow, not a database step (E0277).
     pub fn case(order: Order) -> Schedule {
-        Schedule::new("s", Ledger::call(order), SchedulePattern::daily(1, 0), Tz::UTC, 1)
+        Schedule::new(
+            "s",
+            Ledger::call(order),
+            SchedulePattern::daily(1, 0),
+            Tz::UTC,
+            1,
+        )
     }
 }
 
@@ -1128,7 +1228,14 @@ pub mod batch_of_two_definitions {
     use horsies::{Client, Task};
     /// A batch holds calls of one definition (E0308).
     pub async fn case(app: &Client, order: Order) {
-        let _ = app.send_batch(vec![Charge::call(order), Notify::call(Nudge { text: "x".to_string() })]).await;
+        let _ = app
+            .send_batch(vec![
+                Charge::call(order),
+                Notify::call(Nudge {
+                    text: "x".to_string(),
+                }),
+            ])
+            .await;
     }
 }
 
@@ -1179,7 +1286,10 @@ pub mod repaired_answer_of_another_call {
     use horsies::{Client, DurableRunRef, MaybeSent, StartOutcome, TaskRunRef};
     /// A repair answers with the names of the lost call: a repeat of a send answers `SendOutcome`, not `StartOutcome`
     /// (E0308).
-    pub async fn case(app: &Client, lost: MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>) -> StartOutcome<DurableRunRef<Order, Receipt, OrderError>> {
+    pub async fn case(
+        app: &Client,
+        lost: MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>,
+    ) -> StartOutcome<DurableRunRef<Order, Receipt, OrderError>> {
         app.repeat(lost).await
     }
 }
@@ -1210,7 +1320,9 @@ pub mod untyped_lost_call_as_typed {
     use crate::fixtures::*;
     use horsies::{InvalidCall, MaybeSent, TaskRunRef};
     /// An untyped stored lost call leaves its values encoded (E0308).
-    pub fn case(text: &str) -> Result<MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>, InvalidCall> {
+    pub fn case(
+        text: &str,
+    ) -> Result<MaybeSent<TaskRunRef<Order, Receipt, ChargeError>>, InvalidCall> {
         horsies::parse_lost_call(text)
     }
 }
@@ -1241,7 +1353,10 @@ pub mod run_end_hook_of_step_hook_input {
     use std::time::Duration;
     /// A run end hook does not take a step end hook's input (E0308).
     pub fn case(spec: DurableFunctionSpec<Fulfill>) -> DurableFunctionSpec<Fulfill> {
-        spec.end_hook(EndHook::task(ChargeStepEnded::definition(), Some(Duration::from_secs(60))))
+        spec.end_hook(EndHook::task(
+            ChargeStepEnded::definition(),
+            Some(Duration::from_secs(60)),
+        ))
     }
 }
 
@@ -1268,7 +1383,7 @@ pub mod history_row_position {
 #[cfg(feature = "fire_refused_other_code")]
 pub mod fire_refused_other_code {
     use horsies::FireRefusalCode;
-    /// A refused fire has one of five causes only (E0599).
+    /// A refused fire has one of seven causes only (E0599).
     pub fn case() -> FireRefusalCode {
         FireRefusalCode::KeyConflict
     }
@@ -1340,10 +1455,19 @@ pub mod state_change_cause_misses_quarantine_lift {
             C::PausedByOperator | C::PausedByRun | C::PausedByParent => "pause",
             C::ResumedByOperator | C::ResumedByRun | C::ResumedByParent => "resume",
             C::UnblockedByOperator | C::UnblockedByRun => "unblock",
-            C::EndingByReturn | C::EndingByCodeAfterEndRequest | C::EndingByOperatorFail | C::EndingByOperatorCancel
-            | C::EndingByRunFail | C::EndingByRunCancel | C::EndingByParentCancel | C::EndingByEndWindow
-            | C::EndingByEndWindowWaitingForLimitPlace | C::EndingByEndWindowWhileQueuePaused | C::EndingByDeadline
-            | C::EndingByDeadlineWaitingForLimitPlace | C::EndingByDeadlineWhileQueuePaused => "ending",
+            C::EndingByReturn
+            | C::EndingByCodeAfterEndRequest
+            | C::EndingByOperatorFail
+            | C::EndingByOperatorCancel
+            | C::EndingByRunFail
+            | C::EndingByRunCancel
+            | C::EndingByParentCancel
+            | C::EndingByEndWindow
+            | C::EndingByEndWindowWaitingForLimitPlace
+            | C::EndingByEndWindowWhileQueuePaused
+            | C::EndingByDeadline
+            | C::EndingByDeadlineWaitingForLimitPlace
+            | C::EndingByDeadlineWhileQueuePaused => "ending",
             C::RefusedByRunLimit => "refused",
             C::Ended => "ended",
         }
@@ -1424,7 +1548,8 @@ pub mod inline_step_call_has_no_deadline {
     use std::time::Duration;
     /// An inline step call has no `deadline` method (E0599).
     pub fn case(order: Order) {
-        let _ = Charge::inline_call(order).deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
+        let _ = Charge::inline_call(order)
+            .deadline(Deadline::first_attempt_start_by(Duration::from_secs(60)));
     }
 }
 
@@ -1468,6 +1593,30 @@ pub mod keyed_item_in_unkeyed_transaction_batch {
     /// A keyed item cannot go into `send_batch`: its items are calls, and `send_batch_keyed` takes call and key
     /// (E0308).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) {
-        let _ = tx.send_batch(vec![(Charge::call(order), Once::keep("k", Duration::ZERO))]).await;
+        let _ = tx
+            .send_batch(vec![(Charge::call(order), Once::keep("k", Duration::ZERO))])
+            .await;
+    }
+}
+
+#[cfg(feature = "task_body_returns_another_output_type")]
+pub mod task_body_returns_another_output_type {
+    use crate::fixtures::*;
+    use horsies::{Attempt, AttemptStop, Execution, NoError, Task, TaskSpec};
+    use std::time::Duration;
+    pub struct WrongOutput;
+    /// An `Ok` value of another type than the declared output does not compile (E0308).
+    #[horsies::task]
+    impl Task for WrongOutput {
+        const NAME: &'static str = "wrong_output";
+        type Input = Order;
+        type Output = Receipt;
+        type Error = NoError;
+        fn spec() -> TaskSpec<Self> {
+            TaskSpec::new(Execution::Isolated, Duration::from_secs(5))
+        }
+        async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
+            Ok(42_u64)
+        }
     }
 }

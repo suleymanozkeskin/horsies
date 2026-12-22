@@ -1,6 +1,6 @@
 ---
 title: Retention Config
-section: python
+section: shared
 summary: How long horsies keeps the record of a run - Retention.days and Retention.forever, where a retention is set, how the storage drops records in leaves, and the cluster settings for repeat records, worker snapshots and incident records.
 related: [app-config, ../workers/worker-architecture, ../operations/autovacuum-tuning]
 tags: [configuration, retention, partitions, cluster]
@@ -9,6 +9,22 @@ tags: [configuration, retention, partitions, cluster]
 # Retention Config
 
 A retention says how long the record of a run is kept: its input, its attempts, its outcome and, for a workflow, its steps.
+
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Days | `Retention.days(count)` | `Retention.days(count)` | `Retention::days(count)` |
+| Forever | `Retention.forever()` | `Retention.forever()` | `Retention::forever()` |
+| On a task | `@horsies.task(..., retention=)` | `retention:` in the options of the task | `.retention(retention)` on the spec of the task |
+| On a durable function or graph | `retention=` | `retention:` | `.retention(retention)` |
+| Default of the registry | `Definitions(..., default_retention=)` | `defaultRetention:` in `Definitions` | `Definitions::default_retention(retention)` |
+| Repeat records | `Cluster(repeat_records=timedelta(days=n))` | `worker: { cluster: { repeatRecords } }` | `Cluster::new().repeat_records(..)` |
+| Worker snapshots | `Cluster(worker_snapshots=)` | `worker: { cluster: { workerSnapshots } }` | `Cluster::new().worker_snapshots(..)` |
+| Incident records | `Cluster(incident_records=)` | `worker: { cluster: { incidentRecords } }` | `Cluster::new().incident_records(..)` |
+| Read the health checks | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
+
+The text and the code examples of this page are Python.
 
 ## Values
 
@@ -77,7 +93,9 @@ from horsies import Cluster
 cluster = Cluster(repeat_records=timedelta(days=2), worker_snapshots=timedelta(days=7), incident_records=timedelta(days=30))
 ```
 
-`AsyncHorsies.create` refuses a value outside the bound with `VALUE_OUT_OF_BOUND`.
+Pass the value to the worker: `Worker(..., cluster=cluster)`.
+
+`AsyncHorsies.create` refuses a value outside the bound with `VALUE_OUT_OF_BOUND`. A part of a day is refused with `DURATION_NOT_WHOLE_DAYS`.
 
 ## Next Steps
 

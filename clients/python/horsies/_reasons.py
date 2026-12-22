@@ -43,9 +43,9 @@ class RetryCondition(StrEnum):
     AFTER_TARGET_STATE_CHANGE = 'AFTER_TARGET_STATE_CHANGE'
     'Nothing was written. The state of the target refuses the call now.'
     ONLY_AS_REPEAT = 'ONLY_AS_REPEAT'
-    'The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe (the same run id).'
+    'The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal\n    and a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe...`. A\n    command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows\n    whether the first call was applied. A `signal_or_start` with no dedup key cannot be repaired: the same call again\n    can deliver the signal twice.'
     SAME_CALL_AGAIN = 'SAME_CALL_AGAIN'
-    'The write may have happened and the call had a key (a key, a dedup key, a schedule name, a command). The same\n    call again is safe.'
+    'The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again\n    is safe.'
     RECONCILE_BY_IDS = 'RECONCILE_BY_IDS'
     'No call can tell whether the first call committed. Reconcile by the run ids.'
     AFTER_CALLER_TRANSACTION_RESTART = 'AFTER_CALLER_TRANSACTION_RESTART'
@@ -378,7 +378,6 @@ class QuarantineReason(StrEnum):
     OBSERVED_RUN_NOT_IN_DEFINITIONS = 'OBSERVED_RUN_NOT_IN_DEFINITIONS'
     SEGMENT_FULL = 'SEGMENT_FULL'
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
-    GRAPH_BUILDER_NOT_ON_WORKER = 'GRAPH_BUILDER_NOT_ON_WORKER'
     GRAPH_BUILD_REFUSED = 'GRAPH_BUILD_REFUSED'
     WAKE_UP_END_NOT_RECORDED = 'WAKE_UP_END_NOT_RECORDED'
     END_HOOK_TARGET_NOT_IN_DEFINITIONS = 'END_HOOK_TARGET_NOT_IN_DEFINITIONS'
@@ -677,7 +676,8 @@ type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ON
 @final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
-    `retry` follows the key of the call: `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without one."""
+    `retry` follows the key of the call: `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without one. A command, a
+    schedule create and a schedule fire have no key."""
 
     __slots__ = ()
     def __init__(self, *, retry: Y, subject: ReasonSubject, detail: str) -> None:
@@ -694,7 +694,7 @@ class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
 
-'The lost reply of a write with no key: only `app.repeat(maybe)` repairs it, with the same run id.'
+'The lost reply of a write with no key. `app.repeat(maybe)` repairs the `Maybe...` of a send, a batch send, a start, a batch start, a signal and a rerun, with the same run id. It takes no other `Maybe...`: see `MaybeApplied`, `MaybeCreated`, `MaybeFired` and `MaybeSignaledOrStarted` for their repair.'
 
 type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 
@@ -1616,6 +1616,7 @@ class CheckProblemCode(StrEnum):
     """The closed list of configuration, static-check and live-check problems and findings."""
     NODE_ID_REPEATED = 'NODE_ID_REPEATED'
     NODE_ID_INVALID = 'NODE_ID_INVALID'
+    NODE_INPUT_TYPE_MISMATCH = 'NODE_INPUT_TYPE_MISMATCH'
     NODE_VALUE_USED_OUTSIDE_INPUT = 'NODE_VALUE_USED_OUTSIDE_INPUT'
     NODE_INPUT_NOT_A_DEPENDENCY = 'NODE_INPUT_NOT_A_DEPENDENCY'
     NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR = 'NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR'

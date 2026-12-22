@@ -66,6 +66,19 @@ fn a_database_start_that_met_an_empty_database_is_a_deploy_error_by_the_cause_of
 }
 
 #[test]
+fn a_separate_app_database_that_is_the_horsies_database_is_a_deploy_error_with_its_own_code() {
+    let refused = WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+        database: crate::core::config::app_databases::AppDatabaseName::parse("orders")
+            .expect("a name"),
+        installation_id: crate::broker::installation::InstallationId::from_uuid(uuid::Uuid::nil()),
+    };
+    assert_eq!(
+        deploy_code_of(refused),
+        DeployCode::AppDatabaseIsHorsiesDatabase
+    );
+}
+
+#[test]
 fn a_registration_that_ran_past_its_bound_is_a_transient_error() {
     let refused = WorkerStartRefused::Registration(RegistrationRefused::TimeLimitPassed {
         bound: Duration::from_secs(30),

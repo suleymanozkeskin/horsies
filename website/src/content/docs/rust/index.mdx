@@ -10,7 +10,7 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 The `horsies` crate is the Rust client of the horsies core. The Python package and the crate run on one core, `horsies-core`, so a Rust app has the behaviour and the guarantees that the shared pages state. This section states the API of the crate.
 
-A database belongs to one client: the core refuses a database that the Python client installed.
+A database belongs to one client: the core refuses a database that another client family installed (Python or TypeScript).
 
 <CardGrid>
   <LinkCard title="Getting Started" href="/horsies/rust/quick-start/getting-started/" description="Add the crate, define a task, run a worker, send the task" />

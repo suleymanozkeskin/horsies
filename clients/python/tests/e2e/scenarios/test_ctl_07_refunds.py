@@ -26,14 +26,17 @@ KEY: Final = horsies.Once('refund-g1', keep=timedelta(hours=1))
 
 
 async def rerun_ok(outcome: object) -> horsies.AnyRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its run ref
+    # guarantee: E11
     assert isinstance(outcome, horsies.Rerun), outcome
     # SAFETY: Rerun carries the ref of the run that the call made, which is a task or workflow run ref
     return cast('horsies.AnyRunRef', outcome.run)
 
 
 async def workflow_rerun_ok(outcome: object) -> horsies.AnyWorkflowRunRef:  # SAFETY: `outcome` is the result of a rerun call; the function checks its type and returns its workflow run ref
+    # guarantee: E12
     assert isinstance(outcome, horsies.Rerun), outcome
     run = outcome.run
+    # guarantee: T08p
     assert isinstance(run, (horsies.DurableRunRef, horsies.GraphRunRef)), run
     return run
 
@@ -47,6 +50,7 @@ async def run_sources(app: horsies.AsyncHorsies, prog: Any, url: str, *, with_ta
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     if with_task:
         sent = await when_range_open(lambda: app.send(prog.refund_task, Label(label=TASK)))
+        # guarantee: S4
         assert isinstance(sent, horsies.Sent), sent
         runs['task'] = sent.run
         assert isinstance(await wait_end(app, runs['task']), RefundDeclined)
@@ -158,6 +162,7 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             fresh_reads.append((run, await app.wait(run, max_wait=timedelta(0))))
 
         # history_matches_effects: the task runs of every graph and flow, their attempts and their origins.
+        attempt_origins: dict[str, object] = {}
         for label, run, node_id, task, expected in (
             ('graph_source', graph_source, 'pay', prog.refund_node, 'failed'),
             ('graph_rerun1', graph_rerun1, 'pay', prog.refund_node, 'failed'),
@@ -168,7 +173,8 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             read = await app.step(run, node_id, task)  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the run is a graph or durable run and the definition is a task step; each overload of app.step returns the step state of that pair, and all step states carry facts and outcomes
             assert isinstance(read, horsies.Found), (label, read)
             task_run = task.ref(inv.task_run_id_of_step(read.value.facts))
-            await inv.check_origin(app, task_run, horsies.SentByRun(run=run.id, step=read.value.facts.number))
+            attempt_origins[label] = horsies.SentByRun(run=run.id, step=read.value.facts.number)
+            await inv.check_origin(app, task_run, attempt_origins[label])
             attempts = await inv.attempts(app, task_run)
             assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), (label, attempts)
             match expected:
@@ -186,10 +192,21 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             fresh_reads.append((task_run, await app.wait(task_run, max_wait=timedelta(0))))
         await check_fresh_app_reads(prog.definitions, url, fresh_reads)
 
-        # What the bodies saw: the origin of each start (the node's origin is the step of its graph run).
+        # What the bodies saw: the origin and the root origin of each start. A task attempt's origin is the step of
+        # its graph run; the root origin of every run of the rerun chain is the caller that started the source.
         origins = sorted(e.key for e in ledger.effects(url) if e.effect == 'origin' and e.key.startswith(GRAPH))
         assert len(origins) == 3, origins
-        assert all(f"|{horsies.SentByCaller()!r}" in k or f"RerunOf(source=" in k for k in origins), origins
+        expected_origins = {
+            f'{GRAPH}:0:': (attempt_origins['graph_source'], horsies.SentByCaller()),
+            f'{GRAPH}:1:': (attempt_origins['graph_rerun1'], horsies.RerunOf(source=graph_source.id)),
+            f'{GRAPH}:2:': (attempt_origins['graph_rerun2'], horsies.RerunOf(source=graph_rerun1.id)),
+        }
+        for prefix, (expected_origin, expected_root) in expected_origins.items():
+            matched = [k for k in origins if k.startswith(prefix)]
+            assert len(matched) == 1, (prefix, origins)
+            inv.check_recorded_origin(
+                matched[0], origin=expected_origin, root_origin=expected_root, subject=f'graph pay attempt {prefix}'
+            )
 
         inv.check_effects_once(url, {'refund': {GRAPH}, 'flow': {FLOW}, 'origin': {e.key for e in ledger.effects(url) if e.effect == 'origin'}})
         assert ledger.repeats(url) == [], ledger.repeats(url)

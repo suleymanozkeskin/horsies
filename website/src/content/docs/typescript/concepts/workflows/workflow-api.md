@@ -303,7 +303,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (8 definitions, 5 builders run)
+check passed: 8 definitions, 5 builders
 batch: {"good":2,"corrupt":1,"unfinished":0,"totalBytes":100}
 release: 1.0.0 published, approved by ada
 failing []: deployed 2.0.0
@@ -326,12 +326,14 @@ failing [lint, unit]: END_JOIN_NOT_MET
 | `execution` | `"SHARED_ASYNC"`, `"SHARED_THREAD"` or `"ISOLATED"`: the kind of seat that runs the wake-ups of the run, and the builder with them. The tasks of the nodes have their own `execution`. |
 | `deadline` | A `Duration`, or `null` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. |
 | `signals` | The signals that the graph receives. A graph takes only signals with no reply. |
-| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. `waitsOn` names possible step and child targets that the body scan cannot see; an unnameable durable body without it is refused with `WAIT_TARGETS_NOT_DECLARED`. |
+| `queue`, `retention`, `published`, `endHooks`, `runLimit`, `waitsOn` | As for a durable function. For a graph, `waitsOn` lists the node targets that no build of `checkInputs` makes. A run whose builder makes a node outside the check-input targets and `waitsOn` is quarantined with `GRAPH_BUILD_REFUSED`. |
 
 The body has two parts:
 
 - `checkInputs` has 1 to 100 example inputs. `horsies check` runs the builder on each one and validates the graph that it makes. Include the edge cases: an empty list, one item, the failing item.
 - `build(g, input)` takes a `GraphBuilder` and the input. It returns `g.end(...)`.
+
+A workflow definition (a graph or a durable function) has `parseLostStart(text)`. It reads a stored lost start (`maybe.toText()` of a `MAYBE_STARTED` outcome), typed for `app.repeat`. The text holds the input: treat it as private data.
 
 ## Nodes
 
@@ -342,8 +344,19 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.task(id, task, input, { waitsFor, deadline, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. |
 | `g.child(id, workflow, input, { waitsFor, deadline, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
-| `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. |
+| `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
+| `g.origin()`, `g.rootOrigin()` | The origin of this run, and the first origin, traced back through parent workflows, reruns and end hooks. |
+
+## End Hooks
+
+An end hook starts a task or a workflow when a run or a step ends. It runs for every end. A definition takes 0 to 8 `endHooks`. A node or a step takes 1 to 8.
+
+- `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
+- `EndHook.workflow(definition)` starts a run of a durable function or a graph.
+- The input of the target is `RunEndHookInput` for a run (`run`, `input`, `end`, `endKind`) or `StepEndHookInput` for a step or a node (`run`, `step`, `input`, `end`, `endKind`). Declare the input of the target with `h.runEndHookInput(definition)` or `h.stepEndHookInput(definition)`.
+- A hook whose target meets the depth limit or a full `REFUSE` run limit starts no run. The event `END_HOOK_NOT_STARTED_EVENT` records the cause.
+- `app.endHooks(run)` lists the runs that the end hooks of a run started. `app.endHooks(run, { step })` and `app.endHooks(run, { node })` do the same for one step of a durable function or one node of a graph.
 
 ## Joins
 
@@ -355,9 +368,9 @@ A join is a rule over nodes. It is the value of `waitsFor` and of `completesWhen
 | `AnyOf([a, b])` | At least one member holds. |
 | `QuorumOf(n, [a, b, c])` | At least `n` members hold. An `n` above the number of members is refused with `QUORUM_ABOVE_DEPENDENCY_COUNT`. |
 
-A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as the summary of mixed outcomes in `process_batch`.
+A member is a node, or `node.ended()`. A node as a member holds when the node **completed**. `node.ended()` holds when the node ended with any outcome: completed, a declared error, a failure, a cancel or a skip. Use `ended()` for a node that must run after a failure, such as the summary of mixed outcomes in `process_batch`. A node that waits for `ended()` runs only while `completesWhen` can still hold (see [The End of the Run](#the-end-of-the-run)).
 
-A join that can no longer hold **skips** the nodes that wait for it. A skipped node never runs and has the outcome `NOT_COMPLETED` with `NODE_SKIPPED`. In `gate`, the node `deploy` waits for two of three checks. When two checks fail, the join cannot hold, and `deploy` is skipped.
+A join that can no longer hold **skips** the nodes that wait for it. A join needs at least one member (`GRAPH_JOIN_WITHOUT_MEMBERS`), names a member once (`GRAPH_JOIN_MEMBER_REPEATED`), and a `QuorumOf` needs an `n` above 0 (`QUORUM_NOT_ABOVE_ZERO`). A skipped node never runs and has the outcome `NOT_COMPLETED` with `NODE_SKIPPED`. In `gate`, the node `deploy` waits for two of three checks. When two checks fail, the join cannot hold, and `deploy` is skipped.
 
 ## Values and Outcomes
 
@@ -367,7 +380,7 @@ The input of a node can hold the result of an earlier node. The builder writes t
 - `node.outcome()` stands for the outcome of a node: `COMPLETED` with a value, the declared error as itself, `NOT_COMPLETED`, or `NODE_NOT_ENDED`.
 - `valuesOf(nodes)` and `outcomesOf(nodes)` stand for the values or the outcomes of a list of nodes, in order. `outcomesOf` is the way to fan in a list whose members can fail. The task that takes it declares the field with `h.array(h.nodeOutcome(task))`, as `summarize` does.
 
-A stand-in is passed as a whole value of a field of the input of a node. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waitsFor`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`.
+A stand-in is passed as a whole value of a field of the input of a node. A stand-in that the builder reads, such as `approval.value().by`, is refused with `NODE_VALUE_USED_OUTSIDE_INPUT`. A node that reads the value or the outcome of another node must wait for it: the source is a member of its `waitsFor`, or of a join that holds only if the source ended. A binding to a node that is not a dependency is refused with `NODE_INPUT_NOT_A_DEPENDENCY`. A `value()` of a node that its `waitsFor` does not require to complete is refused with `NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`. A `value()` of a sleep or a join node is refused with `NODE_VALUE_OF_NODE_WITHOUT_VALUE`.
 
 horsies holds each input to the declared input type of the task when the node starts.
 
@@ -376,14 +389,14 @@ horsies holds each input to the declared input type of the task when the node st
 `g.end({ output, completesWhen })` names two things: the node whose output is the output of the run, and the join that says the run is complete.
 
 - When `completesWhen` holds, the run ends `COMPLETED` with the output of `output`.
-- When every node ended and `completesWhen` does not hold, the run ends `NOT_COMPLETED` with `END_JOIN_NOT_MET`. The reason lists up to 100 of the needed nodes that did not complete, and the total count.
+- When every node ended and `completesWhen` does not hold, or when a failure makes `completesWhen` impossible, the run ends `NOT_COMPLETED` with `END_JOIN_NOT_MET`. The reason lists up to 100 of the needed nodes that did not complete, and the total count.
 - Every sink node (a node that no other node waits for) must be in `completesWhen`. A graph that leaves a sink out is refused with `SINK_NODE_NOT_IN_END_JOIN`. Use `node.ended()` for a sink whose failure the run tolerates.
 
-A graph has no declared errors. Its wait answers `COMPLETED` with the value, or `NOT_COMPLETED` with a failure, a cancel, a deadline or `END_JOIN_NOT_MET`.
+`output` names a node that gives a value, not a sleep or a join (`OUTPUT_NODE_HAS_NO_VALUE`), and `completesWhen` requires that node to complete (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`). A graph has no declared errors. Its wait answers `COMPLETED` with the value, or `NOT_COMPLETED` with a failure, a cancel, a deadline or `END_JOIN_NOT_MET`.
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. The nodes that wait for `node.ended()` run. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, running attempts finish, every node that has not started is skipped, and the run ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
 
 ## Reading a Run
 

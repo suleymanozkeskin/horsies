@@ -101,7 +101,7 @@ horsies worker app.ts
 ```
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 ```
 
 - `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that it does not list is refused.
@@ -143,7 +143,7 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
+[PROBLEM] DATABASE_URL_MALFORMED (database): the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
 The check runs in the core, with no I/O. `horsies check` runs the same checks without an app, and also runs each graph builder on its check inputs.
@@ -158,6 +158,7 @@ The check runs in the core, with no I/O. `horsies check` runs the same checks wi
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
+| `logStatements` | `true` writes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. |
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 
@@ -234,7 +235,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Telemetry
 
-`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"`, and it applies to the TypeScript worker process and its child processes. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

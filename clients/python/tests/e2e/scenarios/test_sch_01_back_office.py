@@ -78,6 +78,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 
         after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of sync after the restart')
         await check_catch_up(app, prog.sync_accounts, after, last_before, EVERY, SYNC_CATCH_UP, subject='sync')
+        # guarantee: T05p
         assert down_since >= sync_before[0].fire_time
 
         # A long quota_check holds the only place: the next fire of `quota` is refused and stays refused.
@@ -106,23 +107,28 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
 
         refusal = await wait_until(refused, bound=STEP_BOUND, what='a refused fire of quota')
         places = await app.limits.list_runs(QUOTA_LIMIT_NAME, role=horsies.LimitPlace.HOLDS_PLACE, page_size=inv.PAGE_SIZE)
+        # guarantee: T06p
         assert isinstance(places, horsies.Found) and [p.run for p in places.value.items] == [held.run.id], places
         ledger.open_gate(scenario.url, QUOTA_HOLD_GATE)
+        # guarantee: T07p
         assert await app.wait(held.run, max_wait=STEP_BOUND) == horsies.Completed(Done(label='holder'))
         quota_fired = len([e for e in await history_of(app, 'quota') if isinstance(e, horsies.FiredRun)])
         await wait_fires(app, 'quota', quota_fired + 2, allowed=ALLOWED_REFUSALS['quota'])
         same_time = [e for e in await history_of(app, 'quota') if e.fire_time == refusal.fire_time]
+        # guarantee: T08p
         assert len(same_time) == 1 and isinstance(same_time[0], horsies.FireRefused), same_time
 
         # Stop the schedules, let the runs end, and compare fires, effects, origins and hooks.
         for name in SCHEDULES:
             stopped = await app.schedules.pause(name, reason='scenario end')
+            # guarantee: SC9
             assert isinstance(stopped, horsies.Applied), stopped
         await pass_database_time(app, timedelta(seconds=2), 'the schedules stopped')
 
         async def runs_ended() -> bool | None:
             for state in (horsies.WorkflowRunStateCode.ACTIVE, horsies.WorkflowRunStateCode.ENDING):
                 found = await app.ops.list_runs(horsies.RunFilter.workflow_runs(state=state), page_size=inv.PAGE_SIZE)
+                # guarantee: D20p
                 assert isinstance(found, horsies.Found), found
                 if found.value.items:
                     return None
@@ -130,6 +136,7 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             waiting = await app.ops.list_runs(
                 horsies.RunFilter.task_runs(state=horsies.TaskRunStateCode.WAITING), page_size=inv.PAGE_SIZE
             )
+            # guarantee: R27p
             assert isinstance(live, horsies.Found) and isinstance(waiting, horsies.Found)
             return True if not (live.value.items or waiting.value.items) else None
 
@@ -145,7 +152,9 @@ async def test_sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_wit
             expected = {datetime_key(f.fire_time) for f in fired[name]}
             if name == 'quota':
                 expected = expected | {'hand'}
+            # guarantee: SC8
             assert applied.get(name, set()) == expected, (name, applied.get(name), expected)
+        # guarantee: E18p
         assert ledger.repeats(scenario.url) == [], 'a fire time made two runs'
 
         # lineage and outcome_everywhere for each fired run: its schedule fire time as origin, and its exact

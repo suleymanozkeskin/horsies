@@ -135,23 +135,27 @@ def test_explicit_default_values_are_not_listed_and_isolated_leave_to_body_has_n
 def test_live_check_carries_static_findings_into_output_and_exit_code(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    location = horsies.NoSourceLocation(cause=horsies.NoSourceCause.NOT_CAPTURED)
     static_finding = horsies.ConfigProblem(
         code=horsies.CheckProblemCode.BODY_SOURCE_NOT_AVAILABLE,
         severity='FINDING',
         subject=horsies.CheckSubject(text='workflow f version 1'),
         detail='no source',
+        location=location,
     )
     live_finding = horsies.ConfigProblem(
         code=horsies.CheckProblemCode.SYNCHRONOUS_REPLICATION_OFF,
         severity='FINDING',
         subject=horsies.CheckSubject(text='database'),
         detail='off',
+        location=location,
     )
     live_problem = horsies.ConfigProblem(
         code=horsies.CheckProblemCode.IDLE_TRANSACTION_TIMEOUT_OFF,
         severity='PROBLEM',
         subject=horsies.CheckSubject(text='database'),
         detail='off',
+        location=location,
     )
 
     def run_live_check(live_outcome: horsies.LiveCheckOutcome) -> int:
@@ -183,7 +187,11 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     assert run_live_check(horsies.LiveCheckPassed(installation='inst-1')) == 1
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
-    assert out.err == '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+    assert out.err == (
+        '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Ship the source of the body with the app, so that the check can scan it.\n'
+    )
 
     assert (
         run_live_check(
@@ -195,7 +203,11 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     assert out.out == 'installation id: inst-1\n'
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Ship the source of the body with the app, so that the check can scan it.\n'
         '[FINDING] SYNCHRONOUS_REPLICATION_OFF (database): off\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover.\n'
     )
 
     assert (
@@ -208,7 +220,11 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     assert out.out == 'installation id: inst-1\n'
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Ship the source of the body with the app, so that the check can scan it.\n'
         '[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.\n'
     )
 
     subj = horsies.ReasonSubject(call=horsies.CallName.CHECK_LIVE, target=None)
@@ -229,6 +245,8 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     out = capsys.readouterr()
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Ship the source of the body with the app, so that the check can scan it.\n'
         'transient error (DATABASE_UNREACHABLE): no route\n'
     )
 
@@ -249,6 +267,8 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
     out = capsys.readouterr()
     assert out.err == (
         '[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source\n'
+        '  --> no source: the client could not read the site\n'
+        '  = fix: Ship the source of the body with the app, so that the check can scan it.\n'
         'deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema\n'
     )
 

@@ -58,6 +58,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for loan in OLD_LOANS:
             started = await when_range_open(lambda loan=loan: app_old.start(old.loan_application, Loan(loan_id=loan)))
+            # guarantee: D43p
             assert isinstance(started, horsies.Started), started
             runs[loan] = new.loan_application.ref(started.run.id)
         for loan in OLD_LOANS:
@@ -65,8 +66,11 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
 
         # replay_test of build 2, run in a process that is no worker, answers clean: it tested both open runs.
         replay = await app_new.ops.replay_test(max_runs=100)
+        # guarantee: C25p
         assert isinstance(replay, horsies.ReplayClean), replay
+        # guarantee: C27p
         assert replay.report.tested == len(OLD_LOANS), replay.report
+        # guarantee: D30p
         assert replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
 
         # The deploy: build 1 drains, build 2 starts; the third loan begins on build 2.
@@ -74,6 +78,7 @@ async def test_ver_01_a_patch_keeps_old_runs_on_the_old_path_and_new_runs_on_the
         build2 = scenario.workers.start(locator, name='build2', env={BUILD_VARIABLE: str(PATCHED_BUILD)})
         build2_id = await live_worker_id(app_new, build2.pid)
         started = await when_range_open(lambda: app_new.start(new.loan_application, Loan(loan_id=NEW_LOAN)))
+        # guarantee: D57p
         assert isinstance(started, horsies.Started), started
         runs[NEW_LOAN] = started.run
         await wait_at_approval(app_new, runs[NEW_LOAN], f'{NEW_LOAN} waiting for its approval on build 2')

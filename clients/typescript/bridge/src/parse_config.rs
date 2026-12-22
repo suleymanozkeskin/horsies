@@ -199,6 +199,7 @@ fn convert_client_config(
             Some(micros) => horsies_core::client::GiveUpAfter::from_micros(micros),
             None => horsies_core::client::GiveUpAfter::default(),
         },
+        sites: horsies_core::client::ConfigSites::not_captured(),
     })
 }
 

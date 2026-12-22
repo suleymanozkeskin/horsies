@@ -74,6 +74,7 @@ where
     R::State: EndedCompleted,
 {
     let state = app.state(run).await.expect("the state read");
+    // guarantee: S4
     assert!(
         state.ended_completed(),
         "{subject}: the run did not end COMPLETED"
@@ -90,7 +91,9 @@ async fn check_run_for_key_ended<R: RunRef>(
     let found = app.run_for_key(definition, key).await.expect("run_for_key");
     match found {
         RunForKeyAnswer::Found(KeyedRun::Ended(ended)) => {
+            // guarantee: S5
             assert_eq!(ended.end, RunEndKind::Completed, "{subject}: end");
+            // guarantee: S6
             assert_eq!(
                 ended.run.id().to_string(),
                 run.id().to_string(),
@@ -113,6 +116,7 @@ async fn check_run_for_key_run<R: RunRef>(
     let found = app.run_for_key(definition, key).await.expect("run_for_key");
     match found {
         RunForKeyAnswer::Found(keyed) => {
+            // guarantee: R03p
             assert_eq!(
                 keyed.run().id().to_string(),
                 run.id().to_string(),
@@ -142,11 +146,15 @@ where
 
     // key_where replay and conflict: the same request gives the first run; another input names the first run.
     let (first, already) = made(call(order("main"), timed("main")).await);
+    // guarantee: R05p
     assert!(!already, "the first main call was already sent");
     let (again, already) = made(call(order("main"), timed("main")).await);
+    // guarantee: P8-9
     assert!(already, "the replay was not already sent");
+    // guarantee: S8
     assert_eq!(again.id().to_string(), first.id().to_string());
     let conflicting = conflict(call(order("other"), timed("main")).await);
+    // guarantee: S20
     assert_eq!(conflicting.id().to_string(), first.id().to_string());
     runs.push(("main".to_owned(), first.clone()));
 
@@ -164,6 +172,7 @@ where
         call(order("conc"), timed("conc")),
     );
     let answers = [a1, a2, a3, a4, a5, a6, a7, a8, a9, a10];
+    // guarantee: S22
     assert_eq!(answers.len(), CONCURRENT_CALLERS);
     let mut concurrent_runs: Vec<R> = Vec::new();
     let mut newly = 0usize;
@@ -174,9 +183,11 @@ where
         }
         concurrent_runs.push(run);
     }
+    // guarantee: H8
     assert_eq!(newly, 1, "the concurrent callers made {newly} new runs");
     let first_concurrent = concurrent_runs[0].clone();
     for run in &concurrent_runs {
+        // guarantee: R04p
         assert_eq!(
             run.id().to_string(),
             first_concurrent.id().to_string(),
@@ -188,6 +199,7 @@ where
     // key_where forever: after the end, the key still names the first run.
     let (forever, already) =
         made(call(order("forever"), Once::forever(format!("{name}-forever"))).await);
+    // guarantee: R06p
     assert!(!already);
     runs.push(("forever".to_owned(), forever.clone()));
     assert!(

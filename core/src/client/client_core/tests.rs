@@ -157,6 +157,7 @@ fn checked_with_telemetry(
         sends_and_starts: sends,
         process_exit: crate::process_exit::ProcessExit::default(),
         give_up_after,
+        sites: crate::client::ConfigSites::not_captured(),
     };
     let connect = ConnectInputs::parse_config(config, PoolProfile::Producer)
         .expect("the settings of the test parse");

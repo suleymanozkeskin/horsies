@@ -110,6 +110,7 @@ const ALL_POINTS: [CrashPoint; 14] = [
 #[test]
 fn flt_07_the_specification_names_every_crash_point() {
     let names: BTreeSet<&'static str> = ALL_POINTS.iter().map(|point| point_name(*point)).collect();
+    // guarantee: P8-11
     assert_eq!(names.len(), ALL_POINTS.len(), "duplicate point names");
     for point in ALL_POINTS {
         let _effect = effect_of_point(point);
@@ -203,6 +204,7 @@ async fn check_starts_after_crash_without_dbstep(
         .collect();
     let seen_keys: BTreeSet<&invariants::BodyKey> = counted.keys().collect();
     let normal_keys: BTreeSet<&invariants::BodyKey> = normal.keys().collect();
+    // guarantee: D04p
     assert_eq!(
         seen_keys, normal_keys,
         "body starts: {counted:?}, expected keys {normal_keys:?}"
@@ -216,6 +218,7 @@ async fn check_starts_after_crash_without_dbstep(
             .collect();
         let attempts: Vec<u32> = starts_here.iter().map(|start| start.attempt).collect();
         let distinct: BTreeSet<u32> = attempts.iter().copied().collect();
+        // guarantee: D56p
         assert_eq!(
             distinct.len(),
             attempts.len(),
@@ -227,6 +230,7 @@ async fn check_starts_after_crash_without_dbstep(
             *count
         };
         let found = counted[label];
+        // guarantee: W8
         assert!(
             found >= lowest,
             "{label:?}: {found} starts, at least {lowest} expected"
@@ -236,6 +240,7 @@ async fn check_starts_after_crash_without_dbstep(
                 .iter()
                 .filter(|number| attempts.contains(number))
                 .count();
+            // guarantee: O09p
             assert_eq!(
                 found - count,
                 explained,
@@ -246,6 +251,7 @@ async fn check_starts_after_crash_without_dbstep(
         }
         for lost_number in &lost {
             if attempts.contains(lost_number) {
+                // guarantee: RR1
                 assert!(
                     attempts.contains(&(lost_number + 1)),
                     "{label:?}: attempt {lost_number} started its body and was lost, but attempt {} has no body start: {starts_here:?}",

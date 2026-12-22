@@ -102,21 +102,22 @@ impl Graph for TotalSizes {
 }
 ```
 
-- A node that reads `node.value()` or `node.outcome()` of another node must wait for it (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order and are used only as a field of the input of a later node.
+- A node that reads `node.value()` or `node.outcome()` of another node must wait for it (`NODE_INPUT_NOT_A_DEPENDENCY` when it does not wait for the node at all). A node that reads `node.value()` must also require the node to complete (`NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR`). `values_of(&nodes)` and `outcomes_of(&nodes)` stand for a vector in order and are used only as a field of the input of a later node.
 - Joins are `AllOf::new()`, `AnyOf::new()` and `QuorumOf::new(min)`. Add members with `.completed(&node)`, `.ended(&node)`, `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other)`.
 - A node whose join can never hold is skipped. `g.end(&node, join)` requires every sink node in the join; if the join cannot hold, the run ends `NotCompleted` with `EndJoinNotMet`.
-- `NodeOutcome<T, E>` is `Result<T, StepError<E, NodeEndReason>>`: `Ok(value)`, `StepError::Failed(error)` or `StepError::NotCompleted(..)` with `NodeEndReason::{SystemFailure, Cancelled, DeadlinePassed, NodeSkipped}`.
+- `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(..)` or `NodeNotEnded(..)`. The reason of `NotCompleted` is a `NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`.
 
 ## Loop and Signal with a Durable Function
 
-<!-- rust-check: skip partial -- SendReminder is defined in the sending tasks page -->
+<!-- rust-check: skip partial -- SendReminder stands for a task that the app defines; the Serialize and Deserialize derives come from serde -->
 ```rust
 use std::time::Duration;
 
 use horsies::{
-    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, RunDeadline, RunStop, Signal,
-    WorkflowContext,
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop,
+    Signal, WorkflowContext,
 };
+use serde::{Deserialize, Serialize};
 
 pub const PAID: Signal<String, ()> = Signal::new("paid", 5);
 
@@ -154,16 +155,24 @@ impl DurableFunction for CollectionFlow {
 }
 ```
 
-- `ctx.wait_first((member1, member2, ...), until)` waits for the first of 1 to 8 wait members or for the time bound. Its answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
+- `ctx.wait_first((member1, member2, ...), until)` waits for the first of 1 to 8 wait members or for the time bound. Its answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached(..)`. `ctx.wait_first_list(vec, until)` does the same for a vector of wait members and answers `FirstOfList::First { member, answer }` or `FirstOfList::TimeReached(..)`. Wait members include `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`, `ChangeOf::published(&run, VALUE)` and a `Pending` from `start_step` or `start_child`.
 - `ctx.start_step(call).await` starts a step with no wait. `ctx.wait_all((first, second)).await` waits for every member, 1 to 8; `ctx.wait_all_until((..), until).await` adds a time bound. `ctx.wait_all_list(vec).await` takes 1 to 10,000 `Pending` of one type.
 - `ctx.sleep(until).await` suspends with no worker seat. `until` is a `Duration` or an instant. `ctx.now().await`, `ctx.new_id().await` and `ctx.record(closure).await` are recorded so a replay gives the same value. The closure of `record` does no I/O and calls no horsies.
 - Every `ctx` call that makes a run or sends a signal is recorded and gives `Result<answer, reason>`: a recorded call has no `Maybe`.
 
 ## Parallel Steps
 
-<!-- rust-check: skip partial -- CheckStock, ReserveStock and TimeoutError are illustrative definitions -->
+<!-- rust-check: skip partial -- CheckStock and ReserveStock stand for tasks with an i64 output and no declared error -->
 ```rust
-use horsies::{DurableFunctionSpec, FirstOf1, RunStop, WorkflowContext};
+use std::time::Duration;
+
+use horsies::{
+    DurableFunction, DurableFunctionSpec, Execution, FirstOf1, HorsiesError, RunDeadline, RunStop,
+    WorkflowContext,
+};
+use serde::{Deserialize, Serialize};
+
+pub struct ParallelFlow;
 
 #[horsies::workflow]
 impl DurableFunction for ParallelFlow {
@@ -195,8 +204,9 @@ pub enum TimeoutError {
 ```
 
 A durable function has no cancel grace; cleanup time belongs on the tasks that do the work. `BlockingDurableFunction`
-is the blocking twin with a `blocking::WorkflowContext` body. A build with `panic = "abort"` is a check problem
-(`PANIC_STRATEGY_IS_ABORT`): a blocking durable body suspends by unwinding.
+is the blocking twin with a `blocking::WorkflowContext` body. `Client::create` and the `check` command refuse a build
+with `panic = "abort"` (`PANIC_STRATEGY_IS_ABORT`, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking
+durable function): a blocking durable body suspends by unwinding.
 
 ## Child Workflows and Versions
 

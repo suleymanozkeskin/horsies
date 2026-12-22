@@ -26,6 +26,7 @@ def _locator(name: str) -> str:
 
 async def _run_probes(db_url: str, hook_file: pathlib.Path, app_name: str) -> tuple[str, str, str]:
     producer = horsies.AsyncHorsies.create(apps.DEFINITIONS, database=horsies.Database(url=db_url))
+    # guarantee: L13
     assert isinstance(producer, horsies.Ok), producer
     async with _running_worker(_locator(app_name), db_url, extra_env={'HORSIES_HOOK_FILE': str(hook_file)}):
         async with producer.value as app:

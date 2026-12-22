@@ -12,7 +12,7 @@ use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants::{self, Waited, body_key, completed_text, effect_set};
 use horsies_e2e::ledger;
-use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::liveness::{STEP_BOUND, WAKE_UP_CRASH_LIMIT};
 use horsies_e2e::programs::poison_wake_up::{
     self as program, Done, Label, NEIGHBOUR_GATE, NEIGHBOUR_LABEL, POISON_LABEL, RunRef,
 };
@@ -21,7 +21,6 @@ use horsies_e2e::selection::{Mode, Program, Selection};
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SIGKILL_NUMBER: i32 = 9;
-const WAKE_UP_CRASH_LIMIT: usize = 3;
 const CERTAIN_CULPRIT: WakeUpEndCode = WakeUpEndCode::CrashedAloneInFreshChildProcess;
 const SHARED_CHILD_LOSS: WakeUpEndCode = WakeUpEndCode::LostWithSharedChildProcess;
 const REUSED_CHILD_LOSS: WakeUpEndCode = WakeUpEndCode::LostInReusedChildProcess;
@@ -118,6 +117,7 @@ async fn scenario(mode: Mode) {
         "the poison run quarantined",
     )
     .await;
+    // guarantee: D60p
     assert_eq!(
         held.reason,
         QuarantineReason::WakeUpCrashLimitReached,
@@ -128,13 +128,19 @@ async fn scenario(mode: Mode) {
     let poison_wake_ups = wake_ups(&app, &poison).await;
     let ends: Vec<WakeUpEndCode> = poison_wake_ups.iter().map(|wake| wake.ended_how).collect();
     let counted = ends.iter().filter(|code| **code == CERTAIN_CULPRIT).count();
-    assert_eq!(counted, WAKE_UP_CRASH_LIMIT, "wake-up ends {ends:?}");
+    // guarantee: G19
+    assert_eq!(
+        counted, WAKE_UP_CRASH_LIMIT as usize,
+        "wake-up ends {ends:?}"
+    );
+    // guarantee: R14
     assert!(
         ends.iter()
             .all(|code| *code == CERTAIN_CULPRIT || is_uncertain(*code)),
         "wake-up ends {ends:?}"
     );
     for pair in ends.windows(2) {
+        // guarantee: D58p
         assert!(
             !is_uncertain(pair[0]) || pair[1] == CERTAIN_CULPRIT,
             "the wake-up after an uncertain loss does not run alone in a fresh child: {ends:?}"

@@ -112,6 +112,7 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
     async with open_app(prog.definitions, scenario.url) as app:
         await live_worker_id(app, worker.pid)
         started = await when_range_open(lambda: app.start(prog.audit_suppliers, AuditIn(audit_id=AUDIT_ID)))
+        # guarantee: W2
         assert isinstance(started, horsies.Started), started
         root = started.run
 
@@ -130,14 +131,17 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             await wait_for_open_step(app, children[name], horsies.StepKind.SIGNAL_WAIT, what=f'{name} waiting for its signal')
         await wait_for_open_step(app, children['d_cancel'], horsies.StepKind.WAIT_FOR_FIRST, what='d_cancel waiting for its signal')
         failed = await app.fail(children['g_failed'], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='audit: fail g_failed')
+        # guarantee: G3
         assert isinstance(failed, horsies.Applied), failed
         for name in ('g_cancel', 'd_cancel'):
             cancelled = await app.cancel(
                 children[name], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason=f'audit: cancel {name}'
             )
+            # guarantee: G06p
             assert isinstance(cancelled, horsies.Applied), f'{name}: {cancelled}'
 
         end = await wait_for_end(app, root, bound=END_BOUND)
+        # guarantee: G07p
         assert end == horsies.Completed(SPEC_TALLY), end
 
         # A second cancel of a child that ended: RunAlreadyEnded, and it writes no event.
@@ -145,7 +149,9 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         again = await app.cancel(
             children['g_ok'], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='audit: cancel g_ok again'
         )
+        # guarantee: R48p
         assert isinstance(again, horsies.NotApplied) and isinstance(again.reason, horsies.RunAlreadyEnded), again
+        # guarantee: R52p
         assert len(await inv.history(app, children['g_ok'])) == events_before
 
         # outcome_everywhere: for each child, its wait, its state, its end event, the node outcome in the parent and
@@ -154,11 +160,15 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
         for name, child in children.items():
             kind, text = SPEC[name]
             waited = await app.wait(child, max_wait=timedelta(0))
+            # guarantee: B25
             assert end_text(waited) == text, f'{name}: wait read {waited}'
             state = await app.state(child)
+            # guarantee: E8
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=kind), f'{name}: {state}'
             event = await inv.end_event(app, child)
+            # guarantee: W9
             assert event.end is kind, f'{name}: end event {event}'
+            # guarantee: W12
             assert event.cause == end_event_cause(waited), f'{name}: end event cause {event.cause!r}, wait {waited}'
             node = await app.step(root, name, definition_of(prog, name))  # pyright: ignore[reportCallIssue, reportArgumentType]  # SAFETY: the definition is a task, durable function or graph; each overload of app.step returns the step state of that definition kind, and all step states carry facts and an outcome
             assert isinstance(node, horsies.Found), node

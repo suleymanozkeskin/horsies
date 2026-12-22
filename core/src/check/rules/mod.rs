@@ -30,7 +30,7 @@ mod wait_cycle;
 
 pub(crate) use found::Found;
 pub(crate) use graphs::{route_of, BlueprintProblemRoute};
-pub use values::schedule_pattern_text_problems;
+pub use values::{schedule_pattern_text_problems, schedule_pattern_text_problems_at};
 pub(crate) use wait_cycle::closing_limit_edges;
 
 #[cfg(test)]

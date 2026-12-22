@@ -54,18 +54,22 @@ async function checkOneCancelledAttempt(
 ): Promise<void> {
   const facts = await invariants.attempts(app, run);
 
+  // guarantee: C15
   assert.equal(facts.length, 1, `${subject}: ${String(facts.length)} attempts: ${JSON.stringify(facts)}`);
   const attempt = helpersH.must(facts[0], `${subject}: no attempt`);
 
+  // guarantee: C16
   assert.equal(attempt.kind, "ENDED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.kind !== "ENDED") {
     throw new Error(`${subject}: ${JSON.stringify(attempt)}`);
   }
 
+  // guarantee: C18
   assert.equal(attempt.end.kind, "ATTEMPT_CANCELLED", `${subject}: ${JSON.stringify(attempt.end)}`);
 
   if (attempt.end.kind === "ATTEMPT_CANCELLED") {
+    // guarantee: E8
     assert.equal(attempt.end.cause, OPERATOR_CANCEL, `${subject}: ${JSON.stringify(attempt.end)}`);
   }
 }
@@ -100,6 +104,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           await harness.waitForWorkers(app, 1);
           const paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, { reason: "the hook run stays unclaimed" });
 
+          // guarantee: X12
           assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
           const root = await helpersH.startWorkflow(app, prog.reviewCase, { label: CASE });
           const stages = ["score", "notify", ...(isolated ? ["hold_killed", "hold_left"] : [])];
@@ -119,6 +124,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           // 1. A step of a run cannot be cancelled as a task run; nothing changes.
           const refusedStep = await app.cancel(scoreRef, { scope: "STOP_IF_RUNNING", reason: "step" });
 
+          // guarantee: P9
           assert.equal(refusedStep.kind, "NOT_APPLIED", JSON.stringify(refusedStep));
 
           if (refusedStep.kind === "NOT_APPLIED") {

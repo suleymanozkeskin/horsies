@@ -159,7 +159,7 @@ mod tests {
         let before = codes.len();
         codes.dedup();
         assert_eq!(codes.len(), before);
-        assert_eq!(before, 34);
+        assert_eq!(before, 35);
     }
 
     #[test]
@@ -212,6 +212,7 @@ mod tests {
             vec![Language::Python]
         );
         assert_eq!(names("DECLARED_ERROR_IS_FINAL"), vec![Language::Python]);
+        assert_eq!(names("NODE_INPUT_TYPE_MISMATCH"), vec![Language::Python]);
         assert_eq!(
             names("DURABLE_BODY_READS_CLOCK"),
             vec![Language::Python, Language::TypeScript, Language::Rust]

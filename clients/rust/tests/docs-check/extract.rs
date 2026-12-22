@@ -14,6 +14,11 @@ const DOC_ROOTS: [&str; 2] = [
     "clients/rust/horsies/.agents/skills/horsies",
 ];
 
+/// The single pages outside the docs roots whose blocks are checked too,
+/// relative to the repository root: the README of the crate, which the crate
+/// registry shows as the page of the crate.
+const DOC_PAGES: [&str; 1] = ["clients/rust/horsies/README.md"];
+
 /// The repository root, relative to this crate.
 const REPO_ROOT_FROM_CRATE: &str = "../../../..";
 
@@ -465,6 +470,11 @@ pub(crate) fn run() -> Result<(), Vec<ExtractError>> {
     let mut pages = Vec::new();
     for root in DOC_ROOTS {
         collect_pages(&repo_root.join(root), root, 0, &mut pages).map_err(|error| vec![error])?;
+    }
+    for page in DOC_PAGES {
+        let path = repo_root.join(page);
+        println!("cargo:rerun-if-changed={}", path.display());
+        pages.push((path, page.to_owned()));
     }
     let mut errors = Vec::new();
     let mut modules = Vec::new();

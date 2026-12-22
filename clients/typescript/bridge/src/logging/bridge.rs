@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, SecondsFormat, Utc};
 use horsies_core::frame_protocol::ChildLogLevel;
 use horsies_core::host::ChildLogSetup;
+use horsies_core::telemetry::logs::{FieldForm, IdField};
 
 use super::format::{current_format, record_line, spill_text};
 use super::forwarder;
@@ -102,12 +103,46 @@ impl fmt::Display for FieldValue {
     }
 }
 
+impl FieldValue {
+    /// The value in the form in which the core reads a log field: an integer
+    /// in the range of `i64` or `u64` as that integer, any other value as its
+    /// text. Pure.
+    pub fn form(&self) -> FieldForm {
+        match self {
+            Self::Signed(value) => match i64::try_from(*value) {
+                Ok(number) => FieldForm::Signed(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Unsigned(value) => match u64::try_from(*value) {
+                Ok(number) => FieldForm::Unsigned(number),
+                Err(_) => FieldForm::Text(value.to_string()),
+            },
+            Self::Bool(_) | Self::Float(_) | Self::Text(_) => FieldForm::Text(self.to_string()),
+        }
+    }
+}
+
 /// One field of a core event other than `message`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecordField {
     /// The name that the event's callsite gives the field.
     pub name: &'static str,
     pub value: FieldValue,
+}
+
+/// `field` with the text form of the API (`wr_...`, `tr_...`, `wk_...`) as
+/// the value of an id field ([`IdField`]) whose value names its id; any
+/// other field as it is. The stderr line and the record of the JavaScript
+/// sink then name a run as `toText()` of its id does. Pure.
+pub fn field_in_api_form(field: RecordField) -> RecordField {
+    let api_text = IdField::of_name(field.name).and_then(|id| id.api_text(&field.value.form()));
+    match api_text {
+        Some(text) => RecordField {
+            name: field.name,
+            value: FieldValue::Text(text),
+        },
+        None => field,
+    }
 }
 
 /// One core log record on its way to the sink.

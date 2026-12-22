@@ -7,10 +7,8 @@
 //! child of the same app has their code in its `AppCode`. A wake-up of a durable
 //! function version whose body the child does not have is a defect of the
 //! client (the definitions and the bodies come from one app): the child
-//! fails loud. A graph version with no builder is a state that the design
-//! names: the graph engine quarantines the run at its first wake-up
-//! (`GRAPH_BUILDER_NOT_ON_WORKER`); the later wake-ups of a built graph
-//! need no builder.
+//! fails loud. A graph version with no builder is the same defect of the
+//! client, so the child fails loud too.
 
 #![deny(
     clippy::too_many_lines,
@@ -36,9 +34,8 @@ use crate::workflow_engine::graph_runtime::GraphBuilder;
 pub(super) enum WakeUpCode {
     /// The body of a durable function.
     Durable { body: Arc<dyn DurableBody> },
-    /// The builder of a graph, or none: the graph engine quarantines the
-    /// run at its first wake-up, and a built graph needs none.
-    Graph(Option<Arc<dyn GraphBuilder>>),
+    /// The builder of a graph.
+    Graph(Arc<dyn GraphBuilder>),
 }
 
 /// The code that a wake-up of `name` version `version`, of the form `form`,
@@ -47,11 +44,11 @@ pub(super) enum WakeUpCode {
 /// # Panics
 ///
 /// When the worker's frame names a workflow that is not a registered name or
-/// a version that is not a version, or a durable function version has no body.
-/// The worker registers only the versions of the app's definitions, and the
-/// child of the same app has their bodies, so each case is a defect of the
-/// client: the app gives the worker definitions and the child code that
-/// differ.
+/// a version that is not a version, or a durable function version has no body,
+/// or a graph version has no builder. The worker registers only the versions
+/// of the app's definitions, and the child of the same app has their bodies
+/// and builders, so each case is a defect of the client: the app gives the
+/// worker definitions and the child code that differ.
 pub(super) fn wake_up_code_of(
     code: &AppCode,
     name: &str,
@@ -68,7 +65,14 @@ pub(super) fn wake_up_code_of(
                  that differ"
             ),
         },
-        WorkflowForm::Graph => WakeUpCode::Graph(code.workflows().graph_builder(&key)),
+        WorkflowForm::Graph => match code.workflows().graph_builder(&key) {
+            Some(builder) => WakeUpCode::Graph(builder),
+            None => panic!(
+                "this child has no builder for graph '{name}' version {version}, which the \
+                 worker registered: the app gives the worker definitions and the child builders \
+                 that differ"
+            ),
+        },
     }
 }
 
@@ -149,7 +153,7 @@ mod tests {
     }
 
     /// A durable version has its body and limit; a graph version has its
-    /// builder, or none.
+    /// builder.
     #[test]
     fn a_wake_up_runs_the_code_of_its_version_and_form() {
         let code = app_code(workflows());
@@ -159,11 +163,7 @@ mod tests {
         ));
         assert!(matches!(
             wake_up_code_of(&code, "app.graphs.order", 1, WorkflowForm::Graph),
-            WakeUpCode::Graph(Some(_))
-        ));
-        assert!(matches!(
-            wake_up_code_of(&code, "app.graphs.order", 2, WorkflowForm::Graph),
-            WakeUpCode::Graph(None)
+            WakeUpCode::Graph(_)
         ));
     }
 
@@ -173,6 +173,14 @@ mod tests {
     fn a_version_with_no_body_fails_loud() {
         let code = app_code(workflows());
         let _code = wake_up_code_of(&code, "app.flows.order", 3, WorkflowForm::DurableFunction);
+    }
+
+    /// A wake-up of a graph version with no builder is a defect of the client.
+    #[test]
+    #[should_panic(expected = "has no builder for graph 'app.graphs.order' version 2")]
+    fn a_version_with_no_builder_fails_loud() {
+        let code = app_code(workflows());
+        let _code = wake_up_code_of(&code, "app.graphs.order", 2, WorkflowForm::Graph);
     }
 
     /// The codec of the engine is the app's codec, or the plain one.

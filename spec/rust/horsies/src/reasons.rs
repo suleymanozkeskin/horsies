@@ -12,7 +12,8 @@ use std::fmt;
 
 use crate::code_sets::*;
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
+    WorkflowRunId,
 };
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
@@ -29,10 +30,14 @@ pub enum RetryCondition {
     Later,
     /// Nothing was written. The state of the target refuses the call now; the same call can work after it changes.
     AfterTargetStateChange,
-    /// The write may have happened and the call had no key. Only `app.repeat(maybe)` with the same run id is safe.
+    /// The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal
+    /// and a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other maybe. A
+    /// command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows
+    /// whether the first call was applied. A `signal_or_start` with no dedup key cannot be repaired: the same call again
+    /// can deliver the signal twice.
     OnlyAsRepeat,
-    /// The write may have happened and the call had a key (a key, a dedup key, a schedule name, a command). The same
-    /// call again is safe.
+    /// The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call
+    /// again is safe.
     SameCallAgain,
     /// No call can tell whether the first call committed. Reconcile by the run ids that the reason holds.
     ReconcileByIds,
@@ -266,7 +271,13 @@ pub enum InvalidCallCode {
     IdGenerationFailed,
 }
 
-code_text!(TransientCode, DeployCode, InvalidCallCode, CancelCause, DeadlineCause);
+code_text!(
+    TransientCode,
+    DeployCode,
+    InvalidCallCode,
+    CancelCause,
+    DeadlineCause
+);
 
 /// The call that a reason names, and the call whose next reply a test runtime loses. A refusal of `create` or
 /// `check` names `Create` or `Check`, never `Parse`.
@@ -409,7 +420,9 @@ pub trait Reason: fmt::Debug + fmt::Display {
 
 /// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
 /// give (`SendTransient`). Each converts into its catalog and into [`ReasonCode`]. Sealed: only horsies defines one.
-pub trait CodeSet: Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed {
+pub trait CodeSet:
+    Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed
+{
     /// The catalog of the class (`TransientCode` for `SendTransient`).
     type Catalog;
     /// The code as a member of its catalog.
@@ -697,19 +710,25 @@ impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}: {}", ReasonCode::CallerTransactionFailed, self.cause, self.detail)
+        write!(
+            f,
+            "{}: {}: {}",
+            ReasonCode::CallerTransactionFailed,
+            self.cause,
+            self.detail
+        )
     }
 }
 
 impl<C: CodeSet> std::error::Error for CallerTransactionFailed<C> {}
 
 /// The reply of a write was lost after the commit may have happened, and `give_up_after` ran out. Its `retry()`
-/// follows the key: `SameCallAgain` when the same call again is safe (a key, a dedup key, a schedule name, a
-/// command), `OnlyAsRepeat` when it is not (only `app.repeat(maybe)` with the same run id).
+/// follows the key: `SameCallAgain` when the call had a key (a key, a dedup key, a feed reader name), `OnlyAsRepeat`
+/// when it had none. A command, a schedule create and a schedule fire have no key.
 ///
-/// `K` says how the lost write is repaired, by type: [`RepairByRepeat`] (a write with no key, a signal with no dedup
-/// key) or [`RepairBySameCall`] (a keyed write, a signal with a dedup key, a command, a schedule write, a feed write).
-/// Only a maybe with `LostReply<RepairByRepeat>` is [`Repeatable`](crate::Repeatable).
+/// `K` marks the retry value by type: [`RepairByRepeat`] (`OnlyAsRepeat`: a write with no key, a command, a schedule
+/// write) or [`RepairBySameCall`] (`SameCallAgain`: a keyed write, a signal with a dedup key, a feed write). Only a
+/// maybe with `LostReply<RepairByRepeat>` can be [`Repeatable`](crate::Repeatable); each maybe type states its repair.
 // The marker `K` types repeat per maybe kind; a keyed maybe has no repeat.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -720,11 +739,14 @@ pub struct LostReply<K = RepairByRepeat> {
     repair: std::marker::PhantomData<fn() -> K>,
 }
 
-/// The repair of a lost write with no key (a signal with no dedup key too): `app.repeat(maybe)` with the same run id.
+/// The marker of a lost write with no key (`OnlyAsRepeat`). `app.repeat(maybe)` repairs the maybe of a send, a batch
+/// send, a start, a batch start, a signal and a rerun, with the same run id. A command, a schedule create and a
+/// schedule fire carry this marker too: `app.repeat` does not take their maybe, and the same call again is safe, as
+/// each sets a state. A `signal_or_start` with no dedup key carries it and cannot be repaired.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairByRepeat;
 
-/// The repair of a lost keyed write (a signal with a dedup key too), command, schedule write or feed write: the same
+/// The repair of a lost keyed write (a signal or a `signal_or_start` with a dedup key too) or feed write: the same
 /// call again.
 #[derive(Debug, Clone, Copy)]
 pub struct RepairBySameCall;
@@ -869,10 +891,18 @@ pub struct SystemFailure<C = FailureCause> {
 }
 
 impl<C: CodeSet> Reason for SystemFailure<C> {
-    fn code(&self) -> ReasonCode { self.code.into() }
-    fn retry(&self) -> RetryCondition { RetryCondition::Never }
-    fn subject(&self) -> &ReasonSubject { &self.subject }
-    fn detail(&self) -> Option<&str> { self.detail.as_deref() }
+    fn code(&self) -> ReasonCode {
+        self.code.into()
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
 }
 
 impl<C: CodeSet> fmt::Display for SystemFailure<C> {
@@ -947,6 +977,14 @@ macro_rules! end_reason_values {
 }
 
 end_reason_values!(
-    TaskRunEndReason, DurableRunEndReason, GraphRunEndReason, StepEndReason, DurableChildEndReason,
-    GraphChildEndReason, NodeEndReason, GraphNodeEndReason, ChildStepEndReason, GraphChildStepEndReason,
+    TaskRunEndReason,
+    DurableRunEndReason,
+    GraphRunEndReason,
+    StepEndReason,
+    DurableChildEndReason,
+    GraphChildEndReason,
+    NodeEndReason,
+    GraphNodeEndReason,
+    ChildStepEndReason,
+    GraphChildStepEndReason,
 );

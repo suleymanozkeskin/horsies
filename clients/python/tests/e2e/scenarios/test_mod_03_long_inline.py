@@ -53,12 +53,14 @@ async def test_mod_03_the_wake_up_time_limit_stops_an_inline_step_and_the_body_h
             key=KEY, warm=Napped(key=KEY, label='warm'),
             long_nap_code=horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT.value,
         )
+        # guarantee: D68p
         assert end == horsies.Completed(expected), end
 
         # outcome_everywhere
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
         inline_steps = [s for s in await inv.steps(app, root) if s.kind is horsies.StepKind.INLINE_TASK]
+        # guarantee: D06p
         assert len(inline_steps) == 2, inline_steps
         long_step = await app.step(root, inline_steps[1].number, prog.nap)
         assert isinstance(long_step, horsies.Found), long_step

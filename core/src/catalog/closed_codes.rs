@@ -619,7 +619,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (16 variants, explicit DB smallint 1..=16 bijection)
+// 5. QuarantineReason (15 variants, explicit DB smallint 1..=16 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -635,7 +635,6 @@ pub enum QuarantineReason {
     ObservedRunNotInDefinitions,
     SegmentFull,
     RecordUnreadable,
-    GraphBuilderNotOnWorker,
     GraphBuildRefused,
     WakeUpEndNotRecorded,
     EndHookTargetNotInDefinitions,
@@ -645,7 +644,7 @@ pub enum QuarantineReason {
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -655,7 +654,6 @@ impl QuarantineReason {
         Self::ObservedRunNotInDefinitions,
         Self::SegmentFull,
         Self::RecordUnreadable,
-        Self::GraphBuilderNotOnWorker,
         Self::GraphBuildRefused,
         Self::WakeUpEndNotRecorded,
         Self::EndHookTargetNotInDefinitions,
@@ -675,7 +673,6 @@ impl QuarantineReason {
             Self::ObservedRunNotInDefinitions => "OBSERVED_RUN_NOT_IN_DEFINITIONS",
             Self::SegmentFull => "SEGMENT_FULL",
             Self::RecordUnreadable => "RECORD_UNREADABLE",
-            Self::GraphBuilderNotOnWorker => "GRAPH_BUILDER_NOT_ON_WORKER",
             Self::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
             Self::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
             Self::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
@@ -696,7 +693,6 @@ impl QuarantineReason {
             "OBSERVED_RUN_NOT_IN_DEFINITIONS" => Some(Self::ObservedRunNotInDefinitions),
             "SEGMENT_FULL" => Some(Self::SegmentFull),
             "RECORD_UNREADABLE" => Some(Self::RecordUnreadable),
-            "GRAPH_BUILDER_NOT_ON_WORKER" => Some(Self::GraphBuilderNotOnWorker),
             "GRAPH_BUILD_REFUSED" => Some(Self::GraphBuildRefused),
             "WAKE_UP_END_NOT_RECORDED" => Some(Self::WakeUpEndNotRecorded),
             "END_HOOK_TARGET_NOT_IN_DEFINITIONS" => Some(Self::EndHookTargetNotInDefinitions),
@@ -707,7 +703,7 @@ impl QuarantineReason {
         }
     }
 
-    /// Explicit database `smallint` code (`1..=16`) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=16`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -717,7 +713,6 @@ impl QuarantineReason {
             Self::StepNotInDefinitions => 5,
             Self::SegmentFull => 6,
             Self::RecordUnreadable => 7,
-            Self::GraphBuilderNotOnWorker => 8,
             Self::WakeUpEndNotRecorded => 9,
             Self::NewSegmentVersionNotRegistered => 10,
             Self::GraphBuildRefused => 11,
@@ -739,7 +734,6 @@ impl QuarantineReason {
             5 => Some(Self::StepNotInDefinitions),
             6 => Some(Self::SegmentFull),
             7 => Some(Self::RecordUnreadable),
-            8 => Some(Self::GraphBuilderNotOnWorker),
             9 => Some(Self::WakeUpEndNotRecorded),
             10 => Some(Self::NewSegmentVersionNotRegistered),
             11 => Some(Self::GraphBuildRefused),
@@ -3448,7 +3442,7 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 16);
+        assert_eq!(QuarantineReason::ALL.len(), 15);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 70);
         assert_eq!(InvalidCallCode::ALL.len(), 49);
@@ -3618,12 +3612,13 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=16 (explicit schema mapping, not variant order).
-        for code in 1..=16_i16 {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=16");
+        // QuarantineReason: 1..=16 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=16_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=16 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
+        assert_eq!(QuarantineReason::from_db_code(8), None);
         assert_eq!(QuarantineReason::from_db_code(17), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),

@@ -32,12 +32,14 @@ function entryKey(entry: harness.WorkerEntry): string {
 }
 
 function requireEnded(attempt: H.AttemptFacts | undefined, subject: string): H.AttemptEnded {
+  // guarantee: L2
   assert.ok(attempt !== undefined, `${subject}: missing attempt`);
 
   if (attempt === undefined) {
     throw new Error(`${subject}: missing attempt`);
   }
 
+  // guarantee: L11
   assert.equal(attempt.kind, "ENDED", `${subject}: ${JSON.stringify(attempt)}`);
 
   if (attempt.kind !== "ENDED") {
@@ -54,10 +56,13 @@ function checkFirstAttemptLost(
   /** crash_traceable: the first attempt ended with `code` on the worker that was killed or drained. */
   const ended = requireEnded(attempt, options.subject);
 
+  // guarantee: L12
   assert.ok(invariants.isSameId(ended.worker, options.worker), `${options.subject}: lost on ${ended.worker.toText()}, the worker is ${options.worker.toText()}`);
+  // guarantee: RR4
   assert.equal(ended.end.kind, "ATTEMPT_ENDED_BY_HORSIES", `${options.subject}: ${JSON.stringify(ended)}`);
 
   if (ended.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
+    // guarantee: RR5
     assert.equal(ended.end.code, options.code, `${options.subject}: ${ended.end.code}, expected ${options.code}`);
   }
 }

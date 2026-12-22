@@ -79,6 +79,7 @@ pub mod checkout;
 pub mod claim_flow;
 pub mod claims;
 pub mod claims_desk;
+pub mod command_line;
 pub mod common;
 pub mod console;
 pub mod deploy_check;

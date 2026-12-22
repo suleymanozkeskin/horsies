@@ -8,13 +8,14 @@ tags: [tasks, errors, declared errors, cancel, outcomes, stop request]
 
 # Error Handling
 
-A task run ends in one of five ways. Each way has its own type, so a `match` over the answer of `app.wait` names each one.
+A task run ends in one of six ways. Each way has its own type, so a `match` over the answer of `app.wait` names each one.
 
 | End | Answer of `app.wait` | Who decides |
 |-----|----------------------|-------------|
 | Completed | `Completed(value)` | The body returned `Ok(value)`. |
 | Declared error | The error instance itself | The body returned `Err(error)`. |
 | Failed | `NotCompleted(SystemFailure(code=...))` | horsies: an unhandled exception, a timeout, a lost process, an unlooked-at failed outcome. |
+| Failed outcome returned | `NotCompleted(FailedOutcomeReturned(cause=...))` | The body returned a failed outcome of one of its calls. |
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, a parent run, or a stop request. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
 
@@ -138,6 +139,7 @@ from horsies import (
     Database,
     DeadlinePassed,
     Err,
+    FailedOutcomeReturned,
     NotCompleted,
     Ok,
     Sent,
@@ -154,6 +156,8 @@ async def describe(app: AsyncHorsies, label: str, run: AnyTaskRunRef) -> None:
     match await app.wait(run, max_wait=WAIT):
         case Completed(value):
             print(f"{label}: completed {value!r}")
+        case NotCompleted(FailedOutcomeReturned(code=code)):
+            print(f"{label}: failed with {code.value}")
         case NotCompleted(SystemFailure(code=code)):
             print(f"{label}: failed with {code.value}")
         case NotCompleted(Cancelled(code=code)):
@@ -241,13 +245,13 @@ A declared error is a class that extends `horsies.Error` and names its code: `cl
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
-- The code uses `A-Z`, `0-9` and `_` and has 1 to 64 bytes. A code of a horsies code set is refused with `ERROR_CODE_RESERVED` when the app is built.
+- The code uses `A-Z`, `0-9` and `_` and has 1 to 64 bytes. A code that equals a built-in code, or `WORKFLOW_STOPPED`, is refused with `ERROR_CODE_RESERVED` when the app is built.
 - A declared error can start a retry when the task lists it in `Retry(on=...)`. See [Retry Policy](/horsies/tasks/retry-policy/).
 - Declare an error for a result that the caller can act on. Do not declare an error for a defect. A defect is an exception: the run fails with `UNHANDLED_EXCEPTION`. An uncaught library defect that ends the process prints its subject and cause.
 
 ## Failures That horsies Writes
 
-A failed run carries `SystemFailure(code=...)`. The codes that a task run can end with:
+A failed run carries `SystemFailure(code=...)`, or `FailedOutcomeReturned(cause=...)` when the body returned a failed outcome. The codes that a task run can end with:
 
 | Code | Cause |
 |------|-------|
@@ -256,7 +260,7 @@ A failed run carries `SystemFailure(code=...)`. The codes that a task run can en
 | `RESULT_TOO_LARGE`, `STORED_INPUT_UNREADABLE` | A stored value is over its size limit, or cannot be decoded. |
 | `TASK_TIMEOUT` | The attempt ran longer than `timeout`. |
 | `ATTEMPT_LOST_*`, `ATTEMPT_CRASHED_ITS_CHILD_PROCESS`, `NEIGHBOUR_BLOCKED_LOOP`, `NEIGHBOUR_STUCK`, `TASK_BLOCKED_EVENT_LOOP`, `TASK_STUCK` | The child process or the worker was lost, or a body blocked its neighbours. `PROCESS_LOSS_CODES` lists the codes that the attempt did not cause. |
-| `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored or forwarded the failed outcome of one of its own calls. See below. |
+| `UNHANDLED_FAILED_OUTCOME`, `UNHANDLED_MAYBE_OUTCOME` | The body ignored the failed outcome of one of its own calls. See below. |
 | `RUN_LIMIT_FULL` | A run limit refused the run. |
 
 [Errors Reference](/horsies/tasks/errors/) lists every code and its meaning.
@@ -266,7 +270,7 @@ A failed run carries `SystemFailure(code=...)`. The codes that a task run can en
 A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call gives an outcome value, as in a producer. The body must look at it:
 
 - A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
-- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED`, and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle it with `attempt.app.repeat(maybe)`, or send with a key.
+- A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
 - `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `horsies check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
 
 ## Stop Requests

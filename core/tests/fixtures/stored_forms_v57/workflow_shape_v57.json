@@ -1,5 +1,5 @@
 {
-  "form": "The stored codes of the workflow frontier: the step kind of a recorded step (`horsies_workflow_run_steps.kind`, 1 to 19 with no gap), the quarantine reason of a run (1 to 16 with no gap) and the run state (1 to 10 with no gap). The text is the code as the database stores it and the name as the clients read it.",
+  "form": "The stored codes of the workflow frontier: the step kind of a recorded step (`horsies_workflow_run_steps.kind`, 1 to 19 with no gap), the quarantine reason of a run (1 to 16, 8 unused) and the run state (1 to 10 with no gap). The text is the code as the database stores it and the name as the clients read it.",
   "step_kinds": [
     {
       "code": 1,
@@ -108,10 +108,6 @@
       "name": "RECORD_UNREADABLE"
     },
     {
-      "code": 8,
-      "name": "GRAPH_BUILDER_NOT_ON_WORKER"
-    },
-    {
       "code": 9,
       "name": "WAKE_UP_END_NOT_RECORDED"
     },
@@ -193,9 +189,10 @@
       -1
     ],
     "quarantine_reason": [
+      -1,
       0,
-      17,
-      -1
+      8,
+      17
     ],
     "run_state": [
       0,

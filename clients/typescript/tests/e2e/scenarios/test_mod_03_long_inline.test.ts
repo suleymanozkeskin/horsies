@@ -43,6 +43,7 @@ async function runScenario(mode: Mode): Promise<void> {
         longNapCode: "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
       };
 
+      // guarantee: D68p
       assert.deepEqual(end, { kind: "COMPLETED", value: expected }, JSON.stringify(end));
 
       // outcome_everywhere
@@ -50,6 +51,7 @@ async function runScenario(mode: Mode): Promise<void> {
       await helpers.checkFreshAppReads(prog.definitions, url, [[root, end]]);
       const inlineSteps = (await invariants.steps(app, root)).filter((step) => step.kind === "INLINE_TASK");
 
+      // guarantee: D06p
       assert.equal(inlineSteps.length, 2, JSON.stringify(inlineSteps));
 
       const longInlineStep = helpersH.must(inlineSteps[1], "missing long inline step");

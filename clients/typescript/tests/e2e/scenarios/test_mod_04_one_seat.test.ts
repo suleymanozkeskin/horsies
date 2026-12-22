@@ -58,9 +58,11 @@ describe("MOD-04 one seat", () => {
           const lingerSeconds = LINGER.microseconds / 1_000_000;
 
           // Without preemption the first step of a run could start only after the wake-up's linger (30 s) ended.
+          // guarantee: D54p
           assert.ok(elapsed < lingerSeconds, `both runs took ${elapsed.toFixed(1)} s, the linger is ${String(lingerSeconds)} s`);
 
           for (const run of RUNS) {
+            // guarantee: D55p
             assert.deepEqual(
               ends[run],
               { kind: "COMPLETED", value: { run, steps: STEPS_PER_RUN } },
@@ -119,6 +121,7 @@ describe("MOD-04 one seat", () => {
           for (const item of stepRuns) {
             const attempts = await helpersJ.attemptsOfRun(app, item.run);
 
+            // guarantee: D56p
             assert.equal(attempts.length, 1, `${item.key}: ${JSON.stringify(attempts)}`);
             const attempt = helpersH.must(attempts[0], `${item.key}: missing attempt`);
 

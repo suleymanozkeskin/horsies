@@ -2,7 +2,7 @@
 title: Fencing Token
 section: shared
 summary: The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both.
-related: [task-lifecycle, ../workers/heartbeats-recovery, ../tasks/retry-policy, ../tasks/defining-tasks, guarantees, ../operations/rerun-in-your-transaction]
+related: [task-lifecycle, ../workers/heartbeats-recovery, ../tasks/retry-policy, ../tasks/defining-tasks, guarantees, ../operations/send-in-your-transaction]
 tags: [fencing token, operation key, attempt, stale attempt, retry, rerun, conditional write, idempotency]
 ---
 
@@ -298,7 +298,7 @@ Core tests of the rule (names in `core/src/core/task/fencing.rs`). They exist an
 - `the_token_of_the_greatest_epoch_and_attempt_fits_a_u64`
 - `the_operation_key_is_the_chain_root_across_retries_and_reruns_and_differs_per_chain`
 
-No Python test covers the token across a rerun. The Python test that reruns a rerun is a strict expected failure: the test runtime raises a defect at the second rerun (`test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root` in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`). The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
+No Python test covers the token across a rerun. The Python test `test_a_rerun_of_a_rerun_names_the_failed_rerun_as_its_origin_and_keeps_the_first_origin_as_its_root` (in `clients/python/tests/integration/test_task_rerun_and_blocking_sends.py`) runs a rerun of a rerun. It does not read the token. The rules for reruns, for the key and for the range of the token rest on the core tests above. The statement "two reads in one attempt give the same token" has no test.
 
 See [Guarantees](/horsies/concepts/guarantees/) for the status of each proof.
 

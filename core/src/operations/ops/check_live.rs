@@ -28,7 +28,7 @@ use std::time::Duration;
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
 use crate::broker::ops::check_live::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
-    LiveCheckInputs, LiveFinding, SeparateAppDatabaseConnection, WakeUpTimeLimit,
+    LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, WakeUpTimeLimit,
     DEFAULT_DECODE_SAMPLE,
 };
 use crate::broker::ops::worker_facts::WorkerFactsError;
@@ -36,9 +36,9 @@ use crate::broker::outbox::AppOutbox;
 use crate::broker::pools::app_outbox_relay_pool;
 use crate::broker::registries::{RegistrationRequest, WorkerIdentity};
 use crate::catalog::DeployCode;
-use crate::check::{CheckPassed, CheckedClient, LiveCheckProblems};
+use crate::check::{CheckPassed, CheckedClient, DeclaredDefinitions, LiveCheckProblems};
 use crate::client::config::CheckedWorker;
-use crate::client::Connected;
+use crate::client::{ConfigSites, Connected};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
 use crate::core::{AppConfig, PostgresConfig};
@@ -99,6 +99,8 @@ struct LiveCheckSettings {
 pub struct CheckLive {
     definitions: Arc<AppDefinitions>,
     code: Arc<AppCode>,
+    declared: Arc<DeclaredDefinitions>,
+    config_sites: ConfigSites,
     settings: LiveCheckSettings,
 }
 
@@ -108,6 +110,8 @@ impl CheckLive {
         CheckLive {
             definitions: Arc::clone(checked.definitions()),
             code: Arc::clone(checked.code()),
+            declared: Arc::new(checked.declared_definitions().clone()),
+            config_sites: checked.config_sites().clone(),
             settings: LiveCheckSettings {
                 database: checked.config().connect().config().clone(),
                 worker: checked.config().worker().clone(),
@@ -166,10 +170,12 @@ impl CheckLive {
         let answer = check_live(pools.main(), on.statement_log(), &inputs).await;
         separate.close();
         let answer = answer.map_err(|error| error.failure(&site))?;
+        let sites = LiveSites::of(&self.declared, &self.config_sites);
         Ok(live_check_of(
             answer,
             separate.unreadable,
             definition_count(&self.definitions),
+            &sites,
         ))
     }
 }
@@ -180,6 +186,7 @@ pub(crate) fn live_check_of(
     answer: LiveCheckAnswer,
     unreadable: Vec<LiveFinding>,
     definitions: u32,
+    sites: &LiveSites<'_>,
 ) -> LiveCheck {
     let (mut findings, installation) = match answer {
         LiveCheckAnswer::Passed { installation } => (Vec::new(), installation),
@@ -189,7 +196,7 @@ pub(crate) fn live_check_of(
         } => (findings, installation),
     };
     findings.extend(unreadable);
-    match live_problems_of_all(&findings) {
+    match live_problems_of_all(&findings, sites) {
         Some(problems) => LiveCheck::Problems(problems, installation),
         None => LiveCheck::Passed(
             CheckPassed {
@@ -407,6 +414,7 @@ mod tests {
             },
             Vec::new(),
             3,
+            &LiveSites::empty(),
         );
         assert_eq!(
             answer,
@@ -470,6 +478,7 @@ mod tests {
             },
             vec![unreadable(&database, "no server".to_owned())],
             0,
+            &LiveSites::empty(),
         );
         let LiveCheck::Problems(problems, _) = answer else {
             panic!("an unreadable app database is a problem, got {answer:?}")

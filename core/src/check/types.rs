@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::broker::client_family::ClientFamily;
@@ -25,7 +26,7 @@ use crate::check::declared::DeclaredDefinitions;
 use crate::check::defaults::DefinitionDefaults;
 use crate::check::inputs::{DurableBodyScan, RecordUnionDeclaration};
 use crate::check::problem_code::CheckProblemCode;
-use crate::client::{ClientConfig, ClientConfigData};
+use crate::client::{ClientConfig, ClientConfigData, ConfigSites};
 use crate::host::AppCode;
 use crate::refusal::text::TRUNCATION_MARK;
 use crate::worker::from_manifest::AppDefinitions;
@@ -33,12 +34,15 @@ use crate::worker::from_manifest::AppDefinitions;
 /// The most bytes of the subject or the detail of a problem.
 pub const CHECK_TEXT_MAXIMUM_BYTES: usize = 1_024;
 
+/// The most bytes of the remedy of a check problem code.
+pub const CHECK_REMEDY_MAXIMUM_BYTES: usize = 240;
+
 /// The most problems that one check lists.
 pub const CHECK_PROBLEM_LIST_MAXIMUM: usize = 10_000;
 
 /// A text of a problem: at most [`CHECK_TEXT_MAXIMUM_BYTES`] bytes. A longer
 /// text is cut on a character boundary and ends with the truncation mark.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CheckText(String);
 
 impl CheckText {
@@ -70,6 +74,205 @@ pub enum CheckSeverity {
     Finding,
 }
 
+/// A place in a source file of the user's program. `file` is the path as the
+/// language reports it, made relative to the working directory when it is
+/// absolute and inside it, with `/` separators and never a URL. `line` and
+/// `column` count from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceLocation {
+    file: CheckText,
+    line: NonZeroU32,
+    column: NonZeroU32,
+}
+
+/// Why a source location is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SourceLocationRefused {
+    /// The file text is empty.
+    #[error("a source location names a file")]
+    EmptyFile,
+    /// The line number is zero.
+    #[error("a source location has a line number of 1 or more")]
+    ZeroLine,
+    /// The column number is zero.
+    #[error("a source location has a column number of 1 or more")]
+    ZeroColumn,
+}
+
+impl SourceLocation {
+    /// The location of `file` at `line` and `column` (each from 1). Pure.
+    ///
+    /// Errors: [`SourceLocationRefused`] for an empty file or a zero line or
+    /// column.
+    pub fn new(file: &str, line: u32, column: u32) -> Result<Self, SourceLocationRefused> {
+        if file.is_empty() {
+            return Err(SourceLocationRefused::EmptyFile);
+        }
+        let line = NonZeroU32::new(line).ok_or(SourceLocationRefused::ZeroLine)?;
+        let column = NonZeroU32::new(column).ok_or(SourceLocationRefused::ZeroColumn)?;
+        Ok(Self {
+            file: CheckText::new(file),
+            line,
+            column,
+        })
+    }
+
+    /// The file path text.
+    pub fn file(&self) -> &str {
+        self.file.as_str()
+    }
+
+    /// The line number, from 1.
+    pub const fn line(&self) -> u32 {
+        self.line.get()
+    }
+
+    /// The column number, from 1.
+    pub const fn column(&self) -> u32 {
+        self.column.get()
+    }
+}
+
+/// Why a problem has no place in the user's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum NoSourceCause {
+    /// A setting of the database server.
+    ServerSetting,
+    /// A fact of live workers or runs.
+    RuntimeState,
+    /// A definition that this build no longer declares.
+    RemovedFromThisBuild,
+    /// A setting of the build (the Cargo panic strategy).
+    BuildSetting,
+    /// The client could not read the site (a definition made by generated
+    /// code, a body with no source, a runtime with no call sites).
+    NotCaptured,
+}
+
+impl NoSourceCause {
+    /// Every cause, in the order of the catalog.
+    pub const ALL: [NoSourceCause; 5] = [
+        NoSourceCause::ServerSetting,
+        NoSourceCause::RuntimeState,
+        NoSourceCause::RemovedFromThisBuild,
+        NoSourceCause::BuildSetting,
+        NoSourceCause::NotCaptured,
+    ];
+
+    /// The wire text of the cause. Pure.
+    pub const fn as_text(self) -> &'static str {
+        match self {
+            NoSourceCause::ServerSetting => "SERVER_SETTING",
+            NoSourceCause::RuntimeState => "RUNTIME_STATE",
+            NoSourceCause::RemovedFromThisBuild => "REMOVED_FROM_THIS_BUILD",
+            NoSourceCause::BuildSetting => "BUILD_SETTING",
+            NoSourceCause::NotCaptured => "NOT_CAPTURED",
+        }
+    }
+
+    /// The words that the `-->` line gives for the cause. Pure.
+    pub const fn explanation(self) -> &'static str {
+        match self {
+            NoSourceCause::ServerSetting => "a setting of the database server",
+            NoSourceCause::RuntimeState => "a fact of live workers or runs",
+            NoSourceCause::RemovedFromThisBuild => {
+                "a definition that this build no longer declares"
+            }
+            NoSourceCause::BuildSetting => "a setting of the build",
+            NoSourceCause::NotCaptured => "the client could not read the site",
+        }
+    }
+}
+
+/// A problem with no place in the user's source; `cause` says why. The
+/// subject names what the problem is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NoSourceLocation {
+    cause: NoSourceCause,
+}
+
+impl NoSourceLocation {
+    /// The location of `cause`. Pure.
+    pub const fn new(cause: NoSourceCause) -> Self {
+        Self { cause }
+    }
+
+    /// Why the problem has no source location.
+    pub const fn cause(self) -> NoSourceCause {
+        self.cause
+    }
+}
+
+/// Where a problem is in the user's source, or why it has no source location.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ProblemLocation {
+    /// The place in a source file where the user changes the code.
+    AtSource(SourceLocation),
+    /// No place in the source; the cause says why. The subject names what the
+    /// problem is about.
+    NoSource(NoSourceCause),
+}
+
+impl ProblemLocation {
+    /// The location at `source`. Pure.
+    pub const fn at_source(source: SourceLocation) -> Self {
+        Self::AtSource(source)
+    }
+
+    /// The location with no source and `cause`. Pure.
+    pub const fn no_source(cause: NoSourceCause) -> Self {
+        Self::NoSource(cause)
+    }
+
+    /// The source location, or none when the problem has no source.
+    pub const fn source(&self) -> Option<&SourceLocation> {
+        match self {
+            Self::AtSource(source) => Some(source),
+            Self::NoSource(_) => None,
+        }
+    }
+
+    /// The cause of a problem with no source.
+    pub const fn no_source_cause(&self) -> Option<NoSourceCause> {
+        match self {
+            Self::AtSource(_) => None,
+            Self::NoSource(cause) => Some(*cause),
+        }
+    }
+}
+
+/// The site of a declared definition as its client captured it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DefinitionSite {
+    /// The client read the site of the definition.
+    Captured(SourceLocation),
+    /// The client could not read the site.
+    NotCaptured,
+}
+
+impl DefinitionSite {
+    /// The location of the definition site. Pure.
+    pub fn location(&self) -> ProblemLocation {
+        match self {
+            Self::Captured(source) => ProblemLocation::AtSource(source.clone()),
+            Self::NotCaptured => ProblemLocation::NoSource(NoSourceCause::NotCaptured),
+        }
+    }
+
+    /// Whether the site was captured.
+    pub const fn is_captured(&self) -> bool {
+        matches!(self, Self::Captured(_))
+    }
+
+    /// The source location, or none when the site was not captured.
+    pub const fn source(&self) -> Option<&SourceLocation> {
+        match self {
+            Self::Captured(source) => Some(source),
+            Self::NotCaptured => None,
+        }
+    }
+}
+
 /// One problem or finding of a check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckProblem {
@@ -77,23 +280,31 @@ pub struct CheckProblem {
     pub severity: CheckSeverity,
     pub subject: CheckText,
     pub detail: CheckText,
+    pub location: ProblemLocation,
 }
 
 impl CheckProblem {
-    /// The problem `code` of `severity` about `subject`, with its `detail`.
-    /// Pure.
+    /// The problem `code` of `severity` about `subject`, with its `detail` and
+    /// `location`. Pure.
     pub fn new(
         code: CheckProblemCode,
         severity: CheckSeverity,
         subject: &str,
         detail: &str,
+        location: ProblemLocation,
     ) -> Self {
         Self {
             code,
             severity,
             subject: CheckText::new(subject),
             detail: CheckText::new(detail),
+            location,
         }
+    }
+
+    /// The suggested fix of the problem, derived from its code. Pure.
+    pub const fn remedy(&self) -> &'static str {
+        self.code.remedy()
     }
 }
 
@@ -205,6 +416,8 @@ pub struct CheckedClient {
     config: ClientConfig,
     definitions: Arc<AppDefinitions>,
     code: Arc<AppCode>,
+    declared: Arc<DeclaredDefinitions>,
+    config_sites: ConfigSites,
 }
 
 impl CheckedClient {
@@ -214,12 +427,16 @@ impl CheckedClient {
         config: ClientConfig,
         definitions: AppDefinitions,
         code: AppCode,
+        declared: DeclaredDefinitions,
+        config_sites: ConfigSites,
     ) -> CheckedClient {
         CheckedClient {
             family,
             config,
             definitions: Arc::new(definitions),
             code: Arc::new(code),
+            declared: Arc::new(declared),
+            config_sites,
         }
     }
 
@@ -232,7 +449,27 @@ impl CheckedClient {
         definitions: AppDefinitions,
         code: AppCode,
     ) -> CheckedClient {
-        CheckedClient::new(family, config, definitions, code)
+        let declared = DeclaredDefinitions::widened_for_test(&definitions);
+        CheckedClient::new(
+            family,
+            config,
+            definitions,
+            code,
+            declared,
+            ConfigSites::not_captured(),
+        )
+    }
+
+    /// The declared definitions of the build, with their sites. Visible to the
+    /// live check.
+    pub(crate) fn declared_definitions(&self) -> &DeclaredDefinitions {
+        &self.declared
+    }
+
+    /// The sites of the configuration parts of the build. Visible to the live
+    /// check.
+    pub(crate) fn config_sites(&self) -> &ConfigSites {
+        &self.config_sites
     }
 
     /// The client family.

@@ -96,7 +96,7 @@ pub fn scheduler() -> Scheduler {
 - `Schedule::new(name, call, pattern, timezone, catch_up)` takes the schedule name, a task, durable-function or graph call, a `SchedulePattern`, an IANA zone (`chrono_tz::Tz`) and the number of missed fires to catch up (1 to 2,147,483,647).
 - `SchedulePattern` has `interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday], hour, minute)`, `monthly(day, hour, minute)` and `cron("5-field expression")`.
 - A schedule fires in its zone. After downtime the newest `catch_up` missed fires run once each, oldest first; older ones are skipped and counted.
-- A task target may take `.priority(n)` and `.deadline_after(duration)`. A `delay` on the call is refused.
+- The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`). Set `.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
 
 ## Run the Scheduler
 

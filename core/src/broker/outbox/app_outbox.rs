@@ -317,6 +317,19 @@ mod tests {
         )
     }
 
+    /// The committed DDL snapshot of the outbox in the default schema (`public`).
+    const INSTALL_SQL_SNAPSHOT: &str = include_str!("app_outbox_install.sql");
+
+    #[test]
+    fn the_install_sql_is_its_snapshot() {
+        let outbox = outbox("public", OutboxNotice::NoNotice);
+        assert_eq!(
+            format!("{}\n", outbox.install_sql()),
+            INSTALL_SQL_SNAPSHOT,
+            "the outbox DDL differs from app_outbox_install.sql"
+        );
+    }
+
     #[test]
     fn every_statement_names_the_table_in_the_quoted_schema() {
         let outbox = outbox("App \"Box\"", OutboxNotice::NoNotice);

@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use crate::blocking_forms;
 use crate::client::{CallerTransaction, Client};
-use crate::context::{Attempt, AttemptStop};
-use crate::definitions::{BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, Task};
 use crate::code_sets::*;
+use crate::context::{Attempt, AttemptStop};
+use crate::definitions::{
+    BlockingDatabaseStepTask, BlockingTask, DatabaseStepTask, Definitions, Task,
+};
 use crate::reasons::*;
 use crate::runs::Timestamp;
 
@@ -100,7 +102,11 @@ impl TestRuntime {
     /// fails after a body that worked gives `Err(TestRuntimeReason.into())`; after a body that failed, the body's
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
-    pub async fn run<T, E, F>(definitions: Definitions, settings: TestSettings, body: F) -> Result<T, E>
+    pub async fn run<T, E, F>(
+        definitions: Definitions,
+        settings: TestSettings,
+        body: F,
+    ) -> Result<T, E>
     where
         F: AsyncFnOnce(&TestRuntime) -> Result<T, E>,
         E: From<TestRuntimeReason>,
@@ -152,7 +158,10 @@ impl TestRuntime {
     /// Runs `stand_in` in place of the body of blocking task `D`.
     pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
     where
-        F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>> + Send + Sync + 'static,
+        F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>>
+            + Send
+            + Sync
+            + 'static,
     {
         unimplemented!("API design crate")
     }
@@ -162,7 +171,8 @@ impl TestRuntime {
         F: for<'c> Fn(
                 &'c mut CallerTransaction<'c>,
                 D::Input,
-            ) -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
+            )
+                -> Pin<Box<dyn Future<Output = Result<D::Output, D::Error>> + Send + 'c>>
             + Send
             + Sync
             + 'static,
@@ -172,7 +182,10 @@ impl TestRuntime {
     /// Runs `stand_in` in place of the body of blocking database step task `D`.
     pub fn with_blocking_database_step_body<D: BlockingDatabaseStepTask, F>(&self, stand_in: F)
     where
-        F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error> + Send + Sync + 'static,
+        F: Fn(&mut blocking_forms::CallerTransaction<'_>, D::Input) -> Result<D::Output, D::Error>
+            + Send
+            + Sync
+            + 'static,
     {
         unimplemented!("API design crate")
     }

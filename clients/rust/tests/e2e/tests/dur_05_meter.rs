@@ -79,6 +79,7 @@ async fn scenario(mode: Mode) {
         match sent {
             SignalOutcome::Signaled(signaled) => {
                 let delivery = signaled.delivery;
+                // guarantee: D45p
                 assert!(
                     matches!(
                         delivery,
@@ -104,6 +105,7 @@ async fn scenario(mode: Mode) {
             )
             .await;
         match again {
+            // guarantee: D46p
             SignalOutcome::Signaled(signaled) => assert_eq!(
                 signaled.delivery,
                 SignalDelivery::Duplicate,
@@ -130,7 +132,9 @@ async fn scenario(mode: Mode) {
         .descendants()
         .expect("the children of the first worker");
     let _inserted = pids.insert(first_pid);
+    // guarantee: D47p
     assert_eq!(first_try.len(), 1, "{first_try:?}");
+    // guarantee: D49p
     assert!(
         pids.contains(&first_try[0].pid),
         "checkpoint pid {} not in {pids:?}",
@@ -147,6 +151,7 @@ async fn scenario(mode: Mode) {
     let expected_billed: BTreeSet<String> = (1..=USAGES_IN_FIRST_SEGMENT)
         .map(|number| format!("u{number}"))
         .collect();
+    // guarantee: D50p
     assert_eq!(billed_before_roll, expected_billed);
     let _exit = scenario
         .workers
@@ -169,6 +174,7 @@ async fn scenario(mode: Mode) {
         cents: expected_total_cents(),
     };
     match end {
+        // guarantee: D51p
         Ok(actual) => assert_eq!(actual, expected, "meter end"),
         Err(failure) => panic!("meter end: {failure}"),
     }
@@ -182,6 +188,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let fresh = producer(program::definitions(mode), &url).expect("the fresh app");
+    // guarantee: R33p
     assert_eq!(
         invariants::read_text(&fresh, &run).await,
         invariants::read_text(&app, &run).await,
@@ -192,7 +199,9 @@ async fn scenario(mode: Mode) {
         Ok(state) => state,
         Err(reason) => panic!("state of meter: {reason}"),
     };
+    // guarantee: D03p
     assert_eq!(state.workflow_version, 2, "workflow version");
+    // guarantee: D48p
     assert_eq!(state.workflow_name, "dur05_meter");
 
     // history_matches_effects: one roll; no quarantine; the wake-ups that the kill ended name the killed worker.
@@ -209,8 +218,10 @@ async fn scenario(mode: Mode) {
             )
         })
         .count();
+    // guarantee: D53p
     assert_eq!(new_segments, 1, "new_segment wake-ups");
     let causes = invariants::state_causes(&app, &run).await;
+    // guarantee: X02p
     assert!(
         !causes.iter().any(|cause| matches!(
             cause,
@@ -245,7 +256,15 @@ async fn scenario(mode: Mode) {
     assert_eq!(operation_keys.len(), TOTAL_USAGES as usize);
 
     // signals_once: the 20 accepted usages, in order, each consumed once; the repeats are not accepted.
-    invariants::check_signals_once(&app, &run, &deliveries).await;
+    invariants::check_signals_once(
+        &app,
+        &run,
+        &deliveries
+            .iter()
+            .map(|delivery| (*delivery, invariants::SignalResolution::Consumed))
+            .collect::<Vec<_>>(),
+    )
+    .await;
     invariants::check_origin(&app, &run, &horsies::Origin::SentByCaller).await;
 
     // The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.

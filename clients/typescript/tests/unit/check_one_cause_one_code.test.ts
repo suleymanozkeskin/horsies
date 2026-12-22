@@ -525,7 +525,7 @@ describe("a refused check that lists no problem is a defect", () => {
       HorsiesDefect,
     );
     assert.deepEqual(problemsOfRefusedCheck([{ code: "NAME_INVALID", severity: "PROBLEM", subject: "task t", detail: "d" }], "check"), [
-      { severity: "PROBLEM", code: "NAME_INVALID", subject: { text: "task t" }, detail: "d" },
+      { severity: "PROBLEM", code: "NAME_INVALID", subject: { text: "task t" }, detail: "d", location: { cause: "NOT_CAPTURED" } },
     ]);
   });
 });

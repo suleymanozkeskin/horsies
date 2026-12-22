@@ -119,7 +119,9 @@ class WorkflowPolicy:
 class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
-    in it runs alone in an isolated child process to identify the culprit. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
+    in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
+    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
+    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
     def __init__(
         self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
@@ -241,6 +243,7 @@ class CheckProblemCode(StrEnum):
     """The closed list of configuration, static-check and live-check problems and findings."""
     NODE_ID_REPEATED = "NODE_ID_REPEATED"
     NODE_ID_INVALID = "NODE_ID_INVALID"
+    NODE_INPUT_TYPE_MISMATCH = "NODE_INPUT_TYPE_MISMATCH"
     NODE_VALUE_USED_OUTSIDE_INPUT = "NODE_VALUE_USED_OUTSIDE_INPUT"
     NODE_INPUT_NOT_A_DEPENDENCY = "NODE_INPUT_NOT_A_DEPENDENCY"
     NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR = "NODE_VALUE_NOT_REQUIRED_BY_WAITS_FOR"
@@ -397,14 +400,39 @@ class CheckSubject:
     # The subject is its text (the core writes only text).
     text: str
 
+class NoSourceCause(Enum):
+    """Why a problem has no place in the user's source."""
+    SERVER_SETTING = "SERVER_SETTING"
+    RUNTIME_STATE = "RUNTIME_STATE"
+    REMOVED_FROM_THIS_BUILD = "REMOVED_FROM_THIS_BUILD"
+    BUILD_SETTING = "BUILD_SETTING"
+    NOT_CAPTURED = "NOT_CAPTURED"
+
+@final
+@dataclass(frozen=True)
+class SourceLocation:
+    """A place in a source file of the user's program; `line` and `column` count from 1."""
+    file: str
+    line: int
+    column: int
+
+@final
+@dataclass(frozen=True)
+class NoSourceLocation:
+    """A problem with no place in the user's source; `cause` says why."""
+    cause: NoSourceCause
+
+type ProblemLocation = SourceLocation | NoSourceLocation
+
 @final
 @dataclass(frozen=True)
 class ConfigProblem:
-    """One problem or finding that `create`, `check` or `ops.check_live` found."""
+    """One problem or finding that `create`, `check` or `ops.check_live` found. `remedy` is derived from `code`."""
     code: CheckProblemCode
     severity: Literal["PROBLEM", "FINDING"]
     subject: CheckSubject
     detail: str
+    location: ProblemLocation
 
 @final
 class InvalidConfig(Reason):
@@ -733,7 +761,8 @@ class RunFilter:
     def task_runs(
         *, task: AnyTask | str | None = None, state: _OpenTaskState | None = None, before: datetime | None = None,
     ) -> RunFilter:
-        """Open task runs (completed task runs are read from the feed; use `not_completed_task_runs` for ended failures/cancels)."""
+        """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
+        passed). With `state`: the open task runs in that state. Completed task runs are read from the feed."""
     @staticmethod
     def workflow_runs(
         *, workflow: AnyWorkflow | str | None = None, state: WorkflowRunStateCode | None = None,
@@ -846,8 +875,9 @@ class ScheduleCreated:
 @final
 class AsyncSchedules:
     """Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or made here (owned by data).
-    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. The name acts as the key of a
-    write, so its lost reply says `SAME_CALL_AGAIN`."""
+    `pause` and `resume` work for both; `change` and `remove` only for a data schedule. A write has no key: its lost
+    reply says `ONLY_AS_REPEAT`, and `app.repeat` does not take it. Each write sets a state, so the same call again is
+    safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`)."""
     @overload
     async def create[In, T, E](
         self, name: str, target: Task[In, T, E], input: In, *, pattern: SchedulePattern, timezone: ZoneInfo,
@@ -1134,7 +1164,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
         """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
-        `give_up_after`: 5 s by default. `refuse_sends_and_starts=True` refuses every call that makes a run
+        `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
+        call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
     async def __aenter__(self) -> Self: ...
     async def __aexit__(

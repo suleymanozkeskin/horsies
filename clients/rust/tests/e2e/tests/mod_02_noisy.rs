@@ -94,6 +94,7 @@ async fn scenario(mode: Mode) {
         let _previous = second.insert(body, starts.get(1).expect("a second start").pid);
     }
     let distinct_first: BTreeSet<u32> = first.values().copied().collect();
+    // guarantee: X5
     assert_eq!(
         distinct_first.len(),
         1,
@@ -102,10 +103,12 @@ async fn scenario(mode: Mode) {
     let second_culprit = *second.get("culprit").expect("culprit second pid");
     let second_step = *second.get("step").expect("step second pid");
     let first_culprit = *first.get("culprit").expect("culprit first pid");
+    // guarantee: X6
     assert_ne!(
         second_culprit, second_step,
         "the culprit retried in the neighbours child: {second:?}"
     );
+    // guarantee: X7
     assert_ne!(
         second_culprit, first_culprit,
         "the culprit retried in the child that was killed"
@@ -125,7 +128,9 @@ async fn scenario(mode: Mode) {
             code: neighbour_code.text().to_owned(),
         }),
     };
+    // guarantee: D60p
     assert_eq!(end, expected);
+    // guarantee: B08
     assert_eq!(
         culprit_end,
         Spoiled {

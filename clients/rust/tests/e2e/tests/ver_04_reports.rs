@@ -86,6 +86,7 @@ async fn scenario(mode: Mode) {
         "M1 built by build 1",
     )
     .await;
+    // guarantee: G16p
     assert_eq!(
         first_nodes,
         vec![
@@ -124,6 +125,7 @@ async fn scenario(mode: Mode) {
         "M3 built by build 2",
     )
     .await;
+    // guarantee: G24
     assert_eq!(
         m3_nodes,
         vec![
@@ -135,6 +137,7 @@ async fn scenario(mode: Mode) {
             "assemble".to_owned()
         ]
     );
+    // guarantee: C22p
     assert_eq!(nodes_of(&app, &m1).await, first_nodes);
     for (month, run) in [(M1, &m1), (M3, &m3)] {
         let sent = app
@@ -337,7 +340,15 @@ async fn scenario(mode: Mode) {
             "{} is quarantined",
             run.id()
         );
-        invariants::check_signals_once(&app, run, &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(
+            &app,
+            run,
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
         invariants::check_origin(&app, run, &horsies::Origin::SentByCaller).await;
     }
     let m2_workers: HashSet<horsies::WorkerId> = invariants::history(&app, &m2)

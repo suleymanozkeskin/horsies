@@ -214,7 +214,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (4 definitions, 0 builders run)
+check passed: 4 definitions, 0 builders
 flaky: job on attempt 3 | attempts: 3
 hopeless: UNAVAILABLE from attempt 3 | attempts: 3
 crashy: job on attempt 2 | attempts: 2

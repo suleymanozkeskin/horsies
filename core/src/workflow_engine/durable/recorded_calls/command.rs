@@ -244,13 +244,13 @@ impl DurableContext {
 }
 
 impl DurableContext {
-    /// The locks of a recorded command on a located target: the run rows of
-    /// this run and of the target in id order, then this run's fence. The
-    /// row of the target is locked before lock X, as an operator command
-    /// does; a row lock after lock X would deadlock with an operator command
-    /// that holds the row and waits for lock X. A target found nowhere locks
-    /// this run's row and fence only.
-    async fn lock_for_recorded_command(
+    /// The locks of a recorded command or a recorded end request on a
+    /// located target: the run rows of this run and of the target in id
+    /// order, then this run's fence. The row of the target is locked before
+    /// lock X, as an operator command does; a row lock after lock X would
+    /// deadlock with an operator command that holds the row and waits for
+    /// lock X. A target found nowhere locks this run's row and fence only.
+    pub(super) async fn lock_for_recorded_command(
         &self,
         tx: &mut Transaction<'_>,
         located: LocatedWorkflowTarget,

@@ -21,7 +21,7 @@ from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall, InvalidCallCode, ReasonSubject
 from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime
+from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId
 from horsies.core.codec import decode_bytes, encode_value
 from horsies.core.durable import (
     DurableContextEngine,
@@ -203,6 +203,7 @@ if TYPE_CHECKING:
     )
     from horsies._context import (
         ChildAtParentEnd,
+        ChildPending,
         NewSegment,
         Pending,
         SignalArrival,
@@ -540,10 +541,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
+    async def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
+    async def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     async def start_child(
         self,
@@ -554,17 +555,21 @@ class AsyncWorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
-        from horsies._context import Pending
+        from horsies._context import ChildPending
 
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
+        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
+            child_id = ans.child_workflow_run_id
+            if child_id is None:
+                raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+            return ChildPending(
+                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
+                child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
             )
@@ -1388,10 +1393,10 @@ class WorkflowContext:
         )
 
     @overload
-    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[ChildOutcome[T, E]]: ...
+    def start_child[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[ChildOutcome[T, E], DurableRunRef[In, T, E]]: ...
 
     @overload
-    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> Pending[GraphChildOutcome[T]]: ...
+    def start_child[In, T](self, workflow: Graph[In, T], input: In, *, when_parent_ends: ChildAtParentEnd, deadline: timedelta | None=None, end_hooks: Sequence[EndHook]=()) -> ChildPending[GraphChildOutcome[T], GraphRunRef[In, T]]: ...
 
     def start_child(
         self,
@@ -1402,17 +1407,21 @@ class WorkflowContext:
         deadline: timedelta | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> Any:
-        from horsies._context import Pending
+        from horsies._context import ChildPending
 
         meta, values = self._eng.encode_start_child(workflow, input, when_parent_ends, deadline, end_hooks)
 
-        def decode(m: bytes, v: bytes) -> Pending[Any]:
+        def decode(m: bytes, v: bytes) -> ChildPending[Any, Any]:
             ans = wc.decode_ctx_start_child_answer(m, v)
-            return Pending(
+            child_id = ans.child_workflow_run_id
+            if child_id is None:
+                raise HorsiesDefect('ctx.start_child', 'core fact missing: the child handle names no child workflow run id')
+            return ChildPending(
+                run=workflow.ref(WorkflowRunId._from_uuid(child_id)),
                 step_seq=ans.step_seq,
                 kind=ans.kind,
                 task_run_id=ans.task_run_id,
-                child_workflow_run_id=ans.child_workflow_run_id,
+                child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
             )

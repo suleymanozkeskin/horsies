@@ -1845,7 +1845,7 @@ fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database
     ];
     for finding in &blocking {
         assert_eq!(
-            live_problems_of(finding).severity,
+            live_problems_of(finding, &super::LiveSites::empty()).severity,
             CheckSeverity::Problem,
             "{finding:?}"
         );
@@ -1860,7 +1860,10 @@ fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
         task_run_id: uuid::Uuid::from_u128(1),
         cause: crate::core::value_codec::ValueCodecError::MalformedHeader { header: None },
     };
-    assert_eq!(live_problems_of(&finding).severity, CheckSeverity::Problem);
+    assert_eq!(
+        live_problems_of(&finding, &super::LiveSites::empty()).severity,
+        CheckSeverity::Problem
+    );
 }
 
 #[test]
@@ -1892,7 +1895,12 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
         },
     ];
     for finding in &samples {
-        assert_eq!(live_problems_of(finding).code.origin(), CheckOrigin::Live);
+        assert_eq!(
+            live_problems_of(finding, &super::LiveSites::empty())
+                .code
+                .origin(),
+            CheckOrigin::Live
+        );
     }
 }
 

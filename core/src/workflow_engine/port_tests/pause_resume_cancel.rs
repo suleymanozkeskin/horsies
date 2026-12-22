@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::catalog::{EndingTaskPolicy, GraphBuildStage, QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
@@ -195,14 +195,17 @@ async fn a_paused_run_resumes_to_completion_and_a_fail_ends_a_quarantined_run_wi
         Some(DecodedValue::Decoded(br#""ok""#.to_vec()))
     );
 
-    // A run of a version with no builder on the worker is quarantined; fail ends it failed.
+    // A run whose builder raises is quarantined; fail ends it failed.
+    h.register_builder("wf.child", 1, |_| {
+        Err(GraphBuildUserError::new("simulated builder exception"))
+    });
     let quarantined = h.start_graph("wf.child", 1, br#"{}"#).await;
     let _ = h.pump_one_wake_up(None).await.expect("build wake-up");
     let detail = h.read_run(quarantined, None).await;
     assert_eq!(detail.run.state, WorkflowRunState::Quarantined);
     assert_eq!(
         detail.run.quarantine_reason,
-        Some(QuarantineReason::GraphBuilderNotOnWorker)
+        Some(QuarantineReason::WorkflowCodeRaised)
     );
     h.command_applies(quarantined, fail).await;
     let _ = h.drive_until_quiescent(None, 30).await;

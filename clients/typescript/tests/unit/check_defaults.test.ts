@@ -187,11 +187,24 @@ describe("live check report carries static findings", () => {
   };
 
   it("exits 1 on passed live check with static findings, 2 on live problem, 3 on transient, 2 on deploy", () => {
+    const bodySource = [
+      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  = fix: Ship the source of the body with the app, so that the check can scan it." },
+    ];
+    const syncOff = [
+      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  = fix: Set `synchronous_standby_names` and `synchronous_commit` on the server when commits must survive a failover." },
+    ];
+    const idleOff = [
+      { stream: "STDERR", text: "  --> no source: the client could not read the site" },
+      { stream: "STDERR", text: "  = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit." },
+    ];
     const passed = renderLiveCheckReport("PASSED", "inst-1", [staticFinding], []);
 
     assert.equal(passed.exitCode, 1);
     assert.deepEqual(passed.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
       { stream: "STDOUT", text: "live check passed" },
     ]);
@@ -201,8 +214,10 @@ describe("live check report carries static findings", () => {
     assert.equal(foundFinding.exitCode, 1);
     assert.deepEqual(foundFinding.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
       { stream: "STDERR", text: "[FINDING] SYNCHRONOUS_REPLICATION_OFF (database): off" },
+      ...syncOff,
     ]);
 
     const foundProblem = renderLiveCheckReport("FOUND_PROBLEMS", "inst-1", [staticFinding], [liveProblem]);
@@ -210,8 +225,10 @@ describe("live check report carries static findings", () => {
     assert.equal(foundProblem.exitCode, 2);
     assert.deepEqual(foundProblem.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      ...bodySource,
       { stream: "STDOUT", text: "installation id: inst-1" },
       { stream: "STDERR", text: "[PROBLEM] IDLE_TRANSACTION_TIMEOUT_OFF (database): off" },
+      ...idleOff,
     ]);
 
     const transient = renderLiveCheckReport("TRANSIENT_FAULT", null, [staticFinding], [], "DATABASE_UNREACHABLE", "no route");
@@ -219,6 +236,7 @@ describe("live check report carries static findings", () => {
     assert.equal(transient.exitCode, 3);
     assert.deepEqual(transient.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      ...bodySource,
       { stream: "STDERR", text: "transient error (DATABASE_UNREACHABLE): no route" },
     ]);
 
@@ -227,6 +245,7 @@ describe("live check report carries static findings", () => {
     assert.equal(deploy.exitCode, 2);
     assert.deepEqual(deploy.lines, [
       { stream: "STDERR", text: "[FINDING] BODY_SOURCE_NOT_AVAILABLE (workflow f version 1): no source" },
+      ...bodySource,
       { stream: "STDERR", text: "deploy error (DATABASE_SCHEMA_OBJECT_MISSING): no schema" },
     ]);
   });

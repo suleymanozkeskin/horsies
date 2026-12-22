@@ -79,8 +79,11 @@ async fn scenario(mode: Mode) {
     // replay_test of build 2, run in a process that is no worker, answers clean: it tested both open runs.
     match app_new.ops().replay_test(100).await {
         Ok(ReplayAnswer::ReplayClean { report }) => {
+            // guarantee: D43p
             assert_eq!(report.tested as usize, OLD_LOANS.len(), "{report:?}");
+            // guarantee: C25p
             assert_eq!(report.not_tested, 0, "{report:?}");
+            // guarantee: C27p
             assert!(report.could_not_test.is_empty(), "{report:?}");
             // The Rust ReplayReport has no `groups` field: a clean answer carries no group by its type.
         }
@@ -152,6 +155,7 @@ async fn scenario(mode: Mode) {
             approver: format!("approver-{loan}"),
         };
         match app_new.wait(run, END_BOUND).await {
+            // guarantee: D30p
             Ok(WaitAnswer::Completed(value)) => assert_eq!(value, expected, "{loan}"),
             other => panic!("loan {loan} ended with {other:?}"),
         }
@@ -178,6 +182,7 @@ async fn scenario(mode: Mode) {
             .iter()
             .map(StepFacts::kind)
             .collect();
+        // guarantee: D57p
         assert_eq!(path, old_path, "{loan}");
     }
     let new_run = runs.get(NEW_LOAN).expect("new loan run");
@@ -201,7 +206,15 @@ async fn scenario(mode: Mode) {
                 .any(|row| matches!(&row.event, WorkflowRunEvent::Quarantined { .. })),
             "{loan}: a run is quarantined"
         );
-        invariants::check_signals_once(&app_new, run, &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(
+            &app_new,
+            run,
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
         invariants::check_origin(&app_new, run, &horsies::Origin::SentByCaller).await;
     }
 

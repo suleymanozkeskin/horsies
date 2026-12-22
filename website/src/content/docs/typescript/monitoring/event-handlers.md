@@ -9,7 +9,7 @@ tags: [typescript, events, feed, feed.read, feed.register, FeedEvent, TASK_RUN_E
 
 Every change of a run writes an event in the same transaction as the change. The events form the feed, in the order of the transactions. An event handler is a process that reads the feed and acts on the events that it knows.
 
-A feed reader has a name and a saved position. The feed keeps the unread events of a registered reader for up to its `maxLag`. A handler that stops and starts again reads on from its position. It loses no event and sees none twice.
+A feed reader has a name and a saved position. The feed keeps the unread events of a registered reader for up to its `maxLag`. A handler that stops and starts again reads on from its position. It loses no event. A crash between the handling of an event and the next `read` delivers that event again. The feed is the way for events that must not be lost. See [At Least Once](#at-least-once).
 
 ## The Program
 
@@ -213,12 +213,27 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 | `STEP_RECORDED_EVENT` | A step of a workflow run is recorded, with `stepKind` and `state`. |
 | `CHILD_STEP_RELEASED_EVENT` | A parent ended and released a child step that keeps running. |
 | `SIGNAL_ACCEPTED_EVENT`, `SIGNAL_CONSUMED_EVENT`, `SIGNAL_NOT_CONSUMED_AT_END_EVENT` | A signal was accepted (`delivery`: `DELIVERED`, `BUFFERED`, `DUPLICATE`), taken by a wait, or still unread when the run ended. |
-| `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | An operator command changed no state, or an end request was recorded. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). |
+| `COMMAND_APPLIED_EVENT`, `END_REQUESTED_EVENT` | A command of an operator or of a run (`issuedBy`) changed no state, or an end request was recorded. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/). |
 | `END_HOOK_NOT_STARTED_EVENT` | An end hook did not start: `DEPTH_LIMIT_REACHED`, `RUN_LIMIT_FULL` or `TARGET_IS_NOT_A_QUEUED_TASK`. |
 | `VERSION_MOVED_EVENT`, `VERSION_MOVE_REFUSED_EVENT` | A version move was applied or refused. |
 | `DUPLICATE_INBOX_ITEM_DROPPED_EVENT` | A duplicate delivery to a workflow run was dropped. |
 | `CHILD_PROCESS_INCIDENT_EVENT` | A shared child process died with no known culprit. Has the exit facts and the suspects. |
 | `SCHEDULE_FIRE_REFUSED_EVENT` | A schedule fire was refused. |
+
+## Local Notices
+
+`app.ops.onNotice(handler)` registers a local callback for each event that this worker process writes. It is best effort and not durable: an event that comes while no handler is registered, or while the process is down, is not replayed.
+
+<!-- ts-check: skip partial -- uses app -->
+```ts
+app.ops.onNotice((event) => {
+  console.log(event.kind);
+});
+```
+
+- Register the handler before `app.serve()`. A call with no `Worker`, after `serve()` starts, or past the 32nd handler is a defect (`HorsiesDefect`).
+- Keep the handler short. It must not block the worker.
+- `event` is a `FeedEvent`, the same union that the feed reader returns.
 
 ## At Least Once
 

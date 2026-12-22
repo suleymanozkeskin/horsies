@@ -37,10 +37,40 @@
 //! }
 //! ```
 //!
+//! # Series at the build
+//!
+//! A closed-label series is a series of a counter whose every label takes
+//! a set of values that the core owns ([`ValueSetOwner::Core`]: the variants
+//! of a closed enum, the members of a code catalog, or the one value of the
+//! process). A counter with no label has one closed-label series. A registry
+//! makes every closed-label series at 0 when it is built ([`Registry::new`]),
+//! so a scrape reads the 0 before the first event, and a rate or an
+//! increase over the series sees the first event.
+//!
+//! Every other series exists from its first sample:
+//! - a series of a counter with a label whose values the app declares (the
+//!   `task`, `queue`, `workflow` and `schedule` names, and the custom error
+//!   codes): the product of the declared names with the other label sets is
+//!   no set of states (a task runs in one execution class), and for
+//!   `horsies.task.attempts` it passes [`MAX_SERIES_PER_METRIC`] with 13
+//!   declared tasks and no custom code;
+//! - a series of a gauge: a 0 before the first reading is a false value;
+//! - a series of a histogram.
+//!
+//! The bound of the closed-label series is the sum, over the counters, of
+//! the product of the sizes of their label sets (`catalog_snapshot.txt`):
+//! 178 series of 23 worker counters, at most 54 for one counter
+//! (`horsies.worker.children.replaced`: 3 execution classes × 18 reasons),
+//! and 7 series of the fleet collector counter. A test holds these numbers,
+//! and that each product is under [`MAX_SERIES_PER_METRIC`], so a zero
+//! series never takes the place of a sampled series.
+//! `horsies.telemetry.series.dropped` has one series per metric of the
+//! registry from the build as well.
+//!
 //! # Series count
 //!
-//! A series exists from its first sample. A histogram series is one line per
-//! bucket bound, `+Inf`, `_sum` and `_count`: 14 lines for the short
+//! A histogram series is one line per bucket bound, `+Inf`, `_sum` and
+//! `_count`: 14 lines for the short
 //! durations (11 bounds), 24 for the run durations (21 bounds). For a
 //! worker that runs `T` tasks, each in one execution class, on `Q` queues,
 //! the series of the task metrics are at most:
@@ -67,12 +97,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-use crate::telemetry::catalog::{MetricId, MetricKind, Recorder};
+use crate::telemetry::catalog::{MetricId, MetricKind, MetricSpec, Recorder};
 use crate::telemetry::declared::{
     DeclaredNames, ErrorCodeValues, QueueName, ScheduleName, TaskName, WorkflowName,
 };
 use crate::telemetry::labels::{
-    group_texts, DeclaredSource, LabelName, LabelValue, LabelValues, ProcessFact,
+    group_texts, DeclaredSource, LabelName, LabelValue, LabelValues, ProcessFact, ValueSetOwner,
 };
 
 /// The most series of one metric in one registry.
@@ -503,6 +533,57 @@ impl<C: Cell> Family<C> {
     }
 }
 
+impl Family<CounterCell> {
+    /// Make every series of the product of the label sets at 0: the
+    /// closed-label series of a counter whose every label takes a set that
+    /// the core owns. Called once, while the registry is built.
+    ///
+    /// Panics when the product passes [`MAX_SERIES_PER_METRIC`]: the sets
+    /// that the core owns are fixed in the catalog, and a test holds each
+    /// product under the bound, so a larger product is a defect of the
+    /// catalog.
+    fn make_every_series_at_zero(&self) {
+        let sizes: Vec<usize> = self.texts.iter().map(Vec::len).collect();
+        let count = match sizes
+            .iter()
+            .try_fold(1_usize, |product, size| product.checked_mul(*size))
+        {
+            Some(count) if count <= MAX_SERIES_PER_METRIC => count,
+            Some(_) | None => panic!(
+                "{}: the product of the label sets passes the series bound of \
+                 {MAX_SERIES_PER_METRIC}",
+                self.metric.spec().name,
+            ),
+        };
+        let mut series = write_series(&self.series);
+        for index in 0..count {
+            let _cell = series
+                .entry(key_of_index(index, &sizes))
+                .or_insert_with(|| CounterCell::new(()));
+        }
+    }
+}
+
+/// The key of the series number `index` of the product of label sets with
+/// `sizes` values each, in label order; the last label changes fastest.
+/// Pure.
+///
+/// `index` is less than the product of `sizes`, so each position is less
+/// than the size of its label, and the size is not 0.
+fn key_of_index(index: usize, sizes: &[usize]) -> SeriesKey {
+    let mut positions = [0_u32; MAX_LABELS_PER_METRIC];
+    let mut rest = index;
+    for (label, size) in sizes.iter().enumerate().rev() {
+        let position = rest % *size;
+        rest /= *size;
+        positions[label] = match u32::try_from(position) {
+            Ok(position) => position,
+            Err(_) => unreachable!("a position under the series bound is a u32"),
+        };
+    }
+    SeriesKey(positions)
+}
+
 impl Family<GaugeCell> {
     /// Replace every series with the series of `values`, under one write
     /// lock: a snapshot sees the old series or the new ones. A key given
@@ -696,6 +777,30 @@ pub struct FamilySnapshot {
     pub series: Vec<SeriesSnapshot>,
 }
 
+/// The series of a counter that a registry makes when it is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CounterSeriesAtBuild {
+    /// Every label takes a set that the core owns: every closed-label
+    /// series, at 0.
+    EveryClosedLabelSeries,
+    /// A label takes names that the app declares: no series before its
+    /// first sample.
+    NoSeriesBeforeTheFirstSample,
+}
+
+/// The series that a registry makes at its build for the counter `spec`.
+/// Pure.
+fn counter_series_at_build(spec: &MetricSpec) -> CounterSeriesAtBuild {
+    match spec
+        .labels
+        .iter()
+        .all(|label| label.values.owner() == ValueSetOwner::Core)
+    {
+        true => CounterSeriesAtBuild::EveryClosedLabelSeries,
+        false => CounterSeriesAtBuild::NoSeriesBeforeTheFirstSample,
+    }
+}
+
 /// The registry of one process.
 pub struct Registry {
     /// The metrics of the registry, in catalog order.
@@ -718,7 +823,9 @@ impl Registry {
 
     /// The registry of `metrics` and `horsies.telemetry.series.dropped`,
     /// which every registry holds. A metric listed twice counts once. The
-    /// `horsies.worker.info` series is 1 from the start.
+    /// `horsies.worker.info` series is 1 from the start, and every
+    /// closed-label series of a counter is 0 from the start (the module
+    /// documentation).
     ///
     /// The texts of each label are unique: the fixed values of the catalog
     /// are unique, a declared set holds each name once and never its
@@ -747,7 +854,9 @@ impl Registry {
         Ok(registry)
     }
 
-    /// The empty series map of `metric`.
+    /// The series map of `metric` at the build: the closed-label series at
+    /// 0 for a counter whose every label takes a set that the core owns, no
+    /// series for every other metric.
     fn cells(
         metric: MetricId,
         labels: &RegistryLabels,
@@ -760,7 +869,16 @@ impl Registry {
         }
         let drops = Arc::clone(drops);
         Ok(match spec.kind {
-            MetricKind::Counter => Cells::Counters(Arc::new(Family::new(metric, texts, (), drops))),
+            MetricKind::Counter => {
+                let family = Family::new(metric, texts, (), drops);
+                match counter_series_at_build(spec) {
+                    CounterSeriesAtBuild::EveryClosedLabelSeries => {
+                        family.make_every_series_at_zero();
+                    }
+                    CounterSeriesAtBuild::NoSeriesBeforeTheFirstSample => {}
+                }
+                Cells::Counters(Arc::new(family))
+            }
             MetricKind::Gauge => Cells::Gauges(Arc::new(Family::new(metric, texts, (), drops))),
             MetricKind::Histogram(bounds) => {
                 Cells::Histograms(Arc::new(Family::new(metric, texts, bounds, drops)))

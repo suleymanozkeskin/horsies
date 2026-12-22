@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    DurableRunEndReason, Origin, PauseReason, RunEndKind, RunId, SignalOutcome, StartOutcome,
-    StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer, WaitError, WakeUpEndCode,
-    WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent, WorkflowRunStatus,
+    AttemptFacts, DurableRunEndReason, Origin, PauseReason, RunEndKind, RunId, SignalOutcome,
+    StartOutcome, StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer, WaitError,
+    WakeUpEndCode, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -137,6 +137,7 @@ async fn check_cancelled_by_reads(
     match app.wait(run, Duration::ZERO).await {
         Err(WaitError::NotCompleted(not_completed)) => match &not_completed.reason {
             DurableRunEndReason::Cancelled(cancelled) => {
+                // guarantee: P8-6
                 assert_eq!(cancelled.code, cause, "{}: {cancelled:?}", run.id())
             }
             other => panic!("{}: reason {other:?}", run.id()),
@@ -148,6 +149,7 @@ async fn check_cancelled_by_reads(
         .await
         .unwrap_or_else(|reason| panic!("state of {}: {reason}", run.id()));
     match state.state {
+        // guarantee: B62
         WorkflowRunStatus::Ended(ended) => assert_eq!(
             ended.end,
             RunEndKind::Cancelled,
@@ -255,6 +257,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     )
     .await;
     wait_state_paused_run(&app, &sweeper, "the sweeper paused by the supervisor").await;
+    // guarantee: D04p
     assert!(
         !invariants::ledger_starts(&url, Some("tidy"))
             .await
@@ -289,6 +292,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     };
     let end = wait_for_end(&app, &root, RECOVERY_BOUND).await;
     match end {
+        // guarantee: R41p
         Ok(actual) => assert_eq!(actual, expected, "supervisor end"),
         Err(failure) => panic!("supervisor end: {failure}"),
     }
@@ -396,7 +400,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     let attempts = invariants::attempts(&app, &hold_run).await;
     assert_eq!(attempts.len(), 2, "hold attempts: {attempts:?}");
     assert_eq!(
-        invariants::check_lost_then_retried(&attempts, &killed_worker, "hold"),
+        invariants::check_lost_then_retried(&attempts, &killed_worker, "hold", false),
         1
     );
 
@@ -413,7 +417,27 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     let _previous = starts.insert(body_key("checkpoint", LABEL), 2);
     let _previous = starts.insert(body_key("hold", LISTENER), 2);
     invariants::check_body_starts(&url, &starts).await;
-    invariants::check_tokens_grow(&url, "hold", &[]).await;
+    let mut hold_attempts: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+    let _previous = hold_attempts.insert(LISTENER.to_owned(), attempts.clone());
+    invariants::check_tokens_grow_with_keys(&url, "hold", &[], &hold_attempts).await;
+    if !inline_checkpoint {
+        let checkpoint_step = facts
+            .iter()
+            .find(|step| step.kind() == StepKind::Task)
+            .expect("the checkpoint task step");
+        let checkpoint_id = match checkpoint_step {
+            StepFacts::Ended(ended) => match &ended.run {
+                StepRun::StepHasRun(made) => task_id(made.run.clone(), "checkpoint"),
+                StepRun::StepHasNoRun => panic!("checkpoint step has no run"),
+            },
+            other => panic!("checkpoint step facts: {other}"),
+        };
+        let checkpoint_run = program::checkpoint_ref(checkpoint_id);
+        let checkpoint_attempts = invariants::attempts(&app, &checkpoint_run).await;
+        let mut checkpoint_by_key: BTreeMap<String, Vec<AttemptFacts>> = BTreeMap::new();
+        let _previous = checkpoint_by_key.insert(LABEL.to_owned(), checkpoint_attempts);
+        invariants::check_tokens_grow_with_keys(&url, "checkpoint", &[], &checkpoint_by_key).await;
+    }
     invariants::check_origin(&app, &root, &Origin::SentByCaller).await;
     for (role, member, number) in [
         ("sweeper", &sweeper, program::SWEEPER_STEP),

@@ -31,7 +31,9 @@ async def test_a_cancel_that_refuses_a_running_body_leaves_it_running_and_a_canc
             still = await app.state(run)
             stopped = await app.cancel(run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='stop it')
             end = await _end(app, run, seconds=30)
+    # guarantee: C16
     assert isinstance(refused, horsies.NotApplied) and isinstance(refused.reason, horsies.CancelRefusedTaskRunning), refused
+    # guarantee: X12
     assert isinstance(still, horsies.Found) and isinstance(still.value.state, horsies.TaskRunOpen), still
     assert still.value.state.code is horsies.TaskRunStateCode.RUNNING, still
     assert isinstance(stopped, horsies.Applied), stopped

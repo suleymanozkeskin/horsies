@@ -132,7 +132,7 @@ export async function eventsBetweenQuarantineAndUnblock(
 export async function taskRunRefs<T>(
   app: H.Horsies,
   run: invariants.AnyWorkflowRunRef,
-  definition: { ref(id: never): T },
+  definition: { ref(id: never): T; readonly kind?: string },
   numbers: readonly number[],
 ): Promise<T[]> {
   const refs: T[] = [];
@@ -141,7 +141,7 @@ export async function taskRunRefs<T>(
     const made = await invariants.stepRunId(app, run, number, definition);
 
     assert.ok(made !== undefined, `step ${String(number)} of ${run.id.toText()} made no run`);
-    refs.push(definition.ref(made as never));
+    refs.push(helpers.refOfDefinition(definition, made as H.TaskRunId | H.WorkflowRunId, `step ${String(number)} of ${run.id.toText()}`));
   }
 
   return refs;

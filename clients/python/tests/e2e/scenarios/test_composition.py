@@ -123,6 +123,7 @@ async def wait_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -
 
 async def signal(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, order_id: str) -> None:
     sent = await app.signal(run, Approved(approver=APPROVER), match_key=order_id)
+    # guarantee: W2
     assert isinstance(sent, horsies.Signaled), f'signal to {order_id}: {sent}'
 
 
@@ -131,10 +132,12 @@ async def pack_task_runs(app: horsies.AsyncHorsies, prog: Program, orders: dict[
     runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for order in BATCH.orders:
         graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
+        # guarantee: W8
         assert graph_id is not None, f'{order.order_id} made no child graph'
         graph = prog.pack_order.ref(graph_id)
         for item in order.items:
             task_id = await inv.step_run_id(app, graph, f'pack_{item}', prog.pack_item)
+            # guarantee: D01p
             assert task_id is not None, f'pack_{item} of {order.order_id} made no run'
             runs[f'{order.order_id}:{item}'] = prog.pack_item.ref(task_id)
     return runs
@@ -152,6 +155,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await worker_id_of(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
+        # guarantee: D26p
         assert isinstance(started, horsies.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)
@@ -168,6 +172,7 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         await wait_until(ready_to_kill, bound=STEP_BOUND, what='pack bodies at the gate and every order suspended')
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         gated_before_kill = [s for s in ledger.body_starts(scenario.url, 'pack') if s.pid in killed_pids]
+        # guarantee: G06p
         assert len(gated_before_kill) >= GATED_BODIES_AT_KILL, (
             f'{len(gated_before_kill)} pack bodies are in the killed tree, expected at least {GATED_BODIES_AT_KILL}: '
             f'{gated_before_kill}'
@@ -188,20 +193,24 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
         end = await app.wait(root, max_wait=RECOVERY_BOUND)
 
         # outcome_everywhere: the root, each order, and o3's child graph.
+        # guarantee: G07p
         assert end == horsies.Completed(expected_report(BATCH)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         for order_id in ('o1', 'o2'):
             shipped = horsies.Completed(Shipment(order_id=order_id, approver=APPROVER))
             await inv.check_workflow_end(app, orders[order_id], horsies.RunEndKind.COMPLETED, shipped)
             node = await app.step(root, f'order_{order_id}', prog.fulfil_order)
+            # guarantee: G17
             assert isinstance(node, horsies.Found) and node.value.outcome == shipped, node
         failed = PackFailed(order_id='o3')
         await inv.check_workflow_end(app, orders['o3'], horsies.RunEndKind.FAILED, failed)
         node = await app.step(root, 'order_o3', prog.fulfil_order)
+        # guarantee: W1
         assert isinstance(node, horsies.Found) and node.value.outcome == failed, node
         pack_graphs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for order in BATCH.orders:
             graph_id = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
+            # guarantee: RR1
             assert graph_id is not None, f'{order.order_id} made no child graph'
             pack_graphs[order.order_id] = prog.pack_order.ref(graph_id)
         for order in BATCH.orders:
@@ -217,9 +226,12 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
             subject='pack_order(o3)',
         )
         o3_event = await inv.end_event(app, o3_graph)
+        # guarantee: RR4
         assert o3_event.cause is horsies.WorkflowFailureCause.END_JOIN_NOT_MET, o3_event
         pack_g = await app.step(o3_graph, 'pack_g', prog.pack_item)
+        # guarantee: D62p
         assert isinstance(pack_g, horsies.Found) and pack_g.value.outcome == ItemDamaged(item='g'), pack_g
+        # guarantee: D64p
         assert isinstance(pack_g.value.facts, horsies.StepEnded) and pack_g.value.facts.end is horsies.RunEndKind.FAILED, pack_g
         pack_g_attempts = await inv.attempts(app, prog.pack_item.ref(inv.task_run_id_of_step(pack_g.value.facts)))
         assert len(pack_g_attempts) == 1, pack_g_attempts

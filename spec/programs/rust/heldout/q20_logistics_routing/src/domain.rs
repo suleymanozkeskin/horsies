@@ -72,9 +72,15 @@ pub enum ReplayVerdict {
     /// Every open run replays with no problem.
     Clean { tested: u32 },
     /// This build would quarantine open runs.
-    FoundProblems { mismatches: Vec<ReplayMismatchSummary> },
+    FoundProblems {
+        mismatches: Vec<ReplayMismatchSummary>,
+    },
     /// No problem found, but some open runs were not tested.
-    Incomplete { tested: u32, not_tested: u32, could_not_test: u32 },
+    Incomplete {
+        tested: u32,
+        not_tested: u32,
+        could_not_test: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -109,9 +115,16 @@ pub struct BulkUnblockReport {
 
 #[derive(Debug, Clone)]
 pub enum VersionMoveStatus {
-    PendingNextWakeUp { target_version: u16 },
-    Moved { active_version: u16 },
-    RefusedByReplay { target_version: u16, diff_detail: String },
+    PendingNextWakeUp {
+        target_version: u16,
+    },
+    Moved {
+        active_version: u16,
+    },
+    RefusedByReplay {
+        target_version: u16,
+        diff_detail: String,
+    },
 }
 
 #[derive(Debug, Clone)]

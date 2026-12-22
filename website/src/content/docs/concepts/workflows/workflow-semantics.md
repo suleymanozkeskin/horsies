@@ -8,7 +8,7 @@ tags: [workflow, states, commands, pause, cancel, quarantine, deadline]
 
 # Workflow Semantics
 
-A graph and a durable function are two forms of one workflow. Both forms have the same run states, the same commands, the same deadlines, the same signals, the same child runs and the same end kinds. This page states the rules that hold for both.
+A graph and a durable function are two forms of one workflow. Both forms have the same run states, the same deadlines, the same child runs and the same end kinds. They take the same commands and signals, with the exceptions that the section Commands names. This page states the rules that hold for both.
 
 ## Run States
 
@@ -28,9 +28,9 @@ A run ends with one of four **end kinds**:
 
 | End kind | Wait answer | Meaning |
 |----------|-------------|---------|
-| `COMPLETED` | `Completed(value)`, or a declared error of a durable function | The run returned a value or a declared error, or a graph met its end rule. |
-| `FAILED` | `NotCompleted(SystemFailure)` | A horsies cause: a returned `NotCompleted`, a failed outcome that nobody looked at, `FAILED_BY_OPERATOR`, `FAILED_BY_RUN`, or `END_JOIN_NOT_MET` for a graph. |
-| `CANCELLED` | `NotCompleted(Cancelled)` | A command, a parent, an end request that the body accepted, or a window that passed. |
+| `COMPLETED` | `Completed(value)` | The run returned a value, or a graph met its end rule. |
+| `FAILED` | The declared error itself (durable function), `NotCompleted(FailedOutcomeReturned)`, `NotCompleted(SystemFailure)`, or `NotCompleted(EndJoinNotMet)` (graph) | The declared error that a durable function returned, a returned failed outcome, a failed outcome that nobody looked at, a horsies cause (`FAILED_BY_OPERATOR`, `FAILED_BY_RUN`), or `END_JOIN_NOT_MET` for a graph. |
+| `CANCELLED` | `NotCompleted(Cancelled)` | A command, a parent, an end request that the body accepted, a window that passed (`END_WINDOW_PASSED` and its two forms for a run that waited for a run limit place or for a paused queue), or a delayed run that arrived at a full run limit (`REFUSED_BY_RUN_LIMIT`). |
 | `DEADLINE_PASSED` | `NotCompleted(DeadlinePassed)` | The deadline of the run passed while it was open. |
 
 `app.state(run)` reads the state, the commands that the state allows (`allowed_commands`), the times, the deadline and the version.
@@ -39,21 +39,21 @@ A run ends with one of four **end kinds**:
 
 A command is a write on an open run. Each command takes a `reason` of 1 to 1,024 bytes, which the history of the run records.
 
-| Command (Python) | Command (TypeScript) | Allowed in | Does |
-|---------|---------|-----------|------|
-| `app.pause(run, reason=)` | `app.pause(run, { reason })` | `ACTIVE` | Nothing new starts. Running steps finish. A signal that arrives is buffered. |
-| `app.resume(run, reason=)` | `app.resume(run, { reason })` | `PAUSED` | The run goes on. |
-| `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
-| `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
-| `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | a quarantined state | Returns the run to the state it had. `quarantine` must be the current id. |
-| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
-| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | a durable function run | The next wake-up replays on another version. |
+| Command (Python) | Command (TypeScript) | Command (Rust) | Allowed in | Does |
+|---------|---------|---------|-----------|------|
+| `app.pause(run, reason=)` | `app.pause(run, { reason })` | `app.pause(&run, reason)` | `ACTIVE` | Nothing new starts. Running steps finish. A signal that arrives is buffered. |
+| `app.resume(run, reason=)` | `app.resume(run, { reason })` | `app.resume(&run, reason)` | `PAUSED` and `QUARANTINED_WHILE_PAUSED` | The run goes on. |
+| `app.cancel(run, running_steps=, reason=)` | `app.cancel(run, { runningSteps, reason })` | `app.cancel(&run, how, reason)` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `CANCELLED`. Waiting and claimed steps are always cancelled. `RunningSteps.STOP_RUNNING_STEPS` stops running steps. `LET_RUNNING_STEPS_FINISH` lets them finish while the run is `ENDING`. |
+| `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED` and the states that a state read lists | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
+| `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | a quarantined state | Returns the run to the state it had. `quarantine` must be the current id. |
+| `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
+| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | a durable function run | The next wake-up replays on another version. |
 
-`state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. An `ACTIVE` run allows `PAUSE`, `CANCEL`, `FAIL`, `REQUEST_END` and `MOVE_TO_VERSION`. A `PAUSED` run allows `RESUME`, `CANCEL`, `FAIL` and `MOVE_TO_VERSION`. A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the state already gives `AlreadyInTargetState`. A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`). A lost reply gives `MaybeApplied` with `retry` `SAME_CALL_AGAIN`: the command is its own key, so the same call again is safe.
+`state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. An `ACTIVE` durable-function run allows `PAUSE`, `CANCEL`, `FAIL`, `REQUEST_END` and `MOVE_TO_VERSION`. An `ACTIVE` graph run allows `PAUSE`, `CANCEL` and `FAIL`. A `PAUSED` run allows `RESUME`, `CANCEL` and `FAIL`, and a durable-function run also allows `MOVE_TO_VERSION`. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply. A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the state already gives `AlreadyInTargetState`. A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`). A lost reply gives `MaybeApplied` with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A command sets a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
 
-The TypeScript client spells every name in camel case and takes the options of a call as one object. `RunningSteps.STOP_RUNNING_STEPS` and `LET_RUNNING_STEPS_FINISH` are the strings `"STOP_RUNNING_STEPS"` and `"LET_RUNNING_STEPS_FINISH"`. `pause_reason` is `pauseReason`, `buffer_limit` is `bufferLimit`, `end_hooks` is `endHooks`, and `ChildAtParentEnd` is the option `whenParentEnds` (`"KEEP_RUNNING"`). The names of reasons (`CommandNotAllowedInState`, `RunAlreadyEnded`, `QuarantineNotCurrent`) and their codes are the same in both clients.
+The Rust client takes a reference to the run and the options as plain arguments. The TypeScript client spells every name in camel case and takes the options of a call as one object. `RunningSteps.STOP_RUNNING_STEPS` and `LET_RUNNING_STEPS_FINISH` are the strings `"STOP_RUNNING_STEPS"` and `"LET_RUNNING_STEPS_FINISH"`. `pause_reason` is `pauseReason`, `buffer_limit` is `bufferLimit`, `end_hooks` is `endHooks`, and `ChildAtParentEnd` is the option `whenParentEnds` (`"KEEP_RUNNING"`). The names of reasons (`CommandNotAllowedInState`, `RunAlreadyEnded`, `QuarantineNotCurrent`) and their codes are the same in all three clients.
 
 ## A Complete Example
 

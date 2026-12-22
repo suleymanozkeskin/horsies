@@ -128,7 +128,7 @@ horsies worker app.ts
 ```
 
 ```text
-horsies check passed (3 definitions, 1 builders run)
+check passed: 3 definitions, 1 builders
 ```
 
 ## 3. Start the Graph
@@ -197,7 +197,7 @@ bun producer.ts
 
 A failed or skipped dependency skips the nodes that wait for it. A node that waits for `node.ended()` or takes `node.outcome()` tolerates a failed dependency. Independent branches still run.
 
-`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a cancel, a deadline, or `NODE_SKIPPED`. `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
+`node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
 ## Next Steps
 

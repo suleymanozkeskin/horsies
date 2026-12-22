@@ -1,6 +1,6 @@
 ---
 title: Upgrading the Release Line
-section: python
+section: shared
 summary: How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build.
 related: [deploying-code-changes, deployment-topology, ../configuration/broker-config, ../workers/heartbeats-recovery]
 tags: [operations, upgrade, schema, drain, deploy]
@@ -8,7 +8,22 @@ tags: [operations, upgrade, schema, drain, deploy]
 
 # Upgrading the Release Line
 
-A build of horsies ships its database schema with it. The first worker of a build installs the schema, and a later build brings the migrations that it needs. There is no separate upgrade command: `horsies` has the commands `worker`, `check` and `installation reset`.
+A build of horsies ships its database schema with it. The first worker of a build installs the schema, and a later build brings the migrations that it needs. There is no separate upgrade command: the Python command `horsies` has the commands `worker`, `check`, `installation reset`, `skills install` and `get-docs`, and the flag `--version`. `installation reset` exists only in the Python command. The TypeScript command `horsies` has `worker`, `check`, `skills install` and `get-docs`, and the flag `--version`. A Rust app is its own binary: `horsies::cli::run` gives it `worker` and `check`, and the flags `--help` and `--version`.
+
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Run a worker | `horsies worker <module:app>` | `horsies worker ./setup.ts` | `<binary> worker` (the binary calls `horsies::cli::run(client)`) |
+| Check the build | `horsies check <module:DEFINITIONS>` | `horsies check ./setup.ts` | `<binary> check` |
+| Check the build against the database | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| Read the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
+| Drain a worker | `app.ops.drain_worker(worker.id, reason=)` | `app.ops.drainWorker(worker.id, { reason })` | `app.ops().drain_worker(&worker.id, reason)` |
+| Reset the installation id of a restored copy | `horsies installation reset <module:app> --current <id>` | no form: the command line has no such command | no form: the command line has no such command |
+| Time before a drain reaches a worker | `Worker(beat_interval=)` | `worker: { beatInterval }` | `Worker::new(name).beat_interval(..)` |
+| Time that a stopping worker waits | `Worker(shutdown_wait_limit=)` | `worker: { shutdownWaitLimit }` | `Worker::new(name).shutdown_wait_limit(..)` |
+
+The refusals, the exit codes and the schema rules are the same in each client. A refused worker prints `worker refused (<code>)` in Python and Rust. TypeScript prints `horsies worker refused [<code>]: <detail>`. The text and the code examples of this page name the Python forms.
 
 ## What a Worker Does at Its Start
 
@@ -21,7 +36,9 @@ A build of horsies ships its database schema with it. The first worker of a buil
 | A `horsies` schema that is not the chain of this build | Refuses: `DATABASE_SCHEMA_NOT_OWN_CHAIN`. |
 | A migration whose stored text differs from this build | Refuses: `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT`. |
 
-A refusal changes nothing in the database. The command prints `worker refused (<code>)` and exits with the code 2. `horsies check app:app --live` reports a database that the build cannot use as a deploy error with exit code 2. An empty database gives `DATABASE_SCHEMA_OBJECT_MISSING`.
+A refusal changes nothing in the database. The command prints `worker refused (<code>)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`).
+
+A running worker of an older build stops when the stored schema serves only newer builds: its `serve` ends with `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, and the `worker` command exits 3 (`DEPLOYMENT_PROBLEM`), as for a start refusal. `horsies check app:app --live` reports a database that the build cannot use as a deploy error with exit code 2. An empty database gives `DATABASE_SCHEMA_OBJECT_MISSING`.
 
 ## Drain the Workers of the Old Build
 

@@ -1,17 +1,5 @@
-# Multi-node synchronous replication and failover fault harness Compose topology.
-#
-# Rules:
-# - Private Compose bridge network only. ZERO host port bindings anywhere.
-# - Primary runs PostgreSQL 16 with fsync=on, synchronous_commit=on,
-#   track_functions=pl, and synchronous_standby_names='FIRST 1 (pg_standby)'
-#   (deployment-topology.md:68-76).
-# - Standby replicates through Toxiproxy (pg-repl -> pg-primary:5432) and runs
-#   with synchronous_standby_names='' and track_functions=pl so promotion accepts
-#   durable commits while the old primary stays killed and fenced, and
-#   pg_stat_user_functions tracks public.horsies_unheld_worker_owners calls.
-# - Worker and reaper connect exclusively through Toxiproxy and use restart: "no"
-#   so fail-closed exit codes (77, 79) remain inspectable by the test runner.
-
+# Tier 2 rows for the redesigned worker/API (oc-6).
+# Standalone topology so the shared compose.yaml stays untouched. Private network only.
 name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
 
 services:
@@ -77,16 +65,20 @@ services:
       - fault_net
 
   pg-standby:
-    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile.faketime
+    image: horsies-fault-tier2-faketime-oc6:local
     restart: "no"
     entrypoint:
       - bash
-      - /etc/tier2-postgres/standby-entrypoint.sh
+      - /etc/tier2-postgres/standby-faketime-entrypoint.sh
     environment:
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
       FAULT_SHARED_DIR: /fault-shared
+      FAKETIME_TIMESTAMP_FILE: /fault-shared/l43_standby_faketime.rc
       TIER2_REPL_HOST: toxiproxy
       TIER2_REPL_PORT: "15436"
       TIER2_REPL_USER: replicator
@@ -122,7 +114,210 @@ services:
     volumes:
       - pg_standby_data:/var/lib/postgresql/data
       - fault_shared:/fault-shared
-      - ./postgres/standby-entrypoint.sh:/etc/tier2-postgres/standby-entrypoint.sh:ro
+      - ./postgres/standby-faketime-entrypoint.sh:/etc/tier2-postgres/standby-faketime-entrypoint.sh:ro
+    networks:
+      - fault_net
+
+  pg-wal:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    restart: "no"
+    entrypoint:
+      - bash
+      - /etc/tier2-postgres/wal-loop-entrypoint.sh
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+      POSTGRES_INITDB_ARGS: --waldir=/pg_wal --wal-segsize=1
+    command:
+      - postgres
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - checkpoint_timeout=30s
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /pg_wal:size=24m,mode=0700,uid=999,gid=999
+    volumes:
+      - pg_wal_data_v5:/var/lib/postgresql/data
+      - ./postgres/wal-loop-entrypoint.sh:/etc/tier2-postgres/wal-loop-entrypoint.sh:ro
+      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
+    networks:
+      - fault_net
+
+  pg-data-full:
+    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    restart: "no"
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /var/lib/postgresql/data:size=96m,mode=0700,uid=999,gid=999
+    volumes:
+      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
+    networks:
+      - fault_net
+
+  pg-faketime:
+    build:
+      context: ./postgres
+      dockerfile: Dockerfile.faketime
+    image: horsies-fault-tier2-faketime-oc6:local
+    restart: "no"
+    entrypoint:
+      - bash
+      - /etc/tier2-postgres/faketime-entrypoint.sh
+    environment:
+      POSTGRES_USER: horsies
+      POSTGRES_PASSWORD: horsies
+      POSTGRES_DB: horsies_faults
+      FAULT_SHARED_DIR: /fault-shared
+      FAKETIME_TIMESTAMP_FILE: /fault-shared/l19_faketime.rc
+    command:
+      - postgres
+      - -c
+      - max_connections=200
+      - -c
+      - fsync=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - log_min_messages=warning
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pg_faketime_data:/var/lib/postgresql/data
+      - fault_shared:/fault-shared
+      - ./postgres/faketime-entrypoint.sh:/etc/tier2-postgres/faketime-entrypoint.sh:ro
+      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
+    networks:
+      - fault_net
+
+  worker:
+    build:
+      context: ..
+      dockerfile: tier2/Dockerfile.oc6
+    image: horsies-fault-tier2-oc6:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_writer
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
+    networks:
+      - fault_net
+
+  worker-l12:
+    image: horsies-fault-tier2-oc6:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_worker_l12
+      FAULT_SESSION_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_worker_l12_session
+      FAULT_DIRECT_DB_URL: postgresql://l12_app:l12_app@pg-faketime:5432/horsies_faults?application_name=fault_ext_l12
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
+    networks:
+      - fault_net
+
+  reaper:
+    image: horsies-fault-tier2-oc6:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15437/horsies_faults?application_name=fault_reaper
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15438/horsies_faults?application_name=fault_reaper_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_reaper
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:reaper_app"
+    networks:
+      - fault_net
+
+  scheduler-l19:
+    image: horsies-fault-tier2-oc6:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_l19_scheduler
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l19_scheduler_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
+    volumes:
+      - fault_shared:/fault-shared
+    command:
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:scheduler_app"
+    networks:
+      - fault_net
+
+  pgbouncer-l41:
+    image: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:027f7d14132166813b442ae6be1c6ed7327085e40287979fac5d8b463df13ce3
+    restart: "no"
+    volumes:
+      - ./pgbouncer/pgbouncer-l41.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 6432 -U horsies -d horsies_faults"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
     networks:
       - fault_net
 
@@ -197,7 +392,7 @@ services:
       - fault_net
 
   l49-wire-tap:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     restart: "no"
     command:
       - python
@@ -213,32 +408,31 @@ services:
       - fault_net
 
   worker-l49-1:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_L49_ABOVE_BUDGET: ${FAULT_L49_ABOVE_BUDGET:-0}
       FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w1
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier2.app.l49_worker_instance:app
-      - --profile
-      - fault-l49
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-2:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
@@ -249,21 +443,19 @@ services:
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w2_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier2.app.l49_worker_instance:app
-      - --profile
-      - fault-l49
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-3:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
@@ -274,21 +466,19 @@ services:
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w3_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier2.app.l49_worker_instance:app
-      - --profile
-      - fault-l49
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
   worker-l49-4:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
@@ -299,130 +489,43 @@ services:
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w4_direct
       FAULT_SHARED_DIR: /fault-shared
       FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - worker
-      - faults.tier2.app.l49_worker_instance:app
-      - --profile
-      - fault-l49
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
     networks:
       - fault_net
 
-  pg-faketime:
-    build:
-      context: ./postgres
-      dockerfile: Dockerfile.faketime
-    image: horsies-fault-tier2-faketime:local
-    restart: "no"
-    entrypoint:
-      - bash
-      - /etc/tier2-postgres/faketime-entrypoint.sh
-    environment:
-      POSTGRES_USER: horsies
-      POSTGRES_PASSWORD: horsies
-      POSTGRES_DB: horsies_faults
-      FAULT_SHARED_DIR: /fault-shared
-      FAKETIME_TIMESTAMP_FILE: /fault-shared/l19_faketime.rc
-    command:
-      - postgres
-      - -c
-      - max_connections=200
-      - -c
-      - fsync=on
-      - -c
-      - synchronous_commit=on
-      - -c
-      - log_min_messages=warning
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U horsies -d horsies_faults"]
-      interval: 1s
-      timeout: 3s
-      retries: 30
-    volumes:
-      - pg_faketime_data:/var/lib/postgresql/data
-      - fault_shared:/fault-shared
-      - ./postgres/faketime-entrypoint.sh:/etc/tier2-postgres/faketime-entrypoint.sh:ro
-      - ./postgres/idle-timeout-init.sql:/docker-entrypoint-initdb.d/02-idle-timeout.sql:ro
-    networks:
-      - fault_net
-
-  scheduler-l19:
-    image: horsies-fault-tier1:local
+  worker-l41:
+    image: horsies-fault-tier2-oc6:local
     init: true
     restart: "no"
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l19_scheduler_direct
+      FAULT_DB_URL: postgresql://horsies:horsies@pgbouncer-l41:6432/horsies_faults?sslmode=disable&application_name=fault_l41_worker
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_l41_worker_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_l41_ext
       FAULT_SHARED_DIR: /fault-shared
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
     volumes:
       - fault_shared:/fault-shared
     command:
-      - horsies
-      - scheduler
-      - faults.tier2.app.l19_scheduler_instance:app
-    networks:
-      - fault_net
-
-  worker:
-    build:
-      context: ..
-      dockerfile: tier1/Dockerfile
-    image: horsies-fault-tier1:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15432/horsies_faults?application_name=fault_worker
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_worker_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_writer
-      FAULT_SHARED_DIR: /fault-shared
-    volumes:
-      - fault_shared:/fault-shared
-    command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-worker
-      - --metrics-listen
-      - 0.0.0.0:9100
-    networks:
-      - fault_net
-
-  reaper:
-    image: horsies-fault-tier1:local
-    init: true
-    restart: "no"
-    environment:
-      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
-      FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15437/horsies_faults?application_name=fault_reaper
-      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15438/horsies_faults?application_name=fault_reaper_session
-      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_ext_reaper
-      FAULT_SHARED_DIR: /fault-shared
-    volumes:
-      - fault_shared:/fault-shared
-    command:
-      - horsies
-      - worker
-      - faults.tier1.app.instance:app
-      - --profile
-      - fault-reaper
-      - --metrics-listen
-      - 0.0.0.0:9100
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.instance:worker_app"
     networks:
       - fault_net
 
   runner:
-    image: horsies-fault-tier1:local
+    image: horsies-fault-tier2-oc6:local
     restart: "no"
     environment:
-      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
+      FAULT_COMPOSE_PROJECT: ${FAULT_COMPOSE_PROJECT:-horsies_tier2_oc6}
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_ASSERT_ALL_GREEN: ${FAULT_ASSERT_ALL_GREEN:-0}
       FAULT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_runner
@@ -431,22 +534,18 @@ services:
       FAULT_PRIMARY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-primary:5432/horsies_faults?application_name=fault_primary_admin
       FAULT_STANDBY_DIRECT_DB_URL: postgresql://horsies:horsies@pg-standby:5432/horsies_faults?application_name=fault_standby_admin
       FAULT_FAKETIME_DIRECT_DB_URL: postgresql://horsies:horsies@pg-faketime:5432/horsies_faults?application_name=fault_faketime_admin
+      FAULT_WAL_DIRECT_DB_URL: postgresql://horsies:horsies@pg-wal:5432/horsies_faults?application_name=fault_wal_admin
       FAULT_PRODUCER_PROXY_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_producer_proxy
       FAULT_TOXIPROXY_URL: http://toxiproxy:8474
       FAULT_WORKER_METRICS_URL: http://worker:9100
       FAULT_REAPER_METRICS_URL: http://reaper:9100
       FAULT_SHARED_DIR: /fault-shared
       FAULT_REPORT_DIR: /fault-out
-      FAULT_CI_RUN_URL: ${FAULT_CI_RUN_URL:-}
-      FAULT_GIT_SHA: ${FAULT_GIT_SHA:-}
+      PYTHONPATH: /workspace
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - fault_shared:/fault-shared
       - ./out:/fault-out
-      - ../../website/src/content/docs:/workspace/website/src/content/docs:ro
-      - ../../core/src:/workspace/core/src:ro
-      - ../../core/migrations:/workspace/core/migrations:ro
-      - ../../.github/workflows/group-verify.yml:/workspace/.github/workflows/group-verify.yml:ro
     depends_on:
       pg-primary:
         condition: service_healthy
@@ -464,9 +563,9 @@ services:
       - /workspace/faults/tier2/pytest.ini
       - -v
       - --tb=short
-      - /workspace/faults/tier2/tests
 
 volumes:
+  pg_wal_data_v5:
   fault_shared:
   pg_primary_data:
   pg_standby_data:

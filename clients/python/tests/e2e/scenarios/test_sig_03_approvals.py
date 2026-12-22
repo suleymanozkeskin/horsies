@@ -64,6 +64,7 @@ def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str
 
 async def node_facts(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str) -> horsies.StepFacts:
     facts = [s for s in await inv.steps(app, run) if getattr(s, 'node', None) == node]
+    # guarantee: G03p
     assert len(facts) == 1, f'{node}: {facts}'
     return facts[0]
 
@@ -85,23 +86,29 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         # another match key stays in the buffer.
         approval = ManagerApproval(approver='manager-a')
         sent = await app.signal(run, approval, match_key=E1, dedup_key='m1')
+        # guarantee: G05p
         assert isinstance(sent, horsies.Signaled) and sent.sent.delivery is buffered, sent
         again = await app.signal(run, approval, match_key=E1, dedup_key='m1')
+        # guarantee: G01p
         assert isinstance(again, horsies.Signaled) and again.sent.delivery is duplicate, again
         other = await app.signal(run, ManagerApproval(approver='manager-b'), match_key=E2)
+        # guarantee: G02p
         assert isinstance(other, horsies.Signaled) and other.sent.delivery is buffered, other
 
         # 2. A second run: the finance buffer of one holds one signal; the second is refused.
         second = await start_workflow(app, prog.expense_approval, Expense(expense_id=EB))
         await wait_body_started(url, 'submit', {EB}, what='the second submit standing at its gate')
         first_finance = await app.signal(second, FinanceApproval(approver='finance-a'))
+        # guarantee: R14p
         assert isinstance(first_finance, horsies.Signaled) and first_finance.sent.delivery is buffered, first_finance
         full = await app.signal(second, FinanceApproval(approver='finance-b'))
+        # guarantee: R15p
         assert isinstance(full, horsies.NotSignaled) and isinstance(full.reason, horsies.SignalBufferFull), full
 
         # 3. Open the first run; it ends. The second run is cancelled (its submit never ran).
         ledger.open_gate(url, f'submit:{E1}')
         end = await wait_end(app, run)
+        # guarantee: E06p
         assert end == horsies.Completed(Payment(expense_id=E1, approver='manager-a')), end
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         cancelled = await app.cancel(second, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='buffer test done')

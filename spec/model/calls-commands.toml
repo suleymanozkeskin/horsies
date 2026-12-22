@@ -1,6 +1,7 @@
 # horsies API v10: commands on runs (capability rows CMD-*, DUR-24, ATT-9).
 # A command gives its happened fact (Applied for most), AlreadyInTargetState, NotApplied(reason) or
-# MaybeApplied(LostReply ONLY_AS_REPEAT: only app.repeat repairs a lost command).
+# MaybeApplied(LostReply ONLY_AS_REPEAT). app.repeat does not take MaybeApplied: a command sets a state, so the same
+# command again is safe, and `called_again` states what it answers.
 # The no-wait app (attempt.app) adds CommandOnOwnRun. A durable body's commands are recorded: the replay handles
 # transient and deployment faults, so they list neither, and they have no Maybe.
 # request_end and move_to_version take a DurableRunRef only: a graph run there is a type error, so
@@ -26,6 +27,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first cancel: NotApplied(RunAlreadyEnded), end CANCELLED, once the run has ended; AlreadyInTargetState while the stop of a running task run is under way. After a first cancel that wrote nothing: the answer of a first cancel (Applied)."
 codes = ["command"]
 
 [[call]]
@@ -44,6 +46,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first cancel: NotApplied(RunAlreadyEnded), end CANCELLED, once the run has ended; AlreadyInTargetState while the stop of a running task run is under way. After a first cancel that wrote nothing: the answer of a first cancel (Applied)."
 codes = ["command"]
 
 [[call]]
@@ -78,6 +81,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first cancel: AlreadyInTargetState while the run is ending; NotApplied(RunAlreadyEnded), end CANCELLED, after its end. After a first cancel that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -96,6 +100,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first cancel: AlreadyInTargetState while the run is ending; NotApplied(RunAlreadyEnded), end CANCELLED, after its end. After a first cancel that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -130,6 +135,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -148,6 +154,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first pause: AlreadyInTargetState. After a first pause that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -182,6 +189,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first resume: AlreadyInTargetState; NotApplied(CommandNotAllowedInState), state QUARANTINED, when the first resume moved a QUARANTINED_WHILE_PAUSED run to QUARANTINED. After a first resume that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -200,6 +208,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first resume: AlreadyInTargetState; NotApplied(CommandNotAllowedInState), state QUARANTINED, when the first resume moved a QUARANTINED_WHILE_PAUSED run to QUARANTINED. After a first resume that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -234,6 +243,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first unblock: NotApplied(NotQuarantined); NotApplied(QuarantineNotCurrent) with the id of the new quarantine when the run was quarantined again (the call never lifts a later quarantine). After a first unblock that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -252,6 +262,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first unblock: NotApplied(NotQuarantined); NotApplied(QuarantineNotCurrent) with the id of the new quarantine when the run was quarantined again (the call never lifts a later quarantine). After a first unblock that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -286,6 +297,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first fail: NotApplied(CommandNotAllowedInState), state ENDING, while the run is ending; NotApplied(RunAlreadyEnded), end FAILED, after its end. After a first fail that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -304,6 +316,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first fail: NotApplied(CommandNotAllowedInState), state ENDING, while the run is ending; NotApplied(RunAlreadyEnded), end FAILED, after its end. After a first fail that wrote nothing: Applied."
 codes = ["command"]
 
 [[call]]
@@ -338,6 +351,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first request: EarlierEndRequestKept with the window of the first request while the run is ACTIVE; the refusal of the state of the run after it left ACTIVE (NotApplied(CommandNotAllowedInState) or NotApplied(RunAlreadyEnded)). After a first request that wrote nothing: EndRequestRecorded."
 codes = ["command_request_end"]
 
 [[call]]
@@ -356,6 +370,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first request: EarlierEndRequestKept with the window of the first request while the run is ACTIVE; the refusal of the state of the run after it left ACTIVE (NotApplied(CommandNotAllowedInState) or NotApplied(RunAlreadyEnded)). After a first request that wrote nothing: EndRequestRecorded."
 codes = ["command_request_end"]
 
 [[call]]
@@ -389,6 +404,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
 codes = ["command_move_version"]
 
 [[call]]
@@ -406,6 +422,7 @@ outcomes = [
   { name = "MaybeApplied", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
+called_again = "After an applied first move: VersionMoveRecorded with the same version (the move is pending, or the run is on that version). After a first move that wrote nothing: VersionMoveRecorded. Either way the move is recorded after the call."
 codes = ["command_move_version"]
 
 [[call]]

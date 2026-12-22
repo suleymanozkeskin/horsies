@@ -69,6 +69,9 @@ pub struct CatalogMember {
     pub doc: &'static str,
     /// The call forms that give this code.
     pub forms: CallForms,
+    /// The suggested fix of the member, from `#[code_catalog(remedy = "...")]`;
+    /// empty when the catalog has no remedies.
+    pub remedy: &'static str,
 }
 
 /// The terminal members of a catalog, from the `#[code_catalog(terminal)]`

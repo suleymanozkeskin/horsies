@@ -2,8 +2,9 @@
 //!
 //! It enables an event when the target has a route and the level snapshot
 //! lets the level through, reads the `message` field as the record's message
-//! and every other field as a [`RecordField`], and pushes the record into
-//! the sink. Spans are never enabled, so span context is not forwarded.
+//! and every other field as a [`RecordField`] (an id field in the text form
+//! of the API, [`field_in_api_form`]), and pushes the record into the sink.
+//! Spans are never enabled, so span context is not forwarded.
 
 use std::fmt::{self, Write as _};
 use std::num::NonZeroU64;
@@ -19,8 +20,8 @@ use tracing::{Event, Metadata, Subscriber};
 use super::levels::RecordLevel;
 use super::names::route;
 use super::{
-    current_thread_name, CoreLogRecord, FieldValue, LogSink, RecordField, RecordSource, CUT_MARK,
-    MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
+    current_thread_name, field_in_api_form, CoreLogRecord, FieldValue, LogSink, RecordField,
+    RecordSource, CUT_MARK, MAX_RECORD_FIELDS, MAX_RECORD_TEXT_BYTES, VALUE_CUT_MARK,
 };
 
 /// The name of the field that holds the text of an event.
@@ -86,7 +87,7 @@ impl Subscriber for CoreSubscriber {
             logger,
             level: RecordLevel::from_tracing(*metadata.level()),
             message: read.message,
-            fields: read.fields,
+            fields: read.fields.into_iter().map(field_in_api_form).collect(),
             source,
             created: SystemTime::now(),
             thread_name: current_thread_name(),
@@ -111,6 +112,10 @@ impl Subscriber for CoreSubscriber {
 ///   after the bound is the mark alone. Formatting stops at the bound.
 /// - At most [`MAX_RECORD_FIELDS`] fields are kept: the first ones that the
 ///   event records.
+/// - The bound counts the value of an id field as the event gives it. Its
+///   text form of the API (at most 33 bytes) is shorter than the UUID text of
+///   a run id; a worker id given as a number stays outside the bound, as
+///   every number does.
 struct EventFields {
     message: String,
     fields: Vec<RecordField>,
@@ -311,6 +316,74 @@ mod tests {
                 },
                 text_field("cause", "connection refused"),
                 text_field("shape", "Some(1)"),
+            ]
+        );
+    }
+
+    /// A log query by `run.id.to_text()` finds the record: the id fields of
+    /// the core hold the text form of the API on the Python `LogRecord`.
+    #[test]
+    fn each_id_field_holds_the_text_form_of_the_api_and_other_fields_stay() {
+        let task_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0002);
+        let workflow_run = uuid::Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+        let record = record_of(|| {
+            tracing::warn!(
+                target: "horsies.worker",
+                workflow_run_id = %workflow_run,
+                task_run_id = %task_run,
+                attempt = 2_i64,
+                worker_id = 3_i32,
+                cause = "closed",
+                "a write failed"
+            );
+        });
+
+        let text_of = |value: Result<String, horsies_core::text_forms::TextFormError>| {
+            value.expect("an id has a text form")
+        };
+        assert_eq!(
+            record.fields,
+            vec![
+                text_field(
+                    "workflow_run_id",
+                    &text_of(horsies_core::text_forms::WorkflowRunIdText(workflow_run).to_text()),
+                ),
+                text_field(
+                    "task_run_id",
+                    &text_of(horsies_core::text_forms::TaskRunIdText(task_run).to_text()),
+                ),
+                RecordField {
+                    name: "attempt",
+                    value: FieldValue::Signed(2),
+                },
+                text_field(
+                    "worker_id",
+                    &text_of(horsies_core::text_forms::WorkerIdText(3).to_text()),
+                ),
+                text_field("cause", "closed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_id_field_that_names_no_id_keeps_its_value() {
+        let record = record_of(|| {
+            tracing::warn!(
+                target: "horsies.worker",
+                task_run_id = "not-an-id",
+                worker_id = 4_294_967_296_i64,
+                "a write failed"
+            );
+        });
+
+        assert_eq!(
+            record.fields,
+            vec![
+                text_field("task_run_id", "not-an-id"),
+                RecordField {
+                    name: "worker_id",
+                    value: FieldValue::Signed(4_294_967_296),
+                },
             ]
         );
     }

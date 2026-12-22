@@ -118,6 +118,7 @@ async fn send_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R14p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -149,6 +150,7 @@ async fn send_dedup_reply(
         .await;
     match sent {
         SignalOutcome::Signaled(signaled) => {
+            // guarantee: R15p
             assert_eq!(
                 signaled.delivery, delivery,
                 "reply {text}: delivery {:?}, expected {delivery:?}",
@@ -272,6 +274,7 @@ async fn scenario(mode: Mode) {
         .get(first)
         .kill_tree()
         .expect("the kill of the first worker");
+    // guarantee: D24p
     assert!(
         !scenario
             .workers
@@ -280,6 +283,7 @@ async fn scenario(mode: Mode) {
             .expect("poll the killed worker"),
         "the killed worker process is still alive"
     );
+    // guarantee: D25p
     assert_eq!(
         scenario
             .workers
@@ -368,6 +372,7 @@ async fn scenario(mode: Mode) {
         };
         match ends.get(ticket_id) {
             Some(Ok(actual)) => {
+                // guarantee: D26p
                 assert_eq!(actual, &expected, "{ticket_id}: {actual:?}");
             }
             other => panic!("{ticket_id}: {other:?}"),
@@ -378,6 +383,7 @@ async fn scenario(mode: Mode) {
     }
     let fresh = producer(program::definitions(mode), &url).expect("the fresh producer");
     for ticket_id in [T1, T2] {
+        // guarantee: D01p
         assert_eq!(
             invariants::read_text(&fresh, &runs[ticket_id]).await,
             completed_text(&transcripts[ticket_id]),
@@ -390,17 +396,30 @@ async fn scenario(mode: Mode) {
     // key of the other ticket and the two extra replies end unconsumed.
     let buffered = SignalDelivery::Buffered;
     let delivered = SignalDelivery::Delivered;
+    let consumed = invariants::SignalResolution::Consumed;
+    let left = invariants::SignalResolution::NotConsumedAtEnd;
     invariants::check_signals_once(
         &app,
         &runs[T1],
-        &[buffered, buffered, buffered, delivered, delivered],
+        &[
+            (buffered, consumed),
+            (buffered, consumed),
+            (buffered, left),
+            (delivered, consumed),
+            (delivered, consumed),
+        ],
     )
     .await;
     invariants::check_signals_once(
         &app,
         &runs[T2],
         &[
-            delivered, delivered, delivered, delivered, buffered, buffered,
+            (delivered, consumed),
+            (delivered, consumed),
+            (delivered, consumed),
+            (delivered, consumed),
+            (buffered, left),
+            (buffered, left),
         ],
     )
     .await;
@@ -466,7 +485,13 @@ async fn scenario(mode: Mode) {
 
     // crash_traceable: both tickets waited with no seat at the kill, so no wake-up and no attempt was lost.
     for run in runs.values() {
-        let _lost = invariants::check_lost_wake_ups(&app, run, &killed_worker).await;
+        let _lost = invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed_worker,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
         for row in invariants::history(&app, run).await {
             if let WorkflowRunEvent::WakeUpEnded { ended_how, .. } = row.event {
                 assert_ne!(

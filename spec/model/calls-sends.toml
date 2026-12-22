@@ -2,7 +2,8 @@
 # Each [[call]]: `id` (surface.name[.target]), `capability` (rows of capability-table.md), `surfaces`, `name`,
 # `family`, `target` (the overload of a target kind), `blocking` (a blocking form in Python and Rust), `inputs`,
 # `outcomes` (a name, or a table with `reasons`), `codes` (profiles of catalog.toml), `lost_reply` (the retry value of
-# LostReply: a value, or a table that follows a key input).
+# LostReply: a value, or a table that follows a key input), `called_again` (a call whose Maybe outcome app.repeat does
+# not take: what the same call again answers after a first call that was applied, and after one that wrote nothing).
 # The library repeats a lost write and retries a passing fault inside give_up_after (5 s by default), always with the
 # same run id. Only after that does a write give Not... (no try can have written) or Maybe... (one may have).
 
@@ -215,6 +216,7 @@ outcomes = [
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
+called_again = "With no dedup key a lost reply cannot be repaired: app.repeat does not take MaybeSignaledOrStarted, and after an applied first call the same call again signals the open run of the key once more (SignaledOpenRun; the run holds the signal twice). Give a dedup key: after an applied first call, the same call again answers SignaledOpenRun with delivery DUPLICATE. After a first call that wrote nothing, the same call again is a first call."
 codes = ["signal_or_start"]
 
 [[call]]

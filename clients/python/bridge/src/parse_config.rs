@@ -61,6 +61,7 @@ pub fn parse_client_config(
             Some(microseconds) => horsies_core::client::GiveUpAfter::from_micros(microseconds),
             None => horsies_core::client::GiveUpAfter::default(),
         },
+        sites: horsies_core::client::ConfigSites::not_captured(),
     })
 }
 

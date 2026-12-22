@@ -262,6 +262,8 @@ async def test_ctl_02_durable_parents_with_every_kind_of_child_under_pause_and_b
             )
             await check_cancelled_children(app, prog, batch)
             causes = await inv.state_causes(app, batch.root)
+            # guarantee: G20
+            # guarantee: W3
             assert horsies.StateChangeCause.ENDING_BY_OPERATOR_CANCEL in causes, f'{batch.label}: {causes}'
         async with open_app(prog.definitions, url) as fresh:
             for batch in (*stopped, *let_finish):
@@ -287,18 +289,23 @@ async def test_ctl_02_durable_parents_with_every_kind_of_child_under_pause_and_b
             for role in ('cancel', 'waited'):
                 step: int | str = 1 if batch.form is ChildForm.DURABLE else 'payout'
                 found_step = await app.step(batch.children[role], step, prog.payout)
+                # guarantee: W4
                 assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                # guarantee: R31p
                 assert found_step.value.facts.end is horsies.RunEndKind.CANCELLED, (batch.label, role, found_step.value.facts)
         for batch in let_finish:
             for role in ROLES:
                 step = 1 if batch.form is ChildForm.DURABLE else 'payout'
                 found_step = await app.step(batch.children[role], step, prog.payout)
+                # guarantee: R32p
                 assert isinstance(found_step, horsies.Found) and isinstance(found_step.value.facts, horsies.StepEnded), found_step
+                # guarantee: D18p
                 assert found_step.value.facts.end is horsies.RunEndKind.COMPLETED, (batch.label, role, found_step.value.facts)
                 ended_at = next(
                     at for at, event in await inv.history(app, batch.children[role])
                     if isinstance(event, horsies.WorkflowRunEndedEvent)
                 )
+                # guarantee: D66p
                 assert found_step.value.facts.recorded_at <= ended_at, (batch.label, role, found_step.value.facts, ended_at)
         await inv.check_no_stuck_run(app)
 
@@ -351,8 +358,10 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
                 horsies.WorkflowFailureCause.FAILED_BY_OPERATOR,
             )
             event = await inv.end_event(app, batch.root)
+            # guarantee: R42p
             assert event.cause is horsies.WorkflowFailureCause.FAILED_BY_OPERATOR, event
             causes = await inv.state_causes(app, batch.root)
+            # guarantee: R52p
             assert horsies.StateChangeCause.ENDING_BY_OPERATOR_FAIL in causes, f'{batch.label}: {causes}'
         for batch in late:
             await inv.check_workflow_not_completed(
@@ -360,8 +369,10 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
                 horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED,
             )
             event = await inv.end_event(app, batch.root)
+            # guarantee: R32p
             assert event.cause is horsies.DeadlineCause.WORKFLOW_RUN_DEADLINE_PASSED, event
             causes = await inv.state_causes(app, batch.root)
+            # guarantee: W3
             assert horsies.StateChangeCause.ENDING_BY_DEADLINE in causes, f'{batch.label}: {causes}'
         for batch in (*failed, *late):
             events = await inv.history(app, batch.root)
@@ -371,6 +382,7 @@ async def test_ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_ope
                 and e.cause in (horsies.StateChangeCause.ENDING_BY_OPERATOR_FAIL, horsies.StateChangeCause.ENDING_BY_DEADLINE)
             ]
             ended = [i for i, (_, e) in enumerate(events) if isinstance(e, horsies.WorkflowRunEndedEvent)]
+            # guarantee: D18p
             assert len(ending) == 1 and len(ended) == 1 and ending[0] < ended[0], (batch.label, ending, ended)
             await check_cancelled_children(app, prog, batch)
             await check_payout_steps_match_effects(app, prog, url, batch)

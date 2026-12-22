@@ -715,6 +715,9 @@ fn parse_native_problems(
             severity,
             &problem.subject,
             &problem.detail,
+            horsies_core::check::ProblemLocation::NoSource(
+                horsies_core::check::NoSourceCause::NotCaptured,
+            ),
         ));
     }
     Ok(out)

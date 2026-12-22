@@ -243,7 +243,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
-| `cancel_grace` | no | 5 seconds | The time between a stop request and the end of the attempt. A `def` body on a shared seat takes none. |
+| `cancel_grace` | no | 5 seconds | The time between a stop request and the end of the attempt. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
 | `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
@@ -266,7 +266,7 @@ The body takes the attempt and one input value and returns a `TaskResult`.
 
 - The input is a dataclass or another value type that horsies encodes. Its type and the result type are the contract of the task. horsies holds every stored value to them.
 - `Ok(value)` ends the run as completed with the value.
-- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code uses the characters `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that a horsies code set already uses is refused with `ERROR_CODE_RESERVED`.
+- `Err(error)` ends the run with a declared error. The error is an instance of a class that extends `horsies.Error` and names its code with `code=`. The result type lists it: `TaskResult[int, DivisionByZero]`. The code uses the characters `A-Z`, `0-9` and `_`, and has 1 to 64 bytes. A code that equals a built-in code, or `WORKFLOW_STOPPED`, is refused with `ERROR_CODE_RESERVED`.
 - An exception that the body does not catch ends the attempt with the code `UNHANDLED_EXCEPTION`. A returned value of the wrong type ends it with `RETURN_TYPE_MISMATCH`. Neither is a declared error.
 
 The attempt gives the facts of this try:

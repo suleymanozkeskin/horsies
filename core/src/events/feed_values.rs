@@ -157,6 +157,7 @@ macro_rules! catalog_code_value {
                         value: "",
                         doc: "",
                         forms: CallForms::AnyForm,
+                        remedy: "",
                     }; COUNT];
                     let mut index = 0;
                     while index < COUNT {
@@ -166,6 +167,7 @@ macro_rules! catalog_code_value {
                             value: code,
                             doc: "",
                             forms: CallForms::AnyForm,
+                            remedy: "",
                         };
                         index += 1;
                     }

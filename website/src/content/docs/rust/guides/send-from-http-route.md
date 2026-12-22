@@ -64,7 +64,7 @@ pub fn router(app: Arc<Client>) -> Router {
 - `KeyedSendOutcome::KeyConflict(conflict)` is another request with the same key. Nothing was written. The route
   answers 409 and names the run that holds the key.
 - `KeyedSendOutcome::NotSent(reason)` wrote nothing. `reason.retry()` says what must change before a second call can
-  work; `RetryCondition::AfterCallChange` and `AfterTargetStateChange` are client mistakes, `Later` is transient.
+  work; `RetryCondition::AfterCallChange` is a client mistake, `AfterTargetStateChange` means the state of the target refuses the call now, and `Later` is transient.
 - `KeyedSendOutcome::MaybeSent(maybe)` means the reply was lost. Call the same `send_keyed` again with the same call
   and key: a keyed send is repaired by the same call, never with `app.repeat`.
 - A request with no key uses `app.send(call)` and gives `SendOutcome`; a lost reply there is repaired with

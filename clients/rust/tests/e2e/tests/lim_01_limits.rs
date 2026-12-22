@@ -93,21 +93,26 @@ fn check_refused_state<T: Debug, E: Debug, N: Reason + Debug>(
     state: StepState<Result<T, StepError<E, N>>>,
     kind: StepKind,
 ) {
+    // guarantee: R08p
     assert_eq!(state.facts.kind(), kind, "{:?}", state.facts);
     let ended = match &state.facts {
         StepFacts::Ended(ended) => ended,
         other => panic!("{other:?}"),
     };
+    // guarantee: D20p
     assert!(
         matches!(ended.run, StepRun::StepHasNoRun),
         "{:?}",
         ended.run
     );
+    // guarantee: G08p
     assert_eq!(ended.end, RunEndKind::Failed, "{ended:?}");
     match &state.outcome {
         Some(outcome) => {
+            // guarantee: S1
             assert!(is_refused_call(outcome), "{outcome:?}");
             match outcome {
+                // guarantee: W10
                 Err(StepError::NotCompleted(failure)) => assert!(
                     Reason::detail(&failure.reason)
                         .is_some_and(|detail| detail.contains(LIMIT_NAME)),
@@ -150,6 +155,7 @@ async fn scenario(mode: Mode) {
     let batch = app.send_batch(items).await;
     match &batch {
         BatchSendOutcome::NotSent(BatchSendReason::BatchItemRunLimitFull(full)) => {
+            // guarantee: S14
             assert_eq!(full.item, 1, "{full:?}");
             assert_eq!(full.limit, LIMIT_NAME, "{full:?}");
         }
@@ -493,7 +499,13 @@ async fn scenario(mode: Mode) {
 
     // no_stuck_run, and the kill left no lost wake-up.
     invariants::check_no_stuck_run(&app).await;
-    let _lost = invariants::check_lost_wake_ups(&app, &orchestrated_run, &killed_worker).await;
+    let _lost = invariants::check_lost_wake_ups_with(
+        &app,
+        &orchestrated_run,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
 
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");

@@ -25,6 +25,7 @@ export function configProblemOf(native: NativeCheckProblem, subject: string): Co
     code: /* SAFETY: the core gives only codes of its check catalog, and the client lists each code the core gives it. */ native.code as CheckProblemCode,
     subject: checkSubject(native.subject),
     detail: native.detail,
+    location: { cause: "NOT_CAPTURED" },
   };
 }
 

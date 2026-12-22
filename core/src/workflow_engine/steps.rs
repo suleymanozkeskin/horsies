@@ -1077,12 +1077,12 @@ pub async fn execute_graph_wake_up(
 
         // Run the registered GraphBuilder OUTSIDE any database transaction!
         let Some(builder) = builders.get(&version_meta.workflow_name, version_meta.version) else {
-            drop(conn);
-            let detail = QuarantineDetail::GraphBuilderNotOnWorker {
-                workflow: DetailText::cut(&version_meta.workflow_name),
-                version: version_meta.version,
-            };
-            return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
+            panic!(
+                "the graph engine has no builder for graph '{}' version {}, which the worker \
+                 registered: the app gives the worker definitions and the child builders that \
+                 differ",
+                version_meta.workflow_name, version_meta.version
+            );
         };
 
         let plain_input = match build_input_on(&mut conn, log, codec, &initial_run, deadline)

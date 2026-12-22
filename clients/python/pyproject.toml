@@ -46,8 +46,9 @@ web = ["fastapi>=0.115.0", "uvicorn>=0.30.0"]
 # another version fails at import.
 pg-binary = ["psycopg[binary]>=3.3.7"]
 pg-c = ["psycopg[c]>=3.3.7"]
-# The OpenTelemetry API, for `AppConfig(tracing=OtelTracing())`: spans of the
-# sends and producer metrics. The user's SDK decides what is exported. 1.30
+# The OpenTelemetry API: a send stores the trace context of the active span,
+# and the producer metrics count sends and starts. `Telemetry(...)` on the app
+# sets what a worker exports. The user's SDK decides what a sender exports. 1.30
 # is the first API whose histograms take explicit bucket bounds.
 otel = ["opentelemetry-api>=1.30"]
 
@@ -164,8 +165,8 @@ select = ["all"]
 #     typed `dict[str, Any]` (a `TypedDict` per record), casts lack a SAFETY comment, and
 #     tag decoding is an `if` ladder over string literals (a `match` over the tag).
 # The files that tools/gen_context_calls.py and tools/gen_outcome_types.py write from the spec stubs.
-# The Any returns and Any parameters of these files are the types of the stubs (the spec in the roadmap
-# design files); they change when the stubs name a typed result per call.
+# The Any returns and Any parameters of these files are the types of the stubs (spec/python/horsies/*.pyi);
+# they change when the stubs name a typed result per call.
 #   _context_calls.py: 25 no-any-returns, 12 no-any-parameters, 12 require-safety-comment (casts in the stub bodies of tools/context_bodies.py)
 #   _outcomes.py: 7 no-any-parameters (`Callable[[object, bool], Any]` decoder of a lost write)
 exclude = [

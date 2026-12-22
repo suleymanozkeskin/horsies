@@ -14,7 +14,8 @@ use crate::broker::workflow_reads::{
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+    GraphBlueprint, GraphBuildUserError, GraphChildNodeSpec, GraphEdge, GraphEndRule,
+    GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{QuarantineId, WorkflowRunCommandAction};
 use crate::workflow_engine::port_tests::support::{
@@ -212,7 +213,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
         TaskHandlerOutcome::ok_json(&json!("child_unblocked"))
     });
 
-    // Register parent builder ONLY — omit wf.child builder so child quarantines on first wake-up!
+    // Register the parent builder and a child builder that raises, so the child quarantines on its first wake-up.
     h.register_builder("wf.main", 1, |_| {
         Ok(GraphBlueprint {
             nodes: vec![GraphNodeSpec::child(
@@ -224,11 +225,14 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
+    h.register_builder("wf.child", 1, |_| {
+        Err(GraphBuildUserError::new("simulated builder exception"))
+    });
 
     let root_id = h.start_graph("wf.main", 1, br#"{}"#).await;
     let _ = h.drive_until_quiescent(None, 40).await;
 
-    // Parent stays Active waiting for child; child is Quarantined (GraphBuilderNotOnWorker).
+    // Parent stays Active waiting for child; child is Quarantined (WorkflowCodeRaised).
     let parent_mid = h.read_run(root_id, None).await;
     assert_eq!(parent_mid.run.state, WorkflowRunState::Active);
     assert_eq!(parent_mid.run.open_steps, 1);
@@ -245,7 +249,7 @@ async fn quarantined_child_keeps_parent_waiting_and_atomic_child_end_wakes_paren
     assert_eq!(child_mid.run.state, WorkflowRunState::Quarantined);
     assert_eq!(
         child_mid.run.quarantine_reason,
-        Some(QuarantineReason::GraphBuilderNotOnWorker)
+        Some(QuarantineReason::WorkflowCodeRaised)
     );
 
     // Register child builder & unblock child -> child runs, ends, and atomically delivers inbox kind = 3 + arms parent!

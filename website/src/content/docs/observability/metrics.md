@@ -1,7 +1,7 @@
 ---
 title: Metrics
-section: python
-summary: The metrics endpoint of a worker (Telemetry.metrics_port, /metrics, /livez, /readyz), where it binds, the probe answers, the groups of metrics, the label rules, and the series count.
+section: shared
+summary: The metrics endpoint of a worker (the metrics port of Telemetry, /metrics, /livez, /readyz), where it binds, the probe answers, the groups of metrics, the label rules, and the series count.
 related: [metric-reference, fleet-collector, opentelemetry-collector, dashboards-and-alerts, deployment]
 tags: [observability, metrics, prometheus, probes, labels]
 ---
@@ -12,7 +12,7 @@ horsies has three sources of metrics. Each metric of the [Metric Reference](/hor
 
 | Source | Metrics | Served by |
 |--------|---------|-----------|
-| Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: `Telemetry(metrics_port=...)` |
+| Each worker | Attempts, durations, retries, claims, children, seats, recovery, memory, feed, telemetry drops | The metrics endpoint of the worker: the metrics port of `Telemetry` |
 | Each producer | Task sends, send durations, workflow starts, start durations | The OpenTelemetry meter of the process (Python, TypeScript, and Rust). See [Metric Reference](/horsies/observability/metric-reference/#producer-metrics) |
 | The web UI | Queue depth, oldest waiting age, live workers, seats, unserved classes, workflows, schedules | `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/) |
 
@@ -20,12 +20,18 @@ The worker records its metrics itself. No client library and no Prometheus packa
 
 ## Turn On the Endpoint
 
-Set `metrics_port` in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/horsies/observability/overview/) does this with `Telemetry(metrics_port=9464)`.
+Set the metrics port in the `Telemetry` of the app that the worker serves. `app.py` of the [Overview](/horsies/observability/overview/) does this in Python with `Telemetry(metrics_port=9464)`.
 
-- `metrics_port` is 1 to 65535. `None` is the default: the worker serves no endpoint.
-- The worker binds the host name `localhost`. The endpoint is not reachable from another host.
+| Client | Form |
+|--------|------|
+| Python | `Telemetry(metrics_port=9464)` |
+| TypeScript | `telemetry: { metricsPort: 9464 }` |
+| Rust | `Telemetry::new().metrics_port(9464)` |
+
+- The port is 1 to 65535. `None` is the default: the worker serves no endpoint.
+- The worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint is not reachable from another host.
 - `localhost` can resolve to more than one address. The worker takes the first address that binds. Where `localhost` lists `::1` first, the worker binds `::1`, and it binds `127.0.0.1` when the bind of `::1` fails.
-- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO and the logger `horsies.worker`.
+- The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO. The logger is `horsies.worker` in Python, and `horsies_core::worker::metrics_endpoint::serve` in TypeScript and Rust.
 - Each worker process has its own endpoint. Two workers on one host need two ports.
 - A scraper on the same host uses `localhost:9464` as its target. See [Deployment](/horsies/observability/deployment/).
 
@@ -116,10 +122,10 @@ The [Metric Reference](/horsies/observability/metric-reference/) lists every met
 | Feed | `horsies.feed.events`, `horsies.feed.sequencer.groups`, `horsies.feed.sequencer.stalled_for`, `horsies.feed.pending.groups`, `horsies.runs.ended` |
 | Retention | `horsies.retention.pinned.ranges`, `horsies.retention.pinned.oldest_open_age` |
 | Telemetry | `horsies.telemetry.events.dropped`, `horsies.telemetry.series.dropped`, `horsies.telemetry.handler.errors`, `horsies.telemetry.handler.dropped` |
-| Identity | `horsies.worker.info`, always 1, with the labels `version` and `profile` |
+| Identity | `horsies.worker.info`, always 1, with the labels `version` and `profile`. `profile` holds the name of the `Worker` |
 
 - A Prometheus name is the metric name with `.` replaced by `_`, then the unit suffix, then `_total` for a counter. `horsies.task.attempts` is `horsies_task_attempts_total`.
-- A series with labels exists from its first sample. A scrape has no line for a labelled metric that no event has touched.
+- A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. A scrape shows those series before any event. Any other series exists from its first sample, and a scrape has no line for a metric that no event has touched.
 - `horsies.feed.events`, `horsies.runs.ended`, `horsies.workflow.quarantines` and `horsies.workflow.hooks.not_started` are counted by the worker whose feed sequencer moved the event. Only one worker holds the sequencer at a time, so the sum over the workers counts each event once.
 
 ## Label Rules
@@ -133,7 +139,7 @@ Every label takes values from a closed set that the worker knows at its start. A
 | `workflow` | The workflows of the definitions | `(unregistered)` |
 | `schedule` | The schedules that code declares | `(unknown)`. Schedules that data owns count together as `(data_schedule)` |
 | `error_code` | `""` (no code: a completed attempt), every built-in code, and the codes that the task declares | `undeclared` |
-| `version`, `profile` | The version and the profile of the process: one value each | none |
+| `version`, `profile` | The version of the process, and the name of the `Worker`: one value each | none |
 | Every other label | The values of a closed enum of the core, listed on the [Metric Reference](/horsies/observability/metric-reference/) | none |
 
 A name that cannot be a value of its own is not declared. Its samples count in the series of the fallback value. Such names are:
@@ -160,7 +166,7 @@ The task metrics grow with the tasks of the worker. For a worker that runs `P` p
 
 One series of a histogram with 21 buckets is 24 lines of the text: 21 buckets, `+Inf`, `_sum` and `_count`. A histogram with 11 buckets is 14 lines per series. The [Metric Reference](/horsies/observability/metric-reference/) gives the lines per series of each histogram.
 
-When each task runs on one queue, the `queue` label adds no series: the task gives the queue. A scrape config can drop it to save bytes:
+When each task runs on one queue, the `queue` label of two metrics adds no series: the task gives the queue. These metrics are `horsies_task_retries_total` and `horsies_task_attempts_end_not_known_total`. A scrape config can drop the label from them to save bytes:
 
 ```yaml
 scrape_configs:
@@ -168,11 +174,16 @@ scrape_configs:
     static_configs:
       - targets: ['localhost:9464']
     metric_relabel_configs:
-      - action: labeldrop
-        regex: queue
+      - action: replace
+        source_labels: [__name__]
+        regex: horsies_task_(retries|attempts_end_not_known)_total
+        target_label: queue
+        replacement: ''
 ```
 
 A task sent to `N` queues has `N` times the series. Do not drop `queue` then: two series would get one label set.
+
+Never drop `queue` from `horsies_task_queue_duration_seconds`. It has no `task` label, so two queues would get one label set, and the dashboard panels that group by queue would be empty.
 
 ## Things to Avoid
 

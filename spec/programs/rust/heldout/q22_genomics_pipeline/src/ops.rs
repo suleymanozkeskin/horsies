@@ -2,14 +2,15 @@ use std::time::Duration;
 
 use horsies::{
     Client, CommandOutcome, Graph, GraphRunRef, KeyedStartOutcome, LimitKey, LimitRole, Once,
-    PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary, RunningSteps,
-    TaskRunStatus, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode, WorkflowRunQuarantinedCode,
-    WorkflowRunStatus,
+    PageRequest, Quarantine, QuarantineReason, Reason, RunEndKind, RunFilter, RunSummary,
+    RunningSteps, TaskRunStatus, WorkflowCommandReason, WorkflowRunId, WorkflowRunOpenCode,
+    WorkflowRunQuarantinedCode, WorkflowRunStatus,
 };
 
 use crate::domain::{
-    CohortInput, CohortSummaryOutput, CohortTreeInspection, GenomicsOpsError, QuarantinedChildInfo, RootStop, SampleSpec,
-    StartedCohortRun, TreeStopReport, cohort_start_key, validate_cohort_input,
+    CohortInput, CohortSummaryOutput, CohortTreeInspection, GenomicsOpsError, QuarantinedChildInfo,
+    RootStop, SampleSpec, StartedCohortRun, TreeStopReport, cohort_start_key,
+    validate_cohort_input,
 };
 use crate::graphs::{GenomicsPipeline, SAMPLE_CONCURRENCY_LIMIT_NAME};
 
@@ -69,7 +70,6 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::ObservedRunNotInDefinitions => "OBSERVED_RUN_NOT_IN_DEFINITIONS",
         QuarantineReason::SegmentFull => "SEGMENT_FULL",
         QuarantineReason::RecordUnreadable => "RECORD_UNREADABLE",
-        QuarantineReason::GraphBuilderNotOnWorker => "GRAPH_BUILDER_NOT_ON_WORKER",
         QuarantineReason::GraphBuildRefused => "GRAPH_BUILD_REFUSED",
         QuarantineReason::WakeUpEndNotRecorded => "WAKE_UP_END_NOT_RECORDED",
         QuarantineReason::EndHookTargetNotInDefinitions => "END_HOOK_TARGET_NOT_IN_DEFINITIONS",
@@ -80,8 +80,12 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
 }
 
 /// The root run of a cohort from its id text. A run of another definition is refused by the call that uses it.
-fn root_run(root_id_text: &str) -> Result<GraphRunRef<CohortInput, CohortSummaryOutput>, GenomicsOpsError> {
-    let root_id: WorkflowRunId = root_id_text.parse().map_err(|invalid| to_ops_error(&invalid))?;
+fn root_run(
+    root_id_text: &str,
+) -> Result<GraphRunRef<CohortInput, CohortSummaryOutput>, GenomicsOpsError> {
+    let root_id: WorkflowRunId = root_id_text
+        .parse()
+        .map_err(|invalid| to_ops_error(&invalid))?;
     Ok(GenomicsPipeline::ref_of(root_id))
 }
 
@@ -92,14 +96,24 @@ pub async fn start_cohort_pipeline(
     cohort_id: String,
     samples: Vec<SampleSpec>,
 ) -> Result<StartedCohortRun, GenomicsOpsError> {
-    let validated = validate_cohort_input(cohort_id.clone(), samples).map_err(GenomicsOpsError::Validation)?;
+    let validated =
+        validate_cohort_input(cohort_id.clone(), samples).map_err(GenomicsOpsError::Validation)?;
     let key = cohort_start_key(&cohort_id);
 
     // A keyed start is safe to make again: a lost reply is repaired by the same start with the same key.
-    let first = app.start_keyed(GenomicsPipeline::call(validated.clone()), Once::keep(key.clone(), COHORT_KEY_KEPT)).await;
+    let first = app
+        .start_keyed(
+            GenomicsPipeline::call(validated.clone()),
+            Once::keep(key.clone(), COHORT_KEY_KEPT),
+        )
+        .await;
     let outcome = match first {
         KeyedStartOutcome::MaybeStarted(_) => {
-            app.start_keyed(GenomicsPipeline::call(validated), Once::keep(key, COHORT_KEY_KEPT)).await
+            app.start_keyed(
+                GenomicsPipeline::call(validated),
+                Once::keep(key, COHORT_KEY_KEPT),
+            )
+            .await
         }
         other => other,
     };
@@ -110,7 +124,9 @@ pub async fn start_cohort_pipeline(
             already_started: started.already_started,
         }),
         KeyedStartOutcome::KeyConflict(conflict) => {
-            Err(GenomicsOpsError::CohortStartedWithOtherSamples { existing_run_id: conflict.run.id().to_string() })
+            Err(GenomicsOpsError::CohortStartedWithOtherSamples {
+                existing_run_id: conflict.run.id().to_string(),
+            })
         }
         KeyedStartOutcome::NotStarted(reason) => Err(to_ops_error(&reason)),
         KeyedStartOutcome::MaybeStarted(maybe) => Err(to_ops_error(&maybe.reason)),
@@ -127,15 +143,22 @@ pub async fn stop_tree_by_root_id(
     let root_ref = root_run(root_id_text)?;
 
     // A command is safe to make again: a lost reply is repaired by the same cancel.
-    let first = app.cancel(&root_ref, RunningSteps::StopRunningSteps, reason).await;
+    let first = app
+        .cancel(&root_ref, RunningSteps::StopRunningSteps, reason)
+        .await;
     let outcome = match first {
-        CommandOutcome::MaybeApplied(_) => app.cancel(&root_ref, RunningSteps::StopRunningSteps, reason).await,
+        CommandOutcome::MaybeApplied(_) => {
+            app.cancel(&root_ref, RunningSteps::StopRunningSteps, reason)
+                .await
+        }
         other => other,
     };
     let root = match outcome {
         CommandOutcome::Applied { .. } => RootStop::CancelApplied,
         CommandOutcome::AlreadyInTargetState => RootStop::CancelAlreadyApplied,
-        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(_)) => RootStop::AlreadyEnded,
+        CommandOutcome::NotApplied(WorkflowCommandReason::RunAlreadyEnded(_)) => {
+            RootStop::AlreadyEnded
+        }
         CommandOutcome::NotApplied(other) => return Err(to_ops_error(&other)),
         CommandOutcome::MaybeApplied(maybe) => return Err(to_ops_error(&maybe.reason)),
     };
@@ -145,7 +168,11 @@ pub async fn stop_tree_by_root_id(
     let filter = RunFilter::children_of(&root_ref);
     let mut page_request = PageRequest::first(PAGE_SIZE);
     loop {
-        let page = app.ops().list_runs(filter.clone(), page_request).await.map_err(|reason| to_ops_error(&reason))?;
+        let page = app
+            .ops()
+            .list_runs(filter.clone(), page_request)
+            .await
+            .map_err(|reason| to_ops_error(&reason))?;
         for summary in page.items {
             let id_text = match &summary {
                 RunSummary::Task(row) => row.run.to_string(),
@@ -153,9 +180,10 @@ pub async fn stop_tree_by_root_id(
             };
             match end_of_summary(&summary) {
                 Some(RunEndKind::Completed) => kept_completed_children.push(id_text),
-                Some(RunEndKind::Cancelled) | Some(RunEndKind::Failed) | Some(RunEndKind::DeadlinePassed) | None => {
-                    stopped_or_stopping_children.push(id_text)
-                }
+                Some(RunEndKind::Cancelled)
+                | Some(RunEndKind::Failed)
+                | Some(RunEndKind::DeadlinePassed)
+                | None => stopped_or_stopping_children.push(id_text),
             }
         }
         match page.next_page {
@@ -173,13 +201,22 @@ pub async fn stop_tree_by_root_id(
 }
 
 /// Counts the sample runs of one cohort that hold, or wait for, a place of the per-cohort limit.
-async fn count_limit_runs(app: &Client, cohort_id: &str, role: LimitRole) -> Result<u32, GenomicsOpsError> {
+async fn count_limit_runs(
+    app: &Client,
+    cohort_id: &str,
+    role: LimitRole,
+) -> Result<u32, GenomicsOpsError> {
     let mut count = 0;
     let mut page_request = PageRequest::first(PAGE_SIZE);
     loop {
         let page = app
             .limits()
-            .list_runs(SAMPLE_CONCURRENCY_LIMIT_NAME, LimitKey::Text(cohort_id), Some(role), page_request)
+            .list_runs(
+                SAMPLE_CONCURRENCY_LIMIT_NAME,
+                LimitKey::Text(cohort_id),
+                Some(role),
+                page_request,
+            )
             .await
             .map_err(|reason| to_ops_error(&reason))?;
         count += page.items.len() as u32;
@@ -206,7 +243,10 @@ pub async fn inspect_cohort_tree(
     cohort_id: &str,
 ) -> Result<CohortTreeInspection, GenomicsOpsError> {
     let root_ref = root_run(root_id_text)?;
-    let root_state = app.state(&root_ref).await.map_err(|reason| to_ops_error(&reason))?;
+    let root_state = app
+        .state(&root_ref)
+        .await
+        .map_err(|reason| to_ops_error(&reason))?;
 
     let mut total_children = 0;
     let mut completed_children = 0;
@@ -217,7 +257,11 @@ pub async fn inspect_cohort_tree(
     let filter = RunFilter::children_of(&root_ref);
     let mut page_request = PageRequest::first(PAGE_SIZE);
     loop {
-        let page = app.ops().list_runs(filter.clone(), page_request).await.map_err(|reason| to_ops_error(&reason))?;
+        let page = app
+            .ops()
+            .list_runs(filter.clone(), page_request)
+            .await
+            .map_err(|reason| to_ops_error(&reason))?;
         for summary in page.items {
             total_children += 1;
             let end = end_of_summary(&summary);
@@ -234,9 +278,12 @@ pub async fn inspect_cohort_tree(
                         WorkflowRunStatus::Quarantined(quarantined) => quarantined_children.push(
                             quarantined_child_info(row.run.to_string(), quarantined.quarantine),
                         ),
-                        WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => quarantined_children.push(
-                            quarantined_child_info(row.run.to_string(), quarantined.quarantine),
-                        ),
+                        WorkflowRunStatus::QuarantinedWhilePaused(quarantined) => {
+                            quarantined_children.push(quarantined_child_info(
+                                row.run.to_string(),
+                                quarantined.quarantine,
+                            ))
+                        }
                         WorkflowRunStatus::Paused(_) | WorkflowRunStatus::Ended(_) => {}
                     },
                     RunSummary::Task(_) => {}
@@ -250,7 +297,8 @@ pub async fn inspect_cohort_tree(
     }
 
     let samples_holding_place = count_limit_runs(app, cohort_id, LimitRole::HoldsPlace).await?;
-    let samples_waiting_for_place = count_limit_runs(app, cohort_id, LimitRole::WaitsForPlace).await?;
+    let samples_waiting_for_place =
+        count_limit_runs(app, cohort_id, LimitRole::WaitsForPlace).await?;
 
     Ok(CohortTreeInspection {
         root_run_id: root_id_text.to_string(),

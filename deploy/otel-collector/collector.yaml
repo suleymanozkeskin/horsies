@@ -2,11 +2,13 @@
 # export the series through OTLP.
 #
 # Made for otel/opentelemetry-collector-contrib 0.165.0 (the image that the
-# container test pins: clients/python/tests/fixtures/observability/compose.yaml).
+# deploy-files job of .github/workflows/tests-full.yml pins to validate this
+# file).
 #
 # Scrape jobs:
-# - horsies-worker: the endpoint of each worker process,
-#   `horsies worker <app> --profile <name> --metrics-listen HOST:PORT`.
+# - horsies-worker: the endpoint of each worker process, on `localhost` at the
+#   metrics port of the Telemetry setting of its Worker. Scrape it from the
+#   host of the worker.
 # - horsies-fleet: the `/metrics` route of the web handler, which serves the fleet gauges.
 #   Run one fleet collector per database. Two of them give two copies of each
 #   fleet series, with different `service.instance.id` values.
@@ -41,6 +43,9 @@ receivers:
   # - A worker pod has the label `app.kubernetes.io/component: horsies-worker`;
   #   a fleet collector pod has `app.kubernetes.io/component: horsies-metrics`.
   # - The container port of the endpoint has the name `metrics`.
+  # - The horsies-worker job scrapes the pod IP. A worker binds its endpoint
+  #   on `localhost`, so this job does not reach it: scrape a worker pod with
+  #   the static receiver in a Collector inside the pod.
   # - The Collector runs in the cluster, and its service account may get,
   #   list and watch pods.
   # The receiver sets `k8s.namespace.name`, `k8s.pod.name` and the other

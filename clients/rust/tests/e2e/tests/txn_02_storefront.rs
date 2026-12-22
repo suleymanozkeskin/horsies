@@ -211,6 +211,7 @@ async fn scenario_after_install(
         Ok(end) => end,
         Err(failure) => panic!("c00 checkout did not complete: {failure}"),
     };
+    // guarantee: O17p
     assert_eq!(
         first_end,
         Done {
@@ -219,6 +220,7 @@ async fn scenario_after_install(
         },
         "c00 checkout"
     );
+    // guarantee: O18p
     assert_eq!(
         outbox_count(app_url).await,
         30,
@@ -239,7 +241,9 @@ async fn scenario_after_install(
         .get(poll)
         .alive()
         .expect("poll the poll worker");
+    // guarantee: O19p
     assert!(!alive, "the poll worker is dead");
+    // guarantee: O21p
     assert_eq!(
         outbox_count(app_url).await,
         30,
@@ -280,6 +284,7 @@ async fn scenario_after_install(
             CallAnswer::Resolved(StartOutcome::Started(started)) => started,
             other => panic!("{what}: {other:?}"),
         };
+        // guarantee: O16p
         assert!(!started.already_started, "{what}: {started:?}");
         assert_eq!(
             started.run.id(),
@@ -392,7 +397,15 @@ async fn scenario_after_install(
             &completed_text(&expected_note),
         )
         .await;
-        invariants::check_signals_once(app, &session.run, &[session.sent.delivery]).await;
+        invariants::check_signals_once(
+            app,
+            &session.run,
+            &[(
+                session.sent.delivery,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
 
         let email_end = match wait_for_task_end(app, &sent.run, STEP_BOUND).await {
             Ok(end) => end,

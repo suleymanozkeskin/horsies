@@ -12,7 +12,7 @@ Configure Python `logging` in a module that the worker and its children import. 
 
 ## Write JSON Lines
 
-`logsetup.py` formats each record as one JSON object. It has the keys `ts`, `level`, `logger`, `message` and `process`, and one key for each correlation field of [Logs](/horsies/observability/logs/). A key that a record does not carry is `null`.
+`logsetup.py` formats each record as one JSON object. It has the keys `ts`, `level`, `logger`, `message` and `process`, and one key for each correlation field of [Logs](/horsies/observability/logs/). A key that a record does not carry is `null`. With `LogFormat.TEXT` (the default) the records of the core reach Python `logging`, and this formatter writes them with the records of your task bodies. With `Telemetry(logs=LogFormat.JSON)` the core writes its own records as JSON lines with the same keys and `exc`, and only the records of your code reach Python `logging` and this formatter.
 
 `logsetup.py`:
 
@@ -181,6 +181,6 @@ The worker writes its records to stderr. The start of the worker writes other re
 ```
 
 - `process` is the process id. It tells the worker parent from a task child.
-- `attempt.run.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender.
+- `attempt.run.to_text()` is the text form of the task run id, the same text that `run.id.to_text()` gives to the sender. The core writes `task_run_id` in the same form, so one log query finds the records of the core and of your task body.
 - The `extra` keys `task_run_id` and `attempt` are two of the correlation fields that the core names. See [Logs](/horsies/observability/logs/).
 - The level of the root logger decides which records of the core appear. `INFO` shows the records of the start of the worker.

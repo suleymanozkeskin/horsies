@@ -336,6 +336,7 @@ fn version_declaration(
         run_hooks: Vec::new(),
         step_definitions: vec![WaitTarget::Task(step_task.to_owned())],
         signals: Vec::new(),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -345,7 +346,8 @@ fn workflow_declaration(name: &str, form: WorkflowForm) -> DeclaredWorkflow {
         name: name.to_owned(),
         form,
         signals: Vec::new(),
-        published_value_names: Vec::new(),
+        published_values: Vec::new(),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -365,19 +367,24 @@ pub fn definitions() -> DeclaredDefinitions {
     let retention = |family| DeclaredRetentionClass {
         family,
         retention: DeclaredRetention::Days(RETENTION_DAYS.into()),
+        site: horsies_core::check::DefinitionSite::NotCaptured,
     };
     DeclaredDefinitions {
         queues: vec![DeclaredQueue {
             name: QUEUE.to_owned(),
             priority: QUEUE_PRIORITY.into(),
             cap: DeclaredQueueCap::Unlimited,
+            site: horsies_core::check::DefinitionSite::NotCaptured,
         }],
         retention_classes: vec![
             retention(RetentionFamily::Task),
             retention(RetentionFamily::Workflow),
         ],
         default_retention: Some(DeclaredRetention::Days(RETENTION_DAYS.into())),
-        error_codes: vec![STEP_FAILED.to_owned()],
+        error_codes: vec![horsies_core::check::DeclaredErrorCode {
+            code: STEP_FAILED.to_owned(),
+            site: horsies_core::check::DefinitionSite::NotCaptured,
+        }],
         run_limits: Vec::new(),
         tasks: vec![
             DeclaredTask {
@@ -393,7 +400,8 @@ pub fn definitions() -> DeclaredDefinitions {
                 timeout_micros: ECHO_TIMEOUT_MICROS.into(),
                 retry: DeclaredTaskRetry::NoRetry,
                 declared_error_codes: Vec::new(),
-                published_value_names: Vec::new(),
+                published_values: Vec::new(),
+                site: horsies_core::check::DefinitionSite::NotCaptured,
             },
             DeclaredTask {
                 name: DB_SEND_STEP.to_owned(),
@@ -401,7 +409,8 @@ pub fn definitions() -> DeclaredDefinitions {
                 timeout_micros: DB_SEND_STEP_TIMEOUT_MICROS.into(),
                 retry: DeclaredTaskRetry::NoRetry,
                 declared_error_codes: Vec::new(),
-                published_value_names: Vec::new(),
+                published_values: Vec::new(),
+                site: horsies_core::check::DefinitionSite::NotCaptured,
             },
         ],
         workflows: vec![
@@ -423,7 +432,9 @@ pub fn definitions() -> DeclaredDefinitions {
             request_record_days: 7.into(),
             batches_at_once: 4.into(),
             lock_entries_for_other_apps: LOCK_ENTRIES_FOR_OTHER_APPS.into(),
+            site: horsies_core::check::DefinitionSite::NotCaptured,
         },
+        site: horsies_core::check::DefinitionSite::NotCaptured,
     }
 }
 
@@ -475,6 +486,7 @@ pub fn client_config(
         sends_and_starts: SendsAndStarts::Allowed,
         process_exit: ProcessExit::Standard,
         give_up_after: horsies_core::client::GiveUpAfter::default(),
+        sites: horsies_core::client::ConfigSites::not_captured(),
     })
 }
 

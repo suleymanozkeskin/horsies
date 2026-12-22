@@ -33,6 +33,7 @@ async def _sent[In, T, E](
         sent = await app.send(task, value, **kwargs)
         if isinstance(sent, horsies.Sent):
             return sent.run
+        # guarantee: C1
         assert _id_range_not_open(sent) and time.monotonic() < deadline, sent
         await asyncio.sleep(0.2)
 
@@ -91,6 +92,7 @@ def _max_overlap(spans: list[tuple[float, float]]) -> int:
 
 async def _worker_ids(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> list[str]:
     found = await app.attempts(run)
+    # guarantee: C4
     assert isinstance(found, horsies.Found), found
     return [attempt.worker.to_text() for attempt in found.value]
 
@@ -116,7 +118,9 @@ async def test_two_workers_both_claim_some_of_ten_tasks_and_every_task_completes
             runs = [await _sent(app, apps.slow, apps.Slow(path=str(path), seconds=0.5)) for _ in range(10)]
             outs = await _wait_all(app, runs)
             workers = {w for run in runs for w in await _worker_ids(app, run)}
+    # guarantee: C5
     assert all(isinstance(out, horsies.Completed) for out in outs), outs
+    # guarantee: C19
     assert len(workers) == 2, f'one worker claimed every task: {workers}'
 
 
@@ -131,9 +135,12 @@ async def test_the_cluster_cap_holds_the_number_of_running_tasks_across_two_work
             await _wait_for_workers(app, 2)
             runs = [await _sent(app, apps.slow, apps.Slow(path=str(path), seconds=1.0)) for _ in range(6)]
             outs = await _wait_all(app, runs)
+    # guarantee: R7
     assert all(isinstance(out, horsies.Completed) for out in outs), outs
     spans = _spans(path)
+    # guarantee: R10
     assert len(spans) == 6
+    # guarantee: C7
     assert _max_overlap(spans) == 2, 'the cap is 2: two tasks run at once, never three (four children are free)'
 
 
@@ -148,6 +155,7 @@ async def test_a_queue_cap_holds_the_number_of_running_tasks_of_that_queue_acros
             await _wait_for_workers(app, 2)
             runs = [await _sent(app, apps.slow_cap_two, apps.Slow(path=str(path), seconds=1.0)) for _ in range(6)]
             outs = await _wait_all(app, runs)
+    # guarantee: C9
     assert all(isinstance(out, horsies.Completed) for out in outs), outs
     spans = _spans(path)
     assert len(spans) == 6

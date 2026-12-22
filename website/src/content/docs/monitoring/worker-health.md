@@ -1,6 +1,6 @@
 ---
 title: Worker & Database Health
-section: python
+section: shared
 summary: Read the facts of each worker (state, seats, child processes, queues), ask a worker to drain, and read the health checks of the database.
 related: [health-reads, broker-methods, ../workers/heartbeats-recovery, ../observability/metrics]
 tags: [monitoring, workers, health, drain, seats]
@@ -10,9 +10,21 @@ tags: [monitoring, workers, health, drain, seats]
 
 `app.ops.health()` returns a `HealthReport` with `workers` and `checks`. The checks are on [Health Reads](/horsies/monitoring/health-reads/#appopshealth). This page covers the workers.
 
+## Client Forms
+
+| Item | Python | TypeScript | Rust |
+|------|--------|------------|------|
+| Read the workers and the checks | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
+| Ask a worker to drain | `app.ops.drain_worker(worker.id, reason=)` | `app.ops.drainWorker(worker.id, { reason })` | `app.ops().drain_worker(&worker.id, reason)` |
+| Read the server settings | `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` |
+| The same live check as a call | `app.ops.check_live()` | `app.ops.checkLive()` | `app.ops().check_live()` |
+| The clock of the database | `app.ops.database_time()` | `app.ops.databaseTime()` | `app.ops().database_time()` |
+
+The fields of `WorkerFacts` have the same names in each client. TypeScript writes them in camelCase (`seatsBusy`, `childProcesses`). Rust writes them in snake_case, as Python does. The reads give `Found(...)` or `NotRead(reason)` in Python and TypeScript, and `Result<_, OpsReadReason>` in Rust. The outcomes of a drain (`Applied`, `AlreadyInTargetState`, `NotApplied`, `MaybeApplied`) have the same names in each client. The code examples on this page are Python.
+
 ## Worker Facts
 
-A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per `worker_state_snapshot_interval` (30 seconds by default), not at each beat. Its heartbeat beats continue while the coverage pass runs. `report.workers` lists the workers that no reaper finished: the live workers, the workers that were asked to drain, and the workers that were declared dead. A read that meets more than 10,000 workers fails closed.
+A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot every 30 seconds (an engine setting: no `Worker` option changes it), not at each beat. Its heartbeat beats continue while the coverage pass runs. `report.workers` lists the workers that no reaper finished: the live workers, the workers that were asked to drain, and the workers that were declared dead. It also lists a worker that stopped or that a reaper reaped, for the live window after its end. A read that meets more than 10,000 workers fails closed.
 
 `workers.py`:
 
@@ -63,12 +75,12 @@ monitored-worker LIVE pid 75902: seats 0/8, attempts running 0, queues default, 
   child SHARED_ASYNC SERVING: 0 occupants, 0 stuck
 ```
 
-A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has registered and has not written a snapshot yet is a `WorkerWithoutSnapshot` with `id`, `state`, `started_at` and `last_beat_at`. No field of it is filled with a made-up value. A worker in its first boot reads as not yet reported and stays a `WorkerWithoutSnapshot` until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the coverage pass ends; repeat the call after the check passes.
+A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has registered and has not written a snapshot yet is a `WorkerWithoutSnapshot` with `id`, `state`, `started_at` and `last_beat_at`. No field of it is filled with a made-up value. A worker in its first boot reads as not yet reported and stays a `WorkerWithoutSnapshot` until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`), and a fire by hand with `ID_RANGE_CLOSED`. Both clear when the coverage pass ends. The `retry` of `ID_RANGE_CLOSED` reads `NEVER` here: repeat the call after the check passes.
 
 | `WorkerFacts` field | Meaning |
 |---------------------|---------|
 | `id`, `profile`, `hostname`, `pid` | Who the worker is. `profile` is the name of the `Worker`. |
-| `state` | `LIVE`, `DRAIN_REQUESTED` or `DECLARED_DEAD`. |
+| `state` | `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A cleanly stopped worker reads `STOPPED` at once. |
 | `started_at`, `snapshot_at`, `last_beat_at` | The start, the snapshot and the last heartbeat. |
 | `memory_bytes`, `children_memory_bytes`, `cpu_millicores` | Resource use of the process and of its children. `None` where the host gives no value. |
 | `attempts_running`, `attempts_claimed`, `wake_ups_running` | Work that the worker holds. |
@@ -77,7 +89,7 @@ A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has regi
 | `telemetry_state` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics port. |
 | `queues` | The queues that the worker serves. |
 | `tasks_without_body`, `tasks_without_body_count` | Tasks that the worker released because it holds no body for them. The list holds at most 64 names. The count is exact. |
-| `child_processes`, `child_process_count` | The child processes: `pid`, `mode`, `state` (`SERVING`, `DRAINING`, `KILLED_EXIT_NOT_SEEN`), `occupants` and `stuck`. The list holds at most 64 entries. The count is exact. |
+| `child_processes`, `child_process_count` | The child processes: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING`, `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck` and `drain`. `drain` is `NoDrainClock`, or `DrainClockRunning(started_at, deadline)`. The clock runs only in `DRAINING`, and the worker kills the child process at `deadline` at the latest. The list holds at most 64 entries. The count is exact. |
 
 A `DECLARED_DEAD` worker lost its liveness. A reaper declared it dead after the worker had no heartbeat for `self_stop_after` plus `liveness_margin`, and recovery took over its work. See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 
@@ -88,7 +100,7 @@ A `DECLARED_DEAD` worker lost its liveness. A reaper declared it dead after the 
 await app.ops.drain_worker(worker.id, reason="roll the fleet")
 ```
 
-The worker stops claiming. It finishes its running work within its drain limits and stops. `horsies worker` then prints `worker stopped (DRAIN_REQUEST)` and exits with the code 0. The state of the worker is `DRAIN_REQUESTED` until it stops.
+The worker stops claiming. It finishes its running work within its drain limits and stops. `horsies worker` then prints `worker stopped (DRAIN_REQUEST)` and exits with the code 0. The state of the worker is `DRAIN_REQUESTED` until it stops. The Rust command prints the same line. The TypeScript command prints no stop line and exits with the code 0.
 
 | Outcome | Meaning |
 |---------|---------|
@@ -96,7 +108,7 @@ The worker stops claiming. It finishes its running work within its drain limits 
 | `AlreadyInTargetState` | The worker was asked before. |
 | `NotApplied(WorkerNotFound)` | No such worker. |
 | `NotApplied(WorkerAlreadyDeclaredDead)` | The worker is dead. |
-| `MaybeApplied` | The reply was lost. The same call again is safe. |
+| `MaybeApplied` | The reply was lost. The same call again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take this outcome. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 
 `operate.py` on [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/) drains each worker.
 

@@ -243,7 +243,7 @@ Output:
 400
 ```
 
-The service needs the `web` extra: `pip install "horsies[web]"` installs FastAPI and uvicorn. Run it with `uvicorn service:api`.
+The service needs the `web` extra: `pip install "horsies[web]"` installs FastAPI and uvicorn. Run it with `uvicorn service:api`. The test client of FastAPI also needs `httpx`.
 
 ## Next Steps
 

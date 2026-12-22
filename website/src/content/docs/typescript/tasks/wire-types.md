@@ -142,7 +142,7 @@ bun producer.ts
 ```
 
 ```text
-horsies check passed (1 definitions, 0 builders run)
+check passed: 1 definitions, 0 builders
 round trip: ada 3 2026-12-18T10:30:00.123Z admin,beta
 nickname is absent: true
 visits 1.5: INVALID_CALL INPUT_REFUSED
@@ -176,7 +176,7 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.array(item)` | `readonly T[]` | A list of values of one schema. |
 | `h.optional(value)` | `T \| undefined` | A field that may be `undefined`. Use it inside `h.object`. The key stays in the type: give `undefined` for no value. |
 | `h.enumOf([...])` | a union of the listed texts | One of a closed list of texts. |
-| `h.object({ ... })` | an object with those fields | A record with one schema per field. A required field that is missing is refused. |
+| `h.object({ ... })` | an object with those fields | A record with one schema per field. A required field that is missing is refused. A member that the schema does not name is refused too, at a send and at a read. |
 
 `h.infer<typeof schema>` gives the type of a schema. `h.infer<typeof Error>` gives the error value type of an error definition. Write a type once, from its schema, and use it in the body and in the code that sends.
 

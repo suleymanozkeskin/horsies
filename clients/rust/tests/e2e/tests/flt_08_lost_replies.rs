@@ -197,6 +197,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 horsies::BatchSendOutcome::BatchSent(batch) => batch,
                 other => panic!("send batch: {other:?}"),
             };
+            // guarantee: P8-11
             assert_eq!(batch.answers.len(), 2, "{batch:?}");
             for answer in &batch.answers {
                 task_ids.push(answer.run.id().clone());
@@ -237,6 +238,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 horsies::BatchStartOutcome::BatchStarted(batch) => batch,
                 other => panic!("start batch: {other:?}"),
             };
+            // guarantee: S4
             assert_eq!(started_batch.answers.len(), 2, "{started_batch:?}");
             for answer in &started_batch.answers {
                 workflow_runs.push(AnyWorkflow::Durable(answer.run.clone()));
@@ -255,6 +257,7 @@ async fn flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_makes_on
                 SignalOutcome::Signaled(signaled) => signaled,
                 other => panic!("first signal: {other:?}"),
             };
+            // guarantee: P8-8
             assert_eq!(&first_signal.run, collector.id());
             rt.lose_next_reply(CallName::Signal);
             let second_signal = match app

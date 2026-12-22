@@ -170,6 +170,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         body_scans,
         record_unions,
     } = inputs;
+    let config_sites = config.sites.clone();
     let (built, mut problems) = config_problems(&config, &definitions);
     let defined = definition_problems(&DefinitionsUnderCheck {
         family,
@@ -200,5 +201,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
         checked,
         checked_definitions,
         code,
+        definitions,
+        config_sites,
     ))
 }

@@ -163,11 +163,13 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(StartOutcome::Started(started)) => started,
         other => panic!("{what}: {other:?}"),
     };
+    // guarantee: R07p
     assert_eq!(
         started.run.id(),
         committed.started.run.id(),
         "{what}: {started:?}"
     );
+    // guarantee: O15p
     assert!(!started.already_started, "{what}: {started:?}");
 
     let what = "o1: the held signal applied";
@@ -195,11 +197,13 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(StartOutcome::Started(invoiced)) => invoiced,
         other => panic!("{what}: {other:?}"),
     };
+    // guarantee: O16p
     assert_eq!(
         invoiced.run.id(),
         committed.invoiced.run.id(),
         "{what}: {invoiced:?}"
     );
+    // guarantee: O22p
     assert!(!invoiced.already_started, "{what}: {invoiced:?}");
 
     let what = "o1: the keyed send applied";
@@ -214,11 +218,13 @@ async fn scenario(mode: Mode) {
         CallAnswer::Resolved(KeyedSendOutcome::Sent(keyed)) => keyed,
         other => panic!("{what}: {other:?}"),
     };
+    // guarantee: P8-3
     assert_eq!(
         keyed.run.id(),
         committed.keyed.run.id(),
         "{what}: {keyed:?}"
     );
+    // guarantee: S21
     assert!(!keyed.already_sent, "{what}: {keyed:?}");
 
     // Outcomes of the four runs, and the probe run that opened the id range.

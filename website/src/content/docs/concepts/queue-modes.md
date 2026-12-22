@@ -55,4 +55,4 @@ A cap bounds the attempts and the workflow wake-ups of one queue that are claime
 
 ## Which Queues a Worker Serves
 
-A worker serves the queues of the definitions that it registers. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`) and a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.
+A worker serves the queues of the definitions that it registers. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`). The static check (`horsies check` and `create`) reports a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`) and a worker with no seat for the execution mode of a task (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.

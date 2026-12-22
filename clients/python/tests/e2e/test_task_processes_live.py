@@ -58,6 +58,7 @@ async def _sent[In, T, E](
     app: horsies.AsyncHorsies, task: horsies.Task[In, T, E], value: In, **kwargs: Any
 ) -> horsies.TaskRunRef[In, T, E]:
     sent = await _send_ready(app, task, value, **kwargs)
+    # guarantee: X1
     assert isinstance(sent, horsies.Sent), sent
     return sent.run
 
@@ -90,12 +91,14 @@ async def _end(
 
 
 def _failure_code(out: horsies.TaskWaitOutcome[object, object]) -> horsies.BuiltInCode:
+    # guarantee: X9
     assert isinstance(out, horsies.NotCompleted) and isinstance(out.reason, horsies.SystemFailure), out
     return out.reason.code
 
 
 async def _attempt_count(app: horsies.AsyncHorsies, run: horsies.AnyTaskRunRef) -> int:
     found = await app.attempts(run)
+    # guarantee: R15
     assert isinstance(found, horsies.Found), found
     return len(found.value)
 
@@ -115,6 +118,7 @@ async def test_async_tasks_of_one_child_share_one_loop_and_a_def_task_sees_no_lo
             out_first, out_between, out_second = await asyncio.gather(
                 _end(app, first), _end(app, between), _end(app, second)
             )
+    # guarantee: R16
     assert isinstance(out_first, horsies.Completed) and isinstance(out_second, horsies.Completed)
     assert out_first.value.pid == out_second.value.pid
     assert out_first.value.loop_id == out_second.value.loop_id
@@ -376,3 +380,6 @@ async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_
     assert set(codes) == {horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS}, codes
     assert later == horsies.Completed(8)
 
+
+# Public names of the shared live-worker helpers: other test modules import these.
+until = _until

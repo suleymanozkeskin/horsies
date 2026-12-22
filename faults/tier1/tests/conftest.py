@@ -46,6 +46,7 @@ from faults.tier1.harness.invariants import (
     KeyedSendCheck,
     WorkerExitObservation,
     check_all_invariants,
+    check_worker_exits,
 )
 from faults.tier1.harness.public_api import wait_worker_state_published
 from faults.tier1.harness.report import (
@@ -676,6 +677,26 @@ class FaultEnv:
             inv.violations.extend(extra_violations)
 
         self.record_with_invariants(records, inv)
+        return inv
+
+    async def record_client_with_invariants(
+        self,
+        record: RowRecord,
+        *,
+        violations: Sequence[str] = (),
+        final_exit_expectation: ExitExpectation = ExitExpectation.CLEAN_OR_FAIL_CLOSED,
+    ) -> InvariantReport:
+        """Record a client-family row from its own database and worker-exit facts.
+
+        The shared Python database is not queried: a batch can run a client row
+        before any Python worker installed its schema.
+        """
+        self._collect_final_worker_exits(default_expectation=final_exit_expectation)
+        inv = InvariantReport(
+            checked_worker_exit_count=len(self.worker_exits),
+            violations=[*violations, *check_worker_exits(self.worker_exits)],
+        )
+        self.record_each_with_invariants([(record, inv)])
         return inv
 
     def record_with_invariants(

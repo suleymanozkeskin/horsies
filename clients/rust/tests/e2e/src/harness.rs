@@ -657,6 +657,59 @@ pub async fn live_worker_id(app: &Client, pid: u32) -> WorkerId {
     .await
 }
 
+/// The id of the live worker process `pid`, once its snapshot lists child processes: a snapshot with child processes
+/// means that the worker has started its children and is claiming.
+pub async fn serving_worker_id(app: &Client, pid: u32) -> WorkerId {
+    let read = async || {
+        let report = app.ops().health().await.ok()?;
+        report.workers.into_iter().find_map(|entry| match entry {
+            WorkerEntry::Reported(facts)
+                if facts.pid == pid
+                    && facts.state == WorkerStateCode::Live
+                    && facts.child_process_count > 0 =>
+            {
+                Some(facts.id)
+            }
+            WorkerEntry::Reported(_) | WorkerEntry::WithoutSnapshot { .. } => None,
+        })
+    };
+    wait_until(
+        read,
+        WORKER_BOOT_BOUND,
+        &format!("the worker of pid {pid} live with child processes in ops().health()"),
+    )
+    .await
+}
+
+/// Wait until the snapshot of the worker `worker_pid` lists every pid in `pids` with the seat kind `mode`.
+pub async fn wait_child_modes(
+    app: &Client,
+    worker_pid: u32,
+    pids: &BTreeSet<u32>,
+    mode: horsies::ExecutionKind,
+    what: &str,
+) {
+    let read = async || {
+        let report = app.ops().health().await.ok()?;
+        for entry in report.workers {
+            if let WorkerEntry::Reported(facts) = entry
+                && facts.pid == worker_pid
+                && !facts.child_processes.is_empty()
+            {
+                let known: BTreeMap<u32, horsies::ExecutionKind> = facts
+                    .child_processes
+                    .iter()
+                    .map(|child| (child.pid, child.mode))
+                    .collect();
+                let all_match = pids.iter().all(|pid| known.get(pid).copied() == Some(mode));
+                return all_match.then_some(());
+            }
+        }
+        None
+    };
+    wait_until(read, WORKER_BOOT_BOUND, what).await;
+}
+
 /// The caller app of a scenario: the same definitions, no worker.
 pub fn producer(definitions: Definitions, database_url: &str) -> Result<Client, HarnessError> {
     Client::create(definitions, Config::new(Database::new(database_url)))

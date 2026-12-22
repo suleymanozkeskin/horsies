@@ -104,6 +104,7 @@ pub(crate) fn record_union_problems(unions: &[RecordUnionDeclaration], found: &m
                         "record union {} has members `{}` and `{}` that a decoder cannot tell apart: one object fits both and the decoder takes the first member; give the members a required literal field with different values, or make their required fields differ",
                         union.location, left.name, right.name
                     ),
+                    union.site.location(),
                 );
             }
         }
@@ -141,6 +142,7 @@ mod tests {
             subject: "task t".to_owned(),
             location: "input".to_owned(),
             members,
+            site: crate::check::DefinitionSite::NotCaptured,
         }
     }
 

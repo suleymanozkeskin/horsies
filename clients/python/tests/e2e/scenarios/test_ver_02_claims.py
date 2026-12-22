@@ -74,11 +74,13 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         runs: dict[str, Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
         for claim in (R1, R2):
             started = await when_range_open(lambda claim=claim: app.start(first.claim_flow, Claim(claim_id=claim)))
+            # guarantee: D31p
             assert isinstance(started, horsies.Started), started
             runs[claim] = started.run
         started = await when_range_open(
             lambda: app.start(first.claim_flow, Claim(claim_id=R4), deadline=DEADLINE_OF_R4)
         )
+        # guarantee: D32p
         assert isinstance(started, horsies.Started), started
         runs[R4] = started.run
         for claim in PAST_BOTH_STEPS:
@@ -86,8 +88,10 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
 
         # R3 stops in front of intake: its step is a task run that waits on the paused intake queue.
         paused = await app.queues.pause(INTAKE_QUEUE_NAME, reason='hold R3 in front of intake')
+        # guarantee: D44p
         assert isinstance(paused, horsies.Applied), paused
         started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id=R3)))
+        # guarantee: C25p
         assert isinstance(started, horsies.Started), started
         runs[R3] = started.run
         await wait_suspended_in(app, runs[R3], horsies.StepKind.TASK, what='R3 waiting for its intake step')
@@ -97,11 +101,16 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         # build 2 reorders steps 2 and 3: replay_test names the three runs whose journals reach step 2, with the
         # first difference, and not R3, whose journal ends in step 1.
         replay = await app_reordered.ops.replay_test(max_runs=100)
+        # guarantee: C27p
         assert isinstance(replay, horsies.ReplayFoundProblems), replay
         (group,) = replay.groups
+        # guarantee: R45p
         assert (group.workflow_name, group.workflow_version, group.total) == ('ver02_claim_flow', 1, 3), group
+        # guarantee: R40p
         assert set(group.runs) == {runs[c].id for c in PAST_BOTH_STEPS}, group
+        # guarantee: R41p
         assert 'step 2' in group.first_difference and 'ver02_assess' in group.first_difference and 'ver02_review' in group.first_difference, group
+        # guarantee: X12p
         assert replay.report.tested == 4 and replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
 
         w1.terminate()

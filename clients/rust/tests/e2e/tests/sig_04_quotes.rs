@@ -72,6 +72,7 @@ async fn signal_quote(app: &Client, run: &SellerRef, item: &str) -> Signaled<Off
 
 fn expect_replied(answer: ReplyWaitAnswer<Offer>, item: &str) {
     match answer {
+        // guarantee: R14p
         ReplyWaitAnswer::Replied(offer) => assert_eq!(offer, offer_for(item)),
         other => panic!("expected Replied for {item}, got {other:?}"),
     }
@@ -156,6 +157,7 @@ async fn scenario(mode: Mode) {
     let no_reply = wait_reply(&app, &two_more, STEP_BOUND).await;
     match no_reply {
         ReplyWaitAnswer::ReplyNotComing(not_coming) => {
+            // guarantee: P8-5
             assert_eq!(not_coming.cause, ReplyNotComingCause::ConsumedWithNoReply)
         }
         other => panic!("second Quote reply: {other:?}"),
@@ -180,6 +182,7 @@ async fn scenario(mode: Mode) {
     let never = wait_reply(&app, &pending, STEP_BOUND).await;
     match never {
         ReplyWaitAnswer::ReplyNotComing(not_coming) => {
+            // guarantee: T03p
             assert_eq!(not_coming.cause, ReplyNotComingCause::SignalNotConsumed)
         }
         other => panic!("unasked Quote reply: {other:?}"),
@@ -210,6 +213,7 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match refused {
+        // guarantee: P8-6
         SignalOutcome::NotSignaled(reason) => assert!(
             matches!(reason, horsies::SignalReason::SignalBufferFull(_)),
             "{reason:?}"
@@ -308,10 +312,17 @@ async fn scenario(mode: Mode) {
         &invariants::attempts(&app, &price_run).await,
         &killed_worker,
         "price",
+        true,
     );
     assert_eq!(lost, 1, "price lost {lost} attempts");
     invariants::check_tokens_grow(&url, "price", &[]).await;
-    let _lost_wake = invariants::check_lost_wake_ups(&app, &crash_seller, &killed_worker).await;
+    let _lost_wake = invariants::check_lost_wake_ups_with(
+        &app,
+        &crash_seller,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     invariants::check_effects_once(
         &url,
         &effect_set(&[("price", &[CRASH, TWO]), ("hold", &[UNASKED])]),

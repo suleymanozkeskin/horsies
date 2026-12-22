@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS "public".horsies_app_outbox (
+    command_id uuid NOT NULL,
+    queued_at timestamptz NOT NULL DEFAULT now(),
+    kind smallint NOT NULL,
+    payload bytea NOT NULL,
+    CONSTRAINT horsies_app_outbox_pkey PRIMARY KEY (command_id),
+    CONSTRAINT horsies_app_outbox_kind_known CHECK (kind BETWEEN 1 AND 8),
+    CONSTRAINT horsies_app_outbox_payload_length CHECK (octet_length(payload) BETWEEN 1 AND 269484032)
+) WITH (fillfactor = 90, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
+CREATE INDEX IF NOT EXISTS horsies_app_outbox_queued ON "public".horsies_app_outbox (queued_at, command_id);

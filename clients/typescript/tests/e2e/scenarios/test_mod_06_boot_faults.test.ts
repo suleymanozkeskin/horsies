@@ -88,6 +88,7 @@ async function waitForExit(worker: harness.WorkerProcess): Promise<{ readonly co
   try {
     code = await worker.waitForExit(harness.WORKER_BOOT_BOUND_MS);
   } catch {
+    // guarantee: X13
     assert.fail(`${worker.name} did not stop within ${String(WORKER_EXIT_BOUND.microseconds / 1_000_000)} s: ${workerLines(worker).join("\n")}`);
   }
 
@@ -97,6 +98,7 @@ async function waitForExit(worker: harness.WorkerProcess): Promise<{ readonly co
 async function checkNothingClaimed(app: H.Horsies, url: string, pair: Pair): Promise<void> {
   const state = await app.state(pair.task);
 
+  // guarantee: L13
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
 
   if (state.kind === "FOUND") {

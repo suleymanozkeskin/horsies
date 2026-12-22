@@ -71,10 +71,13 @@ async function queueOf(
 ): Promise<string> {
   const made = await invariants.stepRunId(app, run, number, definition);
 
+  // guarantee: C2
   assert.notEqual(made, undefined, `${run.id.toText()} step ${String(number)} made no run`);
   const state = await app.state(definition.ref(made as H.TaskRunId));
 
+  // guarantee: C4
   assert.equal(state.kind, "FOUND", JSON.stringify(state));
+  // guarantee: D62p
   assert.notEqual(state.value, undefined, JSON.stringify(state));
 
   if (state.kind !== "FOUND" || state.value === undefined) {
@@ -83,6 +86,7 @@ async function queueOf(
 
   const queue = state.value.queue;
 
+  // guarantee: C11
   assert.equal(queue.kind, "ON_QUEUE", JSON.stringify(queue));
 
   if (queue.kind !== "ON_QUEUE") {
@@ -103,6 +107,7 @@ async function assertCompleted(
     | undefined;
 
   if (value?.kind !== "COMPLETED" || value.value === undefined) {
+    // guarantee: D12p
     assert.fail(`${subject}: ${JSON.stringify(outcome)}: ${await helpers.describeRun(app, run)}`);
   }
 
@@ -380,7 +385,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     .map((event) => [event.beganAt, event.endedAt] as const);
 
   const cappedEffects = await ledger.effectTimes(url, "hold_bulk");
-  const cappedSpans: (readonly [Date, Date])[] = [];
+  const cappedSpans: (readonly [number, number])[] = [];
 
   for (const start of await ledger.bodyStarts(url, "hold_bulk")) {
     if (cKeys.has(start.key) && cappedEffects.has(start.key)) {
@@ -441,7 +446,7 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     .eventsOf(await invariants.history(app, fan.run), "WAKE_UP_ENDED_EVENT")
     .map((event) => [event.beganAt, event.endedAt] as const);
 
-  const fanSpans: (readonly [Date, Date])[] = [];
+  const fanSpans: (readonly [number, number])[] = [];
 
   for (const body of ["hold_urgent", "hold_bulk"]) {
     const endedBody = await ledger.effectTimes(url, body);
@@ -465,17 +470,17 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
   );
 
   // No moment had more steps running than a cap allows (from the ledger's start and end times).
-  const startTimes: Record<string, Map<string, Date[]>> = {
+  const startTimes: Record<string, Map<string, number[]>> = {
     hold_bulk: await ledger.startTimes(url, "hold_bulk"),
     hold_urgent: await ledger.startTimes(url, "hold_urgent"),
   };
 
-  const endTimes: Record<string, Map<string, Date>> = {
+  const endTimes: Record<string, Map<string, number>> = {
     hold_bulk: await ledger.effectTimes(url, "hold_bulk"),
     hold_urgent: await ledger.effectTimes(url, "hold_urgent"),
   };
 
-  const bulkSpans: (readonly [Date, Date])[] = [];
+  const bulkSpans: (readonly [number, number])[] = [];
 
   for (const key of cKeys) {
     const begin = startTimes["hold_bulk"]?.get(key)?.[0];
@@ -490,10 +495,10 @@ async function runQueues(app: H.Horsies, prog: Program, url: string, managed: ha
     BULK_CAP,
     `${String(helpers_g.maxOverlap(bulkSpans))} bulk steps ran at once`,
   );
-  const clusterSpans: (readonly [Date, Date])[] = [];
+  const clusterSpans: (readonly [number, number])[] = [];
 
   for (const body of Object.keys(startTimes)) {
-    for (const [key, end] of endTimes[body] ?? new Map<string, Date>()) {
+    for (const [key, end] of endTimes[body] ?? new Map<string, number>()) {
       if (!fanKeys.has(key)) {
         continue;
       }

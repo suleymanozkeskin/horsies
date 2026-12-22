@@ -2,8 +2,8 @@
 
 A task is a definition (`defineTask`) with a name, a typed input, a typed output and a list of declared errors.
 Its body is an `async` function that you give with `implement`.
-Every call that sends, reads or waits gives its outcome as a value. No call throws.
-Only a defect of the program throws `HorsiesDefect`.
+Every call that sends, reads or waits gives its outcome as a value. No call throws for an expected failure.
+A defect of the program throws `HorsiesDefect`.
 
 All names import from the top level: `import { ... } from "horsies"`.
 Open this page for: task definitions, execution modes, retry, sends, waits, lost replies, reruns, caller transactions.
@@ -60,11 +60,13 @@ Rules of a definition:
 - A body returns `ok(value)` or `err(declaredError)`. It does not throw for an expected failure.
 - A declared error comes from `defineError(code, dataSchema?)`. Call the definition to make a value: `CardDeclined({ declineCode: "X" })`.
   The value has `kind` (its code) and its data fields beside it. Match it by `kind`.
-  The code uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, an outcome kind or a reason kind is not allowed: the type refuses it, and `check` reports `ERROR_CODE_RESERVED`.
+  The code uses `A-Z`, `0-9` and `_` (1 to 64 bytes). A built-in code, an outcome kind or a reason kind is not allowed. For an outcome kind or a reason kind the type check fails. For a built-in code `check` reports `ERROR_CODE_RESERVED`.
 - Required: `name`, `input`, `output`, `execution`, `timeout`.
   Defaults: `queue: Queue.DEFAULT`, `retry: Retry.none()` (at most one attempt), retention from `Definitions` (7 days), `cancelGrace` 5 s.
+  Bounds: `timeout` 1 s to 49.7 days. `maxAttempts` 2 to 32,767. `jitterPct` 0 to 100.
 - A name is unique in the app (`TASK_NAME_REPEATED`). Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
+  An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
   `h.optional(value)`, `h.array(item)`, `h.object({...})`, `h.enumOf([...])`, `h.intEnumOf([1, 3])`, `h.map(value)` and `h.nodeOutcome(definition)` (see `workflows.md`) build on the kinds below.
 - Change a stored type with care: add a field with `h.optional`. Stored data is read strictly.
 
@@ -120,15 +122,19 @@ const renderReport = defineTask({
   onStopRequest: "KILL_AFTER_GRACE",
 });
 
-const resizeImageBody = implement(resizeImage, async (_attempt, input) => ok(input.cents * 2));
-const renderReportBody = implement(renderReport, async (_attempt, input) => ok(input.cents));
+const resizeImageBody = implement(resizeImage, async (_attempt, input): Promise<TaskResult<number>> => ok(input.cents * 2));
+const renderReportBody = implement(renderReport, async (_attempt, input): Promise<TaskResult<number>> => ok(input.cents));
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
-- Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled: the run ends when the body returns, at its deadline, and it takes no `cancelGrace` or `onStopRequest`.
+  An async attempt ends only after the timers that its body started end. Clear an interval before you return.
+- Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
+  A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),
   or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`.
-- A shared child that dies without a known culprit: each attempt that ran in it runs again alone in an isolated child, to find the culprit.
+- A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `isolated` group.
+  With the default `Retry.none()` the run ends failed.
 
 ## Retry
 
@@ -177,6 +183,7 @@ const syncAccount = defineTask({
 - `Queue(name, { priority: 1..100 })`: 1 is the highest. `Cap.atMost(n)` bounds the work claimed or running at once on the queue. `Cap.UNLIMITED` is the default.
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions({ defaultRetention })` sets the default.
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
+  A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
   `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
@@ -297,8 +304,8 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 ### Batches
 
 `app.sendBatch(task, [{ input }, ...])` writes 1 to 1,000 runs in one transaction. `sendBatchKeyed` takes items with a `key`.
-The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order), or one `NOT_SENT` for the whole batch
-(`COUNT_OUT_OF_RANGE` for 0 or more than 1,000 items).
+The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order), `MAYBE_BATCH_SENT`, or one `NOT_SENT` for the whole batch
+(`BATCH_EMPTY` for 0 items, `COUNT_OUT_OF_RANGE` above 1,000 items).
 
 ## Wait and read
 
@@ -344,12 +351,12 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair.
+A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire have no key. Their `Maybe` has `ONLY_AS_REPEAT`, and `app.repeat` does not take it. They set a state, so make the same call again: its answer shows whether the first call was applied (for example, a second `pause` answers `ALREADY_IN_TARGET_STATE`). A `signalOrStart` with no dedup key cannot be repaired; give a dedup key.
 
 | `reason.retry` | Repair |
 |---|---|
 | `"SAME_CALL_AGAIN"` | The call had a key (or a signal dedup key). Call it again. |
-| `"ONLY_AS_REPEAT"` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `"ONLY_AS_REPEAT"` | The call had no key. After a send, a batch send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
 
 ```ts
 async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> {
@@ -401,7 +408,7 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 ```
 
 - `scope: "STOP_IF_RUNNING"` stops a running attempt (it gets a stop request). `"ONLY_IF_NOT_RUNNING"` cancels only a waiting run.
-  A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state, so the same command again repairs a lost reply.
+  A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
   `rerunKeyed` takes a `key: Once(...)`. A rerun keeps the run limit of its definition.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
@@ -468,7 +475,7 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 - An unkeyed send, send batch and rerun are written with the transaction (`SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT`).
   Every other call is held (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...) and applied after the commit. Read its answer with `app.callAnswer(held.call)`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
-  Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). Each call then writes one outbox row, and a worker relays it. See `configs.md`.
 - An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
 
 ## The client has one app type

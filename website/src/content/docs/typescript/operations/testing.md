@@ -11,7 +11,7 @@ tags: [typescript, testing, TestRuntime, clock, fault injection, withBody]
 
 ## Create a Runtime
 
-`TestRuntime.create(definitions, { url, wakeUpCrashLimit })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3.
+`TestRuntime.create(definitions, { url, wakeUpCrashLimit, giveUpAfter })` makes a fresh horsies schema in the database at `url`. It registers `definitions` on a worker in the same process. The worker needs no `Worker` setting and runs every execution kind. `wakeUpCrashLimit` is 1 to 1,000. The default is 3. `giveUpAfter` is a `Duration` above 0. It bounds the calls of the app, as the option of `Horsies.create` does. The default is 5 seconds.
 
 - The database must exist and must hold no production schema (`TEST_DATABASE_IS_PRODUCTION`). Another live runtime must not hold it (`TEST_DATABASE_IN_USE`).
 - `runtime.app` is a `Horsies` app. Use it as in production: `send`, `start`, `wait`, `signal`.
@@ -170,6 +170,7 @@ The test proves five behaviours in one run:
 | `withBody(task, standIn)` | Runs `standIn` in place of the body of `task` in this runtime. A database step task takes a stand-in with `(tx, input)`. |
 | `crashAt(point)` | The next engine pass that reaches `point` dies there. The runtime recovers as a new worker would. |
 | `loseNextReply(call)` | The next call of that name commits and its reply is lost once. The call repeats itself, so the app sees the success. |
+| `loseReplyUntilGiveUp(call)` | The next call of that name commits and the reply of every try is lost until the bound of `giveUpAfter` passes. The app sees the `MAYBE_...` outcome with a `LostReply`. |
 | `loseWorker()` | The worker of this process dies with its claims. The next step recovers as a new worker would. |
 
 The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.

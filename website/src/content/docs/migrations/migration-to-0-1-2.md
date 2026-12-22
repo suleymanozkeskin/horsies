@@ -8,7 +8,7 @@ tags: [migration, strict-serde, 0.1.2, breaking-changes]
 
 ## What Changed
 
-0.1.2 lands the strict-serde redesign. The wire stops carrying class identity. Every parameter and return type must classify into a concrete shape; the decoder uses the declared type — not metadata embedded on the value — to materialize objects.
+0.1.2 makes serialization strict. The wire stops carrying class identity. Every parameter and return type must classify into a concrete shape; the decoder uses the declared type — not metadata embedded on the value — to materialize objects.
 
 This page lists every user-facing change against 0.1.1 and the mechanical fix for each.
 
@@ -178,7 +178,7 @@ The stored `result` column shape changed from the legacy `__task_result__` / `__
 }
 ```
 
-See [Serialization](../../internals/serialization) for the full envelope shape (including outputless workflow terminals).
+This is the envelope of 0.1.2. [Serialization](../../internals/serialization) describes the stored form of 0.9.0.
 
 ### Implications
 

@@ -523,3 +523,7 @@ pub fn idler_ref(id: horsies::WorkflowRunId) -> MemberRef {
 pub fn hold_ref(id: horsies::TaskRunId) -> TaskRef {
     isolated_caller_queued::Hold::ref_of(id)
 }
+
+pub fn checkpoint_ref(id: horsies::TaskRunId) -> TaskRef {
+    isolated_caller_queued::Checkpoint::ref_of(id)
+}

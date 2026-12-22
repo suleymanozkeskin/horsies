@@ -273,10 +273,22 @@ impl Child {
     async fn check_lost_wake_ups(&self, app: &Client, worker: &horsies::WorkerId) {
         match self {
             Child::Durable(run) => {
-                let _lost = invariants::check_lost_wake_ups(app, run, worker).await;
+                let _lost = invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await;
             }
             Child::Graph(run) => {
-                let _lost = invariants::check_lost_wake_ups(app, run, worker).await;
+                let _lost = invariants::check_lost_wake_ups_with(
+                    app,
+                    run,
+                    worker,
+                    invariants::LostWakeUpExpectation::allowing_no_loss(),
+                )
+                .await;
             }
         }
     }
@@ -450,6 +462,7 @@ async fn scenario(mode: Mode) {
         } else {
             children[name].cancel(&app, &reason).await
         };
+        // guarantee: W2
         assert!(
             matches!(applied, CommandOutcome::Applied { .. }),
             "{call} {name}: {applied:?}"
@@ -458,6 +471,7 @@ async fn scenario(mode: Mode) {
     for name in ["a5", "l3"] {
         let late = children[name].wait_text_with_bound(&app, END_BOUND).await;
         let expected = spec_of(name).text;
+        // guarantee: R48p
         assert_eq!(late, expected, "{name}: late child");
     }
     ledger::open_gate(&url, &program::gate_name("settle", "a1"))
@@ -466,6 +480,7 @@ async fn scenario(mode: Mode) {
     let end = wait_for_end(&app, &root, END_BOUND).await;
     let settlement = expected_settlement();
     match end {
+        // guarantee: D18p
         Ok(actual) => assert_eq!(actual, settlement, "settle_accounts end"),
         Err(failure) => panic!("settle_accounts end: {failure}"),
     }
@@ -475,13 +490,16 @@ async fn scenario(mode: Mode) {
         let child = &children[name];
         let expected = spec_of(name);
         let waited = child.wait_text_with_bound(&app, Duration::ZERO).await;
+        // guarantee: W8
         assert_eq!(waited, expected.text, "{name}: wait read");
         match child.state_end(&app).await {
             WorkflowRunStatus::Ended(ended) => {
+                // guarantee: D13p
                 assert_eq!(ended.end, expected.end, "{name}: state")
             }
             other => panic!("{name}: state {other}"),
         }
+        // guarantee: D57p
         assert_eq!(
             child.end_event_kind(&app).await,
             expected.end,
@@ -490,6 +508,7 @@ async fn scenario(mode: Mode) {
         let (step_text, facts) = child
             .step_text_and_facts(&app, &root, child_step(name))
             .await;
+        // guarantee: R52p
         assert_eq!(step_text, expected.text, "{name}: step outcome");
         let facts_end = match facts {
             StepFacts::Ended(ended) => ended.end,
@@ -572,6 +591,7 @@ async fn scenario(mode: Mode) {
         &invariants::attempts(&app, &settle_task).await,
         &killed_worker,
         "a1 step",
+        true,
     );
     assert_eq!(lost, 1, "the step of a1 lost {lost} attempts");
 
@@ -618,7 +638,13 @@ async fn scenario(mode: Mode) {
             }
         }
     }
-    let _lost_root = invariants::check_lost_wake_ups(&app, &root, &killed_worker).await;
+    let _lost_root = invariants::check_lost_wake_ups_with(
+        &app,
+        &root,
+        &killed_worker,
+        invariants::LostWakeUpExpectation::allowing_no_loss(),
+    )
+    .await;
     for child in children.values() {
         child.check_lost_wake_ups(&app, &killed_worker).await;
     }

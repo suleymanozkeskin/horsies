@@ -43,7 +43,7 @@ The run id of a fire is a UUIDv7 that the schedule name and the fire time decide
 - A fire by hand with `app.schedules.fire` for a fire time that the scheduler already fired gives `AlreadyFired` with the run of the first fire.
 - A schedule that is removed and made again under the same name finds the run of an earlier fire time of the same name. The result is `AlreadyFired`, not a second run.
 
-The origin of the run is `ScheduledFire(schedule, fire_time)`. A task reads it with `attempt.origin`. A durable function reads it with `ctx.origin()`. A graph builder reads it with `g.origin()`.
+The origin of the run is `ScheduledFire(schedule, fire_time)`. A task reads it with `attempt.origin` (Python and TypeScript) or `attempt.origin()` (Rust). A durable function reads it with `ctx.origin()`. A graph builder reads it with `g.origin()`.
 
 ## The Tick
 
@@ -90,21 +90,22 @@ A due fire time can produce no run. The fire record then holds the cause.
 
 | Cause | Meaning |
 |-------|---------|
-| `ID_RANGE_CLOSED` | The id range that holds the fire time is closed or does not exist. |
 | `RUN_LIMIT_FULL` | The target task has a run limit that refuses when it is full, and the limit has no free place. |
 | `QUEUE_NOT_SERVED_FOR_TASK_MODE` | A worker that serves the queue of the task has no seat for the mode of the task. |
 | `VALUE_OVER_REGISTERED_LIMIT` | The stored input is larger than the limit that the cluster registered. |
-| `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. |
+| `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. The metric label value of this cause is `FIRE_TIME_HELD_BY_ANOTHER_RUN`. |
+| `LIMIT_KEY_INVALID` | The stored input lacks the run limit key field of the target, or holds a key text that is not in its canonical form. |
+| `STORED_INPUT_UNREADABLE` | The stored input cannot be read. |
 
-A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
+A fire whose id range is not open yet is deferred: no refused row is written, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
 
-- `app.schedules.fires(name, page_size=...)` lists it as `FireRefused`.
+- `app.schedules.fires(name, page_size=...)` (Python form) lists it as `FireRefused`.
 - The feed gets a `ScheduleFireRefusedEvent`.
 - The metric `horsies_schedule_fires_refused_total` counts it by schedule and cause.
 
 ## Start-up Checks
 
-`horsies check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and `AsyncHorsies.create` refuses the definitions. See [CLI Reference](/horsies/cli/).
+`horsies check` validates the schedules without a database: the target is listed in `Definitions`, the name is not repeated, the input has the type of the target and fits the stored value limit, and `catch_up` is in range. A schedule that fails gives a problem, and the create call of the app refuses the definitions (Python: `AsyncHorsies.create`; Rust: `Client::create`). See [CLI Reference](/horsies/cli/).
 
 ## Stop
 

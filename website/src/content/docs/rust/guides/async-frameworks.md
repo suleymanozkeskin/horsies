@@ -62,7 +62,7 @@ pub async fn wait_for_order(app: &Client, run: &horsies::TaskRunRef<String, (), 
 
 ## State Over the Service
 
-- Build the client once in `main` with `Client::create(definitions, config)` and clone the `Client` handle into the router state. A running worker in the same process uses `app.serve().await` in its own task or binary.
+- Build the client once in `main` with `Client::create(definitions, config)` and share it in the router state as an `Arc<Client>`. A running worker in the same process uses `app.serve().await` in its own task or binary.
 - `app.serve().await` requires a config with a `Worker`; a sender-only client has no worker and calls only `send`, `start`, reads and commands.
 - Close the client when the service stops with `app.close().await`. There is no close on drop.
 - A handler may wait for a run with `app.wait(&run, max_wait)`; `Duration::ZERO` reads the current answer once. Do not wait for another run inside a task body: `attempt.app()` has no waits; compose tasks with a workflow instead.
@@ -70,8 +70,8 @@ pub async fn wait_for_order(app: &Client, run: &horsies::TaskRunRef<String, (), 
 ## Do Not Use Blocking Calls on a Runtime Thread
 
 The blocking forms of `horsies::blocking` block the calling thread until their answer is ready. On a thread where a
-tokio runtime is current they refuse the call with the `ASYNC_CONTEXT` reason instead of stalling the runtime. Use the
-async `Client` in a tokio or axum service. See [Blocking API](/horsies/rust/tasks/blocking-api/).
+tokio runtime is current the call is a defect: it panics with `HorsiesDefect` (subject `blocking <call>`) and runs
+nothing, instead of stalling the runtime. Use the async `Client` in a tokio or axum service. See [Blocking API](/horsies/rust/tasks/blocking-api/).
 
 The send outcomes and their reasons are on [Sending Tasks](/horsies/rust/tasks/sending-tasks/) and the shared
 [Errors Reference](/horsies/tasks/errors/). The client settings are on [App Config](/horsies/rust/configuration/app-config/).

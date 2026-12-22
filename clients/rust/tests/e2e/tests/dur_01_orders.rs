@@ -119,6 +119,7 @@ async fn read_ack(app: &Client, handle: &Signaled<PaymentAck>, order_id: &str) -
 
 /// crash_traceable: the one attempt ended `AttemptLostWithWorker`, ended by recovery, on the killed worker.
 fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject: &str) {
+    // guarantee: D01p
     assert_eq!(
         facts.len(),
         1,
@@ -129,16 +130,19 @@ fn lost_attempt_is_recovered(facts: &[AttemptFacts], worker: &WorkerId, subject:
         AttemptFacts::Ended(ended) => {
             match &ended.end {
                 AttemptEnd::EndedByHorsies { code, ended_by, .. } => {
+                    // guarantee: D21p
                     assert_eq!(
                         *code,
                         horsies::AttemptEndCode::BuiltIn(BuiltInCode::AttemptLostWithWorker),
                         "{subject}: {:?}",
                         ended.end
                     );
+                    // guarantee: D22p
                     assert_eq!(*ended_by, EndedBy::Recovery, "{subject}: {:?}", ended.end);
                 }
                 other => panic!("{subject}: {other:?}"),
             }
+            // guarantee: D05p
             assert_eq!(
                 &ended.worker, worker,
                 "{subject}: lost on {}, the killed worker is {worker}",
@@ -251,11 +255,13 @@ async fn scenario(mode: Mode) {
         .iter()
         .map(|start| start.key.as_str())
         .collect();
+    // guarantee: R14p
     assert_eq!(
         keys,
         vec!["D"],
         "only the ship body of D may have started at the kill (the cool-off of A or B ended before it): {ship_starts_at_kill:?}"
     );
+    // guarantee: D24p
     assert!(
         killed_pids.contains(&ship_starts_at_kill[0].pid),
         "the ship body of D did not run in the killed worker: {ship_starts_at_kill:?}"
@@ -280,6 +286,7 @@ async fn scenario(mode: Mode) {
 
     // The outcomes, from the scenario's specification.
     match ends.remove("A") {
+        // guarantee: D25p
         Some(Ok(shipment)) => assert_eq!(
             shipment,
             Shipment {
@@ -289,6 +296,7 @@ async fn scenario(mode: Mode) {
         other => panic!("order A: {other:?}"),
     }
     match ends.remove("B") {
+        // guarantee: D36p
         Some(Err(WaitError::Failed(error))) => assert_eq!(
             error,
             OrderError::ShippingFailed {
@@ -298,6 +306,7 @@ async fn scenario(mode: Mode) {
         other => panic!("order B: {other:?}"),
     }
     match ends.remove("C") {
+        // guarantee: P8-2
         Some(Err(WaitError::Failed(error))) => assert_eq!(
             error,
             OrderError::PaymentExpired {
@@ -311,6 +320,7 @@ async fn scenario(mode: Mode) {
             // The body returned the lost ship step (`RunStop::from(lost)`): its cause is the failed outcome of the
             // step.
             horsies::DurableRunEndReason::FailedOutcomeReturned(returned) => {
+                // guarantee: RR4
                 assert!(
                     matches!(returned.cause, horsies::ReturnedOutcome::FailedOutcome(_)),
                     "order D: {returned:?}"
@@ -398,8 +408,18 @@ async fn scenario(mode: Mode) {
     invariants::check_effects_once(&url, &expected_effects()).await;
     invariants::check_body_starts(&url, &expected_body_starts()).await;
     check_attempts_match_ledger(&url, &attempts, &[]).await;
-    invariants::check_tokens_grow(&url, "reserve", &[]).await;
-    invariants::check_tokens_grow(&url, "ship", &[]).await;
+    let reserve_attempts: BTreeMap<String, Vec<AttemptFacts>> = attempts
+        .iter()
+        .filter(|run| run.label.0 == "reserve")
+        .map(|run| (run.label.1.clone(), run.attempts.clone()))
+        .collect();
+    let ship_attempts: BTreeMap<String, Vec<AttemptFacts>> = attempts
+        .iter()
+        .filter(|run| run.label.0 == "ship")
+        .map(|run| (run.label.1.clone(), run.attempts.clone()))
+        .collect();
+    invariants::check_tokens_grow_with_keys(&url, "reserve", &[], &reserve_attempts).await;
+    invariants::check_tokens_grow_with_keys(&url, "ship", &[], &ship_attempts).await;
 
     // crash_traceable: D's ship attempt; no wake-up end names another worker than the killed one.
     let ship_d = attempts_of(&app, "ship", task_runs[&("ship", "D")].clone()).await;
@@ -419,7 +439,13 @@ async fn scenario(mode: Mode) {
         other => panic!("the outcome of the ship step of D: {other:?}"),
     }
     for run in runs.values() {
-        invariants::check_lost_wake_ups(&app, run, &killed_worker).await;
+        invariants::check_lost_wake_ups_with(
+            &app,
+            run,
+            &killed_worker,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
     }
 
     // A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
@@ -472,7 +498,15 @@ async fn scenario(mode: Mode) {
 
     // signals_once, and the reply of each paid order (the ack carries a time between the signal and the end).
     for order_id in ["A", "B", "D"] {
-        invariants::check_signals_once(&app, &runs[order_id], &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(
+            &app,
+            &runs[order_id],
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
         let ack = read_ack(&app, &handles[order_id], order_id).await;
         let events = invariants::history(&app, &runs[order_id]).await;
         let accepted_at = events

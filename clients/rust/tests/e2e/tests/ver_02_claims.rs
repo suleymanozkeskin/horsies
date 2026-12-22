@@ -107,6 +107,7 @@ async fn scenario(mode: Mode) {
         .queues()
         .pause(INTAKE_QUEUE_NAME, "hold R3 in front of intake")
         .await;
+    // guarantee: D31p
     assert!(
         matches!(&paused, CommandOutcome::Applied { .. }),
         "{paused:?}"
@@ -139,18 +140,24 @@ async fn scenario(mode: Mode) {
     // difference, and not R3, whose journal ends in step 1.
     match app_reordered.ops().replay_test(100).await {
         Ok(ReplayAnswer::ReplayFoundProblems { groups, .. }) => {
+            // guarantee: D32p
             assert_eq!(groups.len(), 1, "{groups:?}");
             let group = &groups[0];
+            // guarantee: D44p
             assert_eq!(group.workflow_name, "ver02_claim_flow", "{group:?}");
+            // guarantee: C25p
             assert_eq!(group.workflow_version, 1, "{group:?}");
+            // guarantee: C27p
             assert_eq!(group.total, 3, "{group:?}");
             let group_runs: HashSet<_> = group.runs.iter().cloned().collect();
             let expected: HashSet<_> = PAST_BOTH_STEPS
                 .iter()
                 .map(|claim| runs[*claim].id().clone())
                 .collect();
+            // guarantee: R45p
             assert_eq!(group_runs, expected, "{group:?}");
             for needle in ["step 2", "ver02_assess", "ver02_review"] {
+                // guarantee: R40p
                 assert!(
                     group.first_difference.contains(needle),
                     "{}",
@@ -202,11 +209,13 @@ async fn scenario(mode: Mode) {
         let run = runs.get(claim).expect("claim run");
         let quarantine =
             wait_quarantined(&app, run, &format!("{claim} quarantined by build 2")).await;
+        // guarantee: R41p
         assert_eq!(
             quarantine.reason,
             QuarantineReason::JournalMismatch,
             "{claim}: {quarantine:?}"
         );
+        // guarantee: X12p
         assert!(
             quarantine.detail.contains("step 2"),
             "{claim}: {}",
@@ -483,7 +492,15 @@ async fn scenario(mode: Mode) {
             1,
             "{claim}: {causes:?}"
         );
-        invariants::check_signals_once(&app, run, &[SignalDelivery::Delivered]).await;
+        invariants::check_signals_once(
+            &app,
+            run,
+            &[(
+                SignalDelivery::Delivered,
+                invariants::SignalResolution::Consumed,
+            )],
+        )
+        .await;
     }
     let r3_events = invariants::history(&app, runs.get(R3).expect("R3 run")).await;
     assert!(

@@ -82,6 +82,13 @@ async fn scenario(mode: Mode) {
         check_root_cancelled_by_operator(&app, batch).await;
         check_cancelled_children(&app, batch).await;
         let causes = invariants::state_causes(&app, &batch.root).await;
+        // guarantee: D18p
+        // guarantee: D66p
+        // guarantee: G20
+        // guarantee: R31p
+        // guarantee: R32p
+        // guarantee: W3
+        // guarantee: W4
         assert!(
             causes.contains(&StateChangeCause::EndingByOperatorCancel),
             "{}: {causes:?}",

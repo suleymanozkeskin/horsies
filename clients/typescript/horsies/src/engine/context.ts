@@ -208,6 +208,7 @@ import type {
   ChangeOfApi,
   ChangeToken,
   ChildAtParentEnd,
+  ChildPending,
   ChildStepReleased,
   CommandNotAllowedInState,
   CommandOnOwnRun,
@@ -329,6 +330,9 @@ export interface PendingInternal<A> extends Pending<A> {
   readonly _outputSchema: Schema<unknown>;
   readonly _declaredErrors: readonly AnyErrorDefinition[];
 }
+
+/** Internal metadata carried by a `ChildPending` child handle: the pending of the child, with its run ref. */
+export interface ChildPendingInternal<A, R> extends ChildPending<A, R>, PendingInternal<A> {}
 
 interface SignalArrivalInternal {
   readonly _waitKind: "SIGNAL" | "END_REQUEST";
@@ -2186,12 +2190,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     workflow: DurableFunctionDefinition<I, O, E>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, E, ChildStepEndReason> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<DurableChildOutcome<O, E>>>;
+  ): Promise<ChildPending<DurableChildOutcome<O, E>, DurableRunRef<I, O, E>>>;
   startChild<I, O>(
     workflow: GraphDefinition<I, O>,
     input: NoInfer<I>,
     options: ChildOptions<I, O, never, ChildStepEndReason | EndJoinNotMet> & { readonly whenParentEnds: ChildAtParentEnd },
-  ): Promise<Pending<GraphChildOutcome<O>>>;
+  ): Promise<ChildPending<GraphChildOutcome<O>, GraphRunRef<I, O>>>;
   async startChild<I, O, E>(
     workflow: WorkflowDefinition<I, O, E>,
     input: NoInfer<I>,
@@ -2201,7 +2205,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       readonly priority?: number | undefined;
       readonly endHooks?: readonly EndHook<never>[] | undefined;
     },
-  ): Promise<Pending<unknown>> {
+  ): Promise<ChildPending<unknown, unknown>> {
     // SAFETY: runtime check and wire contract guarantee this narrowed type.
     const def = workflow as unknown as AnyWorkflowDefInternal;
     const plainInput = encodedOrDefect(encodeSchemaBytes(def._signature.input, input), "ctx.step", "the step input");
@@ -2221,13 +2225,24 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     });
 
     const ans = await this.#dispatch(call, decodeCtxStartChildAnswer, "START");
+    const childId = ans.childWorkflowRunId;
 
-    return this.#makePending<unknown>(
-      ans,
-      // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
-      def._signature.output as Schema<unknown>,
-      def._signature.errors ?? [],
-    );
+    if (childId === null) {
+      throw new HorsiesDefect("ctx.startChild", "core fact missing: the child handle names no child workflow run id");
+    }
+
+    const run = workflow.ref(makeWorkflowRunIdFromUuid(childId));
+    const pending: ChildPendingInternal<unknown, unknown> = {
+      ...this.#makePending<unknown>(
+        ans,
+        // SAFETY: schema runtime validator guarantees the value conforms to the declared type.
+        def._signature.output as Schema<unknown>,
+        def._signature.errors ?? [],
+      ),
+      run,
+    };
+
+    return Object.freeze(pending);
   }
 
   // ---- Recorded writes: a recorded call answers no passing fault and no lost reply (a replay handles them) ----

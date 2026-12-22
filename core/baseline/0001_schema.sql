@@ -1723,8 +1723,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3
                                           -- STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5
                                           -- STEP_NOT_IN_STEP_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8
-                                          -- GRAPH_BUILDER_NOT_ON_WORKER (a child or a root start), 9
-                                          -- WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
+                                          -- unused, 9 WAKE_UP_END_NOT_RECORDED, 10
+                                          -- NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
                                           -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
                                           -- OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16

@@ -423,13 +423,31 @@ fn an_attempt_sequence_fails_on_an_open_attempt() {
     check_span_sequence(&[open], "planted");
 }
 
+fn retry_on_other_worker() -> AttemptSpan {
+    let mut second = span(2, 6, 7, 9, SpanEnd::Completed);
+    second.worker = "worker-2".to_owned();
+    second
+}
+
 #[test]
 fn a_lost_attempt_then_a_retry_gives_one_loss() {
     let spans = [
         span(1, 0, 1, 5, lost(EndedBy::Recovery)),
-        span(2, 6, 7, 9, SpanEnd::Completed),
+        retry_on_other_worker(),
     ];
-    assert_eq!(check_lost_spans(&spans, "worker-1", "planted"), 1);
+    assert_eq!(check_lost_spans(&spans, "worker-1", "planted", true), 1);
+}
+
+#[test]
+#[should_panic(expected = "was not gone")]
+fn a_retry_after_a_recovery_loss_on_the_same_worker_fails() {
+    check_span_sequence(
+        &[
+            span(1, 0, 1, 5, lost(EndedBy::Recovery)),
+            span(2, 6, 7, 9, SpanEnd::Completed),
+        ],
+        "planted",
+    );
 }
 
 #[test]
@@ -442,6 +460,7 @@ fn a_loss_that_the_worker_wrote_fails() {
         ],
         "worker-1",
         "planted",
+        true,
     );
 }
 
@@ -451,10 +470,11 @@ fn a_loss_on_another_worker_fails() {
     check_lost_spans(
         &[
             span(1, 0, 1, 5, lost(EndedBy::Recovery)),
-            span(2, 6, 7, 9, SpanEnd::Completed),
+            retry_on_other_worker(),
         ],
         "worker-2",
         "planted",
+        true,
     );
 }
 
@@ -465,6 +485,7 @@ fn a_last_attempt_that_is_a_loss_fails() {
         &[span(1, 0, 1, 5, lost(EndedBy::Recovery))],
         "worker-1",
         "planted",
+        true,
     );
 }
 
@@ -478,6 +499,7 @@ fn an_earlier_attempt_that_was_released_at_a_drain_fails() {
         ],
         "worker-1",
         "planted",
+        true,
     );
 }
 
@@ -755,4 +777,34 @@ async fn kill_child_kills_a_child_of_the_worker_and_refuses_a_process_that_is_no
     assert!(workers.close().expect("close").is_empty());
     let _removed = std::fs::remove_dir_all(&logs);
     scenario.finish().expect("no leak");
+}
+
+// --- the effect ledger fence and the attempt starts
+
+#[tokio::test]
+async fn refusals_pass_on_a_refused_stale_write() {
+    let scenario = scratch("st_refusals").await;
+    plant_effect(&scenario.url, "ship", "A", 2).await;
+    ledger::apply_effect_at(&scenario.url, "ship", "A", &facts(1, 1))
+        .await
+        .expect("a stale write");
+    let refused = invariants::check_refusals(&scenario.url, &[("ship", "A", 1)]).await;
+    assert_eq!(refused.len(), 1);
+    scenario.finish().expect("no leak");
+}
+
+#[tokio::test]
+#[should_panic(expected = "refused stale writes differ")]
+async fn refusals_fail_when_a_refusal_is_missing() {
+    let scenario = scratch("st_refusals_missing").await;
+    invariants::check_refusals(&scenario.url, &[("ship", "A", 1)]).await;
+}
+
+#[tokio::test]
+#[should_panic(expected = "is not an attempt of the run")]
+async fn attempt_starts_fail_when_a_body_start_names_no_attempt() {
+    let scenario = scratch("st_attempt_starts").await;
+    plant_start(&scenario.url, "ship", "A", 2, 6).await;
+    let starts = invariants::ledger_starts(&scenario.url, Some("ship")).await;
+    invariants::check_attempt_starts(&starts, &[], "planted");
 }

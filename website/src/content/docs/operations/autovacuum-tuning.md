@@ -1,6 +1,6 @@
 ---
 title: Autovacuum Tuning
-section: python
+section: shared
 summary: The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up.
 related: [../configuration/remote-postgres, ../internals/database-schema, deployment-topology]
 tags: [operations, autovacuum, postgres, maintenance]
@@ -9,6 +9,16 @@ tags: [operations, autovacuum, postgres, maintenance]
 # Autovacuum Tuning
 
 The queue tables of horsies are rewritten many times between a send and an end. Every rewrite leaves a dead row. PostgreSQL removes dead rows with autovacuum. The default trigger of autovacuum (50 dead rows plus 20 % of the live rows) is too slow for a table that churns.
+
+## Client Forms
+
+The schema and the server setting are the same for every client. Only the command that reads the setting differs.
+
+| Python | TypeScript | Rust |
+|--------|------------|------|
+| `horsies check <module:app> --live` | `horsies check ./setup.ts --live` | `<binary> check --live` (the binary calls `horsies::cli::run(client)`) |
+
+The same check is a call: `app.ops.check_live()` in Python, `app.ops.checkLive()` in TypeScript, `app.ops().check_live()` in Rust. The commands in the text of this page are the Python commands.
 
 ## What the Schema Sets
 
@@ -54,7 +64,7 @@ WHERE schemaname = 'horsies' AND relname LIKE 'horsies_%'
 ORDER BY n_dead_tup DESC;
 ```
 
-A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. Look for old `xact_start` values in `pg_stat_activity`. `horsies check --live` reports a session that sits idle in a transaction as `IDLE_TRANSACTION_TIMEOUT_OFF` when the server has no limit for it.
+A table whose `dead_ratio` stays above its trigger with an old `last_autovacuum` has a starved autovacuum (cost limits, too few workers), or a long transaction pins the oldest visible row. Look for old `xact_start` values in `pg_stat_activity`. `horsies check --live` reports a server with no idle-in-transaction limit as `IDLE_TRANSACTION_TIMEOUT_OFF`.
 
 The storage parameters of a table, as the server holds them:
 

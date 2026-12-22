@@ -94,6 +94,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           const killedWorker = await harness.liveWorkerId(app, first.pid);
           const started = await harness.whenRangeOpen(() => app.start(prog.onboardTenant, TENANT));
 
+          // guarantee: W1
           assert.equal(started.kind, "STARTED", inspect(started, { depth: 3 }));
 
           if (started.kind !== "STARTED") {
@@ -155,6 +156,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             invariants.pairKey("seed", "t1:db"),
             invariants.pairKey("seed", "t1:cache"),
           ]) {
+            // guarantee: W11
             assert.ok(atKill.has(required), `the killed worker did not run ${required}: ${JSON.stringify([...atKill])}`);
           }
 
@@ -164,6 +166,7 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           await ledger.openGate(url, SERVICE_GATE);
           const end = await invariants.waitWorkflow(app, root, END_BOUND);
 
+          // guarantee: D02p
           assert.deepEqual(end, EXPECTED_ROOT);
 
           // outcome_everywhere: every run of the tree reads its end through its own wait and state, and the parent's
@@ -182,9 +185,11 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
           await invariants.checkWorkflowEnd(app, provision, "COMPLETED", EXPECTED_PROVISION);
           const rootNode = await app.step(root, 3, prog.provision);
 
+          // guarantee: D57p
           assert.equal(rootNode.kind, "FOUND", JSON.stringify(rootNode));
 
           if (rootNode.kind === "FOUND") {
+            // guarantee: T08p
             assert.deepEqual(rootNode.value.outcome, EXPECTED_PROVISION);
           }
 
@@ -192,19 +197,23 @@ describe("CMP-02 tenant onboarding three levels deep through a worker kill", () 
             const service = services.get(name);
             const migrate = migrates.get(name);
 
+            // guarantee: W8
             assert.ok(service !== undefined && migrate !== undefined, `missing runs of ${name}`);
             await invariants.checkWorkflowEnd(app, service, "COMPLETED", expectedService(name));
             await invariants.checkWorkflowEnd(app, migrate, "COMPLETED", expectedMigrate(name));
             const node = await app.step(provision, `svc_${name}`, prog.configureService);
 
+            // guarantee: D15p
             assert.equal(node.kind, "FOUND", JSON.stringify(node));
 
             if (node.kind === "FOUND") {
+              // guarantee: D21p
               assert.deepEqual(node.value.outcome, expectedService(name));
             }
 
             const step = await app.step(service, 4, prog.migrate);
 
+            // guarantee: D28p
             assert.equal(step.kind, "FOUND", JSON.stringify(step));
 
             if (step.kind === "FOUND") {
