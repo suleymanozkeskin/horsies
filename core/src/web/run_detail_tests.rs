@@ -2,23 +2,25 @@
 //! runs that the engine drives: a parent that waits for child runs, and a
 //! durable function that publishes, waits for a signal and has an end hook.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::db_tests::{get, handler_of, handler_on};
+use super::db_tests::{get, handler_on, handler_with_codec};
 use super::time_text::{task_run_text, workflow_run_text};
 use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::broker::workflow_reads::{StepSelector, WorkflowStepReadOutcome};
-use crate::client::client_core::tests::empty_definitions;
-use crate::core::config::app_databases::AppDatabasesManifest;
-use crate::core::value_codec::ValueCodec;
-use crate::operations::wire::families::sends::test_support::client_with_definitions_and_codec;
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    StartWorkflowItemOutcome, WorkflowStartItem,
+};
+use crate::core::task::SendOnce;
+use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
@@ -254,14 +256,15 @@ async fn hook_task_run(h: &GraphTestHarness, run: Uuid) -> String {
     }
 }
 
-#[tokio::test]
-async fn a_published_value_is_read_with_the_codec_of_the_app_that_serves_the_page() {
-    let h = claim_harness().await;
-    let run = h.start_graph("dur.claim", 1, b"{}").await;
-    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+/// Runs the next turn of `dur.claim` with `body` in an app whose values
+/// `codec` seals.
+async fn turn_with_codec<F>(h: &GraphTestHarness, codec: &Arc<dyn ValueCodec>, body: F)
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
     let begun = h.begin_next_wake_up_of("dur.claim").await;
     let options = DurableRunOptions {
-        codec: Arc::clone(&codec),
+        codec: Arc::clone(codec),
         ..DurableRunOptions::for_test_url(h.db.url())
     };
     let _report = run_durable_wake_up(
@@ -269,18 +272,19 @@ async fn a_published_value_is_read_with_the_codec_of_the_app_that_serves_the_pag
         StatementLog::Off,
         &begun,
         &options,
-        claim_body,
+        body,
     )
     .await
     .expect("the turn runs");
-    let no_app_database =
-        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set");
-    let with_the_codec = handler_of(client_with_definitions_and_codec(
-        h.db.url(),
-        no_app_database,
-        empty_definitions(),
-        codec,
-    ));
+}
+
+#[tokio::test]
+async fn a_published_value_is_read_with_the_codec_of_the_app_that_serves_the_page() {
+    let h = claim_harness().await;
+    let run = h.start_graph("dur.claim", 1, b"{}").await;
+    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    turn_with_codec(&h, &codec, claim_body).await;
+    let with_the_codec = handler_with_codec(h.db.url(), codec);
     let without_it = handler_on(h.db.url());
 
     let shown = detail_of(&with_the_codec, run).await;
@@ -294,5 +298,85 @@ async fn a_published_value_is_read_with_the_codec_of_the_app_that_serves_the_pag
         unreadable["published_values"][0]["value"],
         json!({"kind": "unreadable"})
     );
+    h.teardown().await;
+}
+
+/// A codec whose key was destroyed: it reads no value any more.
+struct DestroyedKey;
+
+impl ValueCodec for DestroyedKey {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// Starts `dur.claim` with the run key `key`, sealed by `codec`.
+async fn start_with_key(h: &GraphTestHarness, key: &str, codec: &dyn ValueCodec) -> Uuid {
+    let mut item = WorkflowStartItem::new(
+        "dur.claim",
+        Some(1),
+        h.workflow_class_id,
+        b"{\"secret\":1}".to_vec(),
+    );
+    item.once = Some(SendOnce {
+        key: key.to_owned(),
+        keep_micros: None,
+    });
+    let config = PrepareWorkflowStartConfig {
+        codec: Some(codec),
+        ..PrepareWorkflowStartConfig::default()
+    };
+    let prepared = prepare_workflow_start(&item, &config).expect("prepare the start");
+    let started = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("start the run");
+    match started.item {
+        StartWorkflowItemOutcome::Started {
+            workflow_run_id, ..
+        } => workflow_run_id,
+        other => panic!("expected Started, got {other:?}"),
+    }
+}
+
+/// A body that ends at once with a result.
+fn ends_at_once(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    let end = DurableBodyResult::Completed(b"\"secret result\"".to_vec());
+    Box::pin(std::future::ready(Ok(end)))
+}
+
+/// The key shows as its text, and as erased when the codec lost its key. The
+/// sealed result stays a size in both apps: the page never decodes it.
+#[tokio::test]
+async fn the_key_of_a_run_is_read_with_the_codec_of_the_app_that_serves_the_page() {
+    let h = claim_harness().await;
+    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    let run = start_with_key(&h, "claim-R7", codec.as_ref()).await;
+    turn_with_codec(&h, &codec, ends_at_once).await;
+    let reads_the_key = handler_with_codec(h.db.url(), codec);
+    let lost_the_key = handler_with_codec(h.db.url(), Arc::new(DestroyedKey));
+
+    let shown = detail_of(&reads_the_key, run).await;
+    let erased = detail_of(&lost_the_key, run).await;
+
+    let facts = |detail: &Value| {
+        let names = ["idempotency_key", "idempotency_key_erased", "result"];
+        members(&json!([detail["run"]]), &names)
+    };
+    let sealed_result = json!({"kind": "stored", "bytes": "\"secret result\"".len()});
+    assert_eq!(
+        facts(&shown),
+        [json!(["claim-R7", false, sealed_result.clone()])]
+    );
+    assert_eq!(facts(&erased), [json!([null, true, sealed_result])]);
     h.teardown().await;
 }

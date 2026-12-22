@@ -2,6 +2,7 @@
 //! schema gate on a database with no schema, and the 503 answer of a database
 //! that cannot be reached (and the read that follows its return).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,12 +14,19 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::client::client_core::tests::empty_definitions;
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::operations::wire::families::sends::test_support::client_on;
+use crate::core::task::SendOnce;
+use crate::core::value_codec::ValueCodec;
+use crate::operations::wire::families::sends::test_support::{
+    client_on, client_with_definitions_and_codec,
+};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
 use crate::worker::task_path_fault_tests::TaskFaultProxy;
+use crate::workflow_engine::port_tests::support::XorCodec;
 
 /// The longest that one request may take while the database is cut: the
 /// pool's own bound for a unit of work, with slack for the retries inside it.
@@ -31,6 +39,18 @@ pub(super) const ALLOWED: AccessGrant = AccessGrant {
 
 pub(super) fn handler_on(url: &str) -> WebHandler {
     handler_of(client_on(url))
+}
+
+/// The handler of an app whose values `codec` seals.
+pub(super) fn handler_with_codec(url: &str, codec: Arc<dyn ValueCodec>) -> WebHandler {
+    let no_app_database =
+        AppDatabasesManifest::try_from(BTreeMap::new()).expect("no app database is a valid set");
+    handler_of(client_with_definitions_and_codec(
+        url,
+        no_app_database,
+        empty_definitions(),
+        codec,
+    ))
 }
 
 /// The handler of the app of `client`.
@@ -142,12 +162,24 @@ async fn cancel(handler: &WebHandler, id: Uuid) -> (StatusCode, serde_json::Valu
 }
 
 pub(super) async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
-    let item = TaskSendItem::new(
+    let item = plain_task_item(fx);
+    send_item(fx, &item, &PrepareSendConfig::default()).await
+}
+
+fn plain_task_item(fx: &TaskSendFixture) -> TaskSendItem {
+    TaskSendItem::new(
         "plain_task",
         fx.period_14d_class,
         b"{\"secret\":1}".to_vec(),
-    );
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    )
+}
+
+async fn send_item(
+    fx: &TaskSendFixture,
+    item: &TaskSendItem,
+    config: &PrepareSendConfig<'_>,
+) -> Uuid {
+    let prepared = prepare_task_send(item, config).expect("prepare");
     let sent = send_task(
         &fx.core,
         StatementLog::Off,
@@ -161,6 +193,30 @@ pub(super) async fn send_plain_task(fx: &TaskSendFixture) -> Uuid {
         SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
         other => panic!("expected Sent, got {other:?}"),
     }
+}
+
+/// The view of a task run does not show its key, and the read of the run
+/// decodes it: a key that the codec of the app sealed must not fail the view.
+#[tokio::test]
+async fn a_task_run_with_a_sealed_key_has_a_detail() {
+    let fx = TaskSendFixture::new().await;
+    let codec: Arc<dyn ValueCodec> = Arc::new(XorCodec::new(0xA5));
+    let mut item = plain_task_item(&fx);
+    item.once = Some(SendOnce {
+        key: "order-17".to_owned(),
+        keep_micros: None,
+    });
+    let config = PrepareSendConfig {
+        codec: Some(codec.as_ref()),
+        ..PrepareSendConfig::default()
+    };
+    let id = send_item(&fx, &item, &config).await;
+    let handler = handler_with_codec(fx.pool.url(), codec);
+
+    let (status, body) = get(&handler, &format!("/api/tasks/{id}")).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["run"]["task_name"], "plain_task", "{body}");
 }
 
 #[tokio::test]

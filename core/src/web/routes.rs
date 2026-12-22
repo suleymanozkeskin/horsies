@@ -12,6 +12,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use axum::extract::{Path, RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -46,7 +48,7 @@ use crate::workflow_engine::quarantine::list::{
 };
 
 use super::app::{open_pools_of, WebState};
-use super::codec::WebPresenceCodec;
+use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
 use super::view::{
@@ -221,7 +223,7 @@ async fn task_detail(
     let connected = state.connect().await?;
     let pools = open_pools_of(&connected)?;
     let pool = pools.main();
-    let codec = WebPresenceCodec;
+    let codec = RunDetailCodec::new(Arc::clone(connected.codec()));
     let detail = match read_task_run_detail(pool, LOG, task_run_id, None, Some(&codec), None)
         .await
         .map_err(|error| task_read_error(&error))?
@@ -346,9 +348,10 @@ async fn workflow_detail(
     let connected = state.connect().await?;
     let pools = open_pools_of(&connected)?;
     let pool = pools.main();
+    let codec = RunDetailCodec::new(Arc::clone(connected.codec()));
     let detail = found_run(
         run_id,
-        read_workflow_run(pool, LOG, run_id, None, Some(&WebPresenceCodec)).await,
+        read_workflow_run(pool, LOG, run_id, None, Some(&codec)).await,
     )?;
     let location = WorkflowRunLocation {
         workflow_run_id: run_id,
