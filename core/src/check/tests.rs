@@ -96,10 +96,10 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
             .filter(|code| code.location_kind() == kind)
             .count()
     };
-    assert_eq!(count(K::Definition), 70);
+    assert_eq!(count(K::Definition), 72);
     assert_eq!(count(K::Body), 25);
     assert_eq!(count(K::Node), 21);
-    assert_eq!(count(K::Configuration), 19);
+    assert_eq!(count(K::Configuration), 20);
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);
     assert_eq!(count(K::RemovedFromThisBuild), 4);
