@@ -7,7 +7,8 @@
 //! - The engine of the form: a durable function runs its body from the
 //!   child app by name and version; a graph runs the graph engine, which
 //!   calls the graph builder of the child app for the version at the
-//!   run's first wake-up (a version with no builder quarantines the run).
+//!   run's first wake-up; a version with no builder is a defect of the
+//!   client, so the child fails loud.
 //!   The builder runs in the user code phase of the wake-up, the rest of
 //!   the graph engine in its database phase.
 //! - A durable wake-up may linger: the engine keeps its claim at a suspend
