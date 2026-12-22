@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
@@ -66,7 +67,31 @@ def records_twice_blocking(ctx: horsies.WorkflowContext, which: str) -> horsies.
     return horsies.Ok('woke up')
 
 
-RECORDS = horsies.Definitions(workflows=(records_twice, records_twice_blocking))
+def end_the_program() -> str:
+    """What a parser of a command line does with an argument that it does not know."""
+    raise SystemExit(2)
+
+
+@horsies.durable_function('takes_an_exit', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK)
+async def takes_an_exit(ctx: horsies.AsyncWorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+    """Takes the `SystemExit` of its recorded function and goes on."""
+    with contextlib.suppress(SystemExit):
+        _ = await ctx.record(end_the_program)
+    await ctx.sleep(timedelta(minutes=1))
+    return horsies.Ok(which)
+
+
+@horsies.durable_function(
+    'takes_an_exit_blocking', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK
+)
+def takes_an_exit_blocking(ctx: horsies.WorkflowContext, which: str) -> horsies.WorkflowResult[str]:
+    with contextlib.suppress(SystemExit):
+        _ = ctx.record(end_the_program)
+    ctx.sleep(timedelta(minutes=1))
+    return horsies.Ok(which)
+
+
+RECORDS = horsies.Definitions(workflows=(records_twice, records_twice_blocking, takes_an_exit, takes_an_exit_blocking))
 BODIES = [records_twice, records_twice_blocking]
 
 
@@ -118,6 +143,21 @@ async def test_a_recorded_value_over_the_size_limit_is_refused_in_every_wake_up(
     assert isinstance(first, horsies.Err), str(first)[:200]
     assert (first.error.code, first.error.field) == (horsies.InvalidCallCode.VALUE_TOO_LARGE, 'compute'), first
     assert replayed == first
+
+
+@pytest.mark.parametrize('body', [takes_an_exit, takes_an_exit_blocking], ids=['async', 'blocking'])
+async def test_a_recorded_function_that_ends_the_program_holds_the_run_also_when_the_body_takes_the_exit(
+    db_url: str, body: horsies.DurableFunction[str, str, Never]
+) -> None:
+    runtime = await open_runtime(RECORDS, db_url)
+    async with runtime:
+        started = await runtime.app.start(body, 'went on')
+        assert isinstance(started, horsies.Started), started
+        await run_idle(runtime)
+        state = await run_state_of(runtime, started.run)
+    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
+    assert 'SystemExit' in state.quarantine.detail, state.quarantine
 
 
 async def test_a_recorded_value_that_does_not_fit_the_return_type_of_its_function_holds_the_run_as_unreadable(

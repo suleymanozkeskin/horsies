@@ -924,7 +924,7 @@ class AsyncWorkflowContext:
         slot = begin_ans.slot
         try:
             val = compute()
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
@@ -1768,7 +1768,7 @@ class WorkflowContext:
         slot = begin_ans.slot
         try:
             val = compute()
-        except Exception as exc:
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
             f_meta, f_values = wc.encode_ctx_record_finish(
                 wc.CtxRecordFinishReq(
                     slot=slot,
