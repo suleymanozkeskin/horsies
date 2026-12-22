@@ -419,9 +419,6 @@ async def two_at_once(ctx: horsies.AsyncWorkflowContext, count: int) -> horsies.
     return horsies.Ok(count + sum(isinstance(answer, horsies.HorsiesDefect) for answer in answers))
 
 
-@pytest.mark.xfail(
-    strict=True, reason='the core refuses the second call and keeps nothing of it, so a body that catches it completes'
-)
 async def test_two_calls_of_a_body_at_the_same_time_hold_the_run_also_when_the_body_catches_the_refusal(
     db_url: str,
 ) -> None:
@@ -432,6 +429,8 @@ async def test_two_calls_of_a_body_at_the_same_time_hold_the_run_also_when_the_b
         await run_idle(runtime)
         state = await run_state_of(runtime, started.run)
     assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
+    assert 'while another context call runs' in state.quarantine.detail, state.quarantine
 
 
 # --- commands that change nothing

@@ -1,8 +1,13 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of each way that a durable body can end: a value, a declared error, a
-//! failed step, and each kind of panic. The async form and the blocking form of one body end the run the same way.
+//! failed step, and each kind of panic. The async form and the blocking form of one body end the run the same way. A
+//! body that handles the refusal of a second call at the same time does not end its run.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
+use std::any::Any;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
+use std::task::Poll;
 use std::time::Duration;
 
 use horsies::{
@@ -138,6 +143,46 @@ impl BlockingDurableFunction for BlockingEnds {
     }
 }
 
+/// The answer of `call`, or the payload of the panic that it raised.
+async fn caught<F: Future>(call: F) -> Result<F::Output, Box<dyn Any + Send>> {
+    let mut call = std::pin::pin!(call);
+    std::future::poll_fn(move |context| {
+        match std::panic::catch_unwind(AssertUnwindSafe(|| call.as_mut().poll(context))) {
+            Ok(Poll::Ready(answer)) => Poll::Ready(Ok(answer)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => Poll::Ready(Err(payload)),
+        }
+    })
+    .await
+}
+
+/// Makes a second call while the first one runs, and handles its refusal: the body goes on as if nothing happened.
+/// Gives whether the second call was refused.
+async fn handled_second_call(ctx: &WorkflowContext) -> bool {
+    let (_now, second) = tokio::join!(ctx.now(), caught(ctx.new_id()));
+    second.is_err()
+}
+
+struct HandlesARefusedCall;
+
+#[horsies::workflow]
+impl DurableFunction for HandlesARefusedCall {
+    const NAME: &'static str = "ends_handles_a_refused_call";
+    const VERSION: u16 = 1;
+    type Input = i64;
+    type Output = bool;
+    type Error = horsies::NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+            .waits_on(Breaks::definition())
+    }
+
+    async fn run(ctx: WorkflowContext, _input: i64) -> Result<bool, RunStop<horsies::NoError>> {
+        Ok(handled_second_call(&ctx).await)
+    }
+}
+
 fn started<R: std::fmt::Debug, N: std::fmt::Debug, M: std::fmt::Debug>(
     outcome: StartOutcome<R, N, M>,
 ) -> R {
@@ -211,4 +256,31 @@ async fn each_end_of_a_durable_body_ends_the_run_the_same_way_in_both_forms() {
             of_async.len()
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_handles_the_refusal_of_a_second_call_at_the_same_time_is_quarantined() {
+    let database = TestDatabase::create().await;
+    let answer: Result<String, TestRuntimeReason> = TestRuntime::run(
+        Definitions::new()
+            .task::<Breaks>()
+            .durable_function::<HandlesARefusedCall>(),
+        TestSettings::new(database.url().to_owned()),
+        async |runtime| {
+            let run = started(runtime.app().start(HandlesARefusedCall::call(1)).await);
+            let _steps = runtime.run_until_idle(100).await.expect("idle");
+            Ok(
+                match runtime.app().state(&run).await.expect("a state").state {
+                    WorkflowRunStatus::Quarantined(held) => {
+                        format!("{:?}: {}", held.quarantine.reason, held.quarantine.detail)
+                    }
+                    _ => panic!("the run is not held"),
+                },
+            )
+        },
+    )
+    .await;
+    let held = answer.expect("scope");
+    assert!(held.starts_with("WorkflowCodeRaised: "), "{held}");
+    assert!(held.contains("while another context call runs"), "{held}");
 }

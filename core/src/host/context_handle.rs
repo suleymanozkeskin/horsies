@@ -271,6 +271,14 @@ impl ContextCell {
         }
     }
 
+    /// Keeps the refusal of a call that began while another call of the body
+    /// runs. The run quarantines with it, whatever the body does next: a body
+    /// that handles the refusal would go on beside a call whose place in the
+    /// journal another replay can give to the refused one.
+    fn keep_second_call(&self, refused: &CallWhileAnotherRuns) {
+        let _seen_by_the_body = self.observe_failure(refused.body_error());
+    }
+
     /// Notes a suspend, a call after the suspend, and a stop.
     fn observe_suspending(&self, error: &DurableBodyError) {
         match error {
@@ -399,9 +407,14 @@ impl DurableContextHandle {
 
     /// Takes the latch of a context call.
     ///
-    /// Errors: [`CallWhileAnotherRuns`] when a call holds it.
+    /// Errors: [`CallWhileAnotherRuns`] when a call holds it. The seal of the
+    /// context keeps the refusal, so the run quarantines also when the body
+    /// handles it. The call that runs goes on to its end.
     pub fn begin_call(&self) -> Result<CallInFlight, CallWhileAnotherRuns> {
-        self.inner.latch.begin_call()
+        self.inner
+            .latch
+            .begin_call()
+            .inspect_err(|refused| self.inner.keep_second_call(refused))
     }
 
     /// Whether a context call is in flight.

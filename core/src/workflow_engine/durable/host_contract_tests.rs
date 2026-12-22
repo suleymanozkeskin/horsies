@@ -249,6 +249,79 @@ async fn a_synchronous_read_while_a_call_runs_meets_the_latch() {
     ));
 }
 
+/// A body that handles the refusal of a second call, and then calls again and
+/// returns a value, does not complete: the refusal ended the wake-up, and the
+/// later call records nothing.
+#[tokio::test]
+async fn a_body_that_handles_the_refusal_of_a_second_call_is_quarantined_and_records_no_more() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let (first, second) = tokio::join!(ctx.now(), ctx.new_id());
+            first.expect("the first call runs to its end");
+            let _handled = second.expect_err("the second call meets the latch");
+            let _again = ctx
+                .new_id()
+                .await
+                .expect_err("a later call gets the refusal again");
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let recorded = DurableStepKind::RecordedValue.to_db_code();
+    assert_eq!(
+        journal(&fx, run)
+            .await
+            .iter()
+            .map(|row| (row.0, row.1))
+            .collect::<Vec<_>>(),
+        vec![(1, recorded)],
+        "the step of the first call, and no other"
+    );
+}
+
+/// The same for a synchronous read: a body that handles its refusal does not
+/// complete.
+#[tokio::test]
+async fn a_body_that_handles_the_refusal_of_a_synchronous_read_is_quarantined() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let (call, read) = tokio::join!(ctx.now(), async { ctx.segment_steps_left() });
+            call.expect("the call runs to its end");
+            let _handled = read.expect_err("the read meets the latch");
+            Ok(DurableBodyResult::Completed(b"ok".to_vec()))
+        })
+    };
+    let report = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    let raised = QuarantineReason::WorkflowCodeRaised.to_db_code();
+    assert_eq!(quarantine_of(&fx, run).await, (3, Some(raised)));
+}
+
 /// A body that drops its awaitable: the call still commits, the latch
 /// releases, the next call proceeds, and the replay gives the same journal.
 #[tokio::test]

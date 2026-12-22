@@ -44,6 +44,7 @@ const slowTask = defineTask({
 const CASES = h.enumOf([
   "STEPS_LEFT_WHILE_A_CALL_RUNS",
   "NEW_SEGMENT_WHILE_A_CALL_RUNS",
+  "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL",
   "RECORD_OVER_THE_LIMIT",
   "RECORD_OF_A_CHANGED_TYPE",
   "THROWS_A_MESSAGE_THAT_IS_AN_OBJECT",
@@ -91,6 +92,20 @@ async function whileACallRuns<T>(ctx: WorkflowContext, call: () => T): Promise<T
   return call();
 }
 
+/** Makes a call while another one runs, and handles its refusal: the body goes on as if nothing happened. */
+async function handledSecondCall(ctx: WorkflowContext): Promise<string> {
+  const first = ctx.now();
+
+  const second = await ctx.newId().then(
+    () => "ANSWERED",
+    () => "REFUSED",
+  );
+
+  await first;
+
+  return second;
+}
+
 /** The recorded value is a text at the first wake-up; the next wake-up reads it with another schema. */
 let recordedAsText = true;
 
@@ -134,6 +149,8 @@ const DEFINITIONS = Definitions({
           return segment.kind === "OK" ? segment.value : ok(segment.error.kind);
         }
 
+        case "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL":
+          return ok(await handledSecondCall(ctx));
         case "RECORD_OVER_THE_LIMIT": {
           const recorded = await ctx.record(h.string(), () => OVER_THE_RECORD_LIMIT);
 
@@ -195,7 +212,7 @@ async function quarantineOfCase(rt: TestRuntime, how: h.infer<typeof CASES>): Pr
 }
 
 describe("a durable body that breaks a rule of its context", () => {
-  for (const how of ["STEPS_LEFT_WHILE_A_CALL_RUNS", "NEW_SEGMENT_WHILE_A_CALL_RUNS"] as const) {
+  for (const how of ["STEPS_LEFT_WHILE_A_CALL_RUNS", "NEW_SEGMENT_WHILE_A_CALL_RUNS", "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL"] as const) {
     test(`${how}: the run is quarantined and the detail names the call that still runs`, { timeout: TEST_TIMEOUT_MS }, async () => {
       await onRuntime("guards_latch", async (rt) => {
         const quarantine = await quarantineOfCase(rt, how);
