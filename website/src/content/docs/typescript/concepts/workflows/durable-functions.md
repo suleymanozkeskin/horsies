@@ -413,11 +413,12 @@ The tables of a database step are in the horsies database, and the database role
 |----------|-------------|----------|
 | Returns `ok(value)` | Commit | Ends `COMPLETED` with the value. |
 | Returns a declared error, throws, or runs past its `timeout` | Roll back | Ends with that error. When the `retry` policy of the task lists the code, the body runs again in a new transaction. |
-| Loses its connection, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
+| Returns after a refused call or a failed statement of its transaction | Roll back | Ends with `STEP_TRANSACTION_ABORTED`. A `retry` policy can list the code. |
+| Loses its connection, meets a deadlock or a serialization failure, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
 
 So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
 
-A deadlock and a serialization failure throw in the body as each failed statement does, and the step ends `UNHANDLED_EXCEPTION`. The writes of the body rolled back, so a new attempt is safe. For a body that can meet one, list the code in the policy: `retry: Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(1), on: ["UNHANDLED_EXCEPTION"] })`.
+A deadlock and a serialization failure (SQLSTATE class 40) throw in the body as each failed statement does. The step uses no attempt for them, whatever the body does next: the next wake-up runs the body again. You need no retry policy for them.
 
 The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its `timeout` (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the `timeout` below `wakeUpTimeLimit` of the worker, 60 seconds by default: `horsies check` does not compare the two for a database step.
 
