@@ -1280,7 +1280,7 @@ promise = "A workflow node task row has a fixed id minted by the engine, `retain
 id = "H1"
 area = "History and retention"
 status = "released"
-promise = "A terminal task record lives at least its retention class period (7 days by default); once its range closes and the period passes, the range is dropped with its partition, or a leaf pinned by an open run is purged row by row."
+promise = "A terminal task record lives at least the period of its retention class after its end (7 days by default). A range is dropped with its partition once the period has passed since it closed; a range that an open run pins, or that closed late, is purged row by row."
 
 [[promises]]
 id = "H2"
@@ -1330,7 +1330,7 @@ promise = "A reservation for a key lasts while the task is live, and the window 
 id = "H9"
 area = "History and retention"
 status = "released"
-promise = "A workflow run and every run of its tree live at least the period of the root version's workflow retention class after the range closes (`closed_at + period`); a tree with an open member is neither dropped nor purged."
+promise = "A workflow run and every run of its tree live at least the period of the root version's workflow retention class after the last of them ended; a tree with an open member is neither dropped nor purged. The purge works on a range that an open run pins, and on a range that closed late."
 
 [[promises]]
 id = "H10"
@@ -2272,7 +2272,7 @@ promise = "A quarantined run can be cancelled."
 id = "R34p"
 area = "The shared run"
 status = "planned"
-promise = "During PAUSED, timers, signals and change waits resolve; a call that starts new work suspends without starting work; no new work starts; running steps finish."
+promise = "During PAUSED, timers, signals and change waits resolve; a call that starts new work suspends without starting work; no new work starts; running steps finish. A wake-up that begins while the run is paused records the timers, signals and steps that ended, and does not run the code of the run."
 
 [[promises]]
 id = "R35p"

@@ -348,6 +348,8 @@ pub struct ReplayCursor {
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
     armed_suspend: Option<DurableSuspendSignal>,
+    /// The body stands at an inline step whose retry is not due yet.
+    before_inline_retry: bool,
     new_steps_recorded: i32,
 }
 
@@ -384,6 +386,7 @@ impl ReplayCursor {
             recorded_outcomes,
             cancelled_step_causes: HashMap::new(),
             armed_suspend: None,
+            before_inline_retry: false,
             new_steps_recorded: 0,
         }
     }
@@ -463,6 +466,18 @@ impl ReplayCursor {
     /// return will be detected as `DURABLE_SUSPEND_SWALLOWED`.
     pub fn arm_suspend(&mut self, signal: DurableSuspendSignal) {
         self.armed_suspend = Some(signal);
+    }
+
+    /// Arms the suspension of a body that stands at an inline step whose retry
+    /// is not due yet.
+    pub(super) fn arm_suspend_before_inline_retry(&mut self, signal: DurableSuspendSignal) {
+        self.before_inline_retry = true;
+        self.arm_suspend(signal);
+    }
+
+    /// Whether the body stands at an inline step whose retry is not due yet.
+    pub(super) fn stands_before_inline_retry(&self) -> bool {
+        self.before_inline_retry
     }
 
     /// Verifies that no suspension signal was previously armed and swallowed.

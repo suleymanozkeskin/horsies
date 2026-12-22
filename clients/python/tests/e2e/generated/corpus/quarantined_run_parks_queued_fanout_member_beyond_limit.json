@@ -1,0 +1,147 @@
+{
+  "case": {
+    "events": [
+      {
+        "kind": {
+          "path": "r",
+          "running_steps": "LET_RUNNING_STEPS_FINISH",
+          "t": "CancelRun"
+        },
+        "t": "Event",
+        "window": 1
+      }
+    ],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "shared_async",
+    "program": {
+      "body": [
+        {
+          "label": "L1",
+          "limit": "per_creating_run",
+          "t": "StartStepList",
+          "works": [
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s1.m0",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s1.m1",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s1.m2",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s1.m3",
+              "script": [
+                {
+                  "code": "ERR_B",
+                  "t": "ScriptDeclaredError"
+                }
+              ],
+              "t": "Work"
+            },
+            {
+              "hook": false,
+              "palette_task": "gen_task_fanout",
+              "path": "r.s1.m4",
+              "script": [
+                {
+                  "t": "ScriptOk"
+                }
+              ],
+              "t": "Work"
+            }
+          ]
+        },
+        {
+          "kind": "queued",
+          "on_fail": {
+            "code": "ERR_C",
+            "t": "OnFailReturnErr"
+          },
+          "t": "RunStep",
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.s2",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        }
+      ],
+      "ending": {
+        "t": "BodyRaises"
+      },
+      "path": "r",
+      "t": "Durable",
+      "version": 2
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93ade6",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "/cause",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "effects_once",
+      "subject_kind": "queued PATH"
+    },
+    {
+      "difference": null,
+      "engine_code": null,
+      "invariant": "bodies_bounded",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "quarantined_run_parks_queued_fanout_member_beyond_limit",
+  "reason": "D17p, D34p: the fifth member waits for one of the four places. When the body raises first, the member keeps its state with no attempt until the cancel ends it (seed 73997200870).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "/cause",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}
