@@ -5447,7 +5447,7 @@ where
 
     // Quarantine immediately if Phase 1 detected an unrecorded older wake-up defect (code 15).
     if let Some(detail) = quarantine_defect {
-        quarantine_durable_run(
+        let written = quarantine_durable_run(
             &pool,
             log,
             begun,
@@ -5456,6 +5456,12 @@ where
             Some(&options.notice_pump),
         )
         .await?;
+        if let QuarantineWrite::StateKept(state) = written {
+            panic!(
+                "phase-1 quarantine of {:?} kept state {state:?}",
+                detail.reason()
+            );
+        }
         return Ok(DurableWakeUpReport {
             outcome: DurableTurnOutcome::Quarantined {
                 reason: detail.reason(),
@@ -5523,7 +5529,7 @@ where
                 &format!("failed to decode durable run input: {err}"),
             );
             let reason = detail.reason();
-            quarantine_durable_run(
+            let written = quarantine_durable_run(
                 &pool,
                 log,
                 begun,
@@ -5532,6 +5538,12 @@ where
                 Some(&options.notice_pump),
             )
             .await?;
+            if let QuarantineWrite::StateKept(state) = written {
+                panic!(
+                    "input quarantine of {:?} kept state {state:?}",
+                    detail.reason()
+                );
+            }
             return Ok(DurableWakeUpReport {
                 outcome: DurableTurnOutcome::Quarantined {
                     reason,
@@ -5631,7 +5643,7 @@ where
             segment: loaded_segment,
         }),
         Err(DurableBodyError::Quarantine(detail)) => {
-            quarantine_durable_run(
+            let written = quarantine_durable_run(
                 &pool,
                 log,
                 begun,
@@ -5640,11 +5652,15 @@ where
                 Some(&options.notice_pump),
             )
             .await?;
+            let outcome = Box::pin(settle_quarantine_write(
+                &ctx,
+                written,
+                detail.reason(),
+                total_steps_recorded,
+            ))
+            .await?;
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason: detail.reason(),
-                    steps_recorded: total_steps_recorded,
-                },
+                outcome,
                 segment: loaded_segment,
             })
         }
@@ -5719,7 +5735,7 @@ where
                 &format!("uncaught new_segment error: {err}"),
             );
             let reason = detail.reason();
-            quarantine_durable_run(
+            let written = quarantine_durable_run(
                 &pool,
                 log,
                 begun,
@@ -5728,11 +5744,15 @@ where
                 Some(&options.notice_pump),
             )
             .await?;
+            let outcome = Box::pin(settle_quarantine_write(
+                &ctx,
+                written,
+                reason,
+                total_steps_recorded,
+            ))
+            .await?;
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason,
-                    steps_recorded: total_steps_recorded,
-                },
+                outcome,
                 segment: loaded_segment,
             })
         }
@@ -5740,7 +5760,7 @@ where
             let detail =
                 QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &cause.to_string());
             let reason = detail.reason();
-            quarantine_durable_run(
+            let written = quarantine_durable_run(
                 &pool,
                 log,
                 begun,
@@ -5749,11 +5769,15 @@ where
                 Some(&options.notice_pump),
             )
             .await?;
+            let outcome = Box::pin(settle_quarantine_write(
+                &ctx,
+                written,
+                reason,
+                total_steps_recorded,
+            ))
+            .await?;
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason,
-                    steps_recorded: total_steps_recorded,
-                },
+                outcome,
                 segment: loaded_segment,
             })
         }
@@ -5764,7 +5788,7 @@ where
             let detail =
                 QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, seen.as_str());
             let reason = detail.reason();
-            quarantine_durable_run(
+            let written = quarantine_durable_run(
                 &pool,
                 log,
                 begun,
@@ -5773,11 +5797,15 @@ where
                 Some(&options.notice_pump),
             )
             .await?;
+            let outcome = Box::pin(settle_quarantine_write(
+                &ctx,
+                written,
+                reason,
+                total_steps_recorded,
+            ))
+            .await?;
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason,
-                    steps_recorded: total_steps_recorded,
-                },
+                outcome,
                 segment: loaded_segment,
             })
         }
@@ -5788,7 +5816,7 @@ where
         }) => {
             // Check for swallowed suspend or unconsumed steps BEFORE failing the run!
             if let Err(mismatch) = ctx.cursor.verify_body_return_complete() {
-                quarantine_durable_run(
+                let written = quarantine_durable_run(
                     &pool,
                     log,
                     begun,
@@ -5797,11 +5825,15 @@ where
                     Some(&options.notice_pump),
                 )
                 .await?;
+                let outcome = Box::pin(settle_quarantine_write(
+                    &ctx,
+                    written,
+                    mismatch.reason(),
+                    total_steps_recorded,
+                ))
+                .await?;
                 return Ok(DurableWakeUpReport {
-                    outcome: DurableTurnOutcome::Quarantined {
-                        reason: mismatch.reason(),
-                        steps_recorded: total_steps_recorded,
-                    },
+                    outcome,
                     segment: loaded_segment,
                 });
             }
@@ -5831,7 +5863,7 @@ where
             // CRITICAL: Check for swallowed suspend signal (user caught Suspend and returned Ok)
             // OR early return with unconsumed recorded steps!
             if let Err(mismatch) = ctx.cursor.verify_body_return_complete() {
-                quarantine_durable_run(
+                let written = quarantine_durable_run(
                     &pool,
                     log,
                     begun,
@@ -5840,11 +5872,15 @@ where
                     Some(&options.notice_pump),
                 )
                 .await?;
+                let outcome = Box::pin(settle_quarantine_write(
+                    &ctx,
+                    written,
+                    mismatch.reason(),
+                    total_steps_recorded,
+                ))
+                .await?;
                 return Ok(DurableWakeUpReport {
-                    outcome: DurableTurnOutcome::Quarantined {
-                        reason: mismatch.reason(),
-                        steps_recorded: total_steps_recorded,
-                    },
+                    outcome,
                     segment: loaded_segment,
                 });
             }
@@ -6033,7 +6069,7 @@ where
                                 &format!("new_segment refused at commit: {other}"),
                             );
                             let reason = detail.reason();
-                            quarantine_durable_run(
+                            let written = quarantine_durable_run(
                                 &pool,
                                 log,
                                 begun,
@@ -6042,11 +6078,15 @@ where
                                 Some(&options.notice_pump),
                             )
                             .await?;
+                            let outcome = Box::pin(settle_quarantine_write(
+                                &ctx,
+                                written,
+                                reason,
+                                total_steps_recorded,
+                            ))
+                            .await?;
                             Ok(DurableWakeUpReport {
-                                outcome: DurableTurnOutcome::Quarantined {
-                                    reason,
-                                    steps_recorded: total_steps_recorded,
-                                },
+                                outcome,
                                 segment: loaded_segment,
                             })
                         }
@@ -7216,6 +7256,38 @@ fn turn_outcome_of_end_write(
             DurableTurnOutcome::RunEndedInAnotherState
         }
         WorkflowRunEndWrite::LostClaim => DurableTurnOutcome::LostClaim,
+    }
+}
+
+/// Settles a durable quarantine write: a reason of an active run that met a
+/// paused or ending run kept the state and quarantined nothing, so the run
+/// goes on by its policy (a paused run yields, an ending run drains); every
+/// other write quarantines the run.
+async fn settle_quarantine_write(
+    ctx: &DurableContext,
+    written: QuarantineWrite,
+    reason: QuarantineReason,
+    steps_recorded: i32,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    match written {
+        QuarantineWrite::StateKept(WorkflowRunState::Paused) => {
+            settle_run_not_active(ctx, HeldRunNotActive::Paused, steps_recorded).await
+        }
+        QuarantineWrite::StateKept(WorkflowRunState::Ending) => {
+            settle_run_not_active(ctx, HeldRunNotActive::Ending, steps_recorded).await
+        }
+        QuarantineWrite::StateKept(other) => panic!(
+            "durable run {}: a quarantine reason kept state {other:?}; only a paused or an ending run refuses a reason of an active run",
+            ctx.wake_up.workflow_run_id()
+        ),
+        QuarantineWrite::Quarantined(_)
+        | QuarantineWrite::AlreadyQuarantined(_)
+        | QuarantineWrite::AlreadyEnded(_)
+        | QuarantineWrite::LostClaim
+        | QuarantineWrite::RunAbsent => Ok(DurableTurnOutcome::Quarantined {
+            reason,
+            steps_recorded,
+        }),
     }
 }
 

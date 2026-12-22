@@ -177,6 +177,7 @@ pub(crate) async fn quarantine_by_wake_up(
         QuarantineWrite::Quarantined(current) => current,
         other @ (QuarantineWrite::AlreadyQuarantined(_)
         | QuarantineWrite::AlreadyEnded(_)
+        | QuarantineWrite::StateKept(_)
         | QuarantineWrite::LostClaim
         | QuarantineWrite::RunAbsent) => panic!("expected Quarantined, got {other:?}"),
     }

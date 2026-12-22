@@ -19,7 +19,12 @@
 //! - paused: quarantined while paused, with the pause kept (the crash limit,
 //!   an unreadable record, a wake-up end not recorded);
 //! - ending: quarantined while ending, with the intended end and the ending
-//!   policy kept (the same three reasons).
+//!   policy kept (the same three reasons);
+//! - a reason of an active run only (a raising code, a step start and the
+//!   other active-run reasons) that meets a paused or ending run writes
+//!   nothing and keeps the run's state: a command can move a run to paused or
+//!   ending while its wake-up still runs, and the wake-up's raise must not
+//!   quarantine it then.
 //!
 //! Every transaction that lifts a quarantine deletes the current quarantine
 //! row: an unblock, a cancel or a fail (`workflow_engine::lifecycle`), the
@@ -260,6 +265,9 @@ pub enum QuarantineWrite {
     AlreadyQuarantined(CurrentQuarantine),
     /// The run has ended; nothing was written.
     AlreadyEnded(WorkflowRunState),
+    /// A reason of an active run met a paused or ending run: nothing was
+    /// written and the run keeps this state.
+    StateKept(WorkflowRunState),
     /// The wake-up no longer holds the claim; nothing was written.
     LostClaim,
     /// No run row; nothing was written.
@@ -271,9 +279,7 @@ pub enum QuarantineWrite {
 /// Errors: a failed statement or an undecodable row ([`BrokerError`]).
 ///
 /// Panics (defects, with the run and the cause): a detail whose stored form
-/// is outside the column bound; a reason that cannot stop the run's state (a
-/// reason of an active run met by a paused or an ending run); an answer
-/// outside the function's contract.
+/// is outside the column bound; an answer outside the function's contract.
 pub(crate) async fn quarantine_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -371,13 +377,16 @@ pub(crate) fn decode_quarantine_answer(
         "ALREADY_ENDED" => QuarantineWrite::AlreadyEnded(state()),
         "LOST_CLAIM" => QuarantineWrite::LostClaim,
         "RUN_ABSENT" => QuarantineWrite::RunAbsent,
-        "REASON_NOT_ALLOWED_IN_STATE" => panic!(
-            "quarantine of workflow run {run_id}: reason {:?} cannot stop a run in state {:?}; \
-             only the crash limit, an unreadable record or a wake-up end not recorded stop a paused \
-             or an ending run",
-            request.detail.reason(),
-            state(),
-        ),
+        "REASON_NOT_ALLOWED_IN_STATE" => {
+            let kept = state();
+            assert!(
+                matches!(kept, WorkflowRunState::Paused | WorkflowRunState::Ending),
+                "quarantine of workflow run {run_id}: the function refused reason {:?} in state {kept:?}; \
+                 only a paused or an ending run refuses a reason of an active run",
+                request.detail.reason(),
+            );
+            QuarantineWrite::StateKept(kept)
+        }
         other => panic!(
             "quarantine of workflow run {run_id}: unknown answer status {other:?} of horsies_quarantine_workflow_run"
         ),
