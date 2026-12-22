@@ -347,7 +347,7 @@ fn a_call_whose_value_the_codec_refused_quarantines_the_run_as_a_value_that_does
                 detail: detail.to_owned(),
             },
             "ctx.reply is refused: the value codec refused the reply value: \
-             the key service is down (INPUT_REFUSED)",
+             the key service is down (PAYLOAD_REFUSED)",
         ),
     ] {
         let expected = QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, text);
