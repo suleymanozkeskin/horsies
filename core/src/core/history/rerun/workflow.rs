@@ -28,6 +28,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATED};
+use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -49,7 +50,7 @@ use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{decode_stored_bytes, ValueCodec};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec};
 use crate::core::value_codec::{ValueCodecError, ValueErased};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
@@ -70,12 +71,14 @@ use crate::workflow_engine::start_statement::{
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 mod caller;
+mod in_step;
 
 pub(crate) use caller::{
     prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
     write_workflow_rerun_in_caller,
 };
 pub use caller::{CallerRerunWriteError, CallerWorkflowRerunOutcome};
+pub(crate) use in_step::prepare_workflow_rerun_in_tx;
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
 pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;
@@ -264,6 +267,26 @@ impl RerunSource {
             form: self.form(),
         }
     }
+
+    /// What the stored input of the source is, with its codec context. Pure.
+    fn input_form(&self) -> StoredInputForm {
+        let owner = StoredInputOwner {
+            workflow_run_id: self.location.workflow_run_id,
+            root_workflow_run_id: self.root_workflow_run_id,
+            origin: self.origin,
+            segment: self.segment,
+            schedule_name: self.schedule_name.as_deref(),
+        };
+        owner.input_form()
+    }
+
+    /// The error of a stored input that cannot be decoded now. Pure.
+    fn input_not_decoded(&self, cause: String) -> WorkflowRerunError {
+        WorkflowRerunError::SourceInputNotDecoded {
+            source_run: self.location.workflow_run_id,
+            cause,
+        }
+    }
 }
 
 /// The key of the run limit of a rerun, from the scope of its limit and the
@@ -417,24 +440,51 @@ async fn read_rerun_source(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let absent_id = (location.workflow_run_id, location.retention_class_id);
-    let read = match workflow_run_leaves_in(&mut tx, log, location, deadline).await? {
-        None => SourceRead::Absent(
-            classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Missing, deadline)
-                .await?,
-        ),
-        Some(leaves) => match read_source_row_in(&mut tx, log, &leaves.run, location, deadline)
-            .await?
-        {
-            Some(row) => SourceRead::Found(Box::new(decode_source(&row, location)?)),
-            None => SourceRead::Absent(
-                classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Present, deadline)
-                    .await?,
-            ),
-        },
-    };
+    let read = look_for_source_in(&mut tx, log, location, deadline).await?;
     roll_back(tx, deadline).await?;
-    Ok(read)
+    let leaf = match read {
+        SourceRow::Found(row) => {
+            return Ok(SourceRead::Found(Box::new(decode_source(&row, location)?)));
+        }
+        SourceRow::Absent(leaf) => leaf,
+    };
+    // A second transaction: a missing leaf ends the first one.
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
+    let reason = classify_absent_run_in(&mut tx, log, absent_id, leaf, deadline).await?;
+    roll_back(tx, deadline).await?;
+    Ok(SourceRead::Absent(reason))
+}
+
+/// The row of a rerun's source, or the state of the leaf that has none.
+enum SourceRow {
+    Found(Row),
+    Absent(LeafPresence),
+}
+
+/// Looks for the row of the source in the leaf of its id. Retention can drop
+/// the leaf between the look at the leaf and the read of its row: the leaf is
+/// then missing, and `tx` is aborted.
+async fn look_for_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<SourceRow, BrokerError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(SourceRow::Absent(LeafPresence::Missing));
+    };
+    match read_source_row_in(tx, log, &leaves.run, location, deadline).await {
+        Ok(Some(row)) => Ok(SourceRow::Found(row)),
+        Ok(None) => Ok(SourceRow::Absent(LeafPresence::Present)),
+        Err(failure) if is_undefined_table(&failure) => {
+            Ok(SourceRow::Absent(LeafPresence::Missing))
+        }
+        Err(failure) => Err(BrokerError::from(failure)),
+    }
 }
 
 async fn read_source_row_in(
@@ -443,7 +493,7 @@ async fn read_source_row_in(
     run_leaf: &str,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<Row>, BrokerError> {
+) -> Result<Option<Row>, StatementFailure> {
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
@@ -557,35 +607,56 @@ async fn source_plain_input(
     codec: Option<&dyn ValueCodec>,
     source: &RerunSource,
 ) -> Result<Vec<u8>, WorkflowRerunError> {
-    let source_run = source.location.workflow_run_id;
-    let not_decoded =
-        |cause: String| WorkflowRerunError::SourceInputNotDecoded { source_run, cause };
-    let owner = StoredInputOwner {
-        workflow_run_id: source_run,
-        root_workflow_run_id: source.root_workflow_run_id,
-        origin: source.origin,
-        segment: source.segment,
-        schedule_name: source.schedule_name.as_deref(),
-    };
-    match owner.input_form() {
+    match source.input_form() {
         StoredInputForm::SubjectReference => {
-            match resolve_end_hook_input_text(pool, log, &source.stored_input, codec).await? {
-                Ok(text) => Ok(text),
-                Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(
-                    WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceInputErased(erased)),
-                ),
-                Err(other) => Err(not_decoded(other.to_string())),
-            }
+            let reference = &source.stored_input;
+            let text = resolve_end_hook_input_text(pool, log, reference, codec).await?;
+            plain_input_of_reference(source, text)
         }
-        StoredInputForm::Value(context) => {
-            match decode_stored_bytes(codec, &source.stored_input, &context) {
-                Ok(plain) => Ok(plain),
-                Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
-                    WorkflowRerunRefusal::SourceInputErased(erased),
-                )),
-                Err(other) => Err(not_decoded(other.to_string())),
-            }
+        StoredInputForm::Value(context) => plain_input_of_value(source, codec, &context),
+    }
+}
+
+/// The plain input of the source, a hook workflow run, from the read `text` of
+/// the end that its stored input refers to. Pure.
+///
+/// Errors: an erased value, or a value that cannot be decoded now.
+fn plain_input_of_reference(
+    source: &RerunSource,
+    text: Result<Vec<u8>, EndHookInputTextError>,
+) -> Result<Vec<u8>, WorkflowRerunError> {
+    match text {
+        Ok(text) => Ok(text),
+        Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(WorkflowRerunError::Refused(
+            WorkflowRerunRefusal::SourceInputErased(erased),
+        )),
+        Err(other @ EndHookInputTextError::ValueNotDecoded { .. }) => {
+            Err(source.input_not_decoded(other.to_string()))
         }
+    }
+}
+
+/// The plain input of the source from its stored value under `context`. Pure.
+///
+/// Errors: an erased value, or a value that cannot be decoded now.
+fn plain_input_of_value(
+    source: &RerunSource,
+    codec: Option<&dyn ValueCodec>,
+    context: &CodecContext,
+) -> Result<Vec<u8>, WorkflowRerunError> {
+    match decode_stored_bytes(codec, &source.stored_input, context) {
+        Ok(plain) => Ok(plain),
+        Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
+            WorkflowRerunRefusal::SourceInputErased(erased),
+        )),
+        Err(
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }),
+        ) => Err(source.input_not_decoded(other.to_string())),
     }
 }
 

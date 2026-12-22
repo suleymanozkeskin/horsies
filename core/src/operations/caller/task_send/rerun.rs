@@ -3,6 +3,9 @@
 //!
 //! The source run is read on the client's own pool before the caller's
 //! statements, so the caller's transaction never locks the old source leaf.
+//! A database step reads it on its own transaction
+//! ([`RerunTaskRunInCaller::apply_in_tx`]): in an isolated child process that
+//! transaction holds the only connection.
 
 #![deny(
     clippy::too_many_lines,
@@ -154,6 +157,38 @@ impl RerunTaskRunInCaller {
         }
     }
 
+    /// Runs this rerun on the open transaction `tx` of a database step: the
+    /// read of the source, the route priority pair and the write, with no
+    /// other connection. A source that cannot be rerun is a refusal of the
+    /// call.
+    ///
+    /// Panics (a defect) on an outbox call: a step runs on the horsies
+    /// database.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut crate::db::Transaction<'_>,
+        log: crate::broker::core_rows::StatementLog,
+        codec: &dyn crate::core::value_codec::ValueCodec,
+        deadline: crate::db::WorkDeadline,
+    ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
+        use crate::core::history::rerun::caller::OwnTransaction;
+        use crate::core::history::rerun::rerun_in::prepare_task_rerun_in_tx;
+        use crate::core::history::rerun::steps::rerun_send_config;
+
+        let site = caller_site(CallName::Rerun);
+        let RerunSource::Prepared(rerun) = self.source else {
+            panic!("RerunTaskRunInCaller: a database step has no outbox call")
+        };
+        let config = rerun_send_config(codec);
+        let outcome = prepare_task_rerun_in_tx(tx, log, rerun.request(), &config, deadline)
+            .await
+            .map_err(|error| error.failure(&site))?;
+        let prepared = ready_rerun(outcome, &rerun)?;
+        let mut own = OwnTransaction::new(tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        write_on_horsies(&mut run, &prepared, self.app_database, self.origin).await
+    }
+
     async fn apply_prepared<T: CallerTransaction>(
         rerun: RerunTaskRun,
         target: PreparedRerunTarget,
@@ -172,38 +207,18 @@ impl RerunTaskRunInCaller {
         let config = PrepareSendConfig::default().with_codec(codec);
         let request = rerun.request();
         let inline = matches!(database, CallerDatabase::Horsies) && request.once.is_none();
-        let prepared = match prepare_task_rerun_on_pool(pool, log, request, &config, inline)
+        let outcome = prepare_task_rerun_on_pool(pool, log, request, &config, inline)
             .await
-            .map_err(|error| error.failure(&prelude))?
-        {
-            PrepareTaskRerunOutcome::Ready(prepared) => *prepared,
-            PrepareTaskRerunOutcome::Refused(refusal) => {
-                return Err(rerun_refusal_failure(
-                    refusal,
-                    rerun.new_run(),
-                    CallCopy::First,
-                ));
-            }
-        };
-        let payload = to_rerun_command_payload(&prepared);
-        let lineage = prepared.lineage;
+            .map_err(|error| error.failure(&prelude))?;
+        let prepared = ready_rerun(outcome, &rerun)?;
         let mut run = CallerRun::new(caller);
         match &database {
             CallerDatabase::Horsies => {
-                let outcome = rerun_in_caller_with_origin(
-                    &mut run,
-                    app_database,
-                    prepared.command_id,
-                    &payload,
-                    SendMode::Fresh,
-                    origin,
-                )
-                .await
-                .map_err(|error| error.failure(&site))?;
-                Ok(outcome
-                    .map(|outcome| CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage))))
+                write_on_horsies(&mut run, &prepared, app_database, origin).await
             }
             CallerDatabase::App(outbox) => {
+                let payload = to_rerun_command_payload(&prepared);
+                let lineage = prepared.lineage;
                 outbox_rerun_with_origin(&mut run, outbox, prepared.command_id, &payload, origin)
                     .await
                     .map(|call| queued(CallerRerunAnswer::Queued { lineage, call }))
@@ -211,6 +226,48 @@ impl RerunTaskRunInCaller {
             }
         }
     }
+}
+
+/// The prepared rerun of `outcome`. Pure.
+///
+/// Errors: the refusal of a source that cannot be rerun.
+fn ready_rerun(
+    outcome: PrepareTaskRerunOutcome,
+    rerun: &RerunTaskRun,
+) -> Result<Box<crate::core::history::rerun::PreparedTaskRerun>, crate::refusal::Failure> {
+    match outcome {
+        PrepareTaskRerunOutcome::Ready(prepared) => Ok(prepared),
+        PrepareTaskRerunOutcome::Refused(refusal) => Err(rerun_refusal_failure(
+            refusal,
+            rerun.new_run(),
+            CallCopy::First,
+        )),
+    }
+}
+
+/// Writes the rerun `prepared` on the caller's transaction `run` on the horsies
+/// database: inline when it has no key, held when it has one.
+async fn write_on_horsies<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    prepared: &crate::core::history::rerun::PreparedTaskRerun,
+    app_database: AppDatabaseName,
+    origin: HeldCallOrigin,
+) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
+    let payload = to_rerun_command_payload(prepared);
+    let lineage = prepared.lineage;
+    rerun_in_caller_with_origin(
+        run,
+        app_database,
+        prepared.command_id,
+        &payload,
+        SendMode::Fresh,
+        origin,
+    )
+    .await
+    .map(|written| {
+        written.map(|outcome| CallerRerunAnswer::Horsies(rerun_outcome(outcome, lineage)))
+    })
+    .map_err(|error| error.failure(&caller_site(CallName::Rerun)))
 }
 
 impl sealed::Sealed for RerunTaskRunInCaller {}
