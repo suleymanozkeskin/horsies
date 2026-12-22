@@ -216,7 +216,7 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             stored,
             declared,
         } => problem(
-            CheckProblemCode::VersionDefinitionConflict,
+            CheckProblemCode::WorkflowFormConflict,
             &format!("workflow {workflow}"),
             &format!(
                 "`form`: stored {stored:?}, declared {declared:?}; every version keeps the stored \

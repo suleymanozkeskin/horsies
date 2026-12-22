@@ -471,6 +471,11 @@ pub enum CheckProblemCode {
         remedy = "Give the changed definition a new version number: a registered version keeps its definition."
     )]
     VersionDefinitionConflict,
+    /// The check problem `WORKFLOW_FORM_CONFLICT`.
+    #[code_catalog(
+        remedy = "Give the workflow of the other form a new name: every version of a workflow keeps its form."
+    )]
+    WorkflowFormConflict,
     /// The check problem `VERSION_WITH_OPEN_RUNS_REMOVED`.
     #[code_catalog(
         remedy = "Keep the version in this build until its open runs end, or move them to another version first (`move_to_version`)."

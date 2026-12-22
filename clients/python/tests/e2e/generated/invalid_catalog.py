@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all 149 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,

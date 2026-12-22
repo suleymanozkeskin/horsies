@@ -2002,6 +2002,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::VersionDefinitionConflict => {
             horsies_core::check::CheckProblemCode::VersionDefinitionConflict
         }
+        CheckProblemCode::WorkflowFormConflict => {
+            horsies_core::check::CheckProblemCode::WorkflowFormConflict
+        }
         CheckProblemCode::VersionWithOpenRunsRemoved => {
             horsies_core::check::CheckProblemCode::VersionWithOpenRunsRemoved
         }
@@ -2453,6 +2456,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::VersionDefinitionConflict => {
             Some(CheckProblemCode::VersionDefinitionConflict)
+        }
+        horsies_core::check::CheckProblemCode::WorkflowFormConflict => {
+            Some(CheckProblemCode::WorkflowFormConflict)
         }
         horsies_core::check::CheckProblemCode::VersionWithOpenRunsRemoved => {
             Some(CheckProblemCode::VersionWithOpenRunsRemoved)

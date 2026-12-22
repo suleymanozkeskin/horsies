@@ -2569,6 +2569,36 @@ fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     );
 }
 
+/// A workflow in the other form and a changed version are two causes with two
+/// remedies, so each has its own code. A worker start gives the same codes.
+#[test]
+fn a_workflow_in_the_other_form_and_a_changed_version_have_two_codes() {
+    let code_of = |conflict| {
+        super::live_problems_of(
+            &LiveFinding::RegistryConflict(conflict),
+            &super::LiveSites::empty(),
+        )
+        .code
+    };
+    assert_eq!(
+        code_of(RegistryConflict::WorkflowForm {
+            workflow: "orders".to_owned(),
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+        }),
+        crate::check::CheckProblemCode::WorkflowFormConflict
+    );
+    assert_eq!(
+        code_of(RegistryConflict::VersionDefinition {
+            workflow: "orders".to_owned(),
+            version: 1,
+            field: "wake_up_priority",
+            detail: "stored 50, declared 60".to_owned(),
+        }),
+        crate::check::CheckProblemCode::VersionDefinitionConflict
+    );
+}
+
 #[test]
 fn every_live_finding_has_a_problem_with_a_live_code() {
     use super::live_problems_of;

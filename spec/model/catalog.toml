@@ -309,7 +309,7 @@ members = [
   "END_HOOK_CYCLE", "END_HOOK_TARGET_MAXIMUM_REACHED", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
   "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
   "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
-  "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
+  "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
   "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED",
   "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
   "APP_DATABASE_OUTBOX_SCHEMA_OLD", "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
@@ -1409,6 +1409,7 @@ INLINE_STEP_TASK_PUBLISHES_VALUE = "Run the publishing task as a queued step."
 APP_IMPORT_RAISED = "Fix the error that the import raised; the location is the line that raised."
 SCHEDULE_INPUT_TOO_LARGE = "Make the schedule input smaller than the stored value limit."
 VERSION_DEFINITION_CONFLICT = "Give the changed definition a new version number: a registered version keeps its definition."
+WORKFLOW_FORM_CONFLICT = "Give the workflow of the other form a new name: every version of a workflow keeps its form."
 VERSION_WITH_OPEN_RUNS_REMOVED = "Keep the version in this build until its open runs end, or move them to another version first (`move_to_version`)."
 IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Set `idle_in_transaction_session_timeout` of the server below the wake-up time limit."
 STORED_OUTCOME_TYPE_CHANGED = "Keep the stored output type readable (add new fields with defaults), or let the runs end on the old build first."

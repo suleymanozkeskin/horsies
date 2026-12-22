@@ -810,6 +810,7 @@ pub enum CheckProblemCode {
     AppImportRaised,
     ScheduleInputTooLarge,
     VersionDefinitionConflict,
+    WorkflowFormConflict,
     VersionWithOpenRunsRemoved,
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
