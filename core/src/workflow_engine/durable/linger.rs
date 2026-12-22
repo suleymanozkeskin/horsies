@@ -138,8 +138,10 @@ static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "
 /// the suspend.
 ///
 /// The release of a suspend drops the deadline and the end window of a run
-/// that is ending. This statement does not read the state of the run: the
-/// body of a run that is ending does not run, so it never suspends.
+/// that is ending. This statement does not read the state of the run. A
+/// command can set the run to ending while its body runs, but the same
+/// transaction leaves an item in the inbox, and an item in the inbox wins
+/// over every due time ([`linger_of`]).
 fn read_linger_sql(leaves: &LeafNames) -> String {
     let LeafNames {
         run_leaf,
