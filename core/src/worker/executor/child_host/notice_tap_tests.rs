@@ -1,15 +1,18 @@
 //! The notice tap of a wake-up child: with `forwarded` in its init frame, the
-//! feed events that its pool commits are kept and leave as `notice_events`
+//! feed events that its pools commit are kept and leave as `notice_events`
 //! frames; with `not_forwarded` it reads and keeps nothing.
 
+use std::num::NonZeroU32;
+
 use super::host::child_broker_config;
-use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::db::KeptOpen;
 use crate::feed::packed::{decode_group, FeedEventKind};
 use crate::feed::support::{feed_fixture, send_plain_on};
 use crate::worker::executor::protocol::{
     ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
 };
+use crate::workflow_engine::durable::StepPool;
 
 fn child_pool() -> ChildPool {
     ChildPool {
@@ -28,6 +31,7 @@ async fn a_forwarding_child_sends_the_feed_events_that_its_pool_committed_as_not
         KeptOpen::NoConnections,
         false,
         NoticeForwarding::Forwarded,
+        StepConnections::NoneOfTheirOwn,
     )
     .unwrap() else {
         panic!("a child with a database opens its pool");
@@ -50,6 +54,36 @@ async fn a_forwarding_child_sends_the_feed_events_that_its_pool_committed_as_not
     assert!(core.take_notice_frames().is_empty(), "each group goes once");
 }
 
+/// A database step commits on the pool of the steps: its feed events leave as
+/// notice frames too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_forwarding_child_sends_the_feed_events_that_the_pool_of_its_steps_committed() {
+    let fx = feed_fixture().await;
+    let config = child_broker_config(fx.pool.url(), &ChildConnection::default(), child_pool());
+    let WakeUpDatabase::Open(core) = open_wake_up_database(
+        &config,
+        KeptOpen::NoConnections,
+        false,
+        NoticeForwarding::Forwarded,
+        StepConnections::Own(NonZeroU32::MIN),
+    )
+    .unwrap() else {
+        panic!("a child with a database opens its pool");
+    };
+    let StepPool::Separate { pool: steps } = core.step_pool() else {
+        panic!("a child with connections for its steps opens their pool");
+    };
+
+    let run = send_plain_on(steps, fx.period_14d_class, "one").await;
+    let frames = core.take_notice_frames();
+
+    let [ChildFrame::NoticeEvents(batch)] = frames.as_slice() else {
+        panic!("one notice_events frame: {frames:?}");
+    };
+    let events = decode_group(batch.packed(), batch.event_count() as i16).unwrap();
+    assert_eq!(events[0].subject, Some(run));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
     let fx = feed_fixture().await;
@@ -59,6 +93,7 @@ async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
         KeptOpen::NoConnections,
         false,
         NoticeForwarding::NotForwarded,
+        StepConnections::NoneOfTheirOwn,
     )
     .unwrap() else {
         panic!("a child with a database opens its pool");

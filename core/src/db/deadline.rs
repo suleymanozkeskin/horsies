@@ -69,6 +69,11 @@ pub(crate) enum DeadlineClass {
     /// the client deadline only ends a statement whose server does not
     /// answer.
     DatabaseStepBody,
+    /// The wait of a database step for its connection. The host of the wake-up
+    /// ends the wait at the time limit of the wake-up, and this deadline comes
+    /// [`WORST_END_AFTER_DEADLINE`] later: it only ends the wait of a wake-up
+    /// that nobody stops.
+    DatabaseStepWait,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
 }
@@ -258,6 +263,16 @@ impl WorkDeadline {
         )
     }
 
+    /// The wait of a database step for its connection that starts now, in a
+    /// wake-up with `wake_up_left` of its time
+    /// ([`DeadlineClass::DatabaseStepWait`]). Reads the monotonic clock.
+    pub(crate) fn database_step_wait(wake_up_left: Duration) -> WorkDeadline {
+        WorkDeadline::after(
+            DeadlineClass::DatabaseStepWait,
+            wake_up_left.saturating_add(WORST_END_AFTER_DEADLINE),
+        )
+    }
+
     /// A partition DDL unit that starts now ([`PartitionDdlBound`]).
     pub(crate) fn partition_ddl(bound: PartitionDdlBound) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
@@ -363,6 +378,11 @@ mod tests {
                 WorkDeadline::database_step_body(Duration::from_secs(300)),
                 DeadlineClass::DatabaseStepBody,
                 Duration::from_secs(300) + WORST_END_AFTER_DEADLINE,
+            ),
+            (
+                WorkDeadline::database_step_wait(Duration::from_secs(45)),
+                DeadlineClass::DatabaseStepWait,
+                Duration::from_secs(45) + WORST_END_AFTER_DEADLINE,
             ),
             (
                 WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(

@@ -1,11 +1,14 @@
 //! The feed tap of a pool: the groups of a committed transaction reach the tap
 //! in the order of their writes; a rolled-back transaction gives it nothing;
-//! a pool with no tap reads nothing; the tap drops what passes its bound.
+//! a pool with no tap reads nothing; the tap drops what passes its bound; a
+//! refused read of the groups fails the commit with its own cause.
 
 use std::sync::Arc;
 
 use super::feed_tap::{FeedTap, TappedGroup, TAP_BYTES_MAXIMUM, TAP_GROUPS_MAXIMUM};
-use super::{CheckoutClass, IsolationLevel, TapFeedOutcome, WorkDeadline};
+use super::{
+    CheckoutClass, IsolationLevel, StatementFailure, TapFeedOutcome, Transience, WorkDeadline,
+};
 use crate::feed::packed::{decode_group, FeedEventKind};
 use crate::feed::support::{event_of, feed_fixture, send_plain, PLAIN_TASK};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -127,4 +130,50 @@ async fn a_rolled_back_transaction_gives_the_tap_nothing_and_the_next_commit_giv
         let kept = tap.take();
         assert_eq!(kept.len(), usize::from(commit), "commit: {commit}");
     }
+}
+
+/// The read of the feed groups before a commit fails for a cause that may clear
+/// (here a lock that another session holds). The commit answers that cause, so
+/// its caller runs the work again: nothing of the transaction committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_read_of_the_tap_fails_the_commit_with_its_own_cause() {
+    let fx = feed_fixture().await;
+    let tap = tapped(&fx);
+    let deadline = WorkDeadline::caller_work(std::time::Duration::from_secs(30));
+    let holder = crate::test_support::connect(fx.pool.url()).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_feed_pending IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the feed groups");
+    let mut connection = fx.core.checkout(CheckoutClass::Batch).await.unwrap();
+    let mut tx = connection
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .unwrap();
+    tx.execute_unnamed(
+        "feed_tap_test_lock_timeout",
+        "SET LOCAL lock_timeout = '50ms'",
+        &[],
+        &[],
+        deadline,
+    )
+    .await
+    .unwrap();
+
+    let failure = tx
+        .commit(deadline)
+        .await
+        .expect_err("the groups cannot be read");
+
+    assert!(
+        matches!(failure, StatementFailure::StatementRefused { .. }),
+        "{failure:?}"
+    );
+    assert_eq!(failure.statement(), "feed_tap_read_own_groups");
+    assert_eq!(failure.transience(), Transience::Transient);
+    assert!(tap.take().is_empty());
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the feed groups");
 }

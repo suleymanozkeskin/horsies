@@ -3,7 +3,7 @@
 //! drops (a new backend serves the next checkout), and one within the limit
 //! goes back to it (the same backend serves the next checkout). A discarded
 //! connection, a run dropped before its end included, leaves its pool at the
-//! drop of its guard.
+//! drop of its guard, and so does a connection that another task cancelled.
 
 use super::*;
 use crate::db::{
@@ -431,6 +431,62 @@ async fn a_discarded_connection_leaves_its_pool_at_once_and_is_not_counted() {
         "the oversized connection left the pool"
     );
     wait_until_backend_ended(&database, pid).await;
+    assert_eq!(pool.oversized_evictions(), 0);
+    pool.close();
+    database.drop().await;
+}
+
+/// Another task cancels the statement of an open transaction through the
+/// cancel target of the transaction. The transaction ends as after each other
+/// refusal, and the connection leaves the pool when its guard drops: a cancel
+/// request names the session, so one that comes late could end a statement of
+/// the next checkout. Not counted: no payload ends it.
+#[tokio::test]
+async fn a_connection_that_another_task_cancelled_leaves_its_pool_after_its_transaction() {
+    let database = TestDatabase::create_empty().await;
+    let pool = pool_on(&database, StatementProtocol::PreparedPerConnection);
+    let deadline = pool.caller_work_deadline();
+    let mut connection = checkout(&pool).await;
+    let pid = backend_pid(&mut connection, &pool).await;
+    database
+        .client()
+        .execute("SELECT pg_advisory_lock($1)", &[&HELD_LOCK_KEY])
+        .await
+        .expect("hold the advisory lock");
+    let mut transaction = connection
+        .begin(IsolationLevel::ServerDefault, deadline)
+        .await
+        .expect("begin");
+    let session = transaction.cancel_target();
+    transaction.expect_late_cancel();
+
+    let text = "x".to_owned();
+    let statement = SEND_TEXT_AFTER_LOCK
+        .bind()
+        .value(&text)
+        .value(&HELD_LOCK_KEY)
+        .finish();
+    let (waited, sent) = tokio::join!(transaction.query(&statement, deadline), async {
+        wait_until_backend_waits_on_a_lock(&database, pid).await;
+        session.send().await
+    });
+    assert!(matches!(sent, CancelRequestOutcome::Sent), "{sent:?}");
+    match waited {
+        Err(StatementFailure::StatementRefused {
+            cause: RefusalCause::Server(error),
+            ..
+        }) => assert_eq!(error.code(), &SqlState::QUERY_CANCELED),
+        other => panic!("expected the cancel of the statement, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            transaction.rollback(deadline).await,
+            crate::db::RollbackOutcome::RolledBack
+        ),
+        "the session runs its rollback"
+    );
+
+    assert_evicted(&database, &pool, connection, pid, "a cancelled session").await;
     assert_eq!(pool.oversized_evictions(), 0);
     pool.close();
     database.drop().await;

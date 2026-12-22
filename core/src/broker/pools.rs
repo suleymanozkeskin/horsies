@@ -9,7 +9,8 @@
 //! - The session URL has its own [`PoolRole::Session`] pool when it differs
 //!   from the main URL; otherwise session work uses the main pool.
 //! - Every pool: `pool_size + max_overflow` connections, `pool_timeout_seconds` as the
-//!   checkout wait, `pool_recycle` as the connection age limit, the 1 s idle
+//!   checkout wait (longer in the pool of the database steps of a child),
+//!   `pool_recycle` as the connection age limit, the 1 s idle
 //!   ping when `pool_pre_ping` is on, and the TCP keepalives and TCP user
 //!   timeout of the config ([`PostgresConfig::socket_settings`]) on each
 //!   connection. The main pool sends unnamed statements only in PgBouncer
@@ -17,7 +18,9 @@
 //! - A child of a worker ([`PoolProfile::Child`]) gets the pool of Python's
 //!   child (`clients/python/horsies/core/worker/child_pool.py:122-136`): its main URL pool
 //!   keeps `min_size` connections open, and with `check` it pings every
-//!   pooled connection at checkout in place of the 1 s idle ping.
+//!   pooled connection at checkout in place of the 1 s idle ping. A shared
+//!   child can have a second pool on the main URL, which only its database
+//!   steps use ([`CoreHandle::database_step_pool`]).
 //!
 //! Building the pools connects to nothing: a connection opens at the first
 //! checkout. A child's main pool that keeps connections open starts the task
@@ -32,6 +35,7 @@
 //! The open pools carry the pump of the owed notices
 //! ([`crate::broker::owed_notices`]): the end of each write pokes it.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +45,7 @@ use crate::broker::owed_notices::{
     drain_run, log_drain_run_end, NoticePump, PumpPool, RunDeadline, WatchStart, COMMIT_WATCH_SPAN,
 };
 use crate::broker::process_listener::ProcessListener;
+use crate::core::config::recovery::WAKE_UP_TIME_LIMIT_MAX_MICROS;
 use crate::core::defaults::APP_OUTBOX_RELAY_CONNECTIONS;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::PostgresConfig;
@@ -49,7 +54,7 @@ use crate::db::{
     ConnectionEnvironment, CorePool, EnvironmentError, IdlePing, KeptOpen, LoopWork,
     OversizedEvictions, PoolPlan, PoolRole, PoolSizing, PoolSizingError, Reserve, SocketSettings,
     StatementProtocol, UrlError, WorkDeadline, DEFAULT_IDLE_PING_AFTER,
-    WORKER_RESERVED_CONNECTIONS,
+    WORKER_RESERVED_CONNECTIONS, WORST_END_AFTER_DEADLINE,
 };
 use crate::manifest::PoolRecycle;
 
@@ -61,6 +66,12 @@ pub const CLOSE_WRITE_BOUND: Duration = Duration::from_secs(5);
 /// writes in flight ended. Rows left after it wait for the next drain of any
 /// process.
 pub const CLOSE_NOTICE_DRAIN_BOUND: Duration = Duration::from_secs(5);
+
+/// The longest wait for a connection of the pool of the database steps: a step
+/// waits until its wake-up stops ([`WorkDeadline::database_step_wait`]), so the
+/// longest time limit of a wake-up bounds the wait.
+const DATABASE_STEP_CHECKOUT_WAIT: Duration =
+    Duration::from_micros(WAKE_UP_TIME_LIMIT_MAX_MICROS).saturating_add(WORST_END_AFTER_DEADLINE);
 
 /// The process a broker's pools serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,6 +458,46 @@ impl CoreHandle {
         let environment =
             ConnectionEnvironment::capture().map_err(PoolSettingsError::Environment)?;
         CoreHandle::open_with_loops(config, profile, loops, environment)
+    }
+
+    /// A pool of `connections` connections on the main URL of the handle,
+    /// which only the database steps of a child use, so an open step never
+    /// holds a connection that a wake-up needs for its own writes. It keeps no
+    /// connection open, and with `check` it pings each one at checkout; its
+    /// other settings are those of the main pool of the child. A step may wait
+    /// for its connection until its wake-up stops
+    /// ([`DATABASE_STEP_CHECKOUT_WAIT`]), and each unit of work after that has
+    /// the declared `pool_timeout_seconds`. Connects to nothing until the first
+    /// checkout.
+    ///
+    /// Errors: [`PoolSettingsError`]; nothing was built.
+    pub(crate) fn database_step_pool(
+        &self,
+        connections: NonZeroU32,
+        check: bool,
+    ) -> Result<CorePool, PoolSettingsError> {
+        let config = self.config.with_exact_pool(connections);
+        let profile = PoolProfile::Child {
+            kept_open: KeptOpen::NoConnections,
+            check,
+        };
+        let plan = main_pool_plan(&config, profile).map_err(|cause| PoolSettingsError::Sizing {
+            role: main_pool_shape(profile).role,
+            cause,
+        })?;
+        let pool = open_pool(
+            &config.database_url,
+            PoolPlan {
+                checkout_wait: DATABASE_STEP_CHECKOUT_WAIT,
+                ..plan
+            },
+            &self.environment,
+            &config.socket_settings(),
+            profile.connect_purpose(),
+        )?;
+        Ok(pool
+            .with_unit_bound(plan.checkout_wait)
+            .counting_evictions_in(Arc::clone(&self.evictions)))
     }
 
     /// The connections that the pools of the handle took out for a payload

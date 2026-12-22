@@ -4,6 +4,12 @@
 //! and, at the step's end, the outcome row, the step row and the step's hook
 //! runs. A database step never runs on a separate app database.
 //!
+//! The step takes one connection of its [`StepPool`] and holds it to its end.
+//! It waits for a free one until the time limit or the cancel of its wake-up:
+//! the step's own timeout starts with its body. The wait and the engine's own
+//! statements are a database call of horsies, so a time limit that passes in
+//! them is not blamed on the run.
+//!
 //! One attempt:
 //! 1. **Pre-flight budget**: `min(step_timeout, wake-up remaining)`; below
 //!    1 ms the attempt does not begin (PostgreSQL reads a `statement_timeout`
@@ -13,11 +19,13 @@
 //!    retried step from its superseded attempt rows, the hook targets' limit
 //!    key locks; a retry that is not due yet ends the attempt unbegun.
 //! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
-//!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that sends
-//!    `pg_cancel_backend` at the budget or at the wake-up's cancel. After
-//!    that fire no statement of the body's own SQL starts. Each statement
-//!    of the body is a unit of database work of its own: between two of them
-//!    the body runs for any time.
+//!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
+//!    the budget or at the wake-up's cancel. After that fire no statement of
+//!    the body's own SQL starts, and the watchdog sends a cancel request for
+//!    the session when the body goes on. The request takes no connection of a
+//!    pool: the steps of a child can hold every connection that it has. Each
+//!    statement of the body is a unit of database work of its own: between two
+//!    of them the body runs for any time.
 //! 4. **End** (by how the body ended), a unit of database work with its own
 //!    deadline, as the open:
 //!    - it returned: the output, the attempt's end, the step's end, its
@@ -32,6 +40,12 @@
 //!      transaction was lost (a lost connection, a transient abort): nothing
 //!      commits, no attempt is used, and the next wake-up runs the step
 //!      again.
+//!
+//! The cancel request can reach the server after the statement that it was
+//! for. It then ends one statement of the attempt's end: the write of a
+//! failure starts again from the savepoint, once. A request that ends the
+//! `COMMIT` of the failure loses the transaction. The connection leaves its
+//! pool after the attempt, so the request reaches no later work.
 //!
 //! The time-limit test reads the SQLSTATE of the failed statement
 //! (`query_canceled` 57014, `lock_not_available` 55P03), never its text.
@@ -51,7 +65,7 @@ use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -62,8 +76,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, one_row, query_in, query_on,
-    query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_batch, column, execute_in, execute_unnamed_in, query_in, query_on, query_unnamed_in,
+    RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::task_caller::send_in_caller_with_origin;
@@ -85,9 +99,9 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CheckoutFailure, CorePool, DiscardReason, FirstRows, IsolationLevel, NotSentCause,
-    ParameterType, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
-    WorkDeadline,
+    CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, DiscardReason, FirstRows,
+    IsolationLevel, LateCancel, NotSentCause, ParameterType, PooledConnection, RollbackOutcome,
+    SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
@@ -112,12 +126,6 @@ static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
     "SELECT pg_backend_pid() AS pid",
     &[],
-);
-
-static CANCEL_PG_BACKEND_STMT: TypedStatement = TypedStatement::new(
-    "durable_db_step_pg_cancel_backend",
-    "SELECT pg_cancel_backend($1) AS cancelled",
-    &[ParameterType::Int4],
 );
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
@@ -216,10 +224,21 @@ pub(crate) fn database_step_app_database() -> AppDatabaseName {
     }
 }
 
+/// The pool that the database steps of a wake-up take their connection from.
+#[derive(Clone)]
+pub(crate) enum StepPool {
+    /// The pool of the wake-up, which its own writes use too.
+    SameAsWakeUp,
+    /// A pool that only database steps use: an open step holds no connection
+    /// that a wake-up needs for its own writes.
+    Separate { pool: Arc<CorePool> },
+}
+
 /// Where a durable database step (`kind = 3`, `invocation = 3`) runs: the
 /// horsies database, in one atomic Transaction C.
 #[derive(Clone)]
 pub struct DatabaseStepTarget {
+    /// The pool that the step takes its connection from.
     pub pool: Arc<CorePool>,
     /// The app database entry on the horsies database: the step's task sends
     /// are caller's-transaction calls of it.
@@ -279,6 +298,9 @@ pub struct DatabaseStepRequest {
 /// The wake-up facts that one database step call runs under.
 pub(crate) struct DatabaseStepCall<'a> {
     pub(crate) target: &'a DatabaseStepTarget,
+    /// The pool of the wake-up: the calls of the body that read outside the
+    /// step's transaction use it, never a second connection of the step's pool.
+    pub(crate) wake_up_pool: &'a CorePool,
     pub(crate) log: StatementLog,
     pub(crate) codec: &'a dyn ValueCodec,
     pub(crate) req: &'a DatabaseStepRequest,
@@ -308,6 +330,7 @@ pub struct DatabaseStepTx<'a, 'tx> {
     stored_value_limit: usize,
     creating_run: Uuid,
     creating_step_seq: i32,
+    /// The pool of the wake-up.
     pool: &'a CorePool,
     ids: IdClock,
 }
@@ -578,7 +601,6 @@ pub enum DatabaseStepOutcome {
         seat_end: SeatEndCode,
         ended_at: DateTime<Utc>,
         ended_rank: i32,
-        backend_cancelled: bool,
     },
     /// A failed attempt's retry is written (its superseded attempt row; the
     /// step stays started), or the step's next attempt is not due yet: the
@@ -593,7 +615,6 @@ pub enum DatabaseStepOutcome {
     /// no user write and no attempt row stayed.
     WakeUpTimeLimit {
         step_seq: i32,
-        backend_cancelled: bool,
     },
     LostClaim,
     RunAbsent,
@@ -682,7 +703,7 @@ enum BodyEnd {
     /// The body returned its output, within its bounds.
     Returned(Vec<u8>),
     /// The wake-up's time limit or its cancel stopped the body.
-    StoppedByWakeUp { backend_cancelled: bool },
+    StoppedByWakeUp,
     /// The body raised its own error or passed its own time limit.
     Failed(AttemptFailure),
     /// The transaction cannot commit (a lost connection, a transient abort).
@@ -693,6 +714,21 @@ enum BodyEnd {
     DeclaredCodeRefused(ErrorCodeTextRefusal),
 }
 
+impl BodyEnd {
+    /// The phase of the wake-up while the attempt ends. A time limit that
+    /// stopped the body passed in the code of the step, also while its
+    /// transaction rolls back; every other end is a database call. Pure.
+    const fn phase(&self) -> WakeUpPhase {
+        match self {
+            Self::StoppedByWakeUp => WakeUpPhase::DatabaseStepUserSql,
+            Self::Returned(_)
+            | Self::Failed(_)
+            | Self::TransactionLost(_)
+            | Self::DeclaredCodeRefused(_) => WakeUpPhase::HorsiesDbCall,
+        }
+    }
+}
+
 /// The failure that ends one attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AttemptFailure {
@@ -700,7 +736,6 @@ struct AttemptFailure {
     error_code: ErrorCodeText,
     error_message: Option<String>,
     error_data: Option<Vec<u8>>,
-    backend_cancelled: bool,
 }
 
 /// What one attempt left.
@@ -741,54 +776,6 @@ enum AttemptOpening {
 }
 
 // ---------------------------------------------------------------------------
-// Backend cancellation helper (`SELECT pg_cancel_backend($1)`)
-// ---------------------------------------------------------------------------
-
-/// What the cancel of the backend of a database step came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BackendCancel {
-    /// `pg_cancel_backend` ran and answered whether it signalled the backend.
-    Answered { signalled: bool },
-    /// The body ended before a control connection was free: its backend runs
-    /// no statement that a cancel could end.
-    BodyEndedFirst,
-}
-
-/// Issues `SELECT pg_cancel_backend($pid)` on a control connection from
-/// `control_pool` to promptly interrupt a blocked or slow database-step query.
-///
-/// `body_ended` ends the wait for the control connection: the step itself can
-/// hold the only connection of the pool. A cancel that was sent is awaited, so
-/// it never meets a later statement of the backend.
-async fn cancel_pg_backend(
-    control_pool: &CorePool,
-    backend_pid: i32,
-    log: StatementLog,
-    body_ended: &CancellationToken,
-) -> Result<BackendCancel, BrokerError> {
-    let deadline = control_pool.caller_work_deadline();
-    let mut conn = tokio::select! {
-        biased;
-        () = body_ended.cancelled() => return Ok(BackendCancel::BodyEndedFirst),
-        checked_out = checkout_batch(control_pool, &CANCEL_PG_BACKEND_STMT, deadline) => {
-            checked_out?
-        }
-    };
-    let rows = query_on(
-        &mut conn,
-        log,
-        &CANCEL_PG_BACKEND_STMT.bind().value(&backend_pid).finish(),
-        deadline,
-    )
-    .await?;
-    // The statement is a scalar select: it answers one row, and a missing row
-    // is a broken statement, not a backend that was not cancelled.
-    let row = one_row(rows, &CANCEL_PG_BACKEND_STMT)?;
-    let signalled: bool = column(&row, &CANCEL_PG_BACKEND_STMT, "cancelled")?;
-    Ok(BackendCancel::Answered { signalled })
-}
-
-// ---------------------------------------------------------------------------
 // Main database step executor
 // ---------------------------------------------------------------------------
 
@@ -814,10 +801,14 @@ where
         Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
     >,
 {
-    let Some(step) = prepare_step(call).await? else {
+    let _database_call = call.phase.enter(WakeUpPhase::HorsiesDbCall);
+    let Some(mut conn) = connection_of_step(call).await? else {
+        return Ok(wake_up_time_limit(call));
+    };
+    let Some(step) = prepare_step(call, &mut conn).await? else {
         return Ok(DatabaseStepOutcome::RunAbsent);
     };
-    match run_attempt(call, &step, &mut body).await? {
+    match run_attempt(call, &step, &mut conn, &mut body).await? {
         AttemptEnd::Ended(outcome) => Ok(outcome),
         AttemptEnd::NotDue { retry_due_at } | AttemptEnd::Retried { retry_due_at } => {
             Ok(retry_scheduled(call, &step, retry_due_at))
@@ -837,11 +828,35 @@ fn retry_scheduled(
     }
 }
 
-fn stopped_by_wake_up(call: &DatabaseStepCall<'_>, backend_cancelled: bool) -> AttemptEnd {
-    AttemptEnd::Ended(DatabaseStepOutcome::WakeUpTimeLimit {
+fn wake_up_time_limit(call: &DatabaseStepCall<'_>) -> DatabaseStepOutcome {
+    DatabaseStepOutcome::WakeUpTimeLimit {
         step_seq: call.req.step_seq,
-        backend_cancelled,
-    })
+    }
+}
+
+fn stopped_by_wake_up(call: &DatabaseStepCall<'_>) -> AttemptEnd {
+    AttemptEnd::Ended(wake_up_time_limit(call))
+}
+
+/// The connection of the step, once one is free. `None`: the wake-up was
+/// stopped first (its time limit, or its cancel).
+///
+/// Errors: no connection became free in the longest wait of the pool, or none
+/// opened (transient: the next wake-up runs the step again).
+async fn connection_of_step(
+    call: &DatabaseStepCall<'_>,
+) -> Result<Option<PooledConnection>, DurableBodyError> {
+    let wake_up_left = call
+        .wake_up_deadline
+        .saturating_duration_since(Instant::now());
+    let deadline = WorkDeadline::database_step_wait(wake_up_left);
+    tokio::select! {
+        biased;
+        () = call.cancel.cancelled() => Ok(None),
+        connection = checkout_batch(&call.target.pool, &LOOKUP_TASK_NAME_META, deadline) => {
+            Ok(Some(connection?))
+        }
+    }
 }
 
 /// The facts of the step that every attempt uses: its task run id, its
@@ -849,6 +864,7 @@ fn stopped_by_wake_up(call: &DatabaseStepCall<'_>, backend_cancelled: bool) -> A
 /// retention class is not registered (the run is gone).
 async fn prepare_step(
     call: &DatabaseStepCall<'_>,
+    conn: &mut PooledConnection,
 ) -> Result<Option<PreparedStep>, DurableBodyError> {
     let req = call.req;
     let task_run_id =
@@ -864,17 +880,15 @@ async fn prepare_step(
         Some(req.config.stored_value_limit),
     )
     .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
-    let pool = &call.target.pool;
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOOKUP_TASK_NAME_META, deadline).await?;
+    let deadline = call.target.pool.worker_parent_work_deadline();
     let classes =
-        load_retention_classes_on(&mut conn, call.log, &[req.retention_class_id], deadline).await?;
+        load_retention_classes_on(conn, call.log, &[req.retention_class_id], deadline).await?;
     let Some(&meta) = classes.get(&req.retention_class_id) else {
         return Ok(None);
     };
     let class = req.retention_class_id;
     let run = req.workflow_run_id;
-    let (task_name_id, options_id) = registered_task_on(&mut conn, call, deadline).await?;
+    let (task_name_id, options_id) = registered_task_on(conn, call, deadline).await?;
     Ok(Some(PreparedStep {
         task_run_id,
         task_name_id,
@@ -890,7 +904,7 @@ async fn prepare_step(
 /// version's `step_definitions`. Errors: a task that is not registered or
 /// not listed quarantines the run.
 async fn registered_task_on(
-    conn: &mut crate::db::PooledConnection,
+    conn: &mut PooledConnection,
     call: &DatabaseStepCall<'_>,
     deadline: WorkDeadline,
 ) -> Result<(i32, i32), DurableBodyError> {
@@ -936,6 +950,7 @@ async fn registered_task_on(
 async fn run_attempt<F>(
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
+    conn: &mut PooledConnection,
     body: &mut F,
 ) -> Result<AttemptEnd, DurableBodyError>
 where
@@ -946,11 +961,10 @@ where
     >,
 {
     if call.cancel.is_cancelled() || budget_of(call).is_none() {
-        return Ok(stopped_by_wake_up(call, false));
+        return Ok(stopped_by_wake_up(call));
     }
     let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
@@ -970,13 +984,14 @@ where
     // The budget again, right before the body's statements.
     let Some(budget) = budget_of(call) else {
         roll_back_attempt(tx, deadline).await;
-        return Ok(stopped_by_wake_up(call, false));
+        return Ok(stopped_by_wake_up(call));
     };
     if let Err(error) = enter_body_scope_in(&mut tx, call.log, budget, deadline).await {
         roll_back_attempt(tx, deadline).await;
         return Err(error.into());
     }
     let end = run_body_in(&mut tx, call, &open, budget, body).await;
+    let _end_phase = call.phase.enter(end.phase());
     let end_deadline = pool.worker_parent_work_deadline();
     end_attempt(tx, call, step, &open, end, end_deadline).await
 }
@@ -1209,8 +1224,10 @@ async fn enter_body_scope_in(
     create_savepoint(tx, log, deadline).await
 }
 
-/// Runs the body of one attempt under the user SQL phase, with the watchdog
-/// armed at its budget, and classifies how it ended.
+/// Runs the body of one attempt with the watchdog armed at its budget, and
+/// classifies how it ended, all in the phase of the code of the step. A cancel
+/// request that the watchdog sent stays a late cancel of `tx`: it can still
+/// come.
 async fn run_body_in<F>(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1225,16 +1242,14 @@ where
         Box<dyn Future<Output = Result<Vec<u8>, DatabaseStepBodyError>> + Send + 'a>,
     >,
 {
-    let watchdog = BackendWatchdog::arm(WatchdogArm {
-        control_pool: Arc::clone(&call.target.pool),
-        backend_pid: open.backend_pid,
+    let _code_of_the_step = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
+    let watchdog = BodyWatchdog::arm(WatchdogArm {
+        session: tx.cancel_target(),
         budget,
         wake_up_cancel: call.cancel.clone(),
-        log: call.log,
     });
     let started = Instant::now();
     let result = {
-        let _phase_guard = call.phase.enter(WakeUpPhase::DatabaseStepUserSql);
         let step_tx = DatabaseStepTx {
             tx,
             log: call.log,
@@ -1246,18 +1261,21 @@ where
             stored_value_limit: call.req.config.stored_value_limit,
             creating_run: call.req.workflow_run_id,
             creating_step_seq: call.req.step_seq,
-            pool: &call.target.pool,
+            pool: call.wake_up_pool,
             ids: call.target.ids,
         };
         body(step_tx).await
     };
     let ran = started.elapsed();
     let watched = watchdog.disarm_and_join().await;
+    match watched.request {
+        CancelRequest::NotSent => {}
+        CancelRequest::MayArrive => tx.expect_late_cancel(),
+    }
     classify_body_end(
         BodyRun {
             result,
             fired: limit_passed(watched.fired, ran, budget),
-            backend_cancelled: watched.backend_cancelled,
         },
         budget.bound,
         call.cancel.is_cancelled(),
@@ -1284,7 +1302,6 @@ fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> Watch
 struct BodyRun {
     result: Result<Vec<u8>, DatabaseStepBodyError>,
     fired: WatchdogFire,
-    backend_cancelled: bool,
 }
 
 /// How the body of an attempt ended. The limits come first
@@ -1295,18 +1312,10 @@ struct BodyRun {
 /// from; a transient statement failure loses the transaction; any other
 /// error is the body's own. Pure.
 fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) -> BodyEnd {
-    let BodyRun {
-        result,
-        fired,
-        backend_cancelled,
-    } = run;
+    let BodyRun { result, fired } = run;
     match (wake_up_cancelled, fired) {
-        (true, _) | (false, WatchdogFire::WakeUpLimit) => {
-            return BodyEnd::StoppedByWakeUp { backend_cancelled };
-        }
-        (false, WatchdogFire::StepTimeout) => {
-            return BodyEnd::Failed(timed_out(backend_cancelled));
-        }
+        (true, _) | (false, WatchdogFire::WakeUpLimit) => return BodyEnd::StoppedByWakeUp,
+        (false, WatchdogFire::StepTimeout) => return BodyEnd::Failed(timed_out()),
         (false, WatchdogFire::NotFired) => {}
     }
     match result {
@@ -1321,21 +1330,14 @@ fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) ->
                 error_code,
                 error_message,
                 error_data,
-                backend_cancelled,
             }),
             Err(refusal) => BodyEnd::DeclaredCodeRefused(refusal),
         },
-        Err(DatabaseStepBodyError::Unhandled(message)) => {
-            BodyEnd::Failed(unhandled(message, backend_cancelled))
-        }
-        Err(DatabaseStepBodyError::Sql(failure)) => {
-            classify_sql_failure(failure, bound, backend_cancelled)
-        }
-        Err(DatabaseStepBodyError::Outbox(error)) => {
-            classify_outbox_failure(error, backend_cancelled)
-        }
+        Err(DatabaseStepBodyError::Unhandled(message)) => BodyEnd::Failed(unhandled(message)),
+        Err(DatabaseStepBodyError::Sql(failure)) => classify_sql_failure(failure, bound),
+        Err(DatabaseStepBodyError::Outbox(error)) => classify_outbox_failure(error),
         Err(DatabaseStepBodyError::CallerStatement(error)) => {
-            classify_caller_statement_failure(&error, bound, backend_cancelled)
+            classify_caller_statement_failure(&error, bound)
         }
     }
 }
@@ -1377,11 +1379,7 @@ fn caller_statement_effect(sqlstate: &SqlStateOf) -> CallerStatementEffect {
 
 /// A failed statement of a caller-transaction send of the body, by the
 /// SQLSTATE that the driver gave (as [`classify_sql_failure`]). Pure.
-fn classify_caller_statement_failure(
-    error: &CallerTxError,
-    bound: StepBound,
-    backend_cancelled: bool,
-) -> BodyEnd {
+fn classify_caller_statement_failure(error: &CallerTxError, bound: StepBound) -> BodyEnd {
     let effect = match error {
         CallerTxError::Driver { sqlstate, .. } => caller_statement_effect(sqlstate),
         CallerTxError::StatementBuild(_)
@@ -1390,43 +1388,33 @@ fn classify_caller_statement_failure(
         | CallerTxError::NullInRequiredColumn { .. } => CallerStatementEffect::BodyError,
     };
     match (effect, bound) {
-        (CallerStatementEffect::TimeBound, StepBound::StepTimeout) => {
-            BodyEnd::Failed(timed_out(backend_cancelled))
-        }
-        (CallerStatementEffect::TimeBound, StepBound::WakeUpLimit) => {
-            BodyEnd::StoppedByWakeUp { backend_cancelled }
-        }
+        (CallerStatementEffect::TimeBound, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),
+        (CallerStatementEffect::TimeBound, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp,
         (CallerStatementEffect::TransactionLost, _) => {
             BodyEnd::TransactionLost(BrokerError::ConnectionFailed(error.to_string()))
         }
-        (CallerStatementEffect::BodyError, _) => {
-            BodyEnd::Failed(unhandled(error.to_string(), backend_cancelled))
-        }
+        (CallerStatementEffect::BodyError, _) => BodyEnd::Failed(unhandled(error.to_string())),
     }
 }
 
 /// A failed statement of the body: refused at a time bound (by SQLSTATE),
 /// lost with its transaction (a transient cause), or the body's own error.
 /// Pure.
-fn classify_sql_failure(
-    failure: StatementFailure,
-    bound: StepBound,
-    backend_cancelled: bool,
-) -> BodyEnd {
+fn classify_sql_failure(failure: StatementFailure, bound: StepBound) -> BodyEnd {
     match (is_time_bound_refusal(&failure), bound) {
-        (true, StepBound::StepTimeout) => BodyEnd::Failed(timed_out(backend_cancelled)),
-        (true, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp { backend_cancelled },
+        (true, StepBound::StepTimeout) => BodyEnd::Failed(timed_out()),
+        (true, StepBound::WakeUpLimit) => BodyEnd::StoppedByWakeUp,
         (false, StepBound::StepTimeout | StepBound::WakeUpLimit) => {
-            body_error_end(BrokerError::from(failure), backend_cancelled)
+            body_error_end(BrokerError::from(failure))
         }
     }
 }
 
 /// A failed caller-transaction send of the body: a transient database cause
 /// loses the transaction; any other cause is the body's own error. Pure.
-fn classify_outbox_failure(error: OutboxError, backend_cancelled: bool) -> BodyEnd {
+fn classify_outbox_failure(error: OutboxError) -> BodyEnd {
     match error {
-        OutboxError::Broker(broker) => body_error_end(broker, backend_cancelled),
+        OutboxError::Broker(broker) => body_error_end(broker),
         refused @ (OutboxError::Send(_)
         | OutboxError::Start(_)
         | OutboxError::HeldSignal(_)
@@ -1444,22 +1432,22 @@ fn classify_outbox_failure(error: OutboxError, backend_cancelled: bool) -> BodyE
         | OutboxError::MalformedPayload { .. }
         | OutboxError::UnsupportedPayloadVersion { .. }
         | OutboxError::CorruptCommandRecord { .. }) => {
-            BodyEnd::Failed(unhandled(refused.to_string(), backend_cancelled))
+            BodyEnd::Failed(unhandled(refused.to_string()))
         }
     }
 }
 
 /// A database error that the body raised: transient, the transaction is
 /// lost; permanent, the body's unhandled error. Pure.
-fn body_error_end(error: BrokerError, backend_cancelled: bool) -> BodyEnd {
+fn body_error_end(error: BrokerError) -> BodyEnd {
     match error.is_retryable() {
         true => BodyEnd::TransactionLost(error),
-        false => BodyEnd::Failed(unhandled(error.to_string(), backend_cancelled)),
+        false => BodyEnd::Failed(unhandled(error.to_string())),
     }
 }
 
 /// Whether a statement was refused at a server time bound: `query_canceled`
-/// (57014: the statement timeout, or the watchdog's `pg_cancel_backend`) or
+/// (57014: the statement timeout, or the watchdog's cancel request) or
 /// `lock_not_available` (55P03: the lock timeout). Read from the SQLSTATE,
 /// never from the error text. Pure.
 fn is_time_bound_refusal(failure: &StatementFailure) -> bool {
@@ -1472,114 +1460,147 @@ fn is_time_bound_refusal(failure: &StatementFailure) -> bool {
     }
 }
 
-fn timed_out(backend_cancelled: bool) -> AttemptFailure {
+fn timed_out() -> AttemptFailure {
     AttemptFailure {
         seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
         error_code: ErrorCodeText::engine_written(BuiltInCode::TaskTimeout.as_str()),
         error_message: Some("the database step passed its own timeout".to_owned()),
         error_data: None,
-        backend_cancelled,
     }
 }
 
-fn unhandled(message: String, backend_cancelled: bool) -> AttemptFailure {
+fn unhandled(message: String) -> AttemptFailure {
     AttemptFailure {
         seat_end: SeatEndCode::BodyEnded,
         error_code: ErrorCodeText::engine_written(BuiltInCode::UnhandledException.as_str()),
         error_message: Some(message),
         error_data: None,
-        backend_cancelled,
     }
 }
 
-/// What the watchdog saw when it was disarmed.
+/// How long the server has to end a statement at the timeout of the step before
+/// the watchdog sends a cancel request. The server counts that timeout from the
+/// start of a statement (`statement_timeout`), so it ends a statement that
+/// started with the body when the watchdog wakes. A request is for a statement
+/// that started later.
+///
+/// Engine tuning. A longer wait lets a body of several statements run longer
+/// past its timeout; a shorter one sends more requests for a statement that the
+/// server has just ended. The end of the attempt is right with each value: it
+/// meets a request that comes late ([`end_failed`]).
+const SERVER_TIMEOUT_FIRST: Duration = Duration::from_millis(100);
+
+/// Whether the watchdog sent a cancel request for the session of its attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CancelRequest {
+    NotSent,
+    /// The watchdog began to send one. The protocol answers no request, so
+    /// nothing says when it arrives.
+    MayArrive,
+}
+
+/// What the watchdog did until the body ended.
 struct Watched {
     fired: WatchdogFire,
-    backend_cancelled: bool,
+    request: CancelRequest,
 }
 
 /// What the watchdog of one attempt watches.
 struct WatchdogArm {
-    control_pool: Arc<CorePool>,
-    backend_pid: i32,
+    /// Where a cancel request for the session of the attempt goes.
+    session: CancelTarget,
     budget: StepBudget,
     wake_up_cancel: CancellationToken,
-    log: StatementLog,
 }
 
-/// Cancels the attempt's backend (`pg_cancel_backend`) at its budget or at
-/// the wake-up's cancel, from a control connection.
-struct BackendWatchdog {
-    disarm: CancellationToken,
+/// The watchdog of the body of one attempt: it fires at the budget or at the
+/// wake-up's cancel, and then cancels what the session of the attempt still
+/// runs.
+struct BodyWatchdog {
+    body_ended: CancellationToken,
     fired: FireRecord,
-    backend_cancelled: Arc<AtomicBool>,
-    handle: tokio::task::JoinHandle<()>,
+    handle: tokio::task::JoinHandle<CancelRequest>,
 }
 
-impl BackendWatchdog {
+impl BodyWatchdog {
     fn arm(arm: WatchdogArm) -> Self {
-        let disarm = CancellationToken::new();
+        let body_ended = CancellationToken::new();
         let fired = FireRecord::not_fired();
-        let backend_cancelled = Arc::new(AtomicBool::new(false));
-        let handle = tokio::spawn(watch_backend(
-            arm,
-            disarm.clone(),
-            fired.clone(),
-            Arc::clone(&backend_cancelled),
-        ));
+        let handle = tokio::spawn(watch_body(arm, body_ended.clone(), fired.clone()));
         Self {
-            disarm,
+            body_ended,
             fired,
-            backend_cancelled,
             handle,
         }
     }
 
-    /// Stops the watchdog and reads what it saw. It waits for the answer of a
-    /// cancel that was sent, and for no connection.
+    /// Tells the watchdog that the body ended, and reads what it did. It waits
+    /// for no connection and for no answer of the server.
     ///
     /// # Panics
     ///
     /// When the watchdog task panicked: the panic goes on here.
     async fn disarm_and_join(self) -> Watched {
-        self.disarm.cancel();
-        match self.handle.await {
-            Ok(()) => {}
+        self.body_ended.cancel();
+        let request = match self.handle.await {
+            Ok(request) => request,
             Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
-            // The runtime is shutting down: the task did not finish.
-            Err(_cancelled) => {}
-        }
+            // The runtime is shutting down: nothing says how far the task came.
+            Err(_cancelled) => CancelRequest::MayArrive,
+        };
         Watched {
             fired: self.fired.read(),
-            backend_cancelled: self.backend_cancelled.load(Ordering::SeqCst),
+            request,
         }
     }
 }
 
-/// The watchdog task: waits for the disarm, the wake-up's cancel or the
-/// budget, and at a fire records it and cancels the backend.
-async fn watch_backend(
+/// The watchdog task: waits for the end of the body, the wake-up's cancel or
+/// the budget. At a fire it records the bound that passed (the wake-up's cancel
+/// stops the body as the wake-up's time limit does), and sends one cancel
+/// request when the body goes on. After a stop of the wake-up nothing more is
+/// written in the session, so the request goes out at once; after the timeout
+/// of the step the server comes first ([`SERVER_TIMEOUT_FIRST`]).
+///
+/// One request ends the statement that runs at its arrival. No statement of the
+/// body's own SQL starts after the fire, so the body has no later one.
+async fn watch_body(
     arm: WatchdogArm,
-    disarm: CancellationToken,
+    body_ended: CancellationToken,
     fired: FireRecord,
-    backend_cancelled: Arc<AtomicBool>,
-) {
-    let fire = tokio::select! {
+) -> CancelRequest {
+    let passed = tokio::select! {
         biased;
-        () = disarm.cancelled() => return,
-        () = arm.wake_up_cancel.cancelled() => WatchdogFire::WakeUpLimit,
-        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => arm.budget.bound.fire(),
+        () = body_ended.cancelled() => return CancelRequest::NotSent,
+        () = arm.wake_up_cancel.cancelled() => StepBound::WakeUpLimit,
+        () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => arm.budget.bound,
     };
-    fired.write(fire);
-    match cancel_pg_backend(&arm.control_pool, arm.backend_pid, arm.log, &disarm).await {
-        Ok(BackendCancel::Answered { signalled }) => {
-            backend_cancelled.store(signalled, Ordering::SeqCst);
-        }
-        Ok(BackendCancel::BodyEndedFirst) => {}
-        // The statement timeout of the attempt still ends the statement.
-        Err(error) => tracing::warn!(
-            backend_pid = arm.backend_pid,
-            "the cancel of a database step backend failed; its statement timeout ends it: {error}"
+    fired.write(passed.fire());
+    let server_first = match passed {
+        StepBound::StepTimeout => SERVER_TIMEOUT_FIRST,
+        StepBound::WakeUpLimit => Duration::ZERO,
+    };
+    tokio::select! {
+        biased;
+        () = body_ended.cancelled() => return CancelRequest::NotSent,
+        () = tokio::time::sleep(server_first) => {}
+    }
+    tokio::select! {
+        biased;
+        () = body_ended.cancelled() => {}
+        outcome = arm.session.send() => log_unsent_request(&outcome),
+    }
+    CancelRequest::MayArrive
+}
+
+/// The log line of a cancel request that was not sent.
+fn log_unsent_request(outcome: &CancelRequestOutcome) {
+    match outcome {
+        CancelRequestOutcome::Sent => {}
+        CancelRequestOutcome::Failed(_) | CancelRequestOutcome::TimedOut { .. } => tracing::warn!(
+            %outcome,
+            "the cancel request of a database step was not sent ({outcome}); the statement \
+             timeout of the step ends its statement"
         ),
     }
 }
@@ -1598,9 +1619,9 @@ async fn end_attempt(
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
     match end {
-        BodyEnd::StoppedByWakeUp { backend_cancelled } => {
+        BodyEnd::StoppedByWakeUp => {
             roll_back_attempt(tx, deadline).await;
-            Ok(stopped_by_wake_up(call, backend_cancelled))
+            Ok(stopped_by_wake_up(call))
         }
         BodyEnd::TransactionLost(error) => {
             roll_back_attempt(tx, deadline).await;
@@ -1642,7 +1663,6 @@ async fn end_returned(
                     "database step result size {actual} exceeds limit {limit}"
                 )),
                 error_data: None,
-                backend_cancelled: false,
             };
             return end_failed(tx, call, step, open, failure, deadline).await;
         }
@@ -1693,10 +1713,33 @@ async fn write_success_in(
     Ok(ended.ended_at)
 }
 
+/// The failed end of an attempt, prepared once for each write of it.
+struct FailedEnd<'f> {
+    failure: &'f AttemptFailure,
+    /// The stored form of the failure's error data.
+    error_data: Option<&'f [u8]>,
+    then: AfterFailure,
+}
+
+/// What the write of a failed end wrote.
+enum WrittenFailure {
+    /// The superseded attempt row; the step stays started.
+    RetryDueAt(DateTime<Utc>),
+    /// The failed end of the step, with its error envelope.
+    StepEnded {
+        ended_at: DateTime<Utc>,
+        envelope: Vec<u8>,
+    },
+}
+
 /// The body failed: its writes roll back to the savepoint, and the same
 /// transaction writes the attempt's failure, a retry when the policy names
 /// its code and attempts are left, else the step's failed end. A savepoint
 /// that does not roll back loses the transaction.
+///
+/// A cancel request of the watchdog that comes late ends one statement of this
+/// write. The write then starts again from the savepoint: one request ends one
+/// statement, so the second write meets none.
 async fn end_failed(
     mut tx: Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1705,10 +1748,6 @@ async fn end_failed(
     failure: AttemptFailure,
     deadline: WorkDeadline,
 ) -> Result<AttemptEnd, DurableBodyError> {
-    if let Err(error) = undo_body_in(&mut tx, call.log, deadline).await {
-        roll_back_attempt(tx, deadline).await;
-        return Err(DurableBodyError::Broker(error));
-    }
     let error_data = match stored_error_data(call, failure.error_data.as_deref()) {
         Ok(error_data) => error_data,
         Err(error) => {
@@ -1716,31 +1755,22 @@ async fn end_failed(
             return Err(error);
         }
     };
-    let retry = call
-        .req
-        .config
-        .retry
-        .after_failure(open.attempt, failure.error_code.as_str());
-    match retry {
-        AfterFailure::RetryAfter(delay) => {
-            let row_end = AttemptRowEnd::Failed {
-                failure: &failure,
-                error_data,
-                retry: Some(delay),
-            };
-            let written = write_retry_in(&mut tx, call, step, open, row_end, deadline).await;
-            let retry_due_at = finish_attempt_tx(tx, written, deadline).await?;
-            Ok(AttemptEnd::Retried { retry_due_at })
+    let retry = &call.req.config.retry;
+    let end = FailedEnd {
+        failure: &failure,
+        error_data: error_data.as_deref(),
+        then: retry.after_failure(open.attempt, failure.error_code.as_str()),
+    };
+    let first = write_failed_end_in(&mut tx, call, step, open, &end, deadline).await;
+    let written = match first {
+        Err(error) if is_ended_by_a_late_cancel(&error, tx.late_cancel()) => {
+            write_failed_end_in(&mut tx, call, step, open, &end, deadline).await
         }
-        AfterFailure::EndStep => {
-            let row_end = AttemptRowEnd::Failed {
-                failure: &failure,
-                error_data: error_data.clone(),
-                retry: None,
-            };
-            let written =
-                write_final_failure_in(&mut tx, call, step, open, row_end, deadline).await;
-            let (ended_at, envelope) = finish_attempt_tx(tx, written, deadline).await?;
+        first => first,
+    };
+    match finish_attempt_tx(tx, written, deadline).await? {
+        WrittenFailure::RetryDueAt(retry_due_at) => Ok(AttemptEnd::Retried { retry_due_at }),
+        WrittenFailure::StepEnded { ended_at, envelope } => {
             Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
                 step_seq: call.req.step_seq,
                 task_run_id: step.task_run_id,
@@ -1751,20 +1781,70 @@ async fn end_failed(
                 seat_end: failure.seat_end,
                 ended_at,
                 ended_rank: open.next_rank,
-                backend_cancelled: failure.backend_cancelled,
             }))
         }
     }
 }
 
-/// Rolls the body's writes back to its savepoint and puts the engine's
-/// bounds back.
+/// Whether the cancel request of another task ended the statement that failed
+/// with `error` (`query_canceled`, 57014). Pure.
+fn is_ended_by_a_late_cancel(error: &DurableBodyError, late_cancel: LateCancel) -> bool {
+    match (late_cancel, error) {
+        (
+            LateCancel::Possible,
+            DurableBodyError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
+                cause,
+                ..
+            })),
+        ) => *cause.server_error().code() == SqlState::QUERY_CANCELED,
+        (LateCancel::Possible | LateCancel::NotPossible, _) => false,
+    }
+}
+
+/// Writes the failed end of the attempt after its savepoint: the body's writes
+/// roll back, the engine's bounds come back, then the retry or the failed end
+/// of the step. The savepoint stays until the commit, so a second call after a
+/// failed statement undoes the first one.
+async fn write_failed_end_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    end: &FailedEnd<'_>,
+    deadline: WorkDeadline,
+) -> Result<WrittenFailure, DurableBodyError> {
+    undo_body_in(tx, call.log, deadline).await?;
+    let failed = |retry: Option<Duration>| AttemptRowEnd::Failed {
+        failure: end.failure,
+        error_data: end.error_data,
+        retry,
+    };
+    match end.then {
+        AfterFailure::RetryAfter(delay) => {
+            let row_end = failed(Some(delay));
+            let retry_due_at = write_retry_in(tx, call, step, open, row_end, deadline).await?;
+            Ok(WrittenFailure::RetryDueAt(retry_due_at))
+        }
+        AfterFailure::EndStep => {
+            let row_end = failed(None);
+            let (ended_at, envelope) =
+                write_final_failure_in(tx, call, step, open, row_end, deadline).await?;
+            Ok(WrittenFailure::StepEnded { ended_at, envelope })
+        }
+    }
+}
+
+/// Rolls the body's writes back to its savepoint, which stays, and puts the
+/// engine's bounds back.
 async fn undo_body_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    rollback_and_release_savepoint(tx, log, deadline).await?;
+    log.log_script(&ROLLBACK_SAVEPOINT_SCRIPT);
+    tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_SCRIPT, deadline)
+        .await
+        .map_err(BrokerError::from)?;
     restore_engine_local_timeouts(tx, log, deadline).await
 }
 
@@ -1847,7 +1927,7 @@ async fn write_final_failure_in(
     let envelope = encode_step_error_envelope(
         failure.error_code.as_str(),
         failure.error_message.as_deref(),
-        error_data.as_deref(),
+        *error_data,
     );
     let error_code_id =
         lookup_error_code_id_in(tx, call.log, &failure.error_code, deadline).await?;
@@ -1867,7 +1947,8 @@ enum AttemptRowEnd<'f> {
     Completed,
     Failed {
         failure: &'f AttemptFailure,
-        error_data: Option<Vec<u8>>,
+        /// The stored form of the failure's error data.
+        error_data: Option<&'f [u8]>,
         retry: Option<Duration>,
     },
 }
@@ -1924,7 +2005,7 @@ async fn end_attempt_row_in(
         end.ended_how = failure.seat_end;
         end.error_code = Some(failure.error_code.to_string());
         end.error_message = failure.error_message.clone();
-        end.error_data = error_data;
+        end.error_data = error_data.map(<[u8]>::to_vec);
         end.retry = retry.map(|delay| EndTaskRunRetry {
             delay,
             retry_route_id: None,
@@ -1980,15 +2061,28 @@ async fn finish_attempt_tx<T>(
 /// rollback that fails, or a transaction that an earlier failure broke,
 /// leaves a discarded connection, which the server rolls back at its close.
 async fn roll_back_attempt(tx: Transaction<'_>, deadline: WorkDeadline) {
-    match tx.rollback(deadline).await {
-        RollbackOutcome::RolledBack
-        | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => {}
-        RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
-            tracing::warn!(
-                "the rollback of a database step attempt failed; its connection is discarded \
-                 and the server rolls the attempt back: {failure}"
-            );
-        }
+    let late_cancel = tx.late_cancel();
+    match (tx.rollback(deadline).await, late_cancel) {
+        (
+            RollbackOutcome::RolledBack
+            | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure),
+            _,
+        ) => {}
+        (
+            RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)),
+            LateCancel::Possible,
+        ) => tracing::debug!(
+            "the rollback of a stopped database step attempt failed, as a cancel request that \
+             comes late makes it; the server rolls the attempt back when its connection closes: \
+             {failure}"
+        ),
+        (
+            RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)),
+            LateCancel::NotPossible,
+        ) => tracing::warn!(
+            "the rollback of a database step attempt failed; its connection is discarded and \
+             the server rolls the attempt back: {failure}"
+        ),
     }
 }
 
@@ -2449,18 +2543,6 @@ async fn release_savepoint(
     Ok(())
 }
 
-async fn rollback_and_release_savepoint(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    log.log_script(&ROLLBACK_SAVEPOINT_SCRIPT);
-    tx.rollback_to_savepoint(&ROLLBACK_SAVEPOINT_SCRIPT, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    release_savepoint(tx, log, deadline).await
-}
-
 fn get_col<T>(
     row: &tokio_postgres::Row,
     statement: &'static str,
@@ -2483,18 +2565,14 @@ mod pure_tests {
     use super::*;
 
     fn run(result: Result<Vec<u8>, DatabaseStepBodyError>, fired: WatchdogFire) -> BodyRun {
-        BodyRun {
-            result,
-            fired,
-            backend_cancelled: false,
-        }
+        BodyRun { result, fired }
     }
 
     fn failed_code(end: &BodyEnd) -> Option<(&str, SeatEndCode)> {
         match end {
             BodyEnd::Failed(failure) => Some((failure.error_code.as_str(), failure.seat_end)),
             BodyEnd::Returned(_)
-            | BodyEnd::StoppedByWakeUp { .. }
+            | BodyEnd::StoppedByWakeUp
             | BodyEnd::TransactionLost(_)
             | BodyEnd::DeclaredCodeRefused(_) => None,
         }
@@ -2509,7 +2587,7 @@ mod pure_tests {
                 StepBound::StepTimeout,
                 true
             ),
-            BodyEnd::StoppedByWakeUp { .. }
+            BodyEnd::StoppedByWakeUp
         ));
         assert!(matches!(
             classify_body_end(
@@ -2517,7 +2595,7 @@ mod pure_tests {
                 StepBound::WakeUpLimit,
                 false
             ),
-            BodyEnd::StoppedByWakeUp { .. }
+            BodyEnd::StoppedByWakeUp
         ));
         let timed = classify_body_end(
             run(returned(), WatchdogFire::StepTimeout),
@@ -2713,7 +2791,7 @@ mod pure_tests {
             assert!(
                 matches!(
                     caller_end(driver_failure(sqlstate(text)), StepBound::WakeUpLimit),
-                    BodyEnd::StoppedByWakeUp { .. }
+                    BodyEnd::StoppedByWakeUp
                 ),
                 "{text}"
             );

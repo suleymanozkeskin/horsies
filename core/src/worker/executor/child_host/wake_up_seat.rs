@@ -17,9 +17,10 @@
 //!   of its linger time.
 //!
 //! - The database of the child ([`WakeUpDatabase`]): one pool and one
-//!   cache of hook target ids, shared by its wake-ups. A child whose init
-//!   frame gives no database runs task attempts only; a wake-up sent to it
-//!   is a bad parent frame.
+//!   cache of hook target ids, shared by its wake-ups, and in a shared child
+//!   with connections for database steps a second pool, which only those steps
+//!   use. A child whose init frame gives no database runs task attempts only;
+//!   a wake-up sent to it is a bad parent frame.
 //! - The last transaction: the durable engine commits the end of each
 //!   wake-up that it runs to its end (the suspend, the yield, the end of the
 //!   run, the quarantine, the new segment); the host commits only the ends
@@ -48,6 +49,7 @@
 )]
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -81,6 +83,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
     run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
+    StepPool,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
@@ -109,6 +112,16 @@ pub(super) enum WakeUpDatabase {
     Open(Arc<ChildWakeUpCore>),
 }
 
+/// The connections of a child that only its database steps use
+/// (`database_step_connections` of its init frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepConnections {
+    /// It has none: a database step uses the pool of the wake-ups.
+    NoneOfTheirOwn,
+    /// It has this many, in a pool of their own.
+    Own(NonZeroU32),
+}
+
 /// The core that the wake-ups of one child share: its pool, the pump of the
 /// notices that their writes owe, and the hook target ids of its database
 /// (one cache per child database, shared across its wake-ups, isolated or
@@ -118,6 +131,7 @@ pub(super) struct ChildWakeUpCore {
     _handle: CoreHandle,
     pools: Arc<OpenPools>,
     pool: Arc<CorePool>,
+    step_pool: StepPool,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
     registry_cache: Arc<crate::workflow_engine::durable::registry_cache::DurableRegistryCache>,
@@ -141,6 +155,12 @@ impl ChildWakeUpCore {
     #[cfg(test)]
     pub(super) fn pool(&self) -> &Arc<CorePool> {
         &self.pool
+    }
+
+    /// The pool of the database steps.
+    #[cfg(test)]
+    pub(super) fn step_pool(&self) -> &StepPool {
+        &self.step_pool
     }
 
     /// The `notice_events` frames of the feed events that the pool committed
@@ -183,7 +203,8 @@ impl ChildWakeUpCore {
 }
 
 /// Builds the pool of the wake-ups of a child from `config`, keeping
-/// `kept_open` connections open and pinging each at checkout with `check`.
+/// `kept_open` connections open and pinging each at checkout with `check`, and
+/// the pool of its database steps when `step_connections` gives them some.
 /// Must run inside the child's runtime when it keeps connections open.
 ///
 /// Errors: [`PoolSettingsError`] when the settings are refused; no
@@ -193,30 +214,38 @@ pub(super) fn open_wake_up_database(
     kept_open: KeptOpen,
     check: bool,
     forwarding: NoticeForwarding,
+    step_connections: StepConnections,
 ) -> Result<WakeUpDatabase, PoolSettingsError> {
     let handle = CoreHandle::open(
         config,
         PoolProfile::Child { kept_open, check },
         LoopWork::NoLoops,
     )?;
+    let step_pool = match step_connections {
+        StepConnections::NoneOfTheirOwn => StepPool::SameAsWakeUp,
+        StepConnections::Own(connections) => StepPool::Separate {
+            pool: Arc::new(handle.database_step_pool(connections, check)?),
+        },
+    };
     let pools = handle.pools()?;
     let pool = pools.pools().main_shared();
     let notice_tap = match forwarding {
         NoticeForwarding::NotForwarded => NoticeTap::NotTapped,
         NoticeForwarding::Forwarded => {
             let tap = Arc::new(FeedTap::new());
-            match pool.tap_feed(Arc::clone(&tap)) {
-                TapFeedOutcome::Tapped => NoticeTap::Tapped(tap),
-                TapFeedOutcome::AlreadyTapped => {
-                    unreachable!("the pool of a child is made here and tapped once")
-                }
+            tap_new_pool(&pool, &tap);
+            match &step_pool {
+                StepPool::SameAsWakeUp => {}
+                StepPool::Separate { pool } => tap_new_pool(pool, &tap),
             }
+            NoticeTap::Tapped(tap)
         }
     };
     Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
         _handle: handle,
         pools,
         pool,
+        step_pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
         registry_cache: Arc::new(
@@ -224,6 +253,20 @@ pub(super) fn open_wake_up_database(
         ),
         notice_tap,
     })))
+}
+
+/// Gives the feed events that `pool` commits to `tap`.
+///
+/// # Panics
+///
+/// When `pool` has a tap: it was built for this child just before.
+fn tap_new_pool(pool: &CorePool, tap: &Arc<FeedTap>) {
+    match pool.tap_feed(Arc::clone(tap)) {
+        TapFeedOutcome::Tapped => {}
+        TapFeedOutcome::AlreadyTapped => {
+            unreachable!("a pool of a child is made here and tapped once")
+        }
+    }
 }
 
 /// How the serve loop of an isolated child goes on after a wake-up.
@@ -697,6 +740,7 @@ async fn durable_turn(
         notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),
         registry_cache: Arc::clone(&turn.core.registry_cache),
+        step_pool: turn.core.step_pool.clone(),
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
     };

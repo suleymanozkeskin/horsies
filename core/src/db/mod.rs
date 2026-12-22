@@ -96,9 +96,9 @@ pub use listener::{
     MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
-pub(crate) use pool::LoopWork;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,

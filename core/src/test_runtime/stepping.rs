@@ -433,6 +433,7 @@ impl Stepper<'_> {
             registry_cache: Arc::new(
                 crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
             ),
+            step_pool: crate::workflow_engine::durable::StepPool::SameAsWakeUp,
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
         }

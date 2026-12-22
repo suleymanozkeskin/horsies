@@ -30,7 +30,7 @@ use super::seats::{
     serve_isolated, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
     SEAT_THREAD_NAME,
 };
-use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use super::wake_up_seat::{open_wake_up_database, StepConnections, WakeUpDatabase};
 use crate::core::config::{PostgresConfig, SessionDatabase};
 use crate::db::KeptOpen;
 use crate::host::AppCode;
@@ -540,6 +540,23 @@ fn task_pool_of(kind: TaskChild) -> ChildPool {
     }
 }
 
+/// The connections of a task child that only its database steps use. An
+/// isolated child has none: its one wake-up runs one transaction after the
+/// other on its one connection. Pure.
+fn step_connections_of(kind: TaskChild) -> StepConnections {
+    let connections = match kind {
+        TaskChild::Isolated(_) => return StepConnections::NoneOfTheirOwn,
+        TaskChild::SharedAsync(child) => child.database_step_connections,
+        TaskChild::SharedThread(child) => child.database_step_connections,
+    };
+    let connections = u32::try_from(connections.get())
+        .expect("database_step_connections is from 0 to MAX_CHILD_POOL_CONNECTIONS");
+    match NonZeroU32::new(connections) {
+        None => StepConnections::NoneOfTheirOwn,
+        Some(own) => StepConnections::Own(own),
+    }
+}
+
 /// The seats of a task child: one for an isolated child.
 fn seats_of(kind: TaskChild) -> usize {
     let seats = match kind {
@@ -616,7 +633,8 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
 /// The database of the child's wake-ups: none on the plain task path (the
 /// init frame gives no database), else the pool of the child's kind on the
 /// database of the init frame, built inside `runtime` (a pool that keeps
-/// connections open starts its open there).
+/// connections open starts its open there), and the pool of its database steps
+/// ([`step_connections_of`]).
 ///
 /// Errors: the text of the refused settings; no connection is open then.
 fn wake_up_database_of(
@@ -636,6 +654,7 @@ fn wake_up_database_of(
         kept_open_of(pool),
         pool.check,
         init.notice_forwarding,
+        step_connections_of(kind),
     )
     .map_err(|error| error.to_string())
 }
@@ -1116,6 +1135,7 @@ mod tests {
         AsyncSeats, DatabaseUrl, ExecutorThreads, PoolMaxSize, PoolMinSize, StartHookMicros,
         ThreadSeats,
     };
+    use crate::workflow_engine::durable::StepPool;
 
     const URL: &str = "postgresql://user:secret@localhost:5432/db";
     const SESSION_URL: &str = "postgresql://user:secret@direct:5432/db";
@@ -1716,6 +1736,99 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// The init frame of a child of `child_kind` that runs wake-ups on [`URL`].
+    fn wake_up_init(child_kind: ChildKind) -> InitFrame {
+        InitFrame {
+            program: ChildProgram::Host,
+            log_level: ChildLogLevel::Info,
+            database: Some(crate::worker::executor::protocol::ChildDatabaseInit {
+                database_url: DatabaseUrl::new(URL.to_owned()),
+                connection: ChildConnection::default(),
+            }),
+            process_name: "horsies-child".to_owned(),
+            start_hook: StartHookLimit::NoStartHook,
+            stored_value_limit: crate::worker::executor::protocol::StoredValueLimitBytes::new(
+                1_048_576,
+            )
+            .expect("1 MiB is a stored value limit"),
+            child_kind,
+            notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
+            ended_spans: WorkerEndedSpans::NoSpans,
+        }
+    }
+
+    /// The most connections that a child of `kind` opens for its wake-ups and
+    /// for its database steps. It connects to nothing.
+    fn pool_sizes_of(kind: TaskChild) -> (usize, usize) {
+        let child_kind = match kind {
+            TaskChild::Isolated(child) => ChildKind::Isolated(child),
+            TaskChild::SharedAsync(child) => ChildKind::SharedAsync(child),
+            TaskChild::SharedThread(child) => ChildKind::SharedThread(child),
+        };
+        let runtime = small_runtime();
+        let opened = wake_up_database_of(&runtime, &wake_up_init(child_kind), kind);
+        runtime.shutdown_background();
+        let Ok(WakeUpDatabase::Open(core)) = opened else {
+            panic!("a child with a database opens its pools");
+        };
+        let steps = match core.step_pool() {
+            StepPool::SameAsWakeUp => 0,
+            StepPool::Separate { pool } => pool.status().max_size,
+        };
+        (core.pool().status().max_size, steps)
+    }
+
+    /// A shared child opens a pool for its `database_step_connections` beside
+    /// the pool of its wake-ups: together they hold the connections that the
+    /// connection fit of the worker counts for the child. A child with none, and
+    /// an isolated child, opens one pool.
+    #[test]
+    fn a_shared_child_opens_a_pool_of_its_database_step_connections() {
+        let steps = |connections: u64| {
+            crate::worker::executor::protocol::DatabaseStepConnections::new(connections)
+                .expect("a database step pool size")
+        };
+        let drain = crate::worker::executor::protocol::MaxDrainTimeMicros::new(15_000_000)
+            .expect("15 s is a drain time");
+        let shared_async = |connections: u64| {
+            TaskChild::SharedAsync(SharedAsyncChild {
+                seats: AsyncSeats::new(50).expect("50 async seats"),
+                pool: child_pool(5, false),
+                executor_threads: ExecutorThreads::new(4).expect("4 executor threads"),
+                max_drain_time: drain,
+                database_step_connections: steps(connections),
+            })
+        };
+        let shared_thread = TaskChild::SharedThread(SharedThreadChild {
+            seats: ThreadSeats::new(4).expect("4 thread seats"),
+            pool: child_pool(2, false),
+            max_drain_time: drain,
+            database_step_connections: steps(1),
+            recycle_above: MemoryLimit::Off,
+        });
+        let isolated = TaskChild::Isolated(IsolatedChild {
+            pool: child_pool(1, false),
+        });
+
+        let (of_wake_ups, of_steps) = pool_sizes_of(shared_async(3));
+        assert_eq!((of_wake_ups, of_steps), (5, 3));
+        assert_eq!(pool_sizes_of(shared_async(0)), (5, 0));
+        assert_eq!(pool_sizes_of(shared_thread), (2, 1));
+        assert_eq!(pool_sizes_of(isolated), (1, 0));
+        let counted = crate::worker::connection_fit::ModePools {
+            mode: crate::broker::registries::ExecutionMode::SharedAsync,
+            children: 1,
+            draining_children: 0,
+            per_child: 5,
+            database_step_connections: 3,
+        };
+        assert_eq!(
+            u64::try_from(of_wake_ups + of_steps).expect("a small count"),
+            counted.connections(),
+            "the worker counts the connections that the child can open"
+        );
     }
 
     /// Python `min_size=0`: no connection stays open; another `min_size`

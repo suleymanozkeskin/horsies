@@ -121,8 +121,33 @@ pub(crate) enum WireFaultRule {
     SilentFromNextMessage,
 }
 
+/// What [`TaskFaultProxy`] does with a cancel request: a connection of its own
+/// whose first message is the request. The proxy knows it on a plaintext
+/// connection only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelRequestRule {
+    /// Forward it, as each other connection.
+    Forward,
+    /// Keep it until [`TaskFaultProxy::release_cancel_requests`].
+    Hold,
+    /// Close its connection and forward nothing, as a pooler that takes no
+    /// cancel request.
+    Drop,
+}
+
+/// The length of a cancel request, and its first eight bytes: the length and
+/// the request code 80877102.
+const PG_CANCEL_REQUEST_BYTES: usize = 16;
+const PG_CANCEL_REQUEST_HEAD: [u8; 8] = [0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
+
 struct ProxySharedState {
     rule: Mutex<WireFaultRule>,
+    cancel_rule: Mutex<CancelRequestRule>,
+    /// The cancel requests that the proxy held or dropped.
+    cancel_requests_taken: AtomicUsize,
+    /// The held cancel requests that PostgreSQL handled after the release.
+    cancel_requests_delivered: AtomicUsize,
+    cancel_requests_released: CancellationToken,
     intercepted_commit_replies: AtomicUsize,
     intercepted_before_commits: AtomicUsize,
     silenced_commits: AtomicUsize,
@@ -148,6 +173,10 @@ impl TaskFaultProxy {
         let addr = listener.local_addr().expect("proxy local addr");
         let shared = Arc::new(ProxySharedState {
             rule: Mutex::new(WireFaultRule::PassThrough),
+            cancel_rule: Mutex::new(CancelRequestRule::Forward),
+            cancel_requests_taken: AtomicUsize::new(0),
+            cancel_requests_delivered: AtomicUsize::new(0),
+            cancel_requests_released: CancellationToken::new(),
             intercepted_commit_replies: AtomicUsize::new(0),
             intercepted_before_commits: AtomicUsize::new(0),
             silenced_commits: AtomicUsize::new(0),
@@ -194,6 +223,24 @@ impl TaskFaultProxy {
         crate::test_support::proxied_url(db_url, self.addr)
     }
 
+    /// [`TaskFaultProxy::proxy_url_for`] with plaintext connections
+    /// (`sslmode=disable`): the proxy reads the messages of a connection, which
+    /// TLS would hide.
+    pub(crate) fn plaintext_url_for(&self, db_url: &str) -> String {
+        let rewritten = self.proxy_url_for(db_url);
+        let Some((base, query)) = rewritten.split_once('?') else {
+            return format!("{rewritten}?sslmode=disable");
+        };
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|parameter| !parameter.starts_with("sslmode="))
+            .collect();
+        match kept.is_empty() {
+            true => format!("{base}?sslmode=disable"),
+            false => format!("{base}?{}&sslmode=disable", kept.join("&")),
+        }
+    }
+
     async fn open_warm_pool(&self, db_url: &str) -> CorePool {
         let pool = session_core_pool_for_test_url(&self.proxy_url_for(db_url), 1);
         warm_pool_connection(&pool).await;
@@ -233,6 +280,27 @@ impl TaskFaultProxy {
     pub(crate) fn arm(&self, rule: WireFaultRule) {
         let mut guard = self.shared.rule.lock().expect("proxy rule lock");
         *guard = rule;
+    }
+
+    /// Treats each later cancel request by `rule`.
+    pub(crate) fn on_cancel_requests(&self, rule: CancelRequestRule) {
+        *self.shared.cancel_rule.lock().expect("cancel rule lock") = rule;
+    }
+
+    /// The cancel requests that the proxy held or dropped so far.
+    pub(crate) fn cancel_requests_taken(&self) -> usize {
+        self.shared.cancel_requests_taken.load(Ordering::SeqCst)
+    }
+
+    /// Forwards the held cancel requests, and each later one at once.
+    pub(crate) fn release_cancel_requests(&self) {
+        self.shared.cancel_requests_released.cancel();
+    }
+
+    /// The held cancel requests that PostgreSQL handled: it closes the
+    /// connection of a request after it signalled the backend.
+    pub(crate) fn cancel_requests_delivered(&self) -> usize {
+        self.shared.cancel_requests_delivered.load(Ordering::SeqCst)
     }
 
     /// Cut the database off: from now on every new connection is closed at
@@ -317,12 +385,91 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
     }
 }
 
+/// Takes the cancel request that opens `client` off its socket. `None`, with
+/// nothing taken, when the first message is another one.
+async fn take_cancel_request(client: &mut TcpStream) -> Option<[u8; PG_CANCEL_REQUEST_BYTES]> {
+    let mut head = [0u8; PG_CANCEL_REQUEST_HEAD.len()];
+    loop {
+        match client.peek(&mut head).await {
+            Ok(0) | Err(_) => return None,
+            Ok(peeked) if peeked == head.len() => break,
+            Ok(_part) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    }
+    if head != PG_CANCEL_REQUEST_HEAD {
+        return None;
+    }
+    let mut request = [0u8; PG_CANCEL_REQUEST_BYTES];
+    client.read_exact(&mut request).await.ok()?;
+    Some(request)
+}
+
+/// Holds `request` until the release, then gives it to PostgreSQL and waits
+/// until PostgreSQL handled it.
+async fn deliver_after_the_release(
+    request: [u8; PG_CANCEL_REQUEST_BYTES],
+    upstream_addr: SocketAddr,
+    shared: &ProxySharedState,
+) {
+    shared.cancel_requests_released.cancelled().await;
+    let mut upstream = TcpStream::connect(upstream_addr)
+        .await
+        .expect("connect for a held cancel request");
+    upstream
+        .write_all(&request)
+        .await
+        .expect("write a held cancel request");
+    let mut answer = Vec::new();
+    let _closed = upstream.read_to_end(&mut answer).await;
+    shared
+        .cancel_requests_delivered
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+/// What the proxy does with a new connection before it opens the server side.
+enum FirstMessage {
+    /// Connect it to PostgreSQL.
+    Connect,
+    /// It was a cancel request that the rule of the proxy took.
+    CancelRequestTaken,
+}
+
+/// Applies the cancel request rule of the proxy to the new connection
+/// `client`.
+async fn serve_first_message(
+    client: &mut TcpStream,
+    upstream_addr: SocketAddr,
+    shared: &ProxySharedState,
+) -> FirstMessage {
+    let rule = *shared.cancel_rule.lock().expect("cancel rule lock");
+    if rule == CancelRequestRule::Forward {
+        return FirstMessage::Connect;
+    }
+    let Some(request) = take_cancel_request(client).await else {
+        return FirstMessage::Connect;
+    };
+    shared.cancel_requests_taken.fetch_add(1, Ordering::SeqCst);
+    if rule == CancelRequestRule::Hold {
+        deliver_after_the_release(request, upstream_addr, shared).await;
+    }
+    FirstMessage::CancelRequestTaken
+}
+
 async fn handle_connection(
     mut client: TcpStream,
     upstream_addr: SocketAddr,
     shared: Arc<ProxySharedState>,
     cancel: CancellationToken,
 ) {
+    let first = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return,
+        first = serve_first_message(&mut client, upstream_addr, &shared) => first,
+    };
+    match first {
+        FirstMessage::Connect => {}
+        FirstMessage::CancelRequestTaken => return,
+    }
     let mut upstream = tokio::select! {
         biased;
         () = cancel.cancelled() => return,

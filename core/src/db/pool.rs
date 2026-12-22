@@ -40,6 +40,12 @@
 //!   guard drops: the guard takes it out of the pool and ends its client and
 //!   its driver task at once, so the driver's buffers are freed with them.
 //!   Inside a transaction the connection stays usable until its guard drops.
+//! - A cancel request names a session, not a statement, and the protocol does
+//!   not answer it: a request can reach the server after the statement that
+//!   it was for. A connection that a run of this module cancelled runs nothing
+//!   more. A connection that another task cancelled ([`CancelTarget`]) stays
+//!   usable, serves no later checkout ([`LateCancel`]), and leaves its pool
+//!   when its guard drops.
 
 use std::fmt;
 use std::num::NonZeroU32;
@@ -317,7 +323,9 @@ pub struct PoolPlan {
     pub role: PoolRole,
     pub sizing: PoolSizing,
     /// The longest a checkout waits for a free connection (gate included).
-    /// It is the declared `pool_timeout_seconds`.
+    /// It is the declared `pool_timeout_seconds`, and longer for the pool of
+    /// the database steps of a child, whose steps wait until their wake-up
+    /// stops.
     pub checkout_wait: Duration,
     pub idle_ping: IdlePing,
     pub max_age: ConnectionAge,
@@ -901,6 +909,14 @@ impl CorePool {
         self
     }
 
+    /// The pool with the bound `unit` for each unit of work after its
+    /// checkout, for a pool whose checkout may wait for longer than a unit
+    /// ([`PoolPlan::checkout_wait`]). Builds nothing: no unit has started yet.
+    pub(crate) fn with_unit_bound(mut self, unit: Duration) -> CorePool {
+        self.deadlines.checkout_wait = unit;
+        self
+    }
+
     /// The pool, counting its evictions for a payload above the limit in
     /// `evictions`, which other pools may share. Builds nothing: no guard of
     /// the pool exists yet.
@@ -1045,6 +1061,7 @@ impl CorePool {
             object: Some(object),
             disposition: Disposition::Discard,
             fit: PayloadFit::WithinLimit,
+            late_cancel: LateCancel::NotPossible,
             evictions: Arc::clone(&self.evictions),
             protocol: self.plan.protocol,
             connect: Arc::clone(&self.connect),
@@ -1223,10 +1240,22 @@ pub(crate) enum Disposition {
     Discard,
 }
 
+/// Whether a cancel request that another task sent for the session of a
+/// checkout can still reach the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LateCancel {
+    /// No other task sent a request.
+    NotPossible,
+    /// Another task sent one request, and nothing says when it arrives. It
+    /// ends at most one statement of the session (SQLSTATE 57014), whichever
+    /// runs at its arrival; between two statements it does nothing.
+    Possible,
+}
+
 /// A checked-out connection. Dropping it returns the connection to its pool,
 /// or takes it out of its pool and closes it: after a failure that left its
-/// state unknown, after a run that was dropped before its end, or after a
-/// payload above the limit.
+/// state unknown, after a run that was dropped before its end, after a
+/// payload above the limit, or after a cancel request of another task.
 pub struct PooledConnection {
     /// The pooled connection: present from the checkout until the drop of
     /// the guard gives it back or takes it out of the pool.
@@ -1235,6 +1264,7 @@ pub struct PooledConnection {
     /// Whether the payloads of this checkout keep the connection in its
     /// pool.
     fit: PayloadFit,
+    late_cancel: LateCancel,
     evictions: Arc<OversizedEvictions>,
     protocol: StatementProtocol,
     connect: Arc<ConnectPlan>,
@@ -1366,6 +1396,17 @@ impl PooledConnection {
     /// Marks the connection to be discarded when the guard drops.
     pub(crate) fn discard(&mut self) {
         self.disposition = Disposition::Discard;
+    }
+
+    /// Records that another task sent a cancel request to the
+    /// [`PooledConnection::cancel_target`] of this connection. The connection
+    /// keeps running statements, and leaves its pool when the guard drops.
+    pub(super) fn expect_late_cancel(&mut self) {
+        self.late_cancel = LateCancel::Possible;
+    }
+
+    pub(super) fn late_cancel(&self) -> LateCancel {
+        self.late_cancel
     }
 
     /// Tests only: when the running task has a step gate
@@ -1508,7 +1549,7 @@ impl PooledConnection {
     /// Where a cancel request of a statement on this connection goes: a new
     /// connection with the TLS of the plan, within the connect attempt bound
     /// of the URL or [`CANCEL_REQUEST_BOUND`], whichever is shorter.
-    fn cancel_target(&self) -> CancelTarget {
+    pub(super) fn cancel_target(&self) -> CancelTarget {
         CancelTarget {
             token: self.pooled().client.cancel_token(),
             tls: self.connect.tls().clone(),
@@ -1829,29 +1870,34 @@ fn session_after_refusal(code: &SqlState) -> SessionAfterRefusal {
     }
 }
 
-/// Back to the pool or taken out of it, by the disposition of the last run
-/// and the fit of the checkout:
+/// Back to the pool or taken out of it, by the disposition of the last run,
+/// a late cancel, and the fit of the checkout:
 ///
-/// | Disposition | Fit | Drop |
-/// |---|---|---|
-/// | `Reusable` | `WithinLimit` | back to the pool, with the check-in time |
-/// | `Reusable` | `EvictOnReturn` | out of the pool now ([`close_out_of_pool`]); counted |
-/// | `Discard` | either | out of the pool now; not counted (the failure, or the drop of a run before its end, discarded it) |
+/// | Disposition | Late cancel | Fit | Drop |
+/// |---|---|---|---|
+/// | `Reusable` | `NotPossible` | `WithinLimit` | back to the pool, with the check-in time |
+/// | `Reusable` | `NotPossible` | `EvictOnReturn` | out of the pool now ([`close_out_of_pool`]); counted |
+/// | `Reusable` | `Possible` | either | out of the pool now; not counted (the request could end a statement of the next checkout) |
+/// | `Discard` | either | either | out of the pool now; not counted (the failure, or the drop of a run before its end, discarded it) |
 impl Drop for PooledConnection {
     fn drop(&mut self) {
         let Some(mut object) = self.object.take() else {
             return;
         };
-        match (self.disposition, self.fit) {
-            (Disposition::Reusable, PayloadFit::WithinLimit) => {
+        match (self.disposition, self.late_cancel, self.fit) {
+            (Disposition::Reusable, LateCancel::NotPossible, PayloadFit::WithinLimit) => {
                 object.state = ConnectionState::ReturnedAt(Instant::now());
             }
-            (Disposition::Reusable, PayloadFit::EvictOnReturn(oversized)) => {
+            (
+                Disposition::Reusable,
+                LateCancel::NotPossible,
+                PayloadFit::EvictOnReturn(oversized),
+            ) => {
                 close_out_of_pool(object);
                 self.evictions.count_one();
                 log_eviction(self.plan.role, oversized);
             }
-            (Disposition::Discard, PayloadFit::WithinLimit | PayloadFit::EvictOnReturn(_)) => {
+            (Disposition::Reusable, LateCancel::Possible, _) | (Disposition::Discard, _, _) => {
                 close_out_of_pool(object);
             }
         }
@@ -1907,8 +1953,10 @@ enum CancelContext {
     CancelledAfter(Duration),
 }
 
-/// Where a cancel request goes.
-struct CancelTarget {
+/// Where a cancel request for the session of one connection goes: the server
+/// address of that connection. It needs no connection of a pool, and
+/// PostgreSQL gives a cancel request no connection slot.
+pub(crate) struct CancelTarget {
     token: CancelToken,
     tls: MakeRustlsConnect,
     bound: Duration,
@@ -1916,7 +1964,12 @@ struct CancelTarget {
 
 impl CancelTarget {
     /// Sends the cancel request on a new connection, within `bound`.
-    async fn send(self) -> CancelRequestOutcome {
+    ///
+    /// [`CancelRequestOutcome::Sent`] says that the request was written, not
+    /// that the server handled it. After any other outcome, and after a drop of
+    /// this future, a part of the request can be on its way. So a session that
+    /// runs statements after this call can meet a [`LateCancel`].
+    pub(crate) async fn send(self) -> CancelRequestOutcome {
         match tokio::time::timeout(self.bound, self.token.cancel_query(self.tls)).await {
             Ok(Ok(())) => CancelRequestOutcome::Sent,
             Ok(Err(error)) => CancelRequestOutcome::Failed(error),

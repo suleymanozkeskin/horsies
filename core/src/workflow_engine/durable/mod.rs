@@ -1,6 +1,6 @@
 //! Durable function execution engine: frontier state, deterministic replay,
 //! segments, `record` / `patch`, in-process inline steps, transactional
-//! database steps (with `pg_cancel_backend` cancellation), `stop_steps`,
+//! database steps (a body past its time gets a cancel request), `stop_steps`,
 //! durable publish, and durable child workflow runs.
 //!
 //! Locking & transaction invariants:
@@ -73,10 +73,14 @@ mod started_step_tests;
 #[cfg(test)]
 mod step_attempt_tests;
 #[cfg(test)]
+mod step_cancel_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
 pub(crate) mod step_hooks;
+#[cfg(test)]
+mod step_pool_tests;
 mod step_retry;
 #[cfg(test)]
 mod step_run_read_tests;
@@ -112,7 +116,7 @@ use crate::workflow_engine::quarantine::{
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
 pub(crate) use database_step::{
-    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
+    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,

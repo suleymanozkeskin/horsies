@@ -168,23 +168,6 @@ async fn step_turn(
     .await
 }
 
-/// The proxy URL with plaintext connections (`sslmode=disable`): the fault
-/// proxy matches the bytes of the COMMIT reply, which TLS would hide.
-fn plaintext_proxy_url(proxy: &TaskFaultProxy, db_url: &str) -> String {
-    let rewritten = proxy.proxy_url_for(db_url);
-    let Some((base, query)) = rewritten.split_once('?') else {
-        return format!("{rewritten}?sslmode=disable");
-    };
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|parameter| !parameter.starts_with("sslmode="))
-        .collect();
-    match kept.is_empty() {
-        true => format!("{base}?sslmode=disable"),
-        false => format!("{base}?{}&sslmode=disable", kept.join("&")),
-    }
-}
-
 /// Opens and warms the one plaintext connection of the proxy pool before a
 /// fault is armed.
 pub(super) async fn warm_plaintext_proxy_pool(
@@ -193,7 +176,7 @@ pub(super) async fn warm_plaintext_proxy_pool(
 ) -> Arc<CorePool> {
     let pool = Arc::new(
         crate::broker::pools::session_core_pool_for_test_url_with_timeout(
-            &plaintext_proxy_url(proxy, db_url),
+            &proxy.plaintext_url_for(db_url),
             1,
             5,
         ),

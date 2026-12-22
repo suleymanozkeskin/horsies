@@ -73,7 +73,7 @@ where
     turn_with(fx, options, code).await
 }
 
-async fn turn_with<F>(
+pub(super) async fn turn_with<F>(
     fx: &DurableFixture,
     options: DurableRunOptions,
     code: F,
@@ -473,7 +473,7 @@ async fn wait_until_a_statement_waits(observer: &tokio_postgres::Client) {
 
 /// The phase of `turn` while one of its statements waits for the lock that
 /// `holder` has, and the end of the turn after `holder` gave the lock back.
-async fn phase_at_the_lock<T>(
+pub(super) async fn phase_at_the_lock<T>(
     fx: &DurableFixture,
     holder: &tokio_postgres::Client,
     phase: &WakeUpPhaseTracker,
@@ -493,7 +493,7 @@ async fn phase_at_the_lock<T>(
 }
 
 /// The options of a turn whose phase the test reads.
-fn options_with(fx: &DurableFixture, phase: &WakeUpPhaseTracker) -> DurableRunOptions {
+pub(super) fn options_with(fx: &DurableFixture, phase: &WakeUpPhaseTracker) -> DurableRunOptions {
     DurableRunOptions {
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())

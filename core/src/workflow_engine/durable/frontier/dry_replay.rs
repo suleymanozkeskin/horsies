@@ -272,6 +272,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
     }
     DurableContext {
         pool: Arc::clone(inputs.pool),
+        step_pool: super::StepPool::SameAsWakeUp,
         log: inputs.log,
         codec: Arc::clone(&inputs.codec),
         leaves,

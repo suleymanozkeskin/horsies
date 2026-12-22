@@ -30,7 +30,7 @@ use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
 use super::failure::{NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
-use super::pool::PooledConnection;
+use super::pool::{CancelTarget, LateCancel, PooledConnection};
 use super::statement::{BoundStatement, FirstRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
@@ -85,6 +85,10 @@ impl FailedTransactionOutcome {
         }
     }
 }
+
+/// The feed groups that a transaction wrote, and the tap that keeps them when
+/// it commits.
+type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
 
 /// A transaction-control command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +204,24 @@ impl Transaction<'_> {
     /// The retention classes that the connections of the pool read.
     pub(crate) fn retention_class_cache(&self) -> &RetentionClassCache {
         self.connection.retention_class_cache()
+    }
+
+    /// Where a cancel request for the statements of this transaction goes.
+    pub(crate) fn cancel_target(&self) -> CancelTarget {
+        self.connection.cancel_target()
+    }
+
+    /// Records that another task sent a cancel request to the
+    /// [`Transaction::cancel_target`] of this transaction
+    /// ([`LateCancel::Possible`]): the connection serves no later checkout.
+    pub(crate) fn expect_late_cancel(&mut self) {
+        self.connection.expect_late_cancel();
+    }
+
+    /// Whether a cancel request of another task can still end a statement of
+    /// this transaction.
+    pub(crate) fn late_cancel(&self) -> LateCancel {
+        self.connection.late_cancel()
     }
 
     /// Runs one statement in the transaction and reads every row.
@@ -381,10 +403,20 @@ impl Transaction<'_> {
 
     /// Commits the transaction within `deadline`. The outcomes are in the
     /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`.
+    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// is the failure of the commit: nothing committed, and the cause of the
+    /// read says whether it may clear.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
-        let tapped = self.read_feed_groups(deadline).await;
+        let tapped = match self.read_feed_groups(deadline).await {
+            Ok(tapped) => tapped,
+            Err(failure) => {
+                // A failed ROLLBACK discards the connection, and the server
+                // ends the transaction when the socket closes.
+                let _rollback = self.rollback(deadline).await;
+                return Err(failure);
+            }
+        };
         let span_rows = self.read_span_rows(deadline).await;
         match self.state {
             TransactionState::Open => {
@@ -462,22 +494,23 @@ impl Transaction<'_> {
     /// With a feed tap on the connection, reads the feed groups that this
     /// transaction wrote, in the transaction, for the tap to keep when the
     /// `COMMIT` succeeds. Without a tap, or when the transaction is not open,
-    /// it reads nothing. A failed read fails the transaction like any other
-    /// statement of it.
+    /// it reads nothing.
+    ///
+    /// Errors: the failure of the read, which failed the transaction like any
+    /// other statement of it.
     async fn read_feed_groups(
         &mut self,
         deadline: WorkDeadline,
-    ) -> Option<(Arc<FeedTap>, Vec<TappedGroup>)> {
-        let tap = self.connection.feed_tap.clone()?;
+    ) -> Result<Option<OwnFeedGroups>, StatementFailure> {
+        let Some(tap) = self.connection.feed_tap.clone() else {
+            return Ok(None);
+        };
         let TransactionState::Open = self.state else {
-            return None;
+            return Ok(None);
         };
-        let rows = match self.query(&READ_OWN_GROUPS.bind().finish(), deadline).await {
-            Ok(rows) => rows,
-            // The failure is in the state of the transaction: the commit
-            // that follows reports it.
-            Err(_recorded_in_state) => return None,
-        };
+        let rows = self
+            .query(&READ_OWN_GROUPS.bind().finish(), deadline)
+            .await?;
         let mut groups = Vec::with_capacity(rows.len());
         for row in &rows {
             match (
@@ -496,7 +529,7 @@ impl Transaction<'_> {
                 }
             }
         }
-        Some((tap, groups))
+        Ok(Some((tap, groups)))
     }
 
     /// Rolls the transaction back within `deadline`. Nothing of it commits in

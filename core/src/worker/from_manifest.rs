@@ -126,6 +126,10 @@ mod services;
 #[cfg(test)]
 mod settle_call_site_tests;
 mod snapshots;
+#[cfg(test)]
+mod step_pool_tests;
+#[cfg(test)]
+mod step_stop_tests;
 #[cfg(all(test, feature = "metrics-endpoint"))]
 mod steps_metric_tests;
 mod supervision;

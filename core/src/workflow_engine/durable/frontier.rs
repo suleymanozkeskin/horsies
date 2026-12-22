@@ -66,7 +66,7 @@ use crate::refusal::BoundedText;
 use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
-    SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+    PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::child_cascade::{
@@ -75,7 +75,7 @@ use crate::workflow_engine::child_cascade::{
 use crate::workflow_engine::durable::body_panic::{settle_raw_body_end, CaughtBody};
 use crate::workflow_engine::durable::database_step::{
     execute_database_step, DatabaseStepBodyError, DatabaseStepCall, DatabaseStepConfig,
-    DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx,
+    DatabaseStepOutcome, DatabaseStepRequest, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
 use crate::workflow_engine::durable::inline_step::{
     execute_inline_step, reconcile_lost_inline_steps_in_tx, InlineAttemptFacts,
@@ -672,6 +672,9 @@ pub struct DurableRunOptions {
     /// Shared cache of retention class ids and published value name ids for
     /// durable context wire calls.
     pub(crate) registry_cache: Arc<DurableRegistryCache>,
+    /// The pool that the hosted database steps of the wake-up take their
+    /// connection from.
+    pub(crate) step_pool: StepPool,
     /// Whether a suspend at awaited steps in flight keeps the claim
     /// ([`LingerWindow::Open`]) or commits ([`LingerWindow::Closed`]).
     pub linger: LingerWindow,
@@ -695,6 +698,7 @@ impl DurableRunOptions {
             notice_pump: crate::broker::pools::open_pools_with_held_pump_for_test_url(url),
             hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(DurableRegistryCache::new()),
+            step_pool: StepPool::SameAsWakeUp,
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
         }
@@ -1195,6 +1199,7 @@ impl ContextWakeUp {
 
 pub struct DurableContext {
     pub(super) pool: Arc<CorePool>,
+    pub(super) step_pool: StepPool,
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
     pub(super) leaves: LeafNames,
@@ -1238,6 +1243,21 @@ impl DurableContext {
     /// The connection pool of the wake-up.
     pub(crate) fn pool(&self) -> Arc<CorePool> {
         Arc::clone(&self.pool)
+    }
+
+    /// The pool that a hosted database step of the wake-up takes its
+    /// connection from.
+    pub(crate) fn step_pool(&self) -> Arc<CorePool> {
+        match &self.step_pool {
+            StepPool::SameAsWakeUp => Arc::clone(&self.pool),
+            StepPool::Separate { pool } => Arc::clone(pool),
+        }
+    }
+
+    /// Puts the wake-up in the phase of a database call of horsies until the
+    /// guard drops: a time limit that passes then is not blamed on the run.
+    pub(crate) fn enter_database_call(&self) -> PhaseGuard {
+        self.phase.enter(WakeUpPhase::HorsiesDbCall)
     }
 
     /// The statement log of the wake-up.
@@ -4172,6 +4192,7 @@ impl DurableContext {
 
         let call = DatabaseStepCall {
             target,
+            wake_up_pool: &self.pool,
             log: self.log,
             codec: self.codec.as_ref(),
             req: &req,
@@ -5526,6 +5547,7 @@ where
 
     let context = DurableContext {
         pool: Arc::clone(&pool),
+        step_pool: options.step_pool.clone(),
         log,
         codec: Arc::clone(&options.codec),
         leaves: leaves.clone(),

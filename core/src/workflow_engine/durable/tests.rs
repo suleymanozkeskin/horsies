@@ -1984,8 +1984,9 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         "caller-tx task send must roll back with savepoint"
     );
 
-    // Part C: Two-session lock-blocked query cancelled promptly via
-    // SET LOCAL + pg_cancel_backend with ZERO committed state and ZERO code 22!
+    // Part C: a statement that waits for the lock of another session ends at
+    // the limit of its wake-up (the SET LOCAL timeouts, or a cancel request).
+    // Nothing of the attempt commits, and no attempt ends with code 22.
     let blocker = crate::test_support::connect(fx.db.url()).await;
     blocker.batch_execute("BEGIN").await.unwrap();
     let _locked: i32 = blocker
@@ -2041,7 +2042,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(3),
-        "blocked database step must cancel promptly via SET LOCAL / pg_cancel_backend, took {elapsed:?}"
+        "a blocked database step ends at the limit of its wake-up, took {elapsed:?}"
     );
     assert!(matches!(
         ry7.outcome,

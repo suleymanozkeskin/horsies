@@ -1752,7 +1752,7 @@ async fn record_with_seat_end(
 }
 
 /// The crash count and the placement of the wake-ups of `run`.
-async fn crash_count_and_placement(database: &TestDatabase, run: Uuid) -> (i16, i16) {
+pub(super) async fn crash_count_and_placement(database: &TestDatabase, run: Uuid) -> (i16, i16) {
     let row = database
         .client()
         .query_one(
@@ -2636,7 +2636,7 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
 /// thread: 3 s more than the cancel grace of the wake-up host, so a stuck
 /// report of the child at the end of that grace would come before the drain
 /// deadline.
-const DRAIN_PAST_THE_CANCEL_GRACE_MICROS: u64 =
+pub(super) const DRAIN_PAST_THE_CANCEL_GRACE_MICROS: u64 =
     crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
 
 /// A durable function whose code holds its thread once, and the seats of its

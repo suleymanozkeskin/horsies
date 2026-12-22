@@ -46,7 +46,7 @@ use crate::workflow_engine::wake_up::{BegunWakeUp, WakeUpPolicy, WakeUpReleaseOu
 const LONGER_THAN_A_UNIT: Duration = Duration::from_secs(35);
 
 /// A wake-up time limit above [`LONGER_THAN_A_UNIT`].
-const WAKE_UP_LIMIT: Duration = Duration::from_secs(120);
+pub(super) const WAKE_UP_LIMIT: Duration = Duration::from_secs(120);
 
 /// The timeout of a database step whose body does not end in time.
 const STEP_TIMEOUT: Duration = Duration::from_millis(200);
@@ -299,7 +299,7 @@ async fn a_database_step_longer_than_a_unit_of_database_work_commits_its_writes(
 
 /// The target of a database step on a pool with one connection, as the pool
 /// of a child that runs one attempt at a time: the step holds the
-/// connection, so its watchdog gets none to cancel with.
+/// connection, so the pool gives none to the end of the step.
 fn lone_connection_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::new(session_core_pool_for_test_url_with_timeout(
@@ -341,9 +341,9 @@ pub(super) async fn assert_timeout_recorded(
 
 /// A database step that holds the only connection of its pool and passes its
 /// timeout in a statement: the server ends the statement, and the end of the
-/// attempt does not wait for the connection that the watchdog asked for.
+/// attempt waits for no other connection.
 #[tokio::test]
-async fn a_timed_out_database_step_does_not_wait_for_the_connection_of_its_watchdog() {
+async fn a_timed_out_database_step_that_holds_the_only_connection_of_its_pool_ends_at_once() {
     let fx = DurableFixture::new().await;
     let target = lone_connection_target(&fx);
     let run = fx.start_parent(b"{}").await;
@@ -380,9 +380,9 @@ async fn a_timed_out_database_step_does_not_wait_for_the_connection_of_its_watch
 }
 
 /// The body of a database step that goes on after the timeout of the step:
-/// no cancel reaches the server, because the step holds the only connection
-/// of its pool, and each statement is below the timeout. The next statement
-/// is refused, and the timeout is recorded.
+/// each statement is far below the timeout, so neither the server nor a cancel
+/// request ends the body. The next statement is refused, and the timeout is
+/// recorded.
 #[tokio::test]
 async fn a_database_step_body_starts_no_statement_after_its_timeout() {
     /// Far more statements of 50 ms than [`STEP_TIMEOUT`] has room for.
@@ -611,7 +611,7 @@ async fn an_inline_end_that_lost_its_connection_is_written_again_and_recorded_on
 }
 
 /// The wake-up `begun` on an isolated seat, whose body has 10 s to stop.
-fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
+pub(super) fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
     HostedWakeUp {
         dispatch: None,
         workflow_run_id: begun.workflow_run_id,
