@@ -15,13 +15,13 @@ from horsies._catalog.defaults import CHILD_NESTING_WALK_DEPTH_MAXIMUM
 from horsies._reasons import HorsiesDefect
 from horsies.core.client_checks.body_read import parse_function_tree
 from horsies.core.client_checks.bounds import is_unencodable_text
-from horsies.core.client_checks.durable_scan import CLOCK_CALLS
-from horsies.core.client_checks.names import canonical_path, dotted_name, matching_text, names_bound_in
+from horsies.core.client_checks.listed_paths import listed_paths
+from horsies.core.client_checks.names import dotted_name, names_bound_in, names_of_path
 from horsies.core.client_checks.subject import HostProblem, HostSubject, host_problem, workflow_subject
 from horsies._outcomes import Err, Ok
 from horsies.core.bridge_dict import BridgeDict
 from horsies.core.codec import _safe_type_hints, decode_bytes, decode_parsed, encode_value, parse_json_bytes, unwrap_type
-from horsies.core.codec_failures import MemberNotInType
+from horsies.core.codec_failures import EncodeFailure, MemberNotInType
 from horsies.core.graph import GraphBuildState, NodeTarget
 from horsies.core.graph_mistake import GraphBuildMistake
 
@@ -47,6 +47,7 @@ def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[H
     if tree is None:
         return []
     local_names = names_bound_in(tree)
+    clock = listed_paths(CheckProblemCode.GRAPH_BUILDER_READS_CLOCK)
     found: list[HostProblem] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -54,8 +55,8 @@ def _clock_reads_in_builder(wf: Graph[Any, Any], subject: HostSubject) -> list[H
         dotted = dotted_name(node.func)
         if dotted is None:
             continue
-        text = matching_text(canonical_path(dotted, wf._builder, local_names))
-        if text in CLOCK_CALLS:
+        text = clock.first_of(names_of_path(dotted, wf._builder, local_names))
+        if text is not None:
             found.append(host_problem(CheckProblemCode.GRAPH_BUILDER_READS_CLOCK, subject, f'graph builder reads clock via {text}'))
     return found
 
@@ -77,7 +78,7 @@ def check_graph_workflow(
         state = GraphBuildState()
         builder = GraphBuilder(state)
         input_subject = HostSubject('CHECK_INPUT', name=wf.name, version=wf.version, index=idx)
-        encoded_in = encode_value(check_in)
+        encoded_in = _check_input_bytes(check_in)
         if isinstance(encoded_in, Err):
             problems.append(
                 host_problem(
@@ -146,6 +147,21 @@ def check_graph_workflow(
 # The core compares `check_input` with the static input of a child start, which is held in the stored form: one
 # header byte (`0x00`, plain JSON) before the JSON text.
 _PLAIN_STORED_HEADER: Final[bytes] = b'\x00'
+
+# The bytes of a check input of a graph that end hooks start. horsies writes the input of an end hook itself, so a sample
+# of one has no JSON text. These bytes are no JSON, so the static input of a child start never equals them.
+_END_HOOK_CHECK_INPUT: Final[bytes] = b'the input of an end hook'
+
+
+# SAFETY: `check_input` is a value of any input type: the function reads only its class, and the encoder refuses a value it cannot write.
+def _check_input_bytes(check_input: object) -> Ok[bytes] | Err[EncodeFailure]:
+    """The JSON bytes of a check input, or `_END_HOOK_CHECK_INPUT` for the input of an end hook. `Err`: the value has no
+    JSON form."""
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    if isinstance(check_input, (RunEndHookInput, StepEndHookInput)):
+        return Ok(_END_HOOK_CHECK_INPUT)
+    return encode_value(check_input)
 
 
 def _node_static_input_problems(subject: HostSubject, node_targets: Sequence[NodeTarget]) -> list[HostProblem]:

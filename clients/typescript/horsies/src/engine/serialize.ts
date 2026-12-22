@@ -20,7 +20,8 @@ import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
 import type { BodyCheckProblem } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
-import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
+import { asSchemaInternal, encodeSchemaBytes, fromWireJsonValue, schemaOk } from "./schema.ts";
+import type { SchemaResult } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
@@ -54,6 +55,7 @@ import type {
   Database,
   Definitions,
   Duration,
+  GraphBody,
   Schema,
   ValueCodec,
 } from "./types.ts";
@@ -146,6 +148,31 @@ function hasLoneSurrogateEscape(text: string): boolean {
   return false;
 }
 
+/**
+ * The text of a check input of a graph that end hooks start. horsies writes the input of an end hook itself, so a sample
+ * of one has no JSON text. The core only compares the text of a check input with the static input of a child node, which
+ * is JSON; this text is no JSON, so it equals none.
+ */
+const END_HOOK_CHECK_INPUT_TEXT = "the input of an end hook";
+
+/** Whether `schema` is the input of an end hook. Pure. */
+function isEndHookInput(schema: Schema<unknown>): boolean {
+  const { tag } = asSchemaInternal(schema)._kind;
+
+  return tag === "runEndHookInput" || tag === "stepEndHookInput";
+}
+
+/** The text of the check input `checkInput` of a graph whose input is `schema`: its JSON, or `END_HOOK_CHECK_INPUT_TEXT`
+ * for the input of an end hook. Fails for a value that does not fit the schema. Pure. */
+function checkInputText(schema: Schema<unknown>, checkInput: unknown): SchemaResult<string> {
+  if (isEndHookInput(schema)) {
+    return schemaOk(END_HOOK_CHECK_INPUT_TEXT);
+  }
+
+  const encoded = encodeSchemaBytes(schema, checkInput);
+
+  return encoded.ok ? schemaOk(UTF8_DECODER.decode(encoded.value)) : encoded;
+}
 
 export interface SerializedDefinitions {
   readonly bundleJson: string;
@@ -939,22 +966,20 @@ export function serializeDefinitions(
             index: checkInputIndex,
           } as const;
 
-          const encodedCheckInput = encodeSchemaBytes(graphDef._signature.input, checkInput);
+          const inputText = checkInputText(graphDef._signature.input, checkInput);
 
-          if (!encodedCheckInput.ok) {
+          if (!inputText.ok) {
             hostProblemsDto.push(
               ...toHostProblemDtos([
                 {
                   code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
                   subject: checkInputSubject,
-                  detail: encodedCheckInput.error.message,
+                  detail: inputText.error.message,
                 },
               ]),
             );
             continue;
           }
-
-          const checkInputBytes = encodedCheckInput.value;
 
           try {
             const blueprintJson = buildGraphBlueprintJson(
@@ -998,7 +1023,7 @@ export function serializeDefinitions(
               blueprintsDto.push({
                 workflow_name: graphDef.name,
                 version: graphDef.version,
-                check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
+                check_input_utf8: inputText.value,
                 blueprint_json: blueprintJson,
               });
             }
@@ -1193,20 +1218,17 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
     return "NOT_FOLLOWED";
   }
 
+  const parsedInput = parseJsonText(run.inputJson);
+  const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
+
+  return revivedInput.ok ? childStartsOnInput(impl._graphBody, revivedInput.value) : "NOT_FOLLOWED";
+}
+
+/** The child graphs that the builder of `body` starts for `input` with no wait and no bound input. Effects: runs the
+ * builder. */
+function childStartsOnInput(body: GraphBody<unknown, unknown>, input: unknown): ChildStarts {
   try {
-    const parsedInput = parseJsonText(run.inputJson);
-    const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
-
-    if (!revivedInput.ok) {
-      return "NOT_FOLLOWED";
-    }
-
-    const blueprint = buildGraphBlueprintJson(
-      impl._graphBody,
-      revivedInput.value,
-      { kind: "SENT_BY_CALLER" },
-      { kind: "SENT_BY_CALLER" },
-    );
+    const blueprint = buildGraphBlueprintJson(body, input, { kind: "SENT_BY_CALLER" }, { kind: "SENT_BY_CALLER" });
 
     // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
     const parsed = JSON.parse(blueprint) as {
@@ -1246,21 +1268,24 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
 
   for (const impl of impls) {
     const graph = graphOf(impl);
+    const body = impl._graphBody;
 
-    if (graph === undefined || impl._graphBody === undefined) {
+    if (graph === undefined || body === undefined) {
       continue;
     }
 
-    for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
-      const encodedInput = encodeSchemaBytes(graph._signature.input, checkInput);
+    for (const [index, checkInput] of body.checkInputs.entries()) {
+      const inputText = checkInputText(graph._signature.input, checkInput);
 
-      if (!encodedInput.ok) {
+      if (!inputText.ok) {
         continue; // `check` reports a check input that does not encode as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
       }
 
-      const walked = walkChildNesting(
-        { workflowName: graph.name, version: graph.version, inputJson: UTF8_DECODER.decode(encodedInput.value) },
-        (run) => childStartsOfRun(run, impls),
+      const root: NestedGraphRun = { workflowName: graph.name, version: graph.version, inputJson: inputText.value };
+
+      // The root runs on the check input as the app gave it: the text of an end hook input does not read back.
+      const walked = walkChildNesting(root, (run) =>
+        run === root ? childStartsOnInput(body, checkInput) : childStartsOfRun(run, impls),
       );
 
       if (walked.kind === "CANNOT_END") {
