@@ -83,23 +83,23 @@ async fn a_running_inline_step_gets_the_stop_request_of_its_run() {
                 let input = b"{}".to_vec();
                 let config = InlineStepConfig::default();
                 let hooks = step_end_hook();
-                let _step = ctx
-                    .inline_step("work.inline", input, config, &hooks, move |_input| {
-                        let (during, work_came) = (Arc::clone(&during), work_came.clone());
-                        async move {
-                            stop.happens(&during, run, &work_came).await;
-                            let signal = run_cancel_signal().expect("the body runs in its attempt");
-                            signal.cancelled().await;
-                            let RunStopRequest::Requested { cause, .. } = signal.stop_request()
-                            else {
-                                panic!("the body sees no stop request");
-                            };
-                            assert_eq!(cause, CancelCause::WorkflowEnding);
-                            Err(InlineStepBodyError::StopRequested)
-                        }
-                    })
-                    .await?;
-                panic!("the code after the step does not run in this wake-up")
+                ctx.inline_step("work.inline", input, config, &hooks, move |_input| {
+                    let (during, work_came) = (Arc::clone(&during), work_came.clone());
+                    async move {
+                        stop.happens(&during, run, &work_came).await;
+                        let signal = run_cancel_signal().expect("the body runs in its attempt");
+                        signal.cancelled().await;
+                        let RunStopRequest::Requested { cause, .. } = signal.stop_request() else {
+                            panic!("the body sees no stop request");
+                        };
+                        assert_eq!(cause, CancelCause::WorkflowEnding);
+                        Err(InlineStepBodyError::StopRequested)
+                    }
+                })
+                .await
+                .map(|ended| -> DurableBodyResult {
+                    panic!("the code after the step runs, and the step gave {ended:?}")
+                })
             })
         })
         .await;

@@ -433,6 +433,7 @@ core/src/db/failure.rs	36	INTERNAL_ERROR_SQLSTATE	&str	"XX000"	no
 core/src/db/failure.rs	43	IN_FAILED_SQL_TRANSACTION	&str	"25P02"	no
 core/src/db/failure.rs	101	MAX_ERROR_CHAIN_DEPTH	usize	8	no
 core/src/db/failure.rs	602	MISSING_OBJECT_SQLSTATES	[&str; 3]	["42883", "42P01", "3F000"]	no
+core/src/db/failure.rs	641	TRANSACTION_ROLLBACK_CLASS	&str	"40"	no
 core/src/db/feed_tap.rs	37	TAP_GROUPS_MAXIMUM	usize	1_024	no
 core/src/db/feed_tap.rs	42	TAP_BYTES_MAXIMUM	usize	16 * 1024 * 1024	no
 core/src/db/listener.rs	51	MAX_CHANNEL_NAME_BYTES	usize	63	no
@@ -824,15 +825,16 @@ core/src/worker_manifest.rs	679	MAX_DRAIN_TIME_MICROS	u64	u64::MAX	no
 core/src/worker_manifest.rs	975	MAX_CHILD_START_HOOK_MICROS	u64	u64::MAX	no
 core/src/workflow_engine/args_merge.rs	38	STEP_ERROR_ENVELOPE_MAGIC	&[u8; 5]	b"HSTE\x01"	no
 core/src/workflow_engine/child_cascade.rs	69	CHILDREN_PER_DELIVERY	usize	FRONTIER_TARGETS_MAXIMUM / 2	no
-core/src/workflow_engine/durable/database_step.rs	1230	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
+core/src/workflow_engine/durable/database_step.rs	1233	STATEMENT_TIMEOUT_MAXIMUM_MS	u64	i32::MAX as u64	no
 core/src/workflow_engine/durable/frontier/dry_replay.rs	61	DRY_REPLAY_TIME_LIMIT	std::time::Duration	std::time::Duration::from_secs(60)	no
 core/src/workflow_engine/durable/input_change.rs	39	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
 core/src/workflow_engine/durable/input_change.rs	44	NAMED_PLACES_MAXIMUM	usize	8	no
 core/src/workflow_engine/durable/input_change.rs	48	PLACE_NAME_MAXIMUM	usize	120	no
-core/src/workflow_engine/durable/observed_definitions.rs	41	EDGE_KIND_OBSERVED	i16	2	no
-core/src/workflow_engine/durable/recorded_calls.rs	94	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
+core/src/workflow_engine/durable/observed_definitions.rs	42	EDGE_KIND_OBSERVED	i16	2	no
+core/src/workflow_engine/durable/recorded_calls.rs	98	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	47	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
 core/src/workflow_engine/durable/replay.rs	48	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_sleep:v1"	no
+core/src/workflow_engine/durable/run_stop_watch.rs	45	FIRST_LOOK_AFTER	Duration	Duration::from_secs(1)	no
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/graph_blueprint_data.rs	69	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	75	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
@@ -886,25 +888,25 @@ clients/rust/horsies/src/child.rs	23	CHILD_REFUSED_EXIT_CODE	i32	2	no
 clients/rust/horsies/src/client.rs	194	DAY	Duration	Duration::from_secs(24 * 60 * 60)	no
 clients/rust/horsies/src/compile.rs	48	NANOS_PER_DAY	u128	86_400 * 1_000_000_000	no
 clients/rust/horsies/src/compile.rs	53	DAY_FRACTION_DIGITS	u32	14	no
-clients/rust/horsies/src/definitions.rs	1164	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1166	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1210	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1212	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1436	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1438	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1461	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1463	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1552	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1554	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1593	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1595	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	1903	SITE_LINE	u32	0	no
-clients/rust/horsies/src/definitions.rs	1905	SITE_COLUMN	u32	0	no
-clients/rust/horsies/src/definitions.rs	2379	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
-clients/rust/horsies/src/definitions.rs	2382	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
+clients/rust/horsies/src/definitions.rs	1168	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1170	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1214	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1216	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1440	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1442	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1465	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1467	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1556	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1558	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1597	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1599	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	1907	SITE_LINE	u32	0	no
+clients/rust/horsies/src/definitions.rs	1909	SITE_COLUMN	u32	0	no
+clients/rust/horsies/src/definitions.rs	2383	DEFAULT_CANCEL_GRACE	Duration	Duration::from_secs(5)	yes
+clients/rust/horsies/src/definitions.rs	2386	DEFAULT_MAX_STEPS_PER_SEGMENT	u32	1_000	yes
 clients/rust/horsies/src/error_codec.rs	966	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	5	DEFAULT_RETENTION_DAYS	u32	7	yes
-clients/rust/horsies/src/graph_build.rs	46	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
+clients/rust/horsies/src/graph_build.rs	45	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
 clients/rust/horsies/src/input_shape.rs	13	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/step_connection.rs	26	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
 clients/rust/horsies/src/step_connection.rs	30	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no

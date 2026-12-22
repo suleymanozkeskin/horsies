@@ -58,9 +58,9 @@ mod outcomes_tests;
 mod pure_tests;
 pub mod read;
 pub mod reference;
-pub mod resolve;
 #[cfg(test)]
 mod refused_start_tests;
+pub mod resolve;
 #[cfg(test)]
 pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
