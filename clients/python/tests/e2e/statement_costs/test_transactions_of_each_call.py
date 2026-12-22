@@ -167,8 +167,5 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason='each worker tries to order the feed at a fixed interval, also when no event waits',
-)
 def test_an_idle_worker_does_not_order_an_empty_feed(reports: pathlib.Path) -> None:
     assert transactions(reports, 'idle', FEW, Kind.FEED_ORDER) == 0
