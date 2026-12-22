@@ -195,8 +195,8 @@ impl fmt::Display for NotRunCause {
     }
 }
 
-/// How a shared async run that passed its deadline ended in its child, read
-/// from the child's frames. A run that ends at the kill of its child (the
+/// How a shared async or an isolated run that passed its deadline ended in its
+/// child, read from the child's frames. A run that ends at the kill of its child (the
 /// worker killed it before the child reported) carries no cancel end
 /// ([`TimeoutCancel::NoSignal`]): the design names no end for it, and the
 /// `TASK_TIMEOUT` error data of 0.9.0 carries none.
@@ -214,9 +214,11 @@ pub enum CancelEnd {
 /// cancel at that deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutCancel {
-    /// An isolated or a shared thread run: the deadline sends no cancel.
+    /// A shared thread run, whose thread takes no cancel, or a run whose child
+    /// was killed before it reported the end.
     NoSignal,
-    /// A shared async run: how it ended after the cancel at its deadline.
+    /// A shared async or an isolated run: how it ended after the cancel at its
+    /// deadline.
     Ended(CancelEnd),
 }
 
@@ -291,8 +293,8 @@ pub enum AttemptEnd {
         start: AttemptStart,
     },
     /// The deadline decided. A result that came later was dropped. `seen`
-    /// says whether the child reported the timeout in a result frame, with
-    /// its start, or the worker killed the child at the deadline.
+    /// says whether the child reported the end of the run, with its start, or
+    /// the worker killed the child after the deadline.
     TimedOut {
         timeout: TaskTimeoutMicros,
         retry: RetryPlacement,
@@ -314,8 +316,8 @@ pub enum AttemptEnd {
     /// number and the retry count stay, and no retry is used.
     ReleasedAtDrain { start: AttemptStart },
     /// An operator cancelled the task while it ran (`cancel_task` with the
-    /// policy `INCLUDE_RUNNING`). The cancel statement wrote the `CANCELLED`
-    /// attempt and moved the row; nothing is written.
+    /// policy `INCLUDE_RUNNING`). The write of this end ends the task run
+    /// cancelled, with the cause of the stop request.
     Cancelled(CancelledEnd),
     /// The claim of the run was lost while it ran (recovery or another claim
     /// took the task), and the worker stopped the run. Nothing is written:
@@ -331,14 +333,15 @@ pub enum AttemptEnd {
 /// How the worker learned that the deadline of a run ended it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutSeen {
-    /// A shared child ended the run at its deadline and reported it in a
-    /// result frame (`end: TimedOut`), with the start of the attempt:
-    /// `NotReported` when the deadline came before its start write
-    /// returned. The attempt span of the child, when the child opened one,
-    /// ends with the timeout.
+    /// The child ended the run after its deadline and reported it with the
+    /// start of the attempt: a shared child in a result frame
+    /// (`end: TimedOut`), with `NotReported` when the deadline came before its
+    /// start write returned, and an isolated child in `run_cancelled`. The
+    /// attempt span of the child, when the child opened one, ends with the
+    /// timeout.
     ReportedByChild { start: AttemptStart },
-    /// The worker killed the child at the deadline: the child sent no
-    /// result frame for the run, and its attempt span never ended.
+    /// The worker killed the child after the deadline: the child reported no
+    /// end of the run, and its attempt span never ended.
     AtKill,
     /// As [`TimeoutSeen::AtKill`], and the exit of the child was not seen
     /// until its seat lease ended.

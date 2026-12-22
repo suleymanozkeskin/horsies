@@ -21,8 +21,8 @@ use super::scripted::{
     process_ended, read_frame, reported, run_cancelled, run_ref, run_stuck, send, serving,
     shared_async_init, shared_cancelled, shared_config, shared_result, shared_thread_init, shell,
     start_isolated_with_live, start_shared_with_live, started_at, submit_isolated,
-    submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets, timeout_micros, until,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    submit_isolated_with_a_short_grace, submit_isolated_with_cancel_stop, submit_shared, task,
+    ticket, tickets, timeout_micros, until, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport, RunStopSent,
@@ -508,8 +508,9 @@ async fn with_no_hard_stop_a_slow_body_is_not_killed() {
     stop_isolated(pool, spawner).await;
 }
 
-/// The cancel, then the deadline: the deadline stays a bound, and the kill
-/// at it ends the run as killed after the cancel, not as a timeout.
+/// The cancel of a task that leaves its stop to the body, then the deadline: the
+/// child is killed at the end of the default grace after the deadline. The run
+/// ends as killed after the cancel, not as a timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
     let first = task(1, ExecutionMode::Isolated);
@@ -519,6 +520,7 @@ async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
 
+    let sent_at = Instant::now();
     let receiver = submit_isolated(
         &pool,
         &first,
@@ -530,10 +532,13 @@ async fn a_deadline_after_the_cancel_kills_with_a_cancelled_end() {
         answer_of(receiver).await,
         AttemptEnd::Cancelled(CancelledEnd::ChildKilled)
     );
+    let last_bound = 1_000_000 + crate::core::task::DEFAULT_CANCEL_GRACE_MICROS;
+    let took = sent_at.elapsed();
+    assert!(took >= Duration::from_micros(last_bound), "{took:?}");
     stop_isolated(pool, spawner).await;
 }
 
-/// The deadline, then the cancel: the kill at the deadline ends the run as
+/// The deadline, then the cancel: the kill after the deadline ends the run as
 /// a timeout, and a cancel after it finds no held run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deadline_before_the_cancel_is_a_timeout() {
@@ -544,7 +549,7 @@ async fn a_deadline_before_the_cancel_is_a_timeout() {
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
 
-    let end = answer_of(submit_isolated(
+    let end = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(MIN_TASK_TIMEOUT_MICROS)),
@@ -896,7 +901,8 @@ async fn a_task_killed_at_its_deadline_is_no_longer_held() {
     let (pool, _board) =
         start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
     let timeout = timeout_micros(1_000_000);
-    let receiver = submit_isolated(&pool, &claimed, IsolatedDeadline::After(timeout));
+    let receiver =
+        submit_isolated_with_a_short_grace(&pool, &claimed, IsolatedDeadline::After(timeout));
 
     until("the task is held while running", STATE_WAIT, &[], || {
         live.held_task_ids().contains(&claimed.task_id)

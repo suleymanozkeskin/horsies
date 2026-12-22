@@ -3,9 +3,16 @@
 //! deadline of each, recycle or replace the child.
 //!
 //! Rules of one task:
-//! - The deadline starts when the run frame is sent. At the deadline the
-//!   child is killed with its session and the end is `TimedOut` once its
-//!   exit is seen; a result after the deadline is never read.
+//! - The deadline starts when the run frame is sent. When it passes, the slot
+//!   sends `cancel_run` with the cause `timeout`, and the body has the cancel
+//!   grace of the run to stop ([`cancel_grace_of`]), also with
+//!   [`IsolatedCancelStop::CooperativeOnly`]: the timeout bounds every body. A
+//!   child that reports the stopped run in that time ends it as `TimedOut`
+//!   and serves on. At the end of the grace, and at a drain deadline that
+//!   comes in it, the child is killed with its session, and the end is
+//!   `TimedOut` once its exit is seen. A stop that is routed to the run in the
+//!   grace takes its own rule below, and the end of the grace stays its last
+//!   bound.
 //! - A child whose body returned before the deadline sends
 //!   `isolated_end_path` at its latch, before its end path (the encode of
 //!   the result) starts. The deadline no longer applies to the run. In its
@@ -16,6 +23,9 @@
 //!   is `TimedOut`, as at the deadline. A count that is not larger than the
 //!   count before is a protocol violation. A run with no deadline has no
 //!   bound.
+//! - A body that returned before its child read the stop of the timeout keeps
+//!   what it returned: the result, the work left, or the frame of the end path
+//!   that the child then sends counts as one before the deadline.
 //! - A body that returned with work left on its loop keeps what it
 //!   returned: the deadline no longer applies, and every later end of the
 //!   child writes what the body returned.
@@ -39,10 +49,12 @@
 //! - An operator cancel routed to the run ([`CancelBell`]) sends
 //!   `cancel_run` to the child. The child ends the run as cancelled
 //!   (`run_cancelled`), and the end is `Cancelled`: its write ends the task
-//!   run cancelled, with the cause of the stop request. The deadline stays a
-//!   bound; with [`IsolatedCancelStop::KillAfterGrace`] the slot also kills
-//!   the child once the grace after the cancel passed. A child killed or
-//!   lost after the cancel ends the run as `Cancelled` too, or as the
+//!   run cancelled, with the cause of the stop request. With
+//!   [`IsolatedCancelStop::KillAfterGrace`] the slot kills the child once the
+//!   grace after the cancel passed; a deadline that passes in that time does
+//!   not cut the grace. With [`IsolatedCancelStop::CooperativeOnly`] the end
+//!   of the grace after the deadline is the bound. A child killed or lost
+//!   after the cancel ends the run as `Cancelled` too, or as the
 //!   stop-requested occupant of the exit of the child. A result that the
 //!   child sent before it read the cancel is the end, as without a cancel;
 //!   its write ends the task run cancelled and drops the result.
@@ -52,10 +64,9 @@
 //! - A stop for a lost claim routed to the run sends `cancel_run` with the
 //!   cause `claim_lost`, then kills the child after the task's
 //!   `cancel_grace_micros` when it declares one, else at once
-//!   ([`IsolatedClaimLostStop`]); the deadline stays a bound. The end is
-//!   `ClaimLost`, and nothing is written. A result that the child sent before
-//!   it read the stop is the end, as without a stop; its write finds the row
-//!   not held.
+//!   ([`IsolatedClaimLostStop`]). The end is `ClaimLost`, and nothing is
+//!   written. A result that the child sent before it read the stop is the end,
+//!   as without a stop; its write finds the row not held.
 
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
@@ -73,8 +84,8 @@ use super::defects::{
     TasksFinished,
 };
 use super::dispatch::{
-    AttemptEnd, AttemptLog, BodyReturn, CancelledEnd, NotRunCause, ReportedEnd, RetryPlacement,
-    SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
+    AttemptEnd, AttemptLog, BodyReturn, CancelEnd, CancelledEnd, NotRunCause, ReportedEnd,
+    RetryPlacement, SecondCancelAfterSignal, TimeoutCancel, TimeoutSeen,
 };
 use super::isolated_wake_up::serve_wake_up;
 use super::pool::{
@@ -91,7 +102,7 @@ use crate::worker::cancel_router::{
     AttemptFenceKey, CancelBell, HeldDispatch, RegistryClosed, StopCause, StopTake,
 };
 use crate::worker::executor::protocol::{
-    AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledLoop,
+    AttemptOccupant, CancelGraceMicros, CancelRunCause, CancelTarget, CancelledBody, CancelledLoop,
     ChildAfterFrame, ChildFrame, EndWork, FailureDetail, IsolatedEndPathFrame, IsolatedWork,
     ParentFrame, ProcessId, ResultFrame, RssReading, RunCancelledFrame, RunFrame,
     TaskTimeoutMicros, STUCK_REPORT_DELAY,
@@ -104,10 +115,11 @@ use crate::worker::probation::ChildExitTrigger;
 
 pub(super) mod in_process;
 
-/// The left-work grace of an isolated run from its cancel stop: the task's
+/// The cancel grace of an isolated run from its cancel stop: the task's
 /// declared grace when it has one, else the core default
-/// (`DEFAULT_CANCEL_GRACE_MICROS`).
-pub(crate) fn left_work_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMicros {
+/// (`DEFAULT_CANCEL_GRACE_MICROS`). It is the time that the body has to stop
+/// after its timeout, and the time that work left by a body has to end.
+pub(crate) fn cancel_grace_of(cancel_stop: IsolatedCancelStop) -> CancelGraceMicros {
     match cancel_stop {
         IsolatedCancelStop::KillAfterGrace(grace) => grace,
         IsolatedCancelStop::CooperativeOnly => {
@@ -192,7 +204,9 @@ enum EndAtLoss {
     /// The claim of the task is lost: nothing is written for the task, so it
     /// ends at once.
     ClaimLost(LostClaimEnd),
-    /// The worker killed the child at the deadline of the task.
+    /// The timeout of the task passed, and the worker killed the child: at the
+    /// end of the grace of its body, at the progress bound of its end path, or
+    /// at a drain deadline in the grace.
     TimedOut { timeout: TaskTimeoutMicros },
     /// An end that the loss does not change: what the body returned, the end
     /// of a stopped run that the child reported, or the stop of a stop
@@ -407,12 +421,14 @@ enum CancelWatch<'a> {
     NotWatching,
 }
 
-/// The bound of the wait after `cancel_run`: the deadline of the run, or
-/// the end of the grace of its stop, whichever comes first.
+/// The bound of the wait after `cancel_run`: the last bound of the run
+/// ([`RunClock::last_bound`]), or the end of the grace of its stop, whichever
+/// comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CancelBound {
     /// Neither bound: the run has no deadline and no kill for the stop.
     Unbounded,
+    /// The last bound that the deadline of the run gives.
     Deadline(Instant),
     GraceEnd(Instant),
 }
@@ -1009,12 +1025,16 @@ async fn first_answer_or_cancel(
     }
 }
 
-/// The bound on the wait of one isolated run: its deadline, or after the
-/// child reported its end path, the progress bound.
+/// The bound on the wait of one isolated run: its deadline, the end of the
+/// grace that its body has after the deadline, or after the child reported its
+/// end path, the progress bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RunClock {
     /// The body has not reported a return: `until` is the deadline.
     Deadline { until: Option<Instant> },
+    /// The deadline passed, and the child got the stop of the timeout: `until`
+    /// is the end of the grace of the body.
+    GraceAfterDeadline { until: Instant },
     /// The child latched: `until` is the progress bound, and `last` is the
     /// largest work count it reported.
     EndPath {
@@ -1023,16 +1043,58 @@ pub(super) enum RunClock {
     },
 }
 
+/// What follows when the bound of a run passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AtBound {
+    /// The deadline passed: the child gets the stop of the timeout, and
+    /// `until` is the end of the grace of the body.
+    StopTheBody { until: Instant },
+    /// The child is killed, and the run ends by its timeout.
+    KillTheChild,
+}
+
 /// An `isolated_end_path` frame whose count is not larger than the count of
 /// the frame before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ProgressNotGrowing;
 
 impl RunClock {
+    /// The clock of a run that starts now, with the time limit `timeout`.
+    fn starting_now(timeout: Option<TaskTimeoutMicros>) -> Self {
+        Self::Deadline {
+            until: timeout.map(|timeout| Instant::now() + Duration::from_micros(timeout.get())),
+        }
+    }
+
     /// The instant that bounds the wait, if any.
     pub(super) fn until(self) -> Option<Instant> {
         match self {
             Self::Deadline { until } | Self::EndPath { until, .. } => until,
+            Self::GraceAfterDeadline { until } => Some(until),
+        }
+    }
+
+    /// What follows when the bound of this clock passes at `now`, for a run
+    /// with the cancel grace `grace`. Pure.
+    pub(super) fn at_bound(self, now: Instant, grace: CancelGraceMicros) -> AtBound {
+        match self {
+            Self::Deadline { .. } => AtBound::StopTheBody {
+                until: now + Duration::from_micros(grace.get()),
+            },
+            Self::GraceAfterDeadline { .. } | Self::EndPath { .. } => AtBound::KillTheChild,
+        }
+    }
+
+    /// The time at which the run is killed at the latest, whatever stop comes
+    /// before: with the cancel grace `grace` after its deadline, or at its
+    /// progress bound. Pure.
+    pub(super) fn last_bound(self, grace: CancelGraceMicros) -> Option<Instant> {
+        match self {
+            Self::Deadline { until } => {
+                until.map(|until| until + Duration::from_micros(grace.get()))
+            }
+            Self::GraceAfterDeadline { until } => Some(until),
+            Self::EndPath { until, .. } => until,
         }
     }
 
@@ -1050,6 +1112,11 @@ impl RunClock {
         match self {
             Self::Deadline { until } => Ok(Self::EndPath {
                 until: moved(until),
+                last: frame.work,
+            }),
+            // The body returned before its child read the stop of the timeout.
+            Self::GraceAfterDeadline { until } => Ok(Self::EndPath {
+                until: moved(Some(until)),
                 last: frame.work,
             }),
             Self::EndPath { until, last } => match frame.work > last {
@@ -1111,23 +1178,28 @@ async fn run_one(
     answer.child_took_it(channel.pid());
     // A refusal of the stored options runs no task code: a cancel of it
     // has nothing to stop, and its writes find the row moved.
-    let (watch, left_work_grace) = match &frame.work {
+    let (watch, grace) = match &frame.work {
         IsolatedWork::Run {
             cancel_grace_micros,
         } => (CancelWatch::Watching(&bell, &held), *cancel_grace_micros),
         IsolatedWork::Refusal(_) => (
             CancelWatch::NotWatching,
-            left_work_grace_of(bounds.cancel_stop),
+            cancel_grace_of(bounds.cancel_stop),
         ),
     };
-    let sent = send_run_frame(channel, frame, &held).await;
-    let timeout = match bounds.deadline {
-        IsolatedDeadline::NoDeadline => None,
-        IsolatedDeadline::After(timeout) => Some(timeout),
+    let run = SentRun {
+        task_id,
+        log,
+        timeout: match bounds.deadline {
+            IsolatedDeadline::NoDeadline => None,
+            IsolatedDeadline::After(timeout) => Some(timeout),
+        },
+        grace,
     };
-    let first = match sent {
-        Ok(()) => match first_answer_of_sent_run(shared, channel, task_id, timeout, watch).await {
-            SentRunWait::Answer(first) => first,
+    let sent = send_run_frame(channel, frame, &held).await;
+    let (first, clock) = match sent {
+        Ok(()) => match first_answer_of_sent_run(shared, channel, &run, watch).await {
+            SentRunWait::Answer { first, clock } => (first, clock),
             SentRunWait::StopRequested { cause, until } => {
                 let stop = StopPhase {
                     task_id,
@@ -1148,13 +1220,7 @@ async fn run_one(
             return end_at_send_failure(channel, task_id, log, failure, answer).await;
         }
     };
-    let run = SentRun {
-        task_id,
-        log,
-        timeout,
-        left_work_grace,
-    };
-    answer_first(shared, channel, run, first, held, answer).await
+    answer_first(shared, channel, run, first, clock, held, answer).await
 }
 
 /// Holds the dispatch `key` in the runner beats with the bell `bell` and
@@ -1209,32 +1275,32 @@ async fn send_run_frame(
 
 /// What the wait for the first answer of a sent run gave.
 enum SentRunWait {
-    /// The child answered, the run's bound passed, or the pool's drain
-    /// deadline came.
-    Answer(FirstAnswer),
-    /// A stop was routed to the run for `cause` while the wait was bounded
-    /// by `until`.
+    /// The child answered, the bound at which it is killed passed, or the
+    /// pool's drain deadline came, while `clock` was the clock of the run.
+    Answer { first: FirstAnswer, clock: RunClock },
+    /// A stop was routed to the run for `cause`. The run is killed at `until`
+    /// at the latest.
     StopRequested {
         cause: StopCause,
         until: Option<Instant>,
     },
-    /// The child did not take the notice that the worker drains.
+    /// The child did not take the notice that the worker drains, or the stop
+    /// of the timeout could not be encoded.
     NoticeNotSent(SendFailure),
 }
 
-/// Waits for the first answer of the sent run of `task_id`, bounded by its
-/// `timeout` from now, then by the progress bound of its end path
-/// ([`RunClock`]), and by the drain deadline of the pool; `watch` names the
-/// bell of a stop of the run.
+/// Waits for the first answer of the sent run `run`, bounded by its timeout
+/// from now, then by the grace of its body after the stop of the timeout, or
+/// by the progress bound of its end path ([`RunClock`]), and by the drain
+/// deadline of the pool; `watch` names the bell of a stop of the run.
 async fn first_answer_of_sent_run(
     shared: &PoolShared,
     channel: &mut ChildChannel,
-    task_id: uuid::Uuid,
-    timeout: Option<TaskTimeoutMicros>,
+    run: &SentRun,
     watch: CancelWatch<'_>,
 ) -> SentRunWait {
-    let until = timeout.map(|timeout| Instant::now() + Duration::from_micros(timeout.get()));
-    let mut clock = RunClock::Deadline { until };
+    let task_id = run.task_id;
+    let mut clock = RunClock::starting_now(run.timeout);
     let mut draining_notified = false;
     loop {
         match first_answer_or_cancel(shared, channel, clock.until(), watch, draining_notified).await
@@ -1245,19 +1311,41 @@ async fn first_answer_of_sent_run(
                 match clock.after(&end_path, Instant::now()) {
                     Ok(next) => clock = next,
                     Err(ProgressNotGrowing) => {
-                        return SentRunWait::Answer(FirstAnswer::Wait(FrameWait::Frame(
+                        let first = FirstAnswer::Wait(FrameWait::Frame(
                             ChildFrame::IsolatedEndPath(end_path),
-                        )))
+                        ));
+                        return SentRunWait::Answer { first, clock };
                     }
                 }
                 #[cfg(test)]
                 super::end_path_clock_seen::note(task_id);
             }
-            RunWait::Answer(first) => return SentRunWait::Answer(first),
+            RunWait::Answer(first @ FirstAnswer::Wait(FrameWait::Expired)) => {
+                match clock.at_bound(Instant::now(), run.grace) {
+                    AtBound::KillTheChild => return SentRunWait::Answer { first, clock },
+                    AtBound::StopTheBody { until } => {
+                        clock = RunClock::GraceAfterDeadline { until };
+                        // A body that is asked to stop needs no word of the drain.
+                        draining_notified = true;
+                        match send_timeout_stop(channel, run, until).await {
+                            Ok(()) => {}
+                            // The child takes no frame, so its body cannot see
+                            // the stop.
+                            Err(SendFailure::TimedOut | SendFailure::Write(_)) => {
+                                return SentRunWait::Answer { first, clock }
+                            }
+                            Err(failure @ SendFailure::Encode(_)) => {
+                                return SentRunWait::NoticeNotSent(failure)
+                            }
+                        }
+                    }
+                }
+            }
+            RunWait::Answer(first) => return SentRunWait::Answer { first, clock },
             RunWait::StopRequested(cause) => {
                 return SentRunWait::StopRequested {
                     cause,
-                    until: clock.until(),
+                    until: clock.last_bound(run.grace),
                 }
             }
             RunWait::WorkerDraining => {
@@ -1271,6 +1359,40 @@ async fn first_answer_of_sent_run(
                 }
             }
         }
+    }
+}
+
+/// The timeout of `run` passed: sends its child the stop of the timeout, for at
+/// most the grace of the body, which ends at `until`.
+///
+/// Errors: [`SendFailure::TimedOut`], after which a part of the frame can be on
+/// the socket and the caller kills the child; the errors of
+/// [`ChildChannel::send_notice`].
+async fn send_timeout_stop(
+    channel: &mut ChildChannel,
+    run: &SentRun,
+    until: Instant,
+) -> Result<(), SendFailure> {
+    tracing::info!(
+        task_run_id = %run.task_id, attempt = run.log.attempt.get(), trace_id = run.log.trace_id.log_field(),
+        timeout_micros = run.timeout.map(TaskTimeoutMicros::get),
+        cancel_grace_micros = run.grace.get(),
+        pid = channel.pid().get(),
+        "a task reached its timeout_micros; sending the stop to its child",
+    );
+    let stop = timeout_stop_frame(run.task_id);
+    match tokio::time::timeout_at(until, channel.send_notice(&stop)).await {
+        Ok(sent) => sent,
+        Err(_elapsed) => Err(SendFailure::TimedOut),
+    }
+}
+
+/// The frame that tells an isolated child that the timeout of its run of
+/// `task_id` passed. Pure.
+fn timeout_stop_frame(task_id: uuid::Uuid) -> ParentFrame {
+    ParentFrame::CancelRun {
+        target: CancelTarget::Isolated { task_id },
+        cause: CancelRunCause::Timeout,
     }
 }
 
@@ -1313,24 +1435,27 @@ async fn end_at_send_failure(
 }
 
 /// A run whose frame the child took: its task, its log fields, its timeout,
-/// and the grace its left work gets before the cancel rounds.
+/// and its cancel grace, which the body has to stop after the timeout, and the
+/// work that the body left before the cancel rounds.
 #[derive(Debug, Clone, Copy)]
 struct SentRun {
     task_id: uuid::Uuid,
     log: AttemptLog,
     timeout: Option<TaskTimeoutMicros>,
-    left_work_grace: CancelGraceMicros,
+    grace: CancelGraceMicros,
 }
 
-/// Answers the sent run `run` by its first answer `first`, with the hold of
-/// its dispatch `held`: a result of the run, a body that returned with work
-/// left, a frame out of turn, a loss of the child, its deadline, or the
-/// drain deadline of the pool.
+/// Answers the sent run `run` by its first answer `first`, which came while
+/// its clock was `clock`, with the hold of its dispatch `held`: a result of the
+/// run, a body that returned with work left, a body that stopped after the
+/// timeout, a frame out of turn, a loss of the child, the bound of the run, or
+/// the drain deadline of the pool.
 async fn answer_first(
     shared: &PoolShared,
     channel: &mut ChildChannel,
     run: SentRun,
     first: FirstAnswer,
+    clock: RunClock,
     held: HeldDispatch,
     answer: &mut TaskAnswer,
 ) -> AfterRun {
@@ -1338,7 +1463,7 @@ async fn answer_first(
         task_id,
         log,
         timeout,
-        left_work_grace,
+        grace,
     } = run;
     match first {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::Result(result)))
@@ -1360,9 +1485,17 @@ async fn answer_first(
                     end: returned.returned,
                     started_at: returned.started_at,
                 },
-                grace: left_work_grace,
+                grace,
             };
             end_after_return(shared, channel, task_id, log, leftover, held, answer).await
+        }
+        FirstAnswer::Wait(FrameWait::Frame(ChildFrame::RunCancelled(stopped)))
+            if stopped.task_id == task_id
+                && matches!(clock, RunClock::GraceAfterDeadline { .. }) =>
+        {
+            drop(held);
+            let end = reported_after_timeout(timeout, &stopped);
+            answer_stopped_run(channel, log, &stopped, end, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
             tracing::error!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
@@ -1384,12 +1517,34 @@ async fn answer_first(
             }
         }
         FirstAnswer::DrainDeadline => {
-            // Python `_kill_at_deadline` kills with `kill_for_caller`, so the
-            // loss reads as a kill by the worker (`KILLED_BY_PARENT`), and
-            // `_finalize_child_loss` writes its crash reason.
             drop(held);
-            shared.drain_kills.note([task_id]);
-            let lost = lost_after_kill(channel).await;
+            kill_at_drain_deadline(shared, channel, run, clock, answer).await
+        }
+    }
+}
+
+/// The drain deadline of the pool passed while `clock` was the clock of `run`:
+/// kills the child and answers the run. A run whose timeout passed first ends
+/// by it. Every other run ends with the exit of its child, as the kill of a
+/// stopping worker.
+async fn kill_at_drain_deadline(
+    shared: &PoolShared,
+    channel: &mut ChildChannel,
+    run: SentRun,
+    clock: RunClock,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    shared.drain_kills.note([run.task_id]);
+    let lost = lost_after_kill(channel).await;
+    match clock {
+        RunClock::GraceAfterDeadline { .. } => {
+            answer.end_at_loss(channel, lost, timeout_end(run.timeout));
+            AfterRun::ChildGone {
+                finished: TasksFinished::NoTask,
+                reason: ReplaceReason::AtDeadline,
+            }
+        }
+        RunClock::Deadline { .. } | RunClock::EndPath { .. } => {
             child_gone_at_loss(channel, lost, answer)
         }
     }
@@ -1424,12 +1579,40 @@ async fn frame_of_work(work: AttemptWork, worker_id: i32) -> Option<RunFrame> {
     }
 }
 
-/// What ends a task whose deadline passed. Only a task with a deadline can
-/// expire, so `timeout` is set; without one the wait has no bound.
-fn timeout_end(timeout: Option<TaskTimeoutMicros>) -> EndAtLoss {
+/// The timeout of a task whose deadline passed. Only a task with a deadline
+/// can pass it, so `timeout` is set; without one the wait has no bound.
+fn passed_timeout(timeout: Option<TaskTimeoutMicros>) -> TaskTimeoutMicros {
     match timeout {
-        Some(timeout) => EndAtLoss::TimedOut { timeout },
+        Some(timeout) => timeout,
         None => unreachable!("a wait with no deadline cannot pass its deadline"),
+    }
+}
+
+/// What ends a task whose deadline passed and whose child was killed. Pure.
+fn timeout_end(timeout: Option<TaskTimeoutMicros>) -> EndAtLoss {
+    EndAtLoss::TimedOut {
+        timeout: passed_timeout(timeout),
+    }
+}
+
+/// The end of a run whose deadline passed, and which its child then reported
+/// as stopped with `stopped`. Pure.
+fn reported_after_timeout(
+    timeout: Option<TaskTimeoutMicros>,
+    stopped: &RunCancelledFrame,
+) -> AttemptEnd {
+    AttemptEnd::TimedOut {
+        timeout: passed_timeout(timeout),
+        retry: RetryPlacement::SameClass,
+        cancel: match stopped.body {
+            CancelledBody::Ran => TimeoutCancel::Ended(CancelEnd::ReturnedAfterSignal),
+            CancelledBody::NotStarted => TimeoutCancel::NoSignal,
+        },
+        seen: TimeoutSeen::ReportedByChild {
+            start: AttemptStart::Reported {
+                started_at: stopped.started_at,
+            },
+        },
     }
 }
 
@@ -1437,7 +1620,7 @@ fn timeout_end(timeout: Option<TaskTimeoutMicros>) -> EndAtLoss {
 struct StopPhase {
     task_id: uuid::Uuid,
     log: AttemptLog,
-    /// The deadline of the run, if it has one.
+    /// The last bound of the run ([`RunClock::last_bound`]), if it has one.
     until: Option<Instant>,
     cancel_stop: IsolatedCancelStop,
     cause: StopCause,
@@ -1527,7 +1710,7 @@ fn log_stop(stop: &StopPhase, pid: ProcessId) {
 
 /// A stop was routed to the run (an operator cancel, or the loss of its
 /// claim): send `cancel_run` with its cause, then wait for the end of the
-/// run, bounded by its deadline, by the end of the grace of its stop, and by
+/// run, bounded by its last bound, by the end of the grace of its stop, and by
 /// the drain deadline of the pool. The end is the end of the stop
 /// (`Cancelled`, or `ClaimLost`) unless the child ended the run before it
 /// read the stop.
@@ -1650,7 +1833,7 @@ async fn end_after_stop(
                     end: returned.returned,
                     started_at: returned.started_at,
                 },
-                grace: left_work_grace_of(cancel_stop),
+                grace: cancel_grace_of(cancel_stop),
             };
             end_after_return(shared, channel, task_id, log, leftover, held, answer).await
         }
@@ -1678,7 +1861,8 @@ async fn end_after_stop(
             tracing::warn!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
                 bound = ?bound, cause = ?cause,
-                "a stopped task did not end by its deadline or its stop grace; killing its child",
+                "a stopped task did not end in the grace of its stop or after its deadline; \
+                 killing its child",
             );
             drop(held);
             let lost = lost_after_kill(channel).await;

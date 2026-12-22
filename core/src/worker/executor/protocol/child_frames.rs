@@ -292,11 +292,11 @@ pub enum CancelledLoop {
     /// No work that the body started is left.
     NoLeftWork(NoLeftWork),
     /// Work that the body started is still on the loop. The child does not
-    /// wait for it; the parent replaces the child.
+    /// wait for it; the parent kills the child before the run ends.
     WorkLeft(LoopHoldsTasks),
 }
 
-/// An isolated run that an operator cancelled has ended. The child sends it
+/// An isolated run that a `cancel_run` stopped has ended. The child sends it
 /// in place of `result`, once a `cancel_run` for the run came and the body
 /// ended or was not started. The start write had returned, so the attempt
 /// started at `started_at`.
@@ -571,7 +571,7 @@ pub enum ChildFrame {
     /// run: it gave the cancel to the task, or it will not start the body.
     /// Sent once per run, before its `shared_result` with `cancelled`.
     CancelFired(RunRef),
-    /// An isolated run that an operator cancelled has ended.
+    /// An isolated run that a `cancel_run` stopped has ended.
     RunCancelled(RunCancelledFrame),
     RunStuck(RunStuckFrame),
     LeftoverCancel(LeftoverCancelFrame),

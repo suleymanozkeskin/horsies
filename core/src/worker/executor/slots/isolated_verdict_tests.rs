@@ -15,8 +15,8 @@ use uuid::Uuid;
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
-    shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_micros, until, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, task, ticket,
+    tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -288,7 +288,7 @@ async fn the_deadline_kills_a_child_that_spins() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),
@@ -413,7 +413,8 @@ async fn a_crash_ends_the_subprocesses_of_the_child() {
 }
 
 /// Python `TestKill::test_kill_works_on_a_stopped_child`: a child stopped
-/// with half a frame written is killed at the deadline.
+/// with half a frame written reads no stop of its timeout, and is killed at the
+/// end of the grace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_a_stopped_child() {
     let first = task(1, ExecutionMode::Isolated);
@@ -429,7 +430,7 @@ async fn the_deadline_kills_a_stopped_child() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),
@@ -480,7 +481,7 @@ async fn the_deadline_end_comes_after_the_exit_of_the_killed_child() {
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let pid = serving(&board, 0).await;
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),

@@ -1242,27 +1242,36 @@ pub(super) fn submit_isolated(
     )
 }
 
-/// Queue `task` on an isolated pool, with the stop of an operator cancel.
+/// Queue `task` on an isolated pool with a grace of 0.2 s: a child whose body
+/// goes on after its deadline is killed soon.
+pub(super) fn submit_isolated_with_a_short_grace(
+    pool: &IsolatedPool,
+    task: &ClaimedTask,
+    deadline: IsolatedDeadline,
+) -> oneshot::Receiver<AttemptEnd> {
+    let grace = crate::worker::executor::protocol::CancelGraceMicros::new(200_000)
+        .expect("a grace inside the bounds");
+    let cancel_stop = IsolatedCancelStop::KillAfterGrace(grace);
+    submit_isolated_with_cancel_stop(pool, task, deadline, cancel_stop)
+}
+
+/// Queue `task` on an isolated pool, with the stop of an operator cancel and
+/// the grace that the route of such a task gives to its run frame.
 pub(super) fn submit_isolated_with_cancel_stop(
     pool: &IsolatedPool,
     task: &ClaimedTask,
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(
-        pool.submit_with_cancel_stop(
-            task,
-            input(),
-            IsolatedWork::Run {
-                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
-                )
-                .expect("default grace"),
-            },
-            deadline,
-            cancel_stop,
-        ),
-    )
+    queued(pool.submit_with_cancel_stop(
+        task,
+        input(),
+        IsolatedWork::Run {
+            cancel_grace_micros: super::isolated::cancel_grace_of(cancel_stop),
+        },
+        deadline,
+        cancel_stop,
+    ))
 }
 
 /// The one answer of a task, within [`ANSWER_WAIT`].

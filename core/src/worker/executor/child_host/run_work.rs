@@ -25,10 +25,10 @@
 //! - [`CancelCause::ClaimLost`] in every child kind, when the parent sends
 //!   `cancel_run` for the run with the cause `claim_lost`: recovery or
 //!   another claim took the task, and the writes of the run are refused.
-//! - [`CancelCause::Deadline`] in a shared async child at the run's deadline,
-//!   and in a shared thread child at the run's deadline. In an isolated
-//!   child the parent holds the deadline and kills the child, so the
-//!   deadline never fires the signal there.
+//! - [`CancelCause::Deadline`] in every child kind at the run's deadline. The
+//!   parent holds the deadline of an isolated run: it sends `cancel_run` with
+//!   the cause `timeout`, and kills the child of a run that did not end within
+//!   the cancel grace of the task.
 //!
 //! In a shared async child the body and its work then have the run's cancel
 //! grace to end before the child drops them (Python: the cancel of the task,
@@ -346,8 +346,9 @@ pub fn run_cancel_signal() -> Result<RunCancelSignal, RunSignalRefused> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelCause {
     /// The deadline of the run (`timeout_micros`): a `SHARED_ASYNC` run, whose
-    /// end is then `TASK_TIMEOUT`, or a `SHARED_THREAD` run, whose thread
-    /// runs on.
+    /// end is then `TASK_TIMEOUT`, a `SHARED_THREAD` run, whose thread runs
+    /// on, or an `ISOLATED` run, whose end is then `TASK_TIMEOUT` and whose
+    /// child is killed when it did not end within the cancel grace.
     Deadline,
     /// An operator cancelled the task with the policy `INCLUDE_RUNNING`.
     /// The task is `CANCELLED` already; what the body returns is dropped.
@@ -587,10 +588,10 @@ enum LatchReport {
 }
 
 /// The cancel signal of one run. It fires at most once, with the first
-/// cause: at an operator cancel in every child kind, and at the run's
-/// deadline in a shared async or a shared thread child (see the module
-/// docs). A shared async run cancelled at its deadline ends as a timeout
-/// whatever its body returns; a run cancelled by an operator ends cancelled.
+/// cause: at an operator cancel and at the run's deadline in every child kind
+/// (see the module docs). A shared async or an isolated run cancelled at its
+/// deadline ends as a timeout whatever its body returns; a run cancelled by an
+/// operator ends cancelled.
 /// In a shared async child the body and its work are dropped when they are
 /// alive after the run's cancel grace; host-held work gets a stop request
 /// in place of the drop ([`HostWork::stop_requested`]).

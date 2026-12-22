@@ -57,8 +57,12 @@
 //! - Isolated: the serve loop reads the parent frames while the run runs.
 //!   When the body ends, the work it left is aborted in rounds, and
 //!   `run_cancelled` goes out in place of the result; work that holds its
-//!   thread past the rounds is reported `held`, and the parent replaces the
-//!   child.
+//!   thread past the rounds is reported `held`, and the parent kills the
+//!   child before the run ends.
+//! - The timeout of an isolated run is a `cancel_run` with the cause
+//!   `timeout`, because the parent holds the deadline. The run ends with
+//!   `run_cancelled`, as after an operator cancel, and the parent records the
+//!   timeout. A timeout that comes in the end path of the run changes nothing.
 //! - Shared async: `cancel_fired`, then the cancel grace, `second_cancel`
 //!   and the rounds, and `run_stuck`, as after a deadline. The deadline adds
 //!   nothing after an operator cancel; a deadline that fired first keeps the
@@ -153,11 +157,6 @@ const WAKE_UP_BODY_LOCATION: &str = "wake_up_body";
 /// queues it right after it marks the gate; only a writer that takes no
 /// frame makes the wait reach its bound.
 const CANCEL_REPORT_WAIT: Duration = Duration::from_secs(5);
-
-/// The rule that keeps the deadline out of an isolated child: the parent
-/// holds it and kills the child.
-const NO_DEADLINE_IN_ISOLATED: &str =
-    "the deadline of an isolated run never fires its cancel signal in the child";
 
 /// The rule that keeps the deadline after the start of a shared body: the
 /// seat starts the deadline with the body.
@@ -348,6 +347,7 @@ pub(super) fn cancel_cause_of(cause: CancelRunCause) -> CancelCause {
         CancelRunCause::ClaimLost => CancelCause::ClaimLost,
         CancelRunCause::WakeUpTimeLimit => CancelCause::WakeUpTimeLimit,
         CancelRunCause::WorkerDraining => CancelCause::WorkerDraining,
+        CancelRunCause::Timeout => CancelCause::Deadline,
     }
 }
 
@@ -375,8 +375,8 @@ fn after_isolated_run(after: RunAfter, next: AfterIsolatedRun) -> AfterIsolatedR
 }
 
 /// One run of an isolated child, with the parent frames read while it runs:
-/// a `cancel_run` for its task fires the run's cancel signal with the
-/// operator cause; a `cancel_run` for another task is ignored (that run
+/// a `cancel_run` for its task fires the run's cancel signal with the cause
+/// of the frame; a `cancel_run` for another task is ignored (that run
 /// ended); any other frame is held until the run ends, and no later frame
 /// is read during the run. The run counts for the run lease until it returned,
 /// and until the process ends when work of it did not stop.
@@ -467,7 +467,7 @@ async fn send_isolated_result(
 }
 
 /// One run of an isolated child and its report (Python `_report_run`), with
-/// `scope` as its run: an operator cancel fires the signal of `scope`. A
+/// `scope` as its run: a stop of the parent fires the signal of `scope`. A
 /// stopped host core before the start write or before the marker gives
 /// [`RunAfter::EndsItself`] once the frame is queued.
 pub(super) async fn run_isolated(
@@ -533,7 +533,8 @@ pub(super) async fn run_isolated(
                 | CancelCause::WorkflowStopSteps
                 | CancelCause::RunCancel
                 | CancelCause::ClaimLost
-                | CancelCause::WakeUpTimeLimit,
+                | CancelCause::WakeUpTimeLimit
+                | CancelCause::Deadline,
         } => {
             scope.close();
             let task_loop = CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop);
@@ -541,9 +542,6 @@ pub(super) async fn run_isolated(
             send_run_cancelled(context, task_id, body, started_at, task_loop).await;
             return RunAfter::ServesOn;
         }
-        SignalState::Fired {
-            cause: CancelCause::Deadline,
-        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
     }
     let (end, left_work_grace) = match work {
         IsolatedWork::Refusal(refusal) => (refusal_end(&facts.task_name, &refusal), None),
@@ -590,14 +588,12 @@ pub(super) async fn run_isolated(
                                 | CancelCause::WorkflowStopSteps
                                 | CancelCause::RunCancel
                                 | CancelCause::ClaimLost
-                                | CancelCause::WakeUpTimeLimit,
+                                | CancelCause::WakeUpTimeLimit
+                                | CancelCause::Deadline,
                         } => {
                             end_cancelled_run(context, task_id, scope, started_at).await;
                             return RunAfter::ServesOn;
                         }
-                        SignalState::Fired {
-                            cause: CancelCause::Deadline,
-                        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
                     }
                 }
             }
@@ -620,14 +616,12 @@ pub(super) async fn run_isolated(
 }
 
 /// The body of an isolated run, inside the span of its open body scope
-/// `body`, which it closes with what the body returned, or as cancelled
-/// when an operator cancel fired on `scope` before the body ended. An async
-/// body runs inside the run, so the work it starts with `spawn_in_run`
-/// belongs to the run. A blocking body runs on a blocking thread of the
-/// runtime. A panic of either is `UNHANDLED_EXCEPTION` with its record.
-/// Both read the fencing token and the cancel signal of `scope`. The parent
-/// ends a run past its timeout by killing the child, so the scope never
-/// sees a timeout here.
+/// `body`, which it closes with what the body returned, or by the stop that
+/// fired on `scope` before the body ended: as cancelled, as timed out, or as a
+/// lost claim. An async body runs inside the run, so the work it starts with
+/// `spawn_in_run` belongs to the run. A blocking body runs on a blocking
+/// thread of the runtime. A panic of either is `UNHANDLED_EXCEPTION` with its
+/// record. Both read the fencing token and the cancel signal of `scope`.
 pub(super) async fn isolated_body(
     scope: &RunScope,
     task_name: &str,
@@ -696,7 +690,7 @@ pub(super) async fn isolated_body(
         } => body.close(&BodyOutcome::ClaimLost),
         SignalState::Fired {
             cause: CancelCause::Deadline,
-        } => unreachable!("{NO_DEADLINE_IN_ISOLATED}"),
+        } => body.close(&BodyOutcome::TimedOut),
     }
     result
 }
@@ -721,10 +715,10 @@ async fn send_run_cancelled(
     context.writer.send(frame).await;
 }
 
-/// The body of an isolated run ended after an operator cancel: the work it
+/// The body of an isolated run ended after a stop of the parent: the work it
 /// left is aborted at once, in rounds, and `run_cancelled` reports the run.
 /// Work that holds its thread past the rounds is reported `held`: the
-/// parent replaces the child.
+/// parent kills the child before the run ends.
 async fn end_cancelled_run(
     context: &HostContext,
     task_id: Uuid,
@@ -2341,8 +2335,11 @@ impl RunGate {
                 GATE_WAKE_UP_TIME_LIMIT_FIRED,
                 GATE_END_PATH_WAKE_UP_TIME_LIMIT_STOPPED,
             ),
-            // WorkerDraining is advisory and handled before entering RunGate::cancel.
-            CancelRunCause::WorkerDraining => return GateCancel::RunEnded,
+            // Neither comes to this gate: WorkerDraining is advisory and handled
+            // before it, and a shared child fires the deadline of its runs itself.
+            CancelRunCause::WorkerDraining | CancelRunCause::Timeout => {
+                return GateCancel::RunEnded
+            }
         };
         let changed =
             self.0

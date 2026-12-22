@@ -162,19 +162,7 @@ impl HeldPool {
         task: &ClaimedTask,
         deadline: IsolatedDeadline,
     ) -> oneshot::Receiver<AttemptEnd> {
-        super::scripted::queued(
-            self.pool.submit(
-                task,
-                input(),
-                IsolatedWork::Run {
-                    cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                        crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
-                    )
-                    .expect("default grace"),
-                },
-                deadline,
-            ),
-        )
+        super::scripted::submit_isolated_with_a_short_grace(&self.pool, task, deadline)
     }
 
     async fn stop(self) {
@@ -477,8 +465,9 @@ fn timed_out(seen: TimeoutSeen) -> AttemptEnd {
     }
 }
 
-/// At the deadline the slot kills the child (the spawner reaps it), and
-/// while its exit is not seen, within the kill wait, the task has no end.
+/// After the deadline and the grace the slot kills the child (the spawner
+/// reaps it), and while its exit is not seen, within the kill wait, the task
+/// has no end.
 /// The worker writes an end only after the answer
 /// (`worker::worker`, `Worker::dispatch`), so nothing is written while the
 /// child may run. Once the exit is seen, the end is the timeout.
@@ -506,8 +495,8 @@ async fn a_deadline_kill_gives_no_end_before_the_exit_is_seen() {
 /// sends the result: past the deadline by two seconds.
 const LATE_RESULT_AFTER_S: u64 = 3;
 
-/// A complete result frame that reaches the socket after
-/// the deadline is not read; the end is the timeout. The late writer is a
+/// A complete result frame that reaches the socket after the kill at the end
+/// of the grace is not read; the end is the timeout. The late writer is a
 /// process of the child in a session of its own (`perl`, `POSIX::setsid`),
 /// so the kill of the child's session does not end it, and it holds the
 /// child's socket. The exit of the killed child is held until the frame was

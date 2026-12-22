@@ -170,7 +170,9 @@ pub fn unserved_classes_line(plan: ClaimPlan) -> Option<String> {
     }
 }
 
-/// The deadline an isolated parent holds for a task.
+/// The deadline an isolated parent holds for a task. When it passes, the body
+/// gets a stop request and has the cancel grace of the task to stop; then the
+/// parent kills the child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedDeadline {
     NoDeadline,
@@ -179,12 +181,13 @@ pub enum IsolatedDeadline {
 
 /// What an isolated parent does when the run of its child has not ended
 /// after the operator cancel that it sent. The deadline of the run stays a
-/// bound: the parent kills at the earlier of the deadline and the end of
-/// the grace.
+/// bound: the parent kills at the end of the grace after the cancel, and at
+/// the end of the grace after the deadline at the latest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedCancelStop {
-    /// No kill for the cancel: the run ends when its code returns, or at
-    /// its deadline.
+    /// No kill for the cancel: the run ends when its code returns, or at the
+    /// end of the grace after its deadline. That grace is the default one of a
+    /// task (`DEFAULT_CANCEL_GRACE_MICROS`).
     CooperativeOnly,
     /// Kill the child this long after the cancel was sent, when the run has
     /// not ended.
@@ -202,7 +205,7 @@ impl IsolatedCancelStop {
 }
 
 /// What an isolated parent does after it sent the stop of a run whose claim
-/// is lost. The deadline of the run stays a bound. Unlike an operator
+/// is lost. Unlike an operator
 /// cancel, a lost claim always ends in a kill when the run does not end:
 /// another attempt may run the task, so the overlap is bounded by the
 /// declared grace, or there is none.

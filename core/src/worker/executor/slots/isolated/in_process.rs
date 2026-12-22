@@ -1,7 +1,8 @@
 //! One isolated run of a test runtime: the rules of the isolated slot for a
-//! child in this process. The clock of the run, the bound after its stop, the
-//! grace of the work that its body left, and the end of each case are those of
-//! the slot ([`super`]). No worker drains here, so no drain bounds a run.
+//! child in this process. The clock of the run, the stop of its timeout, the
+//! bound after its stop, the grace of the work that its body left, and the end
+//! of each case are those of the slot ([`super`]). No worker drains here, so no
+//! drain bounds a run.
 
 #![deny(
     clippy::too_many_lines,
@@ -11,8 +12,6 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
-
-use std::time::Duration;
 
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -24,25 +23,26 @@ use super::super::in_process::{
 };
 use super::super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::{
-    after_stopped_run, grace_end_of, isolated_leftover_backstop, killed_after_stop,
-    left_work_grace_of, reported_after_stop, stopped_run_at_loss, timeout_end, AfterStoppedRun,
-    CancelBound, CancelSent, EndAtLoss, IsolatedOccupant, ProgressNotGrowing, RunClock,
-    EXIT_OF_THE_CHILD,
+    after_stopped_run, cancel_grace_of, grace_end_of, isolated_leftover_backstop,
+    killed_after_stop, reported_after_stop, reported_after_timeout, stopped_run_at_loss,
+    timeout_end, timeout_stop_frame, AfterStoppedRun, AtBound, CancelBound, CancelSent, EndAtLoss,
+    IsolatedOccupant, ProgressNotGrowing, RunClock, EXIT_OF_THE_CHILD,
 };
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::child_host::FromChild;
 use crate::worker::executor::protocol::{
     BodyReturnedFrame, CancelGraceMicros, CancelTarget, ChildAfterFrame, ChildFrame, IsolatedWork,
-    ParentFrame, RunFrame, RunLease,
+    ParentFrame, RunCancelledFrame, RunFrame, RunLease,
 };
 use crate::worker::executor::supervisor::{ChildLost, LossCause};
 
 /// The run on the child, as the slot knows it.
 struct RunOnChild {
     occupant: IsolatedOccupant,
-    /// The grace of the work that the body left on its runtime.
-    left_work_grace: CancelGraceMicros,
+    /// The cancel grace of the run: of its body after the timeout, and of the
+    /// work that the body left on its runtime.
+    grace: CancelGraceMicros,
     /// Whether the slot sent a stop to the run.
     stop: CancelSent,
 }
@@ -88,9 +88,19 @@ impl RunOnChild {
     }
 }
 
+/// What comes of the child that reported the stopped run with `stopped`. Pure.
+fn child_after(stopped: &RunCancelledFrame) -> ChildAfterRun {
+    match after_stopped_run(stopped) {
+        AfterStoppedRun::ServesOn { .. } => ChildAfterRun::ServesOn,
+        AfterStoppedRun::EndsItself | AfterStoppedRun::KillForLeftWork { .. } => {
+            ChildAfterRun::Ended
+        }
+    }
+}
+
 /// Runs `frame` on the child of `slot` to its end, as [`super::run_one`] does:
-/// `deadline` bounds the body, and `cancel_stop` says when a stopped run is
-/// killed.
+/// the body gets a stop when `deadline` passes, and `cancel_stop` says when a
+/// stopped run is killed.
 pub(in crate::worker::executor::slots) async fn run_to_end(
     slot: &mut InProcessSlot,
     frame: RunFrame,
@@ -99,18 +109,18 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
 ) -> RunOver {
     // A refusal of the stored options runs no task code: a stop has nothing to
     // stop.
-    let (left_work_grace, takes_a_stop) = match &frame.work {
+    let (grace, takes_a_stop) = match &frame.work {
         IsolatedWork::Run {
             cancel_grace_micros,
         } => (*cancel_grace_micros, true),
-        IsolatedWork::Refusal(_) => (left_work_grace_of(cancel_stop), false),
+        IsolatedWork::Refusal(_) => (cancel_grace_of(cancel_stop), false),
     };
     let mut run = RunOnChild {
         occupant: IsolatedOccupant {
             task_id: frame.task_id,
             occupants_done: 0,
         },
-        left_work_grace,
+        grace,
         stop: CancelSent::NotSent,
     };
     let timeout = match deadline {
@@ -122,8 +132,7 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
         run_lease: RunLease::NotEnforced,
     })
     .await;
-    let until = timeout.map(|timeout| Instant::now() + Duration::from_micros(timeout.get()));
-    let mut clock = RunClock::Deadline { until };
+    let mut clock = RunClock::starting_now(timeout);
     loop {
         match slot.next(clock.until()).await {
             SlotEvent::FromChild(FromChild::Frame(ChildFrame::IsolatedEndPath(end_path)))
@@ -134,19 +143,33 @@ pub(in crate::worker::executor::slots) async fn run_to_end(
                     Err(ProgressNotGrowing) => return run.lost_by_violation(),
                 }
             }
+            SlotEvent::FromChild(FromChild::Frame(ChildFrame::RunCancelled(stopped)))
+                if stopped.task_id == run.task_id()
+                    && matches!(clock, RunClock::GraceAfterDeadline { .. }) =>
+            {
+                return RunOver {
+                    end: reported_after_timeout(timeout, &stopped),
+                    child: child_after(&stopped),
+                }
+            }
             SlotEvent::FromChild(from_child) => return end_by(slot, &run, from_child).await,
             SlotEvent::StopRequested(cause) => {
                 if takes_a_stop {
                     run.stop = CancelSent::Sent(cause);
-                    return end_after_stop(slot, &run, cause, clock.until(), cancel_stop).await;
+                    let until = clock.last_bound(run.grace);
+                    return end_after_stop(slot, &run, cause, until, cancel_stop).await;
                 }
             }
-            SlotEvent::Expired => {
-                return run.lost(
-                    timeout_end(timeout),
-                    &killed_child(LossCause::KilledByParent),
-                )
-            }
+            SlotEvent::Expired => match clock.at_bound(Instant::now(), run.grace) {
+                AtBound::StopTheBody { until } => {
+                    clock = RunClock::GraceAfterDeadline { until };
+                    slot.send(timeout_stop_frame(run.task_id())).await;
+                }
+                AtBound::KillTheChild => {
+                    let killed = killed_child(LossCause::KilledByParent);
+                    return run.lost(timeout_end(timeout), &killed);
+                }
+            },
         }
     }
 }
@@ -182,7 +205,7 @@ async fn end_by(slot: &mut InProcessSlot, run: &RunOnChild, from_child: FromChil
 
 /// The end of `run` after a stop for `cause` reached it, as
 /// [`super::end_after_stop`]: the child gets the stop, and is killed at the
-/// deadline `until` or at the end of the grace of `cancel_stop`.
+/// last bound `until` of the run or at the end of the grace of `cancel_stop`.
 async fn end_after_stop(
     slot: &mut InProcessSlot,
     run: &RunOnChild,
@@ -208,12 +231,7 @@ async fn end_after_stop(
             {
                 return RunOver {
                     end: reported_after_stop(cause, &cancelled),
-                    child: match after_stopped_run(&cancelled) {
-                        AfterStoppedRun::ServesOn { .. } => ChildAfterRun::ServesOn,
-                        AfterStoppedRun::EndsItself | AfterStoppedRun::KillForLeftWork { .. } => {
-                            ChildAfterRun::Ended
-                        }
-                    },
+                    child: child_after(&cancelled),
                 }
             }
             SlotEvent::FromChild(from_child) => return end_by(slot, run, from_child).await,
@@ -246,7 +264,7 @@ async fn end_after_return(
         ReportedEnd::Attempt(end) => end,
         ReportedEnd::SeatDefect(_) => return run.lost_by_seat_defect(),
     };
-    let until = Some(Instant::now() + isolated_leftover_backstop(run.left_work_grace));
+    let until = Some(Instant::now() + isolated_leftover_backstop(run.grace));
     loop {
         match slot.next(until).await {
             // The body returned: a stop has nothing to stop.

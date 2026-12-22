@@ -698,6 +698,75 @@ async fn an_isolated_async_body_gets_the_stop_of_a_lost_claim_with_its_cause() {
     );
 }
 
+/// Runs `task` on an isolated child, sends the run a stop for `cause` once the
+/// body started, and gives the frame that the child answers.
+async fn answer_to_a_stop(
+    task: RegisteredTask,
+    log: &BodyLog,
+    cause: CancelRunCause,
+) -> ChildFrame {
+    let (task_id, begun_at) = begun_attempt();
+    let (context, mut child) = context_with(task);
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        let run = ParentFrame::Run {
+            run: run_frame(task_id, begun_at),
+            run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+        };
+        parent.send(run).await.expect("the serve loop reads");
+        log.until_started().await;
+        let stop = ParentFrame::CancelRun {
+            target: CancelTarget::Isolated { task_id },
+            cause,
+        };
+        parent.send(stop).await.expect("the serve loop reads");
+        let frame = child.next().await;
+        let at_the_end = parent.send(ParentFrame::Stop).await;
+        at_the_end.expect("the serve loop reads");
+        frame
+    };
+    let (end, frame) = tokio::join!(serve, script);
+    assert_eq!(end, TaskServeEnd::Stopped);
+    frame
+}
+
+/// The stop of a timeout reaches the async and the blocking body of an isolated
+/// run as its signal with the cause `Deadline`. What the body returns is
+/// dropped: `run_cancelled` replaces the result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_body_gets_the_stop_of_its_timeout_and_the_run_ends_stopped() {
+    let (on_the_loop, on_a_thread) = (BodyLog::default(), BodyLog::default());
+    let waits = WaitsForCancel {
+        log: on_the_loop.clone(),
+    };
+    let polls = PollsCancelState {
+        log: on_a_thread.clone(),
+    };
+    for (task, log) in [
+        (async_task(waits), on_the_loop),
+        (blocking_task(polls), on_a_thread),
+    ] {
+        let frame = answer_to_a_stop(task, &log, CancelRunCause::Timeout).await;
+
+        assert!(
+            matches!(
+                &frame,
+                ChildFrame::RunCancelled(stopped)
+                    if stopped.body == CancelledBody::Ran
+                        && stopped.task_loop == CancelledLoop::NoLeftWork(NoLeftWork::NoTaskLoop)
+            ),
+            "{frame:?}"
+        );
+        assert_eq!(
+            log.states(),
+            vec![RunCancelState::Requested {
+                cause: CancelCause::Deadline,
+            }]
+        );
+    }
+}
+
 /// An isolated blocking body reads the operator cancel in its cancel state
 /// on its thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

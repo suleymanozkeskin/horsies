@@ -209,24 +209,37 @@ impl Drop for SetAtDrop {
     }
 }
 
+/// The stop of a timeout reaches the body on a shared and on an isolated seat. A
+/// body that stops at it ends its attempt as a timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_async_body_over_its_timeout_that_stops_ends_as_a_timeout() {
-    let body = registered_async(AsyncBody(|| async {
-        let signal = run_cancel_signal().expect("the body runs in a run");
-        signal.cancelled().await;
-        assert_eq!(
-            run_cancel_state(),
-            RunCancelState::Requested {
-                cause: CancelCause::Deadline
+async fn an_async_body_over_its_timeout_that_stops_ends_as_a_timeout() {
+    for mode in [ExecutionMode::SharedAsync, ExecutionMode::Isolated] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sees = Arc::clone(&seen);
+        let body = registered_async(AsyncBody(move || {
+            let sees = Arc::clone(&sees);
+            async move {
+                let signal = run_cancel_signal().expect("the body runs in a run");
+                signal.cancelled().await;
+                let mut states = sees.lock().unwrap_or_else(PoisonError::into_inner);
+                states.push(run_cancel_state());
             }
+        }));
+        let task = OneTask::with(mode, ONE_SECOND_LONG_GRACE, body).await;
+        assert_eq!(
+            task.run_once().await,
+            End::failed(SeatEndCode::TimeLimitAloneInOwnCode, "TASK_TIMEOUT"),
+            "{mode:?}"
         );
-    }));
-    let task = OneTask::with(ExecutionMode::SharedAsync, ONE_SECOND, body).await;
-    assert_eq!(
-        task.run_once().await,
-        End::failed(SeatEndCode::TimeLimitAloneInOwnCode, "TASK_TIMEOUT")
-    );
-    task.close().await;
+        assert_eq!(
+            *seen.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![RunCancelState::Requested {
+                cause: CancelCause::Deadline
+            }],
+            "{mode:?}: what the body saw"
+        );
+        task.close().await;
+    }
 }
 
 /// The body holds its thread past its grace: a worker kills its child, and the
@@ -304,10 +317,10 @@ async fn a_shared_thread_body_over_its_timeout_ends_as_stuck_and_the_next_run_ru
     task.close().await;
 }
 
-/// The parent holds the deadline of an isolated run: its child ends with the
-/// body, which sees no signal.
+/// An isolated body that goes on after the stop of its timeout: at the end of the
+/// grace its child ends, and the body with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_isolated_body_over_its_timeout_ends_with_its_child() {
+async fn an_isolated_body_over_its_timeout_that_goes_on_ends_with_its_child() {
     let dropped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&dropped);
     let body = registered_async(AsyncBody(move || {

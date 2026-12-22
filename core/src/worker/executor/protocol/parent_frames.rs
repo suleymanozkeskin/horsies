@@ -513,6 +513,9 @@ pub enum CancelRunCause {
     /// The worker is draining; cooperative task code may finish cleanly
     /// before `shutdown_wait_limit`.
     WorkerDraining,
+    /// The timeout of the run passed. Only the run of an isolated child gets
+    /// this cause: a shared child holds the deadlines of its runs itself.
+    Timeout,
 }
 
 impl CancelRunCause {
@@ -525,6 +528,7 @@ impl CancelRunCause {
             Self::ClaimLost => "claim_lost",
             Self::WakeUpTimeLimit => "wake_up_time_limit",
             Self::WorkerDraining => "worker_draining",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -684,8 +688,9 @@ pub enum ParentFrame {
         claim_generation: i64,
         cause: WakeUpCancelCause,
     },
-    /// Stop the run `target` for `cause`: an operator cancelled its task, or
-    /// its claim is lost. The child gives the cancel, with its cause, to the
+    /// Stop the run `target` for `cause`: an operator cancelled its task, its
+    /// claim is lost, or the timeout of an isolated run passed. The child
+    /// gives the cancel, with its cause, to the
     /// task code and reports the end of the run as cancelled. A cancel of a
     /// run that the child does not run (it ended while the frame was on its
     /// way) is ignored. No body.
@@ -1548,10 +1553,7 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
         "cancel_run" => {
             fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
-            Ok(ParentFrame::CancelRun {
-                target: decode_cancel_target(&fields.object("target")?)?,
-                cause: decode_cancel_run_cause(&fields)?,
-            })
+            Ok(decode_cancel_run(&fields)?)
         }
         "run_lease" => {
             fields.only(&["kind", "lease"])?;
@@ -1581,6 +1583,30 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             Ok(ParentFrame::Stop)
         }
         other => Err(fields.unknown_kind(other).into()),
+    }
+}
+
+/// A `cancel_run` frame. The cause `timeout` fits the run of an isolated child
+/// only.
+fn decode_cancel_run(fields: &Fields<'_>) -> Result<ParentFrame, MalformedFrame> {
+    let target = decode_cancel_target(&fields.object("target")?)?;
+    let cause = decode_cancel_run_cause(fields)?;
+    match (target, cause) {
+        (CancelTarget::Shared(_), CancelRunCause::Timeout) => Err(fields.broken_rule(
+            "cause",
+            "is timeout for the run of a shared child, which holds the deadline itself",
+        )),
+        (CancelTarget::Isolated { .. }, _)
+        | (
+            CancelTarget::Shared(_),
+            CancelRunCause::Operator
+            | CancelRunCause::WorkflowEnding
+            | CancelRunCause::WorkflowStopSteps
+            | CancelRunCause::RunCancel
+            | CancelRunCause::ClaimLost
+            | CancelRunCause::WakeUpTimeLimit
+            | CancelRunCause::WorkerDraining,
+        ) => Ok(ParentFrame::CancelRun { target, cause }),
     }
 }
 
@@ -1652,9 +1678,11 @@ fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, Malfor
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
         "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
         "worker_draining" => Ok(CancelRunCause::WorkerDraining),
+        "timeout" => Ok(CancelRunCause::Timeout),
         _ => Err(fields.broken_rule(
             "cause",
-            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
+            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost, \
+             wake_up_time_limit, worker_draining, timeout",
         )),
     }
 }

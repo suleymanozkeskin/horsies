@@ -31,6 +31,11 @@
 //!   setting of the client that serves the worker. A child that runs a wake-up
 //!   refuses the creating calls of its inline steps by it. An init frame
 //!   without the member is malformed.
+//! - A `cancel_run` frame can carry the cause `timeout`: the timeout of the
+//!   run of an isolated child passed, and its body has the cancel grace of the
+//!   task to stop. The parent holds that deadline, so only this frame tells the
+//!   child of it. A shared child holds the deadlines of its runs itself: a
+//!   frame with this cause for a run of a shared child is malformed.
 //!
 //! A peer of version 21 is refused at boot.
 //!
