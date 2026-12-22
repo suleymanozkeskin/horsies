@@ -142,7 +142,7 @@ pub(crate) fn claimed_task_of(attempt: &PreparedBegunAttempt, queues: &QueueName
 /// step number: it is no node of a workflow. Pure.
 ///
 /// Defect (panics with its subject and cause): any other claim that names a
-/// workflow run with no step number, a negative step number, a tree that no
+/// workflow run with no step number, a step number below 1, a tree that no
 /// workflow run roots, or a step number with no workflow run. The claim
 /// statement writes the two columns together for a node, and a node's tree
 /// is rooted at a workflow run.
