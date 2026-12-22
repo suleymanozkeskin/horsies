@@ -3870,12 +3870,18 @@ export interface CtxWaitFirstAnsChangedAnswerReplySignalNotFound {
   readonly kind: "reply_signal_not_found";
 }
 
+export interface CtxWaitFirstAnsChangedAnswerEndedValueTooLarge {
+  readonly kind: "ended_value_too_large";
+  readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
+}
+
 export type CtxWaitFirstAnsChangedAnswer =
   | CtxWaitFirstAnsChangedAnswerObserved
   | CtxWaitFirstAnsChangedAnswerRefused
   | CtxWaitFirstAnsChangedAnswerReplied
   | CtxWaitFirstAnsChangedAnswerReplyNotComing
-  | CtxWaitFirstAnsChangedAnswerReplySignalNotFound;
+  | CtxWaitFirstAnsChangedAnswerReplySignalNotFound
+  | CtxWaitFirstAnsChangedAnswerEndedValueTooLarge;
 
 export interface CtxWaitFirstAnsChanged {
   readonly kind: "changed";
@@ -4659,12 +4665,18 @@ export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound
   readonly kind: "reply_signal_not_found";
 }
 
+export interface CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge {
+  readonly kind: "ended_value_too_large";
+  readonly end: "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED";
+}
+
 export type CtxWaitAllAnsAllEndedMembersItemChangeAnswer =
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied
   | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing
-  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound;
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound
+  | CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge;
 
 export interface CtxWaitAllAnsAllEndedMembersItemChange {
   readonly kind: "change";
@@ -15832,6 +15844,22 @@ function decCtxWaitFirstAnsChangedAnswerReplySignalNotFound(raw: WireJson | unde
   return { kind: "reply_signal_not_found" };
 }
 
+function decCtxWaitFirstAnsChangedAnswerEndedValueTooLarge(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswerEndedValueTooLarge {
+  const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswerEndedValueTooLarge");
+
+  if (!Object.hasOwn(obj, "end")) {
+    throw new WireDecodeError("missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end");
+  }
+
+  const rawEnd = obj["end"];
+  const fEnd = dec.expectChoice(rawEnd, ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"] as const, "CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end");
+
+  return {
+    kind: "ended_value_too_large",
+    end: fEnd,
+  };
+}
+
 function decCtxWaitFirstAnsChangedAnswer(raw: WireJson | undefined, dec: WireDecoder): CtxWaitFirstAnsChangedAnswer {
   const obj = dec.expectObject(raw, "CtxWaitFirstAnsChangedAnswer");
   const tagVal = dec.expectStr(obj["kind"], "CtxWaitFirstAnsChangedAnswer.kind");
@@ -15847,6 +15875,8 @@ function decCtxWaitFirstAnsChangedAnswer(raw: WireJson | undefined, dec: WireDec
       return decCtxWaitFirstAnsChangedAnswerReplyNotComing(obj, dec);
     case "reply_signal_not_found":
       return decCtxWaitFirstAnsChangedAnswerReplySignalNotFound(obj, dec);
+    case "ended_value_too_large":
+      return decCtxWaitFirstAnsChangedAnswerEndedValueTooLarge(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitFirstAnsChangedAnswer`);
   }
@@ -18126,6 +18156,22 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(raw:
   return { kind: "reply_signal_not_found" };
 }
 
+function decCtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge {
+  const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge");
+
+  if (!Object.hasOwn(obj, "end")) {
+    throw new WireDecodeError("missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end");
+  }
+
+  const rawEnd = obj["end"];
+  const fEnd = dec.expectChoice(rawEnd, ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"] as const, "CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end");
+
+  return {
+    kind: "ended_value_too_large",
+    end: fEnd,
+  };
+}
+
 function decCtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: WireJson | undefined, dec: WireDecoder): CtxWaitAllAnsAllEndedMembersItemChangeAnswer {
   const obj = dec.expectObject(raw, "CtxWaitAllAnsAllEndedMembersItemChangeAnswer");
   const tagVal = dec.expectStr(obj["kind"], "CtxWaitAllAnsAllEndedMembersItemChangeAnswer.kind");
@@ -18141,6 +18187,8 @@ function decCtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: WireJson | undefin
       return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing(obj, dec);
     case "reply_signal_not_found":
       return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(obj, dec);
+    case "ended_value_too_large":
+      return decCtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxWaitAllAnsAllEndedMembersItemChangeAnswer`);
   }

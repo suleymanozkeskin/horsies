@@ -1215,6 +1215,9 @@ function decodeChangeAnswer(
         "ChangeOf.reply",
       );
 
+    case "ended_value_too_large":
+      return makeOutcome("RUN_ENDED_VALUE_TOO_LARGE", { end: answer.end }, undefined, "ChangeOf.end");
+
     case "reply_not_coming":
       return makeOutcome(
         "REPLY_NOT_COMING",

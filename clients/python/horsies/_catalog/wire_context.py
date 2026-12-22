@@ -788,6 +788,7 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerReplied',
     'CtxWaitFirstAnsChangedAnswerReplyNotComing',
     'CtxWaitFirstAnsChangedAnswerReplySignalNotFound',
+    'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge',
     'CtxWaitFirstAnsChangedAnswer',
     'CtxWaitFirstAnsChanged',
     'CtxWaitFirstAnsTimeReached',
@@ -930,6 +931,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswer',
     'CtxWaitAllAnsAllEndedMembersItemChange',
     'CtxWaitAllAnsAllEndedMembersItem',
@@ -4746,7 +4748,12 @@ class CtxWaitFirstAnsChangedAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound | CtxWaitFirstAnsChangedAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5508,7 +5515,12 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound | CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -14343,6 +14355,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(raw: object, dec: WireD
     return CtxWaitFirstAnsChangedAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end'))
+    return CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswer.kind')
@@ -14356,6 +14379,8 @@ def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitF
         return _dec_CtxWaitFirstAnsChangedAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswer')
 
 
@@ -16175,6 +16200,17 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(raw: ob
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end'))
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer.kind')
@@ -16188,6 +16224,8 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDeco
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
 
 
