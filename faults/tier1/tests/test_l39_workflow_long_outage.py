@@ -939,6 +939,7 @@ async def test_l39b_no_claim_before_liveness_regain(fault_env: FaultEnv) -> None
         doc_limit_ref=decision.doc_limit_ref,
         metrics={
             'profile': fault_env.timing.name,
+            'verdict_reason': decision.reason,
             'regain_bound_s': regain_bound_s,
             'notify_poll_interval_s': notify_poll_interval_s,
             'probe_start': probe_start.value,

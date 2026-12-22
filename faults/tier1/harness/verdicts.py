@@ -176,12 +176,8 @@ class L16VerdictReason(str, Enum):
     """Closed reason explaining every L16 verdict decision."""
 
     NO_LISTEN_BACKEND = 'no_listen_backend'
-    STATS_PROBE_ERROR = 'stats_probe_error'
     FAULT_NOT_PROVEN = 'fault_not_proven'
-    TRACK_FUNCTIONS_DISABLED = 'track_functions_disabled'
     CONTROL_PRECONDITION_FAILED = 'control_precondition_failed'
-    CONTROL_COUNTER_NOT_QUIET = 'control_counter_not_quiet'
-    COUNTER_NOT_QUIET_BEFORE_CANCEL = 'counter_not_quiet_before_cancel'
     PRODUCT_DEFECT = 'product_defect'
     ALL_SUBCASES_PASSED = 'all_subcases_passed'
 
@@ -1291,7 +1287,7 @@ def decide_l10_verdict(obs: L10Observation) -> VerdictDecision:
 
 
 # --------------------------------------------------------------------------- #
-# L16: Kill LISTEN backend + isolated beat-miss cancel fallback
+# L16: Kill LISTEN backend + session-cut cancel recovery
 # --------------------------------------------------------------------------- #
 
 
@@ -1307,24 +1303,19 @@ class L16Observation:
     latency_a_s: float
     pre_listen_count_b: int
     listener_dropped_b: bool
-    proxy_disabled_at_delivery_b: bool
-    session_backends_at_delivery_b: int
+    cancel_while_listener_down_b: bool
+    session_backends_at_cancel_b: int
+    no_cancel_before_restore_b: bool
     status_b: str
     error_code_b: str | None
     cancel_cause_b: str | None
     latency_b_s: float
     allowed_latency_s: float
-    track_functions_enabled_b: bool
-    quiet_before_cancel_b: bool
-    claim_state_reads_delta_b: int
     control_pre_listen_count_b: int
     control_listener_dropped_b: bool
     control_proxy_disabled_b: bool
     control_session_backends_b: int
-    control_track_functions_enabled_b: bool
     control_task_still_running_b: bool
-    control_claim_state_reads_delta_b: int
-    stats_probe_error_b: str | None
     control_beats_delta_b: int | None = None
 
 
@@ -1336,12 +1327,6 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
             reason=L16VerdictReason.NO_LISTEN_BACKEND.value,
         )
 
-    if obs.stats_probe_error_b is not None:
-        return VerdictDecision(
-            verdict=Verdict.INCONCLUSIVE,
-            reason=L16VerdictReason.STATS_PROBE_ERROR.value,
-        )
-
     fault_proven_a = (
         obs.terminated_a_ok
         and obs.killed_pids_gone_a
@@ -1350,8 +1335,9 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
     beat_miss_isolated_b = (
         obs.pre_listen_count_b > 0
         and obs.listener_dropped_b
-        and obs.proxy_disabled_at_delivery_b
-        and obs.session_backends_at_delivery_b == 0
+        and obs.cancel_while_listener_down_b
+        and obs.session_backends_at_cancel_b == 0
+        and obs.no_cancel_before_restore_b
     )
     if not (fault_proven_a and beat_miss_isolated_b):
         return VerdictDecision(
@@ -1383,7 +1369,8 @@ def decide_l16_verdict(obs: L16Observation) -> VerdictDecision:
         f'16b_beats_landed_delta={obs.control_beats_delta_b},'
         '16b_proxy_disabled=True,'
         '16b_session_backends=0,'
-        '16b_cancel_while_listener_down=True'
+        '16b_cancel_while_listener_down=True,'
+        '16b_no_cancel_before_restore=True'
     )
     ok_a = (
         obs.status_a == 'CANCELLED'
@@ -1985,6 +1972,15 @@ def decide_l39_verdict(obs: L39Observation) -> VerdictDecision:
 # --------------------------------------------------------------------------- #
 
 
+class L39BVerdictReason(str, Enum):
+    """Closed reason of every L39B verdict decision."""
+
+    NO_TASKS = 'no_tasks'
+    WORKER_SELF_STOPPED_BEFORE_PROBE = 'worker_self_stopped_before_probe'
+    FAULT_NOT_PROVEN = 'fault_not_proven'
+    PRODUCT_DEFECT = 'product_defect'
+
+
 @dataclass(frozen=True, slots=True)
 class L39BObservation:
     task_count: int
@@ -2074,7 +2070,10 @@ def l39b_probe_start_summary(
 def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
     """Decide L39B verdict requiring proven post-RB pre-regain probe before RED. Pure."""
     if obs.task_count <= 0:
-        return VerdictDecision(verdict=Verdict.NOT_EXERCISED)
+        return VerdictDecision(
+            verdict=Verdict.NOT_EXERCISED,
+            reason=L39BVerdictReason.NO_TASKS.value,
+        )
 
     # Check fault proof BEFORE RED: outage must drop both proxies past regain_bound on a live
     # idle worker, then open worker-pg while keeping worker-session-pg down (0 session backends),
@@ -2112,7 +2111,21 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
         and claim_loop_proven
     )
     if not fault_proven:
-        return VerdictDecision(verdict=Verdict.INCONCLUSIVE)
+        worker_stopped_before_probe = (
+            not obs.worker_running_at_outage_end
+            or (
+                not obs.worker_pg_reconnected_during_probe
+                and not obs.worker_running_at_probe_end
+                and obs.worker_probe_exit_code is not None
+                and obs.tasks_claimed_before_regain == 0
+            )
+        )
+        reason = (
+            L39BVerdictReason.WORKER_SELF_STOPPED_BEFORE_PROBE
+            if worker_stopped_before_probe
+            else L39BVerdictReason.FAULT_NOT_PROVEN
+        )
+        return VerdictDecision(verdict=Verdict.INCONCLUSIVE, reason=reason.value)
 
     proof = (
         f'outage_s={obs.elapsed_outage_s:.2f}>rb={obs.regain_bound_s:.1f},'
@@ -2141,6 +2154,7 @@ def decide_l39b_verdict(obs: L39BObservation) -> VerdictDecision:
     return VerdictDecision(
         verdict=Verdict.GREEN if ok else Verdict.RED,
         fault_proof=proof,
+        reason=None if ok else L39BVerdictReason.PRODUCT_DEFECT.value,
     )
 
 

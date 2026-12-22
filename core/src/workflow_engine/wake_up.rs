@@ -1390,9 +1390,10 @@ pub async fn reconcile_lost_wake_up_reply(
 }
 
 /// Scans `horsies_wake_up_queue` via `horsies_wake_up_queue_claimed_by_worker`
-/// after a worker reconnects and releases any entries claimed by `worker_id`
-/// whose runs `locally_held` does not name (the runs whose wake-ups the
-/// worker holds, at any of its claim generations).
+/// after a worker reconnects or a wake-up claim, begin or end write errors,
+/// and releases any entries claimed by `worker_id` whose runs `locally_held`
+/// does not name (the runs whose wake-ups the worker holds, at any of its
+/// claim generations).
 ///
 /// Locally held wake-ups stay untouched; unhosted claims are released cleanly
 /// with `SeatEndCode::WorkerLost` (`10`) (recording code 10 if begun, or

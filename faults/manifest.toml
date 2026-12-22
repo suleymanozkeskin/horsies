@@ -1536,7 +1536,7 @@ runner = "harness-row"
 id = "L16"
 requires = ["docker-toxiproxy"]
 kind = "ROW"
-note = "16A pg_terminate_backend on verified LISTEN backend; 16B no-cancel control confirms public.horsies_claim_states call delta=0 across listener loss + live beats, followed by isolated 16B beat-miss cancel (worker-session-pg disabled, 0 session backends, quiet baseline over one PostgreSQL stats flush interval) proving public.horsies_claim_states call delta >= 1 via pg_stat_user_functions (cluster-wide track_functions=pl in tier1 compose)"
+note = "16A pg_terminate_backend on verified LISTEN backend with bounded cancel delivery; 16B no-cancel control with worker-session-pg disabled proves listener loss, main-path worker beats landing, and no spurious cancellation; 16B-cancel disables worker-session-pg and verifies listener loss plus 0 session backends, cancels while the listener is down, proves no delivery before the session path returns, then restores worker-session-pg and proves stop-poll cancel delivery within one beat interval"
 
 [[entry]]
 cell = "cancel/listener-backend-kill"
@@ -3579,9 +3579,10 @@ guarantee = "liveness-after-failover"
 client = "python"
 runner = "harness-row"
 id = "L39B"
-requires = ["docker-toxiproxy"]
+requires = ["docker-toxiproxy", "profile=default-bounds"]
+fast_inconclusive_reasons = ["worker_self_stopped_before_probe"]
 kind = "ROW"
-note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s (RED until the claim-gate fix merges)"
+note = "No task claimed before liveness lock regain after db.refuse longer than liveness_regain_bound_s; the fast profile cannot reach the pre-regain probe because self_stop_after equals liveness_regain_bound_s (25s) and the 28s outage exits the worker (exit 5) before worker-pg is restored"
 
 [[entry]]
 cell = "pooler-support/smoke"
