@@ -60,15 +60,7 @@ pub(crate) fn config_problem_of(problem: &CheckProblem) -> ConfigProblem {
 
 /// A client `ConfigProblem` back in core form, for rendering through the core's check report.
 pub(crate) fn core_problem_of(problem: &ConfigProblem) -> CheckProblem {
-    let Some(code) = crate::mirror::check_problem_code_to_core(problem.code) else {
-        crate::link::defect(
-            "check".to_owned(),
-            format!(
-                "API v10 check problem code {:?} has no core CheckProblemCode",
-                problem.code
-            ),
-        )
-    };
+    let code = crate::mirror::check_problem_code_to_core(problem.code);
     let severity = match problem.severity {
         CheckSeverity::Problem => CoreSeverity::Problem,
         CheckSeverity::Finding => CoreSeverity::Finding,

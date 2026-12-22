@@ -143,7 +143,12 @@ fn callback_failure_to_driver_err(failure: CallbackFailure) -> JsDriverError {
             lost_connection: false,
             message: format!("{name}: {message}"),
         },
-        other => JsDriverError {
+        other @ (CallbackFailure::NotRun { .. }
+        | CallbackFailure::NoAnswer { .. }
+        | CallbackFailure::Panicked { .. }
+        | CallbackFailure::AnswerRefused { .. }
+        | CallbackFailure::NodeApiRefused { .. }
+        | CallbackFailure::OnJavaScriptThread) => JsDriverError {
             sqlstate: None,
             lost_connection: false,
             message: format!("caller statement callback failed: {other:?}"),

@@ -14,6 +14,10 @@ use crate::caller_adapter::{
 };
 use crate::client::{CallerConnection, CallerStatementError};
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the errors are the set of the sqlx crate, which can grow: an error that is no server answer and no lost connection has no SQLSTATE"
+)]
 fn sqlx_err(err: sqlx::Error) -> CallerStatementError {
     let sqlstate = match &err {
         sqlx::Error::Database(db) => match db.code() {

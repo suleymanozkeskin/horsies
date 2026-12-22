@@ -973,7 +973,10 @@ fn contains_placeholder(val: &serde_json::Value) -> bool {
             map.values().any(contains_placeholder)
         }
         serde_json::Value::Array(items) => items.iter().any(contains_placeholder),
-        _ => false,
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
     }
 }
 

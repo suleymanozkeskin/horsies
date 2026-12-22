@@ -41,6 +41,7 @@ use crate::code_sets::*;
 use crate::context::{
     ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
 };
+use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
 };
@@ -336,7 +337,20 @@ fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
 fn quarantine_defect_cause(detail: &QuarantineDetail) -> String {
     match detail {
         QuarantineDetail::WorkflowCodeRaised { message, .. } => message.as_str().to_owned(),
-        other => format!("{other:?}"),
+        other @ (QuarantineDetail::JournalMismatch { .. }
+        | QuarantineDetail::StepInputChanged { .. }
+        | QuarantineDetail::WakeUpCrashLimitReached { .. }
+        | QuarantineDetail::StepNotInDefinitions { .. }
+        | QuarantineDetail::SegmentFull { .. }
+        | QuarantineDetail::RecordUnreadable { .. }
+        | QuarantineDetail::WakeUpEndNotRecorded { .. }
+        | QuarantineDetail::NewSegmentVersionNotRegistered { .. }
+        | QuarantineDetail::GraphBuildRefused { .. }
+        | QuarantineDetail::DurableSuspendSwallowed { .. }
+        | QuarantineDetail::EndHookTargetNotInDefinitions { .. }
+        | QuarantineDetail::StepStartDeploymentProblem { .. }
+        | QuarantineDetail::ObservedRunNotInDefinitions { .. }
+        | QuarantineDetail::SentRunNotInDefinitions { .. }) => format!("{other:?}"),
     }
 }
 
@@ -961,7 +975,9 @@ pub(crate) async fn record<V: Value>(
             subject: subject_none(call),
             detail: error_message.unwrap_or(error_code),
         }),
-        other => crate::link::defect(
+        other @ (DurableStepOutcome::Failed { .. }
+        | DurableStepOutcome::Cancelled { .. }
+        | DurableStepOutcome::Released { .. }) => crate::link::defect(
             "record".to_owned(),
             format!("the core gave the recorded value the outcome {other:?}"),
         ),
@@ -1164,18 +1180,11 @@ pub(crate) async fn run_wait_first(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitFirst(answer) => {
-            if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_first the answer {other:?}"),
-        ),
+    let answer = wait_first_answer(call, answer);
+    if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 pub(crate) async fn run_wait_all(
@@ -1203,18 +1212,11 @@ pub(crate) async fn run_wait_all(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitAll(answer) => {
-            if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_all the answer {other:?}"),
-        ),
+    let answer = wait_all_answer(call, answer);
+    if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 #[cfg(test)]

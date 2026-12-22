@@ -76,7 +76,9 @@ pub(crate) fn feed_event_of(event: &FeedEventNotice) -> FeedEvent {
 pub(crate) fn workflow_run_event_of_notice(notice: &FeedNotice) -> WorkflowRunEvent {
     match &notice.event {
         FeedEventNotice::WorkflowRun { event } => workflow_run_event_of(event),
-        other => crate::link::defect(
+        other @ (FeedEventNotice::TaskRun { .. }
+        | FeedEventNotice::ChildProcessIncident { .. }
+        | FeedEventNotice::ScheduleFireRefused { .. }) => crate::link::defect(
             "history".to_owned(),
             format!("workflow history returned non-workflow event: {other:?}"),
         ),

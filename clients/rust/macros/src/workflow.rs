@@ -892,11 +892,15 @@ fn read_body_function(
         TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
             Some(group.clone())
         }
-        _ => None,
+        TokenTree::Group(_) | TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
+            None
+        }
     })?;
     let body = items[at + 2..].iter().find_map(|token| match token {
         TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => Some(group.clone()),
-        _ => None,
+        TokenTree::Group(_) | TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {
+            None
+        }
     })?;
     let parameter_tokens: Vec<TokenTree> = parameters.stream().into_iter().collect();
     let context_name = parameter_tokens

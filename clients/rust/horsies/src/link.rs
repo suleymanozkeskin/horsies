@@ -74,15 +74,9 @@ pub(crate) fn invalid_call_code_of_core(
     crate::mirror::invalid_call_code_of_core(code)
 }
 
-/// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.
+/// The call name of the client for a core call name.
 pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> CallName {
-    match crate::mirror::call_name_of_core(call) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!("the core named the call {call:?}, which API v10 does not list"),
-        ),
-    }
+    crate::mirror::call_name_of_core(call)
 }
 
 /// The built-in code of the client for a core code.

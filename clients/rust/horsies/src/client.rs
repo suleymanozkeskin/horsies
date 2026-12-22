@@ -895,24 +895,7 @@ pub enum CheckProblemCode {
 impl CheckProblemCode {
     /// The stable UPPER_SNAKE_CASE code text.
     pub fn text(self) -> &'static str {
-        match crate::mirror::check_problem_code_to_core(self) {
-            Some(core) => core.as_text(),
-            // The four codes that only the client lists. The text is the member name in SCREAMING_SNAKE_CASE.
-            None => match self {
-                CheckProblemCode::PanicStrategyIsAbort => "PANIC_STRATEGY_IS_ABORT",
-                CheckProblemCode::BodyScanBoundReached => "BODY_SCAN_BOUND_REACHED",
-                CheckProblemCode::GraphCheckInputDoesNotEncode => {
-                    "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
-                }
-                CheckProblemCode::CancelGraceOnBlockingSharedTask => {
-                    "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
-                }
-                other => crate::link::defect(
-                    "CheckProblemCode::text".to_owned(),
-                    format!("the core has no text for the check code {other:?}"),
-                ),
-            },
-        }
+        crate::mirror::check_problem_code_to_core(self).as_text()
     }
 }
 
