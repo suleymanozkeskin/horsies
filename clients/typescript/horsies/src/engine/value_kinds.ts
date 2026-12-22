@@ -336,7 +336,12 @@ export function isDecimalText(text: string): boolean {
   return DECIMAL_TEXT.test(text);
 }
 
-const BASE64_TEXT = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+/** The letters of base64 text and its padding at the end. The pattern repeats one letter, not a group: a repeated group
+ * uses the stack for each turn, and a text of some megabytes is past it (`RangeError` in Node, no match in Bun). */
+const BASE64_LETTERS = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+/** The letters of one base64 group: padded text is whole groups. */
+const BASE64_GROUP_LETTERS = 4;
 
 export function base64Text(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
@@ -344,5 +349,7 @@ export function base64Text(bytes: Uint8Array): string {
 
 /** The bytes of padded base64 text, or `null` when the text is no base64 (the rule of Python's `b64decode(validate=True)`). */
 export function readBase64(text: string): Uint8Array | null {
-  return BASE64_TEXT.test(text) ? new Uint8Array(Buffer.from(text, "base64")) : null;
+  const padded = text.length % BASE64_GROUP_LETTERS === 0 && BASE64_LETTERS.test(text);
+
+  return padded ? new Uint8Array(Buffer.from(text, "base64")) : null;
 }

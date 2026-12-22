@@ -860,8 +860,18 @@ impl GraphBuilderRegistry {
 // Graph Validation & Caller-Side `check_inputs`
 // ---------------------------------------------------------------------------
 
+/// The join of a graph that a problem is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinPlace {
+    /// The join that the node waits for: `waits_for`, or the members of a join
+    /// node.
+    Node { step_seq: i32, node_id: String },
+    /// The join that completes the graph: `g.end(completes_when=...)`.
+    End,
+}
+
 /// Descriptive validation problem returned by [`validate_graph_blueprint`] and
-/// [`check_graph_inputs`].
+/// [`check_graph_inputs`]. Its sentence for a user is in `graph_problem_text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphValidationProblem {
     /// `check_inputs` was empty (at least one sample input is required).
@@ -893,15 +903,15 @@ pub enum GraphValidationProblem {
         refusal: EndHookDeclarationRefusal,
     },
     /// Join node or end join has zero members.
-    EmptyJoin { context: String },
+    EmptyJoin { place: JoinPlace },
     /// `QuorumOf(k)` has `k = 0`: a quorum needs at least one member.
     QuorumNotAboveZero {
-        context: String,
+        place: JoinPlace,
         member_count: usize,
     },
     /// `QuorumOf(k)` has `k` above the member count.
     QuorumAboveMemberCount {
-        context: String,
+        place: JoinPlace,
         min_met: u16,
         member_count: usize,
     },
@@ -947,7 +957,7 @@ pub enum GraphValidationProblem {
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
     /// Task or child node relative deadline duration is zero or past the time range.
-    InvalidDeadline { step_seq: i32 },
+    InvalidDeadline { step_seq: i32, duration: Duration },
     /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
@@ -984,13 +994,13 @@ pub enum GraphValidationProblem {
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_DEPTH`].
     JoinTreeTooDeep {
-        context: String,
+        place: JoinPlace,
         depth: usize,
         max_depth: usize,
     },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_NODES`].
     JoinTreeTooLarge {
-        context: String,
+        place: JoinPlace,
         items: usize,
         max_items: usize,
     },
@@ -1128,6 +1138,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1145,6 +1156,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1181,7 +1193,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             GraphNodeKind::Join => {
                 if node.waits_for.is_none() {
                     problems.push(GraphValidationProblem::EmptyJoin {
-                        context: format!("join node {}", node.node_id),
+                        place: JoinPlace::Node {
+                            step_seq: node.step_seq,
+                            node_id: node.node_id.clone(),
+                        },
                     });
                 }
             }
@@ -2237,25 +2252,17 @@ mod tests {
 
         let problems = validate_graph_blueprint(&blueprint).unwrap_err();
 
-        let empty_joins: Vec<&String> = problems
+        let empty_joins: Vec<(i32, &str)> = problems
             .iter()
             .filter_map(|problem| match problem {
-                GraphValidationProblem::EmptyJoin { context } => Some(context),
+                GraphValidationProblem::EmptyJoin {
+                    place: JoinPlace::Node { step_seq, node_id },
+                } => Some((*step_seq, node_id.as_str())),
                 _ => None,
             })
             .collect();
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_join")),
-            "{problems:?}"
-        );
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_any")),
-            "{problems:?}"
-        );
+        assert!(empty_joins.contains(&(2, "empty_join")), "{problems:?}");
+        assert!(empty_joins.contains(&(3, "empty_any")), "{problems:?}");
     }
 
     /// A static input that is no JSON, or that repeats a key, is refused at

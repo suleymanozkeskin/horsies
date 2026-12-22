@@ -237,7 +237,7 @@ try {
   const stubbornEnd = await endOf(stubbornRun);
   console.log("isolated, KILL_AFTER_GRACE:", stubbornEnd, "| waited at least cancelGrace:", Date.now() - started >= 2000);
 
-  // A shared async body that never looks: the end that horsies writes when cancelGrace passes.
+  // A shared async body that never looks: its child process is killed after cancelGrace, and the run ends cancelled then.
   const sleeperRun = await sendRunning(sleeper);
   await app.cancel(sleeperRun, { reason: "stop it", scope: "STOP_IF_RUNNING" });
   console.log("shared async, never looks:", await endOf(sleeperRun));
@@ -299,17 +299,32 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 
 ## How a Running Body Stops
 
-`attempt.stopRequest()` returns `NO_STOP_REQUEST`, or `STOP_REQUESTED` with a `cause` and `requestedAt`. The causes are `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING`, `STOPPED_BY_WORKFLOW_CODE`, `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT`, `WORKER_DRAINING` and `CLAIM_LOST`.
+`attempt.stopRequest()` returns `NO_STOP_REQUEST`, or `STOP_REQUESTED` with a `cause` and `requestedAt`. The causes are `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING`, `STOPPED_BY_WORKFLOW_CODE`, `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT`, `WORKER_DRAINING` and `CLAIM_LOST`. A cancel or a timeout that comes after `WORKER_DRAINING` replaces it: the next call gives the new cause.
 
 A body that sees `STOP_REQUESTED` cleans up and returns that value as its result. The end follows the cause. The four cancel causes end the run cancelled. `WORKER_DRAINING` releases the attempt: the run waits for the next claim, with no failure and no retry. `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them.
 
 | Task | At a stop request |
 |------|-------------------|
-| `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its shared child process drains. A body that never looks ends with the run cancelled. |
+| `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its child process takes no new work, and a new child process replaces it. See [A Shared Async Body That Does Not Stop](#a-shared-async-body-that-does-not-stop). |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
 | `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | horsies does not kill the child process. The body reads `attempt.stopRequest()` and decides. |
 
-`cancelGrace` is a `Duration` above zero. The `timeout` of the task and a worker drain also send a stop request.
+`cancelGrace` is a `Duration` above zero. The `timeout` of a shared task and a worker drain also send a stop request. An isolated task gets none at its `timeout`: the worker kills its child process at once, with both settings of `onStopRequest`. After the stop request of a drain, the body has the `shutdownWaitLimit` of the worker in place of `cancelGrace`.
+
+## A Shared Async Body That Does Not Stop
+
+JavaScript cannot stop a running function. A shared async body that does not look at its stop request goes on after `cancelGrace`. The body stays part of its attempt until it settles or its child process is gone, so no retry starts beside it, and no other run starts on its seat. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+
+A body that goes on after `cancelGrace` is stuck. Its child process takes no new run. The worker kills the child process when its other runs have ended, and after `maxDrainTime` at the latest. A neighbour that still runs then ends with `NEIGHBOUR_STUCK`.
+
+The end of the run depends on the stop. What the body returns is dropped in both cases:
+
+- **A cancel**: the run ends cancelled when the body settled, or when its child process is gone. Until then the state of the run is `CANCELLING`.
+- **The `timeout` of the attempt**: the attempt ends with `TASK_TIMEOUT` when the body settled, or with `TASK_STUCK` when its child process was killed.
+
+A task that must run again after its timeout names both codes in its [Retry Policy](/horsies/typescript/tasks/retry-policy/): `on: ["TASK_TIMEOUT", "TASK_STUCK"]`. The retry of a stuck attempt runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue.
+
+A body that calls `attempt.stopRequest()` between its steps stops in time. It costs no child process, and its neighbours go on.
 
 ## Work Left by an Async Body
 
@@ -321,8 +336,9 @@ it is created in the `AsyncLocalStorage` context of the body.
 | `setTimeout`, `setInterval` and `setImmediate` created in the context of the body, including inside a promise continuation that carries the context | Promises and microtasks |
 | Timers that a tracked timer's callback creates, because the context follows the callback | Async I/O callbacks |
 | Timers still pending when the body's promise settles become pieces of host-held work of the run | A timer created outside the context |
-| A timer that a left timer's callback creates after the body settled registers before the creating timer ends its piece | A timer created after the run ended |
-| A timer cleared by `clearTimeout`, `clearInterval` or `clearImmediate` before it fires ends at once | A timer that the core refuses after the run holds its most work is cleared at once only when a left callback created it |
+| A timer that a left timer's callback creates after the body settled registers before the creating timer ends its piece | A timer that code of the body creates after the run ended: it runs, and no attempt waits for it |
+| A timer that the body ends before it fires (`clearTimeout`, `clearInterval`, `clearImmediate`, `timer.close()` or `using`) ends at once | A timer that the core refuses after the run holds its most work is cleared at once only when a left callback created it |
+| The timers of a body that was stopped (its `timeout`, a cancel) and settles after its `cancelGrace` are cleared at once | A timer with the mark of `unref()`: no attempt waits for it, and no cancel round clears it. `ref()` takes the mark away |
 
 The work of a `SHARED_THREAD` body is not tracked: its body runs on a worker-thread seat and has no run work set.
 
@@ -330,8 +346,15 @@ While the body runs, its timers are tracked only by the client and cost no host 
 never cleared by the tracker, even when the body has more timers than the run's work bound. When the body returns while
 a tracked timer is pending, the attempt keeps the value or error that the body returned. It waits up to `cancelGrace`
 for the timer to end. After `cancelGrace`, each cancel round clears the live timers; the timer callbacks no longer run.
-A deadline that passes during this wait does not change the result of the body. A body must still await the promises
-and async I/O that it starts.
+The child process then takes no new run, and a new child process replaces it. An isolated child process is replaced after
+each body that left a timer. A deadline that passes during this wait does not change the result of the body. A body must
+still await the promises and async I/O that it starts.
+
+The timers of a durable function belong to its wake-up. See [How a Run Executes](/horsies/typescript/concepts/workflows/durable-functions/#how-a-run-executes).
+
+A client library can start a timer of its own in the context of a body. A `pg` pool starts an idle timer when the body gives
+a connection back, and the attempt then waits for that timer up to `cancelGrace`. Make the pool with
+`allowExitOnIdle: true`: it marks its idle timers with `unref()`, and the attempt ends when its body returns.
 
 ## Cancel in a Workflow
 

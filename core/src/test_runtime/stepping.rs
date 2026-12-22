@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::bodies::{AttemptView, StandInFailure, StandInResult, StandIns, TaskStandIn};
+use super::bodies::{run_stand_in, AttemptView, StandInFailure, StandInResult, StandIns};
 use super::crash::{crash_pending, crash_site};
 use super::faults::{AttemptFaults, RuntimeShared};
 use super::{CrashPoint, Worker};
@@ -35,11 +35,12 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{CodeEnum, SeatEndCode};
 use crate::client::connect_stage::value_codec_of;
 use crate::client::connected::ConnectedScope;
-use crate::client::{AttemptApp, AttemptHandle, Connected, FaultSeam};
+use crate::client::{AttemptApp, AttemptAppFacts, AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
-use crate::core::task::{AttemptLineage, RawTaskResult, RegisteredTask};
+use crate::core::task::result_blocks::result_over_bound_error;
+use crate::core::task::{AttemptLineage, RawTaskResult, RefusedOutcome, RegisteredTask, TaskError};
 use crate::core::OperationalCode;
-use crate::events::{AttemptNumber, MaxRetries};
+use crate::events::MaxRetries;
 use crate::feed::sequencer::{sequence_once, SequenceBatch, SequencerOutcome};
 use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
@@ -62,6 +63,7 @@ use crate::worker::worker::{
 };
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
+    RunEndNote,
 };
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
@@ -73,12 +75,15 @@ use crate::workflow_engine::wake_up::{
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The cancel grace of a wake-up in a runtime: the default of a worker.
+const WAKE_UP_CANCEL_GRACE: std::time::Duration =
+    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS);
+
 /// The time after which a durable wake-up that gave no end is stuck: its time
 /// limit, and the cancel grace that the host of a child process gives to a
 /// stopped wake-up.
-const WAKE_UP_STUCK_AFTER: std::time::Duration = WAKE_UP_TIME_LIMIT.saturating_add(
-    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
-);
+const WAKE_UP_STUCK_AFTER: std::time::Duration =
+    WAKE_UP_TIME_LIMIT.saturating_add(WAKE_UP_CANCEL_GRACE);
 
 /// The text of the end of an attempt whose child died in its body.
 const CHILD_DIED_TEXT: &str =
@@ -136,6 +141,17 @@ pub enum StepError {
         workflow_run_id: Uuid,
         limit: std::time::Duration,
     },
+    /// The run has its end, and code that its body started did not end. A worker
+    /// replaces the child process of such code. This runtime has none: the code
+    /// goes on in the process of the test.
+    #[error(
+        "workflow run {workflow_run_id} has its end, and code that its body started still runs \
+         {waited:?} after the start of the wake-up: wait for that code in the body, or end it"
+    )]
+    CodeOutlivesItsRun {
+        workflow_run_id: Uuid,
+        waited: std::time::Duration,
+    },
 }
 
 impl StepError {
@@ -147,7 +163,8 @@ impl StepError {
             | Self::AttemptFence { .. }
             | Self::NoWorkflowCode { .. }
             | Self::EndNotWritten { .. }
-            | Self::WakeUpOverranTimeLimit { .. } => false,
+            | Self::WakeUpOverranTimeLimit { .. }
+            | Self::CodeOutlivesItsRun { .. } => false,
         }
     }
 }
@@ -189,17 +206,26 @@ fn overran_time_limit(workflow_run_id: Uuid) -> StepError {
 }
 
 /// Runs the durable wake-up `run` of `workflow_run_id`, for at most
-/// [`WAKE_UP_STUCK_AFTER`]. A step whose code does not stop gives its wake-up
-/// no end, and this runtime has no child process that ends with the code.
+/// [`WAKE_UP_STUCK_AFTER`]. A body or a step whose code does not stop gives its
+/// wake-up no end, and this runtime has no child process that ends with the
+/// code. `run_end` is the note of the engine of `run`.
 ///
-/// Errors: [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
+/// Errors: [`StepError::CodeOutlivesItsRun`] when the run has its end, else
+/// [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
 async fn run_until_stuck<T>(
     workflow_run_id: Uuid,
+    run_end: &RunEndNote,
     run: impl std::future::Future<Output = T>,
 ) -> Result<T, StepError> {
     tokio::time::timeout(WAKE_UP_STUCK_AFTER, run)
         .await
-        .map_err(|_elapsed| overran_time_limit(workflow_run_id))
+        .map_err(|_elapsed| match run_end.run_has_its_end() {
+            true => StepError::CodeOutlivesItsRun {
+                workflow_run_id,
+                waited: WAKE_UP_STUCK_AFTER,
+            },
+            false => overran_time_limit(workflow_run_id),
+        })
 }
 
 /// What a step needs of its runtime.
@@ -209,7 +235,8 @@ pub(crate) struct Stepper<'a> {
     /// The code of the app that the runtime runs now.
     pub(crate) code: &'a Arc<AppCode>,
     pub(crate) shared: &'a Arc<RuntimeShared>,
-    pub(crate) attempt_app: AttemptApp,
+    /// What the `attempt.app` calls of the bodies read of the app.
+    pub(crate) app_facts: AttemptAppFacts,
 }
 
 impl Stepper<'_> {
@@ -406,7 +433,8 @@ impl Stepper<'_> {
         let hosted = HostedCode {
             code: Arc::clone(self.code),
             database_app: database_step_app_database(),
-            ids: crate::client::IdClock::DatabaseClock,
+            app_facts: self.app_facts.clone(),
+            faults: self.attempt_faults(),
         };
         let run = Box::pin(run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
@@ -416,7 +444,7 @@ impl Stepper<'_> {
             hosted,
             durable.body.as_ref(),
         ));
-        let report = run_until_stuck(wake_up.workflow_run_id, run)
+        let report = run_until_stuck(wake_up.workflow_run_id, &options.run_end, run)
             .await?
             .map_err(|error| broker_error("durable wake-up", &error))?;
         if let DurableTurnOutcome::WakeUpTimeLimit { .. } = report.outcome {
@@ -432,6 +460,7 @@ impl Stepper<'_> {
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
             phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
+            cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),
             registry_cache: Arc::new(
@@ -439,6 +468,7 @@ impl Stepper<'_> {
             ),
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
+            run_end: RunEndNote::default(),
         }
     }
 
@@ -529,6 +559,14 @@ impl Stepper<'_> {
         Ok(())
     }
 
+    /// The fault seam of the attempt of a body, queued or inline: the lost
+    /// reply of the runtime.
+    fn attempt_faults(&self) -> FaultSeam {
+        FaultSeam::TestRuntime(Arc::new(AttemptFaults {
+            shared: Arc::clone(self.shared),
+        }))
+    }
+
     /// The handle of the body of `attempt`: its fence, a direct path on the
     /// pools of the in-process worker, and the lost reply of the runtime.
     fn attempt_handle(&self, attempt: &PreparedBegunAttempt) -> Result<AttemptHandle, StepError> {
@@ -550,18 +588,15 @@ impl Stepper<'_> {
             value_codec_of(self.code.codec()),
             0,
         ));
-        let faults = FaultSeam::TestRuntime(Arc::new(AttemptFaults {
-            shared: Arc::clone(self.shared),
-        }));
         Ok(AttemptHandle::direct(
             CallOrigin::Attempt(QueuedAttempt {
                 fence,
                 tree_root: attempt.tree_root,
             }),
             connected,
-            faults,
+            self.attempt_faults(),
         )
-        .serving_app(self.attempt_app.clone()))
+        .serving_app(AttemptApp::OfClient(self.app_facts.clone())))
     }
 
     /// Runs the body that the app registers for the task of `view`, with
@@ -686,24 +721,6 @@ fn view_of(attempt: &PreparedBegunAttempt) -> AttemptView {
     }
 }
 
-/// Runs the stand-in body: an async body on this task, a blocking body on a
-/// thread of the blocking pool.
-async fn run_stand_in(
-    stand_in: TaskStandIn,
-    handle: AttemptHandle,
-    view: AttemptView,
-) -> StandInResult {
-    match stand_in {
-        TaskStandIn::Async(body) => body(handle, view).await,
-        TaskStandIn::Blocking(body) => {
-            match tokio::task::spawn_blocking(move || body(handle, view)).await {
-                Ok(result) => result,
-                Err(joined) => std::panic::resume_unwind(joined.into_panic()),
-            }
-        }
-    }
-}
-
 /// Runs the registered body of a task as the child host runs it: the body
 /// gets the attempt in its scope, and a panic of the body is an unhandled
 /// exception of the attempt.
@@ -733,7 +750,7 @@ async fn run_registered_task(
         }
     };
     match raw {
-        Ok(result) => stand_in_result_of(result),
+        Ok(result) => stand_in_result_of(&view.task_name, result),
         Err(panicked) => StandInResult::Failed(StandInFailure {
             error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
             error_message: Some(panicked.0),
@@ -750,10 +767,7 @@ async fn run_registered_task(
 /// A view that holds a number outside its bound is a defect of the claim
 /// that built it: the claim checked the number when it read the row.
 fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
-    let attempt = u32::try_from(view.attempt)
-        .ok()
-        .and_then(|number| AttemptNumber::try_from(number).ok())
-        .expect("the claimed attempt number is inside its bound");
+    let attempt = view.attempt_number();
     let max_retries = u32::try_from(view.max_attempts.saturating_sub(1))
         .ok()
         .and_then(|retries| MaxRetries::try_from(retries).ok())
@@ -768,33 +782,31 @@ fn test_run_facts_of(view: &AttemptView) -> TestRunFacts {
         .in_lineage(view.operation_key, lineage)
 }
 
-/// The result of a body in the terms of a stand-in result. Pure.
-fn stand_in_result_of(result: RawTaskResult) -> StandInResult {
+/// The result of the body of the task `task_name` in the terms of a stand-in
+/// result. A result above the bound of a result value fails with the error that
+/// the child host stores for it. Pure.
+fn stand_in_result_of(task_name: &str, result: RawTaskResult) -> StandInResult {
+    let above_the_bound =
+        || failed_as_a_stand_in(result_over_bound_error(task_name, &RefusedOutcome::Value));
     match result {
+        RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => above_the_bound(),
         RawTaskResult::Ok(blocks) => StandInResult::Completed(blocks.into_vec()),
-        RawTaskResult::OverBound(_over) => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::WorkerSerializationError
-                .wire_value()
-                .to_owned(),
-            error_message: Some(crate::core::task::result_blocks::result_over_bound_message()),
-            error_data: None,
-        }),
-        RawTaskResult::StopRequested => StandInResult::Failed(StandInFailure {
-            error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
-            error_message: Some(
-                "the body returned StopRequested, and no stop request reached its run".to_owned(),
-            ),
-            error_data: None,
-        }),
-        RawTaskResult::Err(error) => StandInResult::Failed(StandInFailure {
-            error_code: error.error_code.to_string(),
-            error_message: error.message.clone(),
-            error_data: error
-                .data
-                .as_ref()
-                .map(|data| data.get().as_bytes().to_vec()),
-        }),
+        RawTaskResult::OverBound(_over) => above_the_bound(),
+        RawTaskResult::StopRequested => StandInResult::StopRequested,
+        RawTaskResult::Err(error) => failed_as_a_stand_in(error),
     }
+}
+
+/// The error of a body in the terms of a stand-in result. Pure.
+fn failed_as_a_stand_in(error: TaskError) -> StandInResult {
+    StandInResult::Failed(StandInFailure {
+        error_code: error.error_code.to_string(),
+        error_data: error
+            .data
+            .as_ref()
+            .map(|data| data.get().as_bytes().to_vec()),
+        error_message: error.message,
+    })
 }
 
 /// The key of a workflow version in the code registry, when its name and
@@ -824,21 +836,36 @@ fn graph_registry_of(code: &AppCode) -> GraphBuilderRegistry {
 /// with the retry that the stored retry policy of `task` admits. Pure but
 /// for the jitter of the policy.
 fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
-    match result {
-        StandInResult::Completed(result_bytes) => ReadEnd::Completed { result_bytes },
-        StandInResult::Failed(StandInFailure {
-            error_code,
-            error_message,
-            error_data,
-        }) => ReadEnd::Failed {
-            seat_end: SeatEndCode::BodyEnded,
-            exit_facts: None,
-            retry_delay: compute_retry_delay(task, Some(&error_code)),
-            error_code,
-            error_message,
-            error_data,
-            retry_placement: RetryPlacement::SameClass,
-        },
+    let StandInFailure {
+        error_code,
+        error_message,
+        error_data,
+    } = match result {
+        StandInResult::Completed(result_bytes) => return ReadEnd::Completed { result_bytes },
+        StandInResult::Failed(failure) => failure,
+        // A test runtime stops no queued attempt.
+        StandInResult::StopRequested => stopped_with_no_request(),
+    };
+    ReadEnd::Failed {
+        seat_end: SeatEndCode::BodyEnded,
+        exit_facts: None,
+        retry_delay: compute_retry_delay(task, Some(&error_code)),
+        error_code,
+        error_message,
+        error_data,
+        retry_placement: RetryPlacement::SameClass,
+    }
+}
+
+/// The failure of a body that returned a stop request, when none reached its
+/// run. Pure.
+fn stopped_with_no_request() -> StandInFailure {
+    StandInFailure {
+        error_code: OperationalCode::UnhandledException.wire_value().to_owned(),
+        error_message: Some(
+            "the body returned StopRequested, and no stop request reached its run".to_owned(),
+        ),
+        error_data: None,
     }
 }
 
@@ -850,7 +877,8 @@ mod stuck_wake_up_tests {
     async fn a_wake_up_that_gives_no_end_fails_its_step_as_an_overrun() {
         let run = Uuid::from_u128(7);
         let started = tokio::time::Instant::now();
-        let ended = run_until_stuck(run, std::future::pending::<()>()).await;
+        let no_end = RunEndNote::default();
+        let ended = run_until_stuck(run, &no_end, std::future::pending::<()>()).await;
         assert!(
             matches!(
                 ended,
@@ -860,5 +888,68 @@ mod stuck_wake_up_tests {
             "{ended:?}"
         );
         assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
+    }
+
+    /// The run has its end, and code that its body started never ends: the error
+    /// says both.
+    #[tokio::test(start_paused = true)]
+    async fn code_that_outlives_its_run_fails_the_step_with_an_error_that_names_both() {
+        let run = Uuid::from_u128(7);
+        let run_end = RunEndNote::default();
+        run_end.tell();
+        let error = run_until_stuck(run, &run_end, std::future::pending::<()>())
+            .await
+            .expect_err("the code never ends");
+        assert!(
+            matches!(
+                error,
+                StepError::CodeOutlivesItsRun { workflow_run_id, .. } if workflow_run_id == run
+            ),
+            "{error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.contains("has its end") && text.contains("still runs"),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod stand_in_result_tests {
+    use super::*;
+    use crate::core::task::{ResultBlocks, MAX_RESULT_VALUE_BYTES};
+
+    /// The error of a result above the bound of a result value has its code,
+    /// its message and its data, as the child host stores it.
+    #[test]
+    fn a_result_above_the_bound_fails_with_the_whole_error_of_the_child_host() {
+        let refused = ResultBlocks::with_bound(4)
+            .append(b"12345")
+            .expect_err("the output is above the bound of its blocks");
+
+        let ended = stand_in_result_of("work.print", RawTaskResult::OverBound(refused));
+
+        let StandInResult::Failed(failure) = ended else {
+            panic!("the body fails: {ended:?}")
+        };
+        assert_eq!(failure.error_code, "WORKER_SERIALIZATION_ERROR");
+        assert_eq!(
+            failure.error_message,
+            Some(format!(
+                "the result is above the {MAX_RESULT_VALUE_BYTES} byte bound"
+            ))
+        );
+        let data: serde_json::Value =
+            serde_json::from_slice(&failure.error_data.expect("the error names the bound"))
+                .expect("the data is JSON");
+        assert_eq!(
+            data,
+            serde_json::json!({
+                "task_name": "work.print",
+                "result_bytes_above": MAX_RESULT_VALUE_BYTES,
+                "refused_outcome": "value",
+            })
+        );
     }
 }

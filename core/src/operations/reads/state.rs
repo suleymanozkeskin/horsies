@@ -19,7 +19,9 @@ use crate::client::Connected;
 use crate::operations::reads::context::{read_contract_broken, until_closed, ReadContext};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::reads::refusals::READ_REFUSAL_CODES;
-use crate::operations::reads::target::{task_detail, workflow_detail, ExpectedDefinition};
+use crate::operations::reads::target::{
+    task_detail, workflow_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
@@ -37,6 +39,7 @@ pub struct ReadTaskState {
 pub struct ReadWorkflowState {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
 }
 
 async fn read_task_state(on: &Connected, op: ReadTaskState) -> Result<PublicTaskRunState, Failure> {
@@ -50,7 +53,11 @@ async fn read_workflow_state(
     op: ReadWorkflowState,
 ) -> Result<PublicWorkflowRunState, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
-    let detail = workflow_detail(on, &ctx, CallName::State, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    let detail = workflow_detail(on, &ctx, CallName::State, op.run, expected).await?;
     PublicWorkflowRunState::try_from(&detail).map_err(|_| read_contract_broken())
 }
 

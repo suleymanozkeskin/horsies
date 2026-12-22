@@ -120,10 +120,7 @@ fn worker_beat_pool_on(
         protocol,
     };
     let settings = parse_connection_url(url, environment)
-        .map_err(|cause| PoolSettingsError::Url {
-            role: PoolRole::RunnerHeartbeat,
-            cause,
-        })?
+        .map_err(|cause| PoolSettingsError::of_url(PoolRole::RunnerHeartbeat, cause))?
         .with_connect_timeout(BEAT_CONNECT_TIMEOUT);
     let connect = ConnectPlan::load(
         &settings,

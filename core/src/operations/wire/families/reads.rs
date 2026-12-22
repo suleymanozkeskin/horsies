@@ -39,11 +39,11 @@ pub use arguments::{
 mod tests;
 
 use crate::operations::reads::{
-    ExpectedDefinition, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep, ReadStepEndHooks,
-    ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState, ReadWorkflowInput,
-    ReadWorkflowPublished, ReadWorkflowState, WaitChange, WaitChangeAfter, WaitOutput, WaitReply,
-    WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun, WaitWorkflowPublished,
-    WaitWorkflowPublishedAfter, WaitWorkflowRun,
+    ExpectedDefinition, ExpectedForm, ReadAttempts, ReadHistory, ReadRunEndHooks, ReadStep,
+    ReadStepEndHooks, ReadSteps, ReadTaskInput, ReadTaskPublished, ReadTaskState,
+    ReadWorkflowInput, ReadWorkflowPublished, ReadWorkflowState, WaitChange, WaitChangeAfter,
+    WaitOutput, WaitReply, WaitTaskPublished, WaitTaskPublishedAfter, WaitTaskRun,
+    WaitWorkflowPublished, WaitWorkflowPublishedAfter, WaitWorkflowRun,
 };
 use crate::operations::wire::operation::{ReachedFrom, WireCallKind, WireOperation};
 use crate::operations::NoWaitOperation;
@@ -124,6 +124,7 @@ wire_read!(ReadTaskState, "read_task_state", ReachedFrom::AppAndAttempt);
 wire_request!(ReadWorkflowState {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
 });
 wire_read!(
     ReadWorkflowState,
@@ -140,6 +141,7 @@ wire_read!(ReadTaskInput, "read_task_input", ReachedFrom::AppOnly);
 wire_request!(ReadWorkflowInput {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
 });
 wire_read!(
     ReadWorkflowInput,
@@ -161,6 +163,7 @@ wire_read!(
 wire_request!(ReadWorkflowPublished {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     value: RegisteredName => CallField::Published,
 });
 wire_read!(
@@ -178,6 +181,7 @@ wire_read!(ReadAttempts, "read_attempts", ReachedFrom::AppOnly);
 wire_request!(ReadSteps {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     page: PageArguments => CallField::PageSize,
 });
 wire_read!(ReadSteps, "read_steps", ReachedFrom::AppOnly);
@@ -185,6 +189,7 @@ wire_read!(ReadSteps, "read_steps", ReachedFrom::AppOnly);
 wire_request!(ReadStep {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     step: StepAddress => CallField::Step,
     definition: StepDefinition => CallField::Step,
 });
@@ -193,12 +198,14 @@ wire_read!(ReadStep, "read_step", ReachedFrom::AppOnly);
 wire_request!(ReadRunEndHooks {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
 });
 wire_read!(ReadRunEndHooks, "read_run_end_hooks", ReachedFrom::AppOnly);
 
 wire_request!(ReadStepEndHooks {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     step: StepAddress => CallField::Step,
 });
 wire_read!(
@@ -210,6 +217,7 @@ wire_read!(
 wire_request!(ReadHistory {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     page: PageArguments => CallField::PageSize,
 });
 wire_read!(ReadHistory, "read_history", ReachedFrom::AppOnly);
@@ -224,6 +232,7 @@ wire_read!(WaitTaskRun, "wait_task_run", waits up to max_wait);
 wire_request!(WaitWorkflowRun {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(WaitWorkflowRun, "wait_workflow_run", waits up to max_wait);
@@ -231,6 +240,7 @@ wire_read!(WaitWorkflowRun, "wait_workflow_run", waits up to max_wait);
 wire_request!(WaitChange {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     max_wait: MaxWait => CallField::MaxWait,
 });
 wire_read!(WaitChange, "wait_change", waits up to max_wait);
@@ -238,6 +248,7 @@ wire_read!(WaitChange, "wait_change", waits up to max_wait);
 wire_request!(WaitChangeAfter {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     after: ChangeTokenWire => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,
 });
@@ -267,6 +278,7 @@ wire_read!(
 wire_request!(WaitWorkflowPublished {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     value: RegisteredName => CallField::Published,
     max_wait: MaxWait => CallField::MaxWait,
 });
@@ -279,6 +291,7 @@ wire_read!(
 wire_request!(WaitWorkflowPublishedAfter {
     run: WorkflowRunId => CallField::Run,
     expected: Option<RegisteredName> => CallField::Workflow,
+    form: ExpectedForm => CallField::Workflow,
     value: RegisteredName => CallField::Published,
     after: ChangeTokenWire => CallField::After,
     max_wait: MaxWait => CallField::MaxWait,

@@ -25,16 +25,17 @@ export const DEFAULT_TASKS_SOURCE = [
 
 /**
  * The source of a module for `horsies worker`: `tasksSource` defines `implementations`; the module exports `definitions`
- * and `app` (a worker of one shared async process, its database from HORSIES_CLI_DB_URL).
+ * and `app` (a worker of one shared async process, its database from HORSIES_CLI_DB_URL). `workerOptions`: more options
+ * of the worker, as source text.
  */
-export function workerModuleSource(tasksSource: string): string {
+export function workerModuleSource(tasksSource: string, workerOptions: string = ""): string {
   return [
     `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     tasksSource,
     `export const definitions = Definitions({ tasks: implementations });`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
-    `  worker: { name: "cli-signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
+    `  worker: { name: "cli-signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10), ${workerOptions} },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `export const app = created.value;`,
@@ -42,15 +43,19 @@ export function workerModuleSource(tasksSource: string): string {
   ].join("\n");
 }
 
-export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
+export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stdout: () => string; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
   const child = spawn(runtimePath, [...commandArguments], {
     cwd: TS_ROOT,
     env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl, ...extraEnvironment },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
+  let stdout = "";
   let stderr = "";
 
+  child.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
   child.stderr?.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
@@ -61,7 +66,7 @@ export function spawnWorker(commandArguments: readonly string[], databaseUrl: st
     });
   });
 
-  return { child, stderr: () => stderr, ended };
+  return { child, stdout: () => stdout, stderr: () => stderr, ended };
 }
 
 export async function untilLive(client: Horsies, stderr: () => string): Promise<void> {

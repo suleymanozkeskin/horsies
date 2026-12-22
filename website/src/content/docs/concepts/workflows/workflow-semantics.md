@@ -328,7 +328,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` until the workf
 | `WAITS_FOR_WORKFLOW_RUN` | The run is a step that waits for a wake-up of its workflow run. |
 | `CLAIMED` | A worker claimed the run. |
 | `RUNNING` | An attempt runs. |
-| `CANCELLING` | A stop request reached the running attempt. |
+| `CANCELLING` | A cancel was recorded while an attempt runs. The run ends cancelled when the body has ended, or when its child process is gone. |
 | `ENDED` | The run ended with one of the four end kinds. |
 
 ## Rules for Both Forms

@@ -2901,7 +2901,7 @@ reason = "The segment byte limit was retired; the API has no segment bytes field
 id = "X9"
 area = "Execution modes"
 status = "released"
-promise = "An async attempt ends only after its left work ends or its grace passes."
+promise = "An async attempt ends only after the work that its body left has ended, or its child process is gone. The same holds for the seat of a wake-up."
 
 [[promises]]
 id = "X10"
@@ -2933,7 +2933,7 @@ reason = "The contradiction about where child graphs, cancel modes and nested ac
 id = "X12"
 area = "Execution modes"
 status = "released"
-promise = "Every body sees a stop request through `attempt.stop_request()`. A body that has not ended when `cancel_grace` passes is stopped: an isolated child is killed (unless `LEAVE_TO_BODY`); on a shared async seat Python raises `CancelledError` at the current await, Rust drops the future, and TypeScript abandons the body (JavaScript cannot stop a running function); a shared thread runs on."
+promise = "Every body sees a stop request through `attempt.stop_request()`. A body that has not ended when `cancel_grace` passes is stopped: an isolated child is killed (unless `LEAVE_TO_BODY`); on a shared async seat Python raises `CancelledError` at the current await, Rust drops the future, and TypeScript leaves the body to run and keeps its seat until it ends (JavaScript cannot stop a running function); a shared thread runs on."
 
 [[promises]]
 id = "X12p"

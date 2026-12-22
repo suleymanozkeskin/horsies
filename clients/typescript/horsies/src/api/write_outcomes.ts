@@ -11,12 +11,66 @@ import { makeOutcome } from "./outcomes.ts";
 import type { LedgerSlot } from "./outcomes.ts";
 import type { LostReply, OutcomeUnknowable, Reason, TaskRunId, WorkflowRunId } from "./types.ts";
 
+/** The outcome kind of a write that did not happen. */
+export type NotWrittenKind = "NOT_SENT" | "NOT_STARTED" | "NOT_SIGNALED" | "NOT_SIGNALED_OR_STARTED" | "NOT_RERUN";
+
+/** The outcome kind of a write that may have happened. */
+export type MaybeWrittenKind =
+  | "MAYBE_SENT"
+  | "MAYBE_BATCH_SENT"
+  | "MAYBE_STARTED"
+  | "MAYBE_BATCH_STARTED"
+  | "MAYBE_SIGNALED"
+  | "MAYBE_SIGNALED_OR_STARTED"
+  | "MAYBE_RERUN";
+
 /** The outcome kinds of one write verb: what a failed write is called. */
 export interface WriteVerbKinds {
-  /** For example `"NOT_SENT"`. */
-  readonly not: string;
-  /** For example `"MAYBE_SENT"`. */
-  readonly maybe: string;
+  readonly not: NotWrittenKind;
+  readonly maybe: MaybeWrittenKind;
+}
+
+/** The `NOT_...` kind of each `MAYBE_...` kind: a batch has the one of its single write. */
+const NOT_WRITTEN_KIND: Readonly<Record<MaybeWrittenKind, NotWrittenKind>> = Object.freeze({
+  MAYBE_SENT: "NOT_SENT",
+  MAYBE_BATCH_SENT: "NOT_SENT",
+  MAYBE_STARTED: "NOT_STARTED",
+  MAYBE_BATCH_STARTED: "NOT_STARTED",
+  MAYBE_SIGNALED: "NOT_SIGNALED",
+  MAYBE_SIGNALED_OR_STARTED: "NOT_SIGNALED_OR_STARTED",
+  MAYBE_RERUN: "NOT_RERUN",
+});
+
+/** The `NOT_...` kind of the verb whose `MAYBE_...` kind is `maybe`. Pure. */
+export function notWrittenKindOf(maybe: MaybeWrittenKind): NotWrittenKind {
+  return NOT_WRITTEN_KIND[maybe];
+}
+
+/** Whether `kind` is the kind of a write that may have happened. Pure. */
+export function isMaybeWrittenKind(kind: string): kind is MaybeWrittenKind {
+  return Object.hasOwn(NOT_WRITTEN_KIND, kind);
+}
+
+/** The runs of a `MAYBE_...` outcome in the member of its kind: `runs` of a batch, `run` of a write of one run, and none
+ * for a signal, which makes no run. Defect: a write of one run that names no run. */
+export function maybeWrittenRuns(
+  maybe: MaybeWrittenKind,
+  runs: readonly (TaskRunId | WorkflowRunId)[],
+  refOf: (run: TaskRunId | WorkflowRunId) => unknown,
+  subject: string,
+): object {
+  switch (maybe) {
+    case "MAYBE_BATCH_SENT":
+    case "MAYBE_BATCH_STARTED":
+      return { runs: runs.map(refOf) };
+    case "MAYBE_SIGNALED":
+      return {};
+    case "MAYBE_SENT":
+    case "MAYBE_STARTED":
+    case "MAYBE_SIGNALED_OR_STARTED":
+    case "MAYBE_RERUN":
+      return { run: refOf(onlyRun(runs, subject)) };
+  }
 }
 
 /** What `app.repeat` does with the lost call of an outcome: the verb, and the decode of the repaired answer. */

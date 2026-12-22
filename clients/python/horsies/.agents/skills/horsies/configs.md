@@ -55,7 +55,7 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     )
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
+- `create` opens no connection. It reads no file but the source of the bodies. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
@@ -160,7 +160,7 @@ async def run_fire_times_example(url: str) -> None:
 
 | Argument | Purpose |
 |---|---|
-| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318')` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
 | `value_codec=` | A `ValueCodec` with `encode(data, context)` and `decode(data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `None` when the key was destroyed: the value reads as `ValueErased`. |
 | `app_databases=(AppDatabase('billing', url=..., relay_wake=RelayWake.listen_on_database_url()),)` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `await app.ops.install_outbox('billing')`; the live check reports `APP_DATABASE_OUTBOX_MISSING` without it. `relay_wake` is required: `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`. |
 | `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. |
@@ -198,7 +198,7 @@ async def run_check_example(url: str) -> None:
         case Err(InvalidConfig(problems=problems)):
             raise AssertionError(problems)
     built = AsyncHorsies.create(DEFINITIONS, database=Database(url=url), worker=FULL_WORKER)
-    assert isinstance(built, Ok)  # create does no I/O, so nothing needs closing
+    assert isinstance(built, Ok)  # create opens no connection, so nothing needs closing
 ```
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.

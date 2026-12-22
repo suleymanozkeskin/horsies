@@ -13,9 +13,6 @@ use napi_derive::napi;
 
 use crate::call::callback::JsCallback;
 
-const CODEC_CALLBACK_QUEUE: usize = 64;
-const TYPE_CHECK_CALLBACK_QUEUE: usize = 64;
-
 /// Argument passed to JS for `ValueCodec.encode` or `ValueCodec.decode`.
 #[napi(object)]
 pub struct NativeCodecArg {
@@ -34,7 +31,7 @@ pub struct NativeCodecAnswer {
 
 /// TypeScript `ValueCodec` adapter implementing `horsies_core::values::ValueCodec`.
 pub struct JsValueCodec {
-    callback: JsCallback<NativeCodecArg, NativeCodecAnswer, CODEC_CALLBACK_QUEUE>,
+    callback: JsCallback<NativeCodecArg, NativeCodecAnswer>,
 }
 
 impl JsValueCodec {
@@ -102,7 +99,7 @@ pub struct NativeTypeCheckAnswer {
 
 /// Shared JS callback dispatching stored-value schema checks by owner key.
 pub struct JsStoredValueTypeChecker {
-    callback: JsCallback<NativeTypeCheckArg, NativeTypeCheckAnswer, TYPE_CHECK_CALLBACK_QUEUE>,
+    callback: JsCallback<NativeTypeCheckArg, NativeTypeCheckAnswer>,
 }
 
 impl JsStoredValueTypeChecker {

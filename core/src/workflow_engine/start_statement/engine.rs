@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::insert::{insert_statements, owe_notices_statement};
+use super::insert::{insert_statement, owe_notices_statement};
 use super::resolve::{
     closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
     resolve_timings, stored_limit_of, ClassKinds, PeriodEntries, PreparedInsertRow,
@@ -961,13 +961,12 @@ impl EngineRun {
         plan: &RowPlan,
         lineage: StartLineage,
     ) -> Result<Vec<i32>, StartWorkflowError> {
-        let statements = insert_statements(items, resolved, &plan.rows, lineage)
+        let insert = insert_statement(items, resolved, &plan.rows, lineage)
             .unwrap_or_else(|refused| built_wrongly(&refused));
         let mut own = crate::core::history::rerun::caller::OwnTransaction::new(tx, self.deadline);
-        if let Err(error) = own.run(&statements.runs).await {
+        if let Err(error) = own.run(&insert).await {
             return Err(insert_failure(error, &plan.rows, items));
         }
-        own.run(&statements.wake_ups).await.map_err(own_failure)?;
         let routes: Vec<i32> = plan.routes_with_state1.iter().copied().collect();
         if !routes.is_empty() {
             let owe =

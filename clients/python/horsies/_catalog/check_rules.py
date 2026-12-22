@@ -231,6 +231,12 @@ CHECK_RULES: Final[tuple[CheckRule, ...]] = (
         floors='NO_FLOOR_LIST',
     ),
     CheckRule(
+        code=CheckProblemCode.UNION_MEMBERS_SHARE_JSON_FORM,
+        text='A union has two members with one JSON form: a value of one member reads back as another value, because the wire does not say which member wrote it.',
+        replacement='keep one of the two members, or wrap each member in a record of its own with a required literal field',
+        floors='NO_FLOOR_LIST',
+    ),
+    CheckRule(
         code=CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
         text='A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.',
         replacement='name every step or child target directly at the call site, or declare the possible targets in waits_on',

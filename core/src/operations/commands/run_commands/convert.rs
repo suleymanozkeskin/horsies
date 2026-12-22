@@ -23,8 +23,9 @@ use crate::operations::commands::support::record_lost_to_retention;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    ContractDefect, CoreComponent, CurrentQuarantine, DefectCause, Failure, RefusalKind, RefusalOf,
-    RegisteredName, RunId, RunStateCode, StoredWhat, TaskRunId, WorkflowRunId,
+    ContractDefect, CoreComponent, CurrentQuarantine, DefectCause, Failure, NameKind, NamedTarget,
+    RefusalKind, RefusalOf, RegisteredName, RunId, RunStateCode, StoredWhat, TaskRunId,
+    WorkflowRunId,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
 use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal};
@@ -97,6 +98,24 @@ pub(crate) fn locate_failure(error: WorkflowReadError, site: &CallSite) -> Failu
     }
 }
 
+/// The refusal of a command that names a run of a durable function, for a run
+/// of the graph `found`; `command` is the command in words. Pure.
+fn graph_run_failure(found: RegisteredName, command: &str) -> Failure {
+    let detail = format!(
+        "the run is a run of the graph {}; {command} takes a run of a durable function",
+        found.as_str()
+    );
+    Failure::refused(
+        RefusalKind::RunOfAnotherDefinition {
+            found: NamedTarget {
+                kind: NameKind::Workflow,
+                name: found,
+            },
+        },
+        &detail,
+    )
+}
+
 /// The refusal that the state of a workflow run gives to a command.
 fn refusal_failure(refusal: CommandRefusal, run: RunId) -> Failure {
     let detail = format!("{refusal:?}");
@@ -124,8 +143,8 @@ fn refusal_failure(refusal: CommandRefusal, run: RunId) -> Failure {
         CommandRefusal::RequestRecordLostToRetention { .. } => {
             record_lost_to_retention(Some(run), &detail)
         }
-        CommandRefusal::VersionMoveOfGraphRun => {
-            Failure::refused(RefusalKind::VersionMoveOfGraphRun, &detail)
+        CommandRefusal::RunOfAnotherDefinition { found } => {
+            graph_run_failure(found, "a version move")
         }
         CommandRefusal::VersionNotRegistered { .. } => Failure::refused(
             RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
@@ -223,8 +242,8 @@ impl RefusalOf for OnRun<EndRequestError> {
 fn end_refusal_failure(refusal: EndRequestRefusal, run: RunId) -> Failure {
     let detail = format!("{refusal:?}");
     match refusal {
-        EndRequestRefusal::GraphRunRefusesEndRequest => {
-            Failure::refused(RefusalKind::GraphRunRefusesEndRequest, &detail)
+        EndRequestRefusal::RunOfAnotherDefinition { found } => {
+            graph_run_failure(found, "an end request")
         }
         EndRequestRefusal::NotAllowedInState { state } => Failure::refused(
             RefusalKind::CommandNotAllowedInState {

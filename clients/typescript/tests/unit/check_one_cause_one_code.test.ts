@@ -41,7 +41,7 @@ import {
 } from "../../horsies/src/index.ts";
 import type { Cluster, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
-import { problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
+import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
@@ -512,6 +512,17 @@ describe("config causes have their own codes", () => {
     };
 
     assert.deepEqual(bundle.definitions.tasks.map((t) => t.placement.cancel_grace_micros), [3_000_000]);
+  });
+});
+
+describe("a problem that goes back to the core for the report of the command", () => {
+  it("keeps its place: a source location, and the cause of a problem with no source", () => {
+    const atSource = { code: "NAME_INVALID", severity: "PROBLEM", subject: "task t", detail: "d", locationKind: "AT_SOURCE", locationFile: "app/tasks.ts", locationLine: 12, locationColumn: 14 };
+    const noSource = { code: "SYNCHRONOUS_REPLICATION_OFF", severity: "FINDING", subject: "server", detail: "d", locationKind: "NO_SOURCE", locationCause: "SERVER_SETTING" };
+
+    for (const native of [atSource, noSource]) {
+      assert.deepEqual(nativeProblemOf(configProblemOf(native, "check")), native);
+    }
   });
 });
 

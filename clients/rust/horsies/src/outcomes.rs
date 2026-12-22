@@ -776,21 +776,8 @@ impl DeferredCall {
     /// `TextFromNewerFormat`, `CallOfAnotherDatabase`.
     pub fn parse(text: &str) -> Result<DeferredCall, InvalidCall<ParseDeferredInvalid>> {
         use crate::held_apply::HeldVerb;
-        let record = match horsies_core::operations::caller::DeferredCallRecord::parse(text) {
-            Ok(record) => record,
-            Err(error) => {
-                return match crate::link::invalid_text(&error).narrow::<ParseDeferredInvalid>() {
-                    Ok(narrow) => Err(narrow),
-                    Err(other) => crate::link::defect(
-                        "parse".to_owned(),
-                        format!(
-                            "the core refused a held call text with the code {:?}, which parse does not list",
-                            other.code
-                        ),
-                    ),
-                };
-            }
-        };
+        let record = horsies_core::operations::caller::DeferredCallRecord::parse(text)
+            .map_err(|error| crate::link::invalid_parse_text::<ParseDeferredInvalid>(&error))?;
         let held = text.to_owned();
         Ok(match crate::held_apply::held_record_of(&record).verb {
             HeldVerb::TaskSend => DeferredCall::Send(DeferredSend::of_text(held, None)),
@@ -1125,9 +1112,8 @@ pub enum StateWaitAnswer<V> {
     NoChangeYet { state: WorkflowRunStateCode },
 }
 
-/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or no newer value
-/// within `max_wait` or a run that ended with none (`state` says which; one answer, as the owner kept on
-/// 2026-12-11).
+/// The answer of `wait_published` and `wait_published_after`: the value that the reader saw, or one answer for two
+/// cases: no newer value came within `max_wait`, or the run ended with none. `state` says which.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "a published wait answers Seen or NoNewValueYet"]
 pub enum PublishedWaitAnswer<V, S> {

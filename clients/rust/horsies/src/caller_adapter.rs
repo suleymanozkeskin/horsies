@@ -176,6 +176,22 @@ fn rewrite_sql_placeholders(sql: &str, new_index: &[Option<usize>]) -> String {
     out
 }
 
+/// The text of a statement that the server refused, as each driver adapter gives it: the message of the server, then
+/// its detail and its hint, each on a line of its own.
+#[cfg(any(feature = "tokio-postgres", feature = "sqlx"))]
+pub(crate) fn server_error_text(message: &str, detail: Option<&str>, hint: Option<&str>) -> String {
+    let mut text = message.to_owned();
+    if let Some(detail) = detail {
+        text.push_str("\nDETAIL: ");
+        text.push_str(detail);
+    }
+    if let Some(hint) = hint {
+        text.push_str("\nHINT: ");
+        text.push_str(hint);
+    }
+    text
+}
+
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -470,4 +486,31 @@ pub(crate) fn parse_pg_array(text: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(items)
+}
+
+#[cfg(all(test, any(feature = "tokio-postgres", feature = "sqlx")))]
+mod tests {
+    use super::server_error_text;
+
+    #[test]
+    fn a_server_error_text_keeps_message_detail_and_hint() {
+        assert_eq!(
+            server_error_text(
+                "could not serialize access due to read/write dependencies",
+                Some("Reason code: Canceled on identification as a pivot"),
+                Some("Retry the transaction"),
+            ),
+            "could not serialize access due to read/write dependencies\n\
+             DETAIL: Reason code: Canceled on identification as a pivot\n\
+             HINT: Retry the transaction",
+        );
+    }
+
+    #[test]
+    fn a_server_error_text_without_detail_or_hint_is_the_message() {
+        assert_eq!(
+            server_error_text("could not serialize access", None, None),
+            "could not serialize access",
+        );
+    }
 }

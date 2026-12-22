@@ -11,22 +11,26 @@
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { walkChildNesting } from "../check/child_nesting.ts";
 import type { ChildStarts, NestedGraphRun } from "../check/child_nesting.ts";
-import { buildGraphBlueprintJson, GraphBuildMistake } from "./graph.ts";
+import { buildGraphBlueprintJson, buildGraphForCheck, GraphBuildMistake } from "./graph.ts";
 import { scanBody } from "../check/body_scan.ts";
-import type { ParseProgram } from "../check/body_scan.ts";
+import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
-import { durableStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
+import { durableStepTargets, identifierForm, inlineStepTasks, namedStepTargets, unresolvedTargetReason } from "./wait_targets.ts";
+import type { SeenCallSites, TargetCandidates, WaitTargetDto } from "./wait_targets.ts";
+import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { collectRecordUnions } from "../check/record_unions.ts";
 import type { RecordUnionWire } from "../check/record_unions.ts";
-import type { BodyCheckProblem } from "../check/host_problems.ts";
+import type { BodyCheckProblem, CheckSubject } from "../check/host_problems.ts";
 import { parseJsonText } from "./json_text.ts";
-import { encodeSchemaBytes, fromWireJsonValue } from "./schema.ts";
+import { asSchemaInternal, encodeSchemaBytes, fromWireJsonValue, schemaOk } from "./schema.ts";
+import type { SchemaResult } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
+import { readThrown } from "../native/call/thrown-facts.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
-import { siteDto } from "./caller_site.ts";
+import { raiseSite, siteDto, type SourceSite } from "./caller_site.ts";
 import type {
   CapInternal,
   DatabaseStepTaskDefinitionInternal,
@@ -54,6 +58,7 @@ import type {
   Database,
   Definitions,
   Duration,
+  GraphBody,
   Schema,
   ValueCodec,
 } from "./types.ts";
@@ -146,6 +151,31 @@ function hasLoneSurrogateEscape(text: string): boolean {
   return false;
 }
 
+/**
+ * The text of a check input of a graph that end hooks start. horsies writes the input of an end hook itself, so a sample
+ * of one has no JSON text. The core only compares the text of a check input with the static input of a child node, which
+ * is JSON; this text is no JSON, so it equals none.
+ */
+const END_HOOK_CHECK_INPUT_TEXT = "the input of an end hook";
+
+/** Whether `schema` is the input of an end hook. Pure. */
+function isEndHookInput(schema: Schema<unknown>): boolean {
+  const { tag } = asSchemaInternal(schema)._kind;
+
+  return tag === "runEndHookInput" || tag === "stepEndHookInput";
+}
+
+/** The text of the check input `checkInput` of a graph whose input is `schema`: its JSON, or `END_HOOK_CHECK_INPUT_TEXT`
+ * for the input of an end hook. Fails for a value that does not fit the schema. Pure. */
+function checkInputText(schema: Schema<unknown>, checkInput: unknown): SchemaResult<string> {
+  if (isEndHookInput(schema)) {
+    return schemaOk(END_HOOK_CHECK_INPUT_TEXT);
+  }
+
+  const encoded = encodeSchemaBytes(schema, checkInput);
+
+  return encoded.ok ? schemaOk(UTF8_DECODER.decode(encoded.value)) : encoded;
+}
 
 export interface SerializedDefinitions {
   readonly bundleJson: string;
@@ -178,6 +208,12 @@ function declaredMicros(value: Duration, field: string): number {
  * which the check refuses (`DURATION_NOT_WHOLE_DAYS`: the windows are whole days). */
 function declaredDaysOrDefault(value: Duration | undefined, defaultSeconds: number, field: string): number {
   return value === undefined ? (defaultSeconds * MICROS_PER_SECOND) / MICROS_PER_DAY : declaredMicros(value, field) / MICROS_PER_DAY;
+}
+
+/** The stored form of a JSON text with no value codec: the header byte `0x00`, then the text. The core holds the static
+ * input of a node in this form, and compares the check input of a graph with it. */
+function plainStoredText(json: string): string {
+  return `\u0000${json}`;
 }
 
 /** `JSON.stringify` writes `null` for a number that is not finite. This replacer writes its text instead (`NaN`,
@@ -422,11 +458,15 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
-export function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
+/** The target of a wait that a definition declares. Defect: a value that is no definition (a program with no type check
+ * can give any value). Pure. */
+export function serializeWaitTarget(target: {
+  readonly kind: "TASK" | "DATABASE_STEP_TASK" | "DURABLE_FUNCTION" | "GRAPH";
+  readonly name: string;
+}): WaitTargetDto {
   switch (target.kind) {
     case "TASK":
     case "DATABASE_STEP_TASK":
-    case "DATABASE_STEP":
       return { kind: "TASK", name: target.name };
     case "DURABLE_FUNCTION":
     case "GRAPH":
@@ -459,6 +499,21 @@ function serializeClusterSettings(cluster: Cluster | undefined): unknown {
   };
 }
 
+/** The details of the questions of a body about a patch that its definition does not declare. A variable beside a declared
+ * patch is not judged: the source of the body does not show which patch it holds. Pure. */
+function undeclaredPatches(asked: readonly AskedPatch[], declared: readonly string[]): readonly string[] {
+  const declares = declared.length === 0 ? "declares no patch" : `declares ${declared.join(", ")}`;
+
+  return asked.flatMap((patch) => {
+    switch (patch.kind) {
+      case "MADE_IN_PLACE":
+        return declared.includes(patch.name) ? [] : [`the body asks about the patch \`${patch.name}\`, and the definition ${declares}`];
+      case "HELD_ELSEWHERE":
+        return declared.length > 0 ? [] : [`the body asks about the patch \`${patch.written}\`, and the definition ${declares}`];
+    }
+  });
+}
+
 /** Serialize a `Definitions` bundle into `DefinitionsBundleDto` + `CodeManifestDto`. */
 export function serializeDefinitions(
   definitions: Definitions,
@@ -473,6 +528,7 @@ export function serializeDefinitions(
   const defs = definitions as unknown as DefinitionsInternal;
   const retentionMap = new Map<string, { readonly family: string; readonly retention: RetentionDto }>();
   const errorCodes = new Map<string, ReturnType<typeof siteDto>>();
+  const repeatedErrorCodes: { readonly code: string; readonly site: ReturnType<typeof siteDto> }[] = [];
   // One entry for each distinct declaration, keyed by its JSON text: two declarations of one name with different
   // settings are two entries, and the check refuses the name (`RUN_LIMIT_NAME_REPEATED`, `QUEUE_NAME_REPEATED`).
   const runLimitMap = new Map<string, unknown>();
@@ -549,6 +605,44 @@ export function serializeDefinitions(
     }
   };
 
+  /** Lists the code of each declared error of a definition, one time for the app. Two different errors of one definition
+   * with one code are two entries: a reader cannot tell them apart, so the check refuses the code
+   * (`ERROR_CODE_REPEATED`). */
+  const addErrorCodes = (errors: readonly AnyErrorDefinition[]): void => {
+    const errorOfCode = new Map<string, AnyErrorDefinition>();
+
+    for (const error of errors) {
+      const known = errorOfCode.get(error.code);
+
+      if (known === undefined) {
+        errorOfCode.set(error.code, error);
+      } else if (known !== error) {
+        repeatedErrorCodes.push({ code: error.code, site: errorSiteOf(error) });
+      }
+
+      if (!errorCodes.has(error.code)) {
+        errorCodes.set(error.code, errorSiteOf(error));
+      }
+    }
+  };
+
+  const checkLimitKey = (
+    subject: CheckSubject,
+    limit: RunLimitInternal | undefined,
+    input: Schema<unknown>,
+    site: SourceSite | undefined,
+  ): void => {
+    if (limit?._keyField === undefined) {
+      return;
+    }
+
+    const detail = wrongKeyFieldDetail(asSchemaInternal(input), limit._keyField);
+
+    if (detail !== undefined) {
+      hostProblemsDto.push(...toHostProblemDtos([{ code: "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", subject, detail, site }]));
+    }
+  };
+
   const addQueue = (queue: QueueInternal): void => {
     const base = { name: queue.name, priority: queue._priority, cap: serializeCap(queue._cap) };
     const dto = { ...base, site: siteDto(queue._site) };
@@ -559,23 +653,10 @@ export function serializeDefinitions(
     }
   };
 
-  const allTaskTargets: {
-    readonly name: string;
-    readonly norm: string;
-    readonly isDbStep: boolean;
-  }[] = defs._tasks.map((t) => ({
-    name: t._definition.name,
-    norm: normalizeIdentifier(t._definition.name),
-    isDbStep: t._kind === "DATABASE_STEP",
-  }));
-
-  const allWorkflowTargets: {
-    readonly name: string;
-    readonly norm: string;
-  }[] = defs._workflows.map((w) => ({
-    name: w._definition.name,
-    norm: normalizeIdentifier(w._definition.name),
-  }));
+  const candidates: TargetCandidates = {
+    tasks: defs._tasks.map((t) => ({ name: t._definition.name, identifierForm: identifierForm(t._definition.name) })),
+    workflows: defs._workflows.map((w) => ({ name: w._definition.name, identifierForm: identifierForm(w._definition.name) })),
+  };
 
   for (const impl of defs._tasks) {
     processTaskImpl(impl);
@@ -612,11 +693,8 @@ export function serializeDefinitions(
       const declaredErrors = errorDefs.map((e) => e.code);
       const declaredErrorSites = errorDefs.map(errorSiteOf);
 
-      for (const errorDef of errorDefs) {
-        if (!errorCodes.has(errorDef.code)) {
-          errorCodes.set(errorDef.code, errorSiteOf(errorDef));
-        }
-      }
+      addErrorCodes(errorDefs);
+      checkLimitKey({ kind: "TASK", name: def.name }, def._runLimit, def._signature.input, def._site);
 
       const cancelGraceMicros = def._execution._graceIsSet ? cancelGraceOf(def._execution) : null;
 
@@ -663,11 +741,7 @@ export function serializeDefinitions(
     const errorDefs = def._signature.errors ?? [];
     const declaredErrors = errorDefs.map((e) => e.code);
 
-    for (const errorDef of errorDefs) {
-      if (!errorCodes.has(errorDef.code)) {
-        errorCodes.set(errorDef.code, errorSiteOf(errorDef));
-      }
-    }
+    addErrorCodes(errorDefs);
 
     tasksDto.push({
       name: def.name,
@@ -680,15 +754,6 @@ export function serializeDefinitions(
       published_value_sites: [],
       site: siteDto(def._site),
     });
-  }
-
-  interface WaitTargetDto {
-    readonly kind: "TASK" | "WORKFLOW";
-    readonly name: string;
-  }
-
-  function normalizeIdentifier(name: string): string {
-    return name.replace(/[^a-z0-9]/gi, "").toLowerCase();
   }
 
   function dedupeTargets(targets: readonly WaitTargetDto[]): WaitTargetDto[] {
@@ -707,25 +772,13 @@ export function serializeDefinitions(
     return out;
   }
 
-  function extractNormalizedIdentifiers(source: string): Set<string> {
-    const ids = new Set<string>();
-    const re = /[A-Za-z_$][A-Za-z0-9_$]*/g;
-    let match: RegExpExecArray | null = re.exec(source);
-
-    while (match !== null) {
-      ids.add(normalizeIdentifier(match[0]));
-      match = re.exec(source);
-    }
-
-    return ids;
-  }
-
   function processWorkflowImpl(impl: WorkflowImplementationInternal): void {
     const def = impl._definition;
 
     addQueue(def._execution._queue);
     addRetention("WORKFLOW", def._retention ?? defs._defaultRetention);
     addRunLimit(def._runLimit);
+    checkLimitKey({ kind: "WORKFLOW_VERSION", name: def.name, version: def.version }, def._runLimit, def._signature.input, def._site);
 
     let wfAgg = workflowsMap.get(def.name);
 
@@ -773,11 +826,7 @@ export function serializeDefinitions(
         recordUnionsDto,
       );
 
-      for (const errDef of durDef._signature.errors ?? []) {
-        if (!errorCodes.has(errDef.code)) {
-          errorCodes.set(errDef.code, errorSiteOf(errDef));
-        }
-      }
+      addErrorCodes(durDef._signature.errors ?? []);
 
       registeredDurableKeys.push(`${durDef.name}@${durDef.version}`);
       durableManifestEntries.push({
@@ -795,27 +844,28 @@ export function serializeDefinitions(
       if (bodyScan !== undefined) {
         hostProblemsDto.push(
           ...toHostProblemDtos(
-            problemsOfScan(bodyScan, { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }),
+            problemsOfScan(bodyScan, { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version }, impl._site),
           ),
         );
       }
 
-      const bodyIds = extractNormalizedIdentifiers(bodySource);
-      const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      if (bodyScan?.kind === "SCANNED") {
+        const problems = undeclaredPatches(bodyScan.facts.askedPatches, durDef._patches.map((patch) => patch.name));
+        const subject = { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version } as const;
 
-      const sites =
+        hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
+      }
+
+      const explicitWaits = durDef._waitsOn.map((target) => serializeWaitTarget(target));
+
+      const sites: SeenCallSites =
         bodyScan?.kind === "SCANNED"
           ? {
-              kind: "SCANNED" as const,
+              kind: "SCANNED",
               calls: [...bodyScan.facts.stepCalls, ...bodyScan.facts.inlineStepCalls],
               contextUse: bodyScan.facts.contextUse,
             }
-          : { kind: "NOT_SCANNED" as const };
-
-      const candidates = {
-        tasks: allTaskTargets.map((t) => ({ name: t.name, identifierForm: t.norm })),
-        workflows: allWorkflowTargets.map((w) => ({ name: w.name, identifierForm: w.norm })),
-      };
+          : { kind: "NOT_SCANNED" };
 
       const unresolvedReason = bodyScan !== undefined ? unresolvedTargetReason(sites, candidates) : undefined;
 
@@ -826,6 +876,7 @@ export function serializeDefinitions(
               code: "WAIT_TARGETS_NOT_DECLARED",
               subject: { kind: "WORKFLOW_VERSION", name: durDef.name, version: durDef.version },
               detail: unresolvedReason,
+              site: impl._site,
             },
           ]),
         );
@@ -837,26 +888,6 @@ export function serializeDefinitions(
         candidates,
         self: durDef.name,
       });
-
-      const listedStepKeys = new Set(stepDefs.map((target) => `${target.kind}:${target.name}`));
-      const scannedStepTargets: WaitTargetDto[] = [];
-      const scannedInlineTasks: string[] = [];
-
-      for (const t of allTaskTargets) {
-        if (bodyIds.has(t.norm) && listedStepKeys.has(`TASK:${t.name}`)) {
-          scannedStepTargets.push({ kind: "TASK", name: t.name });
-
-          if (t.isDbStep) {
-            scannedInlineTasks.push(t.name);
-          }
-        }
-      }
-
-      for (const w of allWorkflowTargets) {
-        if (bodyIds.has(w.norm) && w.name !== durDef.name && listedStepKeys.has(`WORKFLOW:${w.name}`)) {
-          scannedStepTargets.push({ kind: "WORKFLOW", name: w.name });
-        }
-      }
 
       workflowVersionsDto.push({
         workflow_name: durDef.name,
@@ -879,14 +910,19 @@ export function serializeDefinitions(
         site: siteDto(durDef._site),
       });
 
+      const stepCalls = namedStepTargets(sites, candidates);
+      const inlineTasks = inlineStepTasks(sites, candidates);
+
       bodyScansDto.push({
         workflow_name: durDef.name,
         version: durDef.version,
         body_kind: "ASYNC",
-        step_calls: dedupeTargets(scannedStepTargets),
+        step_calls: stepCalls,
         observed_calls: [],
         sent_calls: [],
-        inline_step_tasks: [...new Set(scannedInlineTasks)],
+        inline_step_tasks: inlineTasks,
+        step_call_sites: stepCalls.map(() => siteDto(impl._site)),
+        inline_step_sites: inlineTasks.map(() => siteDto(impl._site)),
       });
 
       for (const target of stepDefs) {
@@ -917,7 +953,7 @@ export function serializeDefinitions(
         version: graphDef.version,
       });
 
-      const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const graphStepTargets = graphDef._waitsOn.map((target) => serializeWaitTarget(target));
 
       if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
         hostProblemsDto.push(
@@ -925,6 +961,7 @@ export function serializeDefinitions(
             problemsOfScan(
               scanBody({ source: impl._graphBody.build.toString(), bodyKind: "GRAPH_BUILDER" }, options.parseProgram),
               { kind: "WORKFLOW_VERSION", name: graphDef.name, version: graphDef.version },
+              impl._site,
             ),
           ),
         );
@@ -939,30 +976,24 @@ export function serializeDefinitions(
             index: checkInputIndex,
           } as const;
 
-          const encodedCheckInput = encodeSchemaBytes(graphDef._signature.input, checkInput);
+          const inputText = checkInputText(graphDef._signature.input, checkInput);
 
-          if (!encodedCheckInput.ok) {
+          if (!inputText.ok) {
             hostProblemsDto.push(
               ...toHostProblemDtos([
                 {
                   code: "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE",
                   subject: checkInputSubject,
-                  detail: encodedCheckInput.error.message,
+                  detail: inputText.error.message,
+                  site: impl._site,
                 },
               ]),
             );
             continue;
           }
 
-          const checkInputBytes = encodedCheckInput.value;
-
           try {
-            const blueprintJson = buildGraphBlueprintJson(
-              impl._graphBody,
-              checkInput,
-              { kind: "SENT_BY_CALLER" },
-              { kind: "SENT_BY_CALLER" },
-            );
+            const { blueprintJson, nodeSites } = buildGraphForCheck(impl._graphBody, checkInput);
 
             try {
               // SAFETY: runtime check and wire contract guarantee this narrowed type.
@@ -993,13 +1024,15 @@ export function serializeDefinitions(
                 code: "TEXT_NOT_UTF8",
                 subject: checkInputSubject,
                 detail: "a blueprint node id holds a lone surrogate that UTF-8 cannot encode",
+                site: siteDto(impl._site),
               });
             } else {
               blueprintsDto.push({
                 workflow_name: graphDef.name,
                 version: graphDef.version,
-                check_input_utf8: UTF8_DECODER.decode(checkInputBytes),
+                check_input_utf8: plainStoredText(inputText.value),
                 blueprint_json: blueprintJson,
+                node_sites: Object.fromEntries([...nodeSites].map(([stepSeq, site]) => [String(stepSeq), siteDto(site)])),
               });
             }
           } catch (err) {
@@ -1008,7 +1041,8 @@ export function serializeDefinitions(
                 {
                   code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
                   subject: checkInputSubject,
-                  detail: err instanceof Error ? err.message : String(err),
+                  detail: readThrown(err).message,
+                  site: raiseSite(err) ?? impl._site,
                 },
               ]),
             );
@@ -1061,6 +1095,7 @@ export function serializeDefinitions(
             code: "SCHEDULE_INPUT_DOES_NOT_FIT",
             subject: { kind: "SCHEDULE", name: sched.name },
             detail: `schedule input does not fit target ${JSON.stringify(target.name)}: ${encodedInput.error.message}`,
+            site: sched._site,
           },
         ]),
       );
@@ -1121,8 +1156,8 @@ export function serializeDefinitions(
       queues: queuesDto,
       retention_classes: [...retentionMap.values()],
       default_retention: defs._defaultRetentionIsSet ? serializeRetention(defs._defaultRetention) : null,
-      error_codes: [...errorCodes.keys()],
-      error_code_sites: [...errorCodes.values()],
+      error_codes: [...errorCodes.keys(), ...repeatedErrorCodes.map((error) => error.code)],
+      error_code_sites: [...errorCodes.values(), ...repeatedErrorCodes.map((error) => error.site)],
       run_limits: [...runLimitMap.values()],
       tasks: tasksDto,
       workflows: workflowsDto,
@@ -1193,20 +1228,17 @@ function childStartsOfRun(run: NestedGraphRun, impls: readonly WorkflowImplement
     return "NOT_FOLLOWED";
   }
 
+  const parsedInput = parseJsonText(run.inputJson);
+  const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
+
+  return revivedInput.ok ? childStartsOnInput(impl._graphBody, revivedInput.value) : "NOT_FOLLOWED";
+}
+
+/** The child graphs that the builder of `body` starts for `input` with no wait and no bound input. Effects: runs the
+ * builder. */
+function childStartsOnInput(body: GraphBody<unknown, unknown>, input: unknown): ChildStarts {
   try {
-    const parsedInput = parseJsonText(run.inputJson);
-    const revivedInput = parsedInput.ok ? fromWireJsonValue(graph._signature.input, parsedInput.value) : parsedInput;
-
-    if (!revivedInput.ok) {
-      return "NOT_FOLLOWED";
-    }
-
-    const blueprint = buildGraphBlueprintJson(
-      impl._graphBody,
-      revivedInput.value,
-      { kind: "SENT_BY_CALLER" },
-      { kind: "SENT_BY_CALLER" },
-    );
+    const blueprint = buildGraphBlueprintJson(body, input, { kind: "SENT_BY_CALLER" }, { kind: "SENT_BY_CALLER" });
 
     // SAFETY: the blueprint is the JSON text that `buildGraphBlueprintJson` wrote.
     const parsed = JSON.parse(blueprint) as {
@@ -1246,21 +1278,24 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
 
   for (const impl of impls) {
     const graph = graphOf(impl);
+    const body = impl._graphBody;
 
-    if (graph === undefined || impl._graphBody === undefined) {
+    if (graph === undefined || body === undefined) {
       continue;
     }
 
-    for (const [index, checkInput] of impl._graphBody.checkInputs.entries()) {
-      const encodedInput = encodeSchemaBytes(graph._signature.input, checkInput);
+    for (const [index, checkInput] of body.checkInputs.entries()) {
+      const inputText = checkInputText(graph._signature.input, checkInput);
 
-      if (!encodedInput.ok) {
+      if (!inputText.ok) {
         continue; // `check` reports a check input that does not encode as GRAPH_CHECK_INPUT_DOES_NOT_ENCODE
       }
 
-      const walked = walkChildNesting(
-        { workflowName: graph.name, version: graph.version, inputJson: UTF8_DECODER.decode(encodedInput.value) },
-        (run) => childStartsOfRun(run, impls),
+      const root: NestedGraphRun = { workflowName: graph.name, version: graph.version, inputJson: inputText.value };
+
+      // The root runs on the check input as the app gave it: the text of an end hook input does not read back.
+      const walked = walkChildNesting(root, (run) =>
+        run === root ? childStartsOnInput(body, checkInput) : childStartsOfRun(run, impls),
       );
 
       if (walked.kind === "CANNOT_END") {
@@ -1268,6 +1303,7 @@ function childNestingProblems(impls: readonly WorkflowImplementationInternal[]):
           code: "CHILD_NESTING_CANNOT_END",
           subject: { kind: "CHECK_INPUT", name: graph.name, version: graph.version, index },
           detail: `unbounded child graph nesting at ${walked.at.workflowName} version ${walked.at.version}`,
+          site: impl._site,
         });
       }
     }

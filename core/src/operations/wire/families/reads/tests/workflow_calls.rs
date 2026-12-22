@@ -11,14 +11,16 @@
 
 use serde_json::{json, Value};
 
-use super::support::{id_text, invalid_call_of, publishes_one, WorkflowWorld};
+use super::support::{id_text, invalid_call_of, publishes_one, WorkflowWorld, SHORT_WAIT_MICROS};
+use crate::broker::repeat::ChangeTokenText;
+use crate::broker::workflow_waits::ChangeToken;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
 
 /// The arguments of a page read of `run`: `size` items after `after`.
 fn page_of(run: uuid::Uuid, size: i64, after: &Value) -> Value {
     json!({
         "run": id_text(run),
-        "expected": null,
+        "expected": null, "form": "ANY",
         "page": {"size": size, "after": after},
     })
 }
@@ -30,7 +32,7 @@ async fn a_workflow_state_crosses_its_form_its_state_and_its_allowed_commands() 
     let reply = world
         .call(
             "read_workflow_state",
-            json!({"run": id_text(id), "expected": "dur.w"}),
+            json!({"run": id_text(id), "expected": "dur.w", "form": "DURABLE_FUNCTION"}),
         )
         .await;
     let (answer, _values) = answered(reply);
@@ -52,7 +54,7 @@ async fn a_workflow_input_crosses_in_a_value_slot() {
     let reply = world
         .call(
             "read_workflow_input",
-            json!({"run": id_text(id), "expected": null}),
+            json!({"run": id_text(id), "expected": null, "form": "ANY"}),
         )
         .await;
     let (answer, values) = answered(reply);
@@ -68,7 +70,7 @@ async fn a_workflow_published_value_crosses_in_a_value_slot_with_its_publish_cou
     let reply = world
         .call(
             "read_workflow_published",
-            json!({"run": id_text(id), "expected": "dur.w", "value": "status"}),
+            json!({"run": id_text(id), "expected": "dur.w", "form": "DURABLE_FUNCTION", "value": "status"}),
         )
         .await;
     let (answer, values) = answered(reply);
@@ -132,7 +134,7 @@ async fn a_step_read_by_node_id_crosses_the_step_record_and_its_outcome_in_a_val
             "read_step",
             json!({
                 "run": id_text(id),
-                "expected": "wf.main",
+                "expected": "wf.main", "form": "GRAPH",
                 "step": {"kind": "node", "node": "a"},
                 "definition": {"kind": "task", "name": "t.a"},
             }),
@@ -158,7 +160,7 @@ async fn the_end_hooks_of_an_open_run_cross_as_subject_not_ended() {
     let reply = world
         .call(
             "read_run_end_hooks",
-            json!({"run": id_text(id), "expected": null}),
+            json!({"run": id_text(id), "expected": null, "form": "ANY"}),
         )
         .await;
     let (answer, _values) = answered(reply);
@@ -170,7 +172,7 @@ async fn the_end_hooks_of_an_open_run_cross_as_subject_not_ended() {
 async fn the_end_hooks_of_a_step_take_a_node_of_a_graph_and_refuse_a_node_of_a_durable_run() {
     let world = WorkflowWorld::new().await;
     let graph = world.ended_graph_run().await;
-    let hooks = |run, step: Value| json!({"run": id_text(run), "expected": null, "step": step});
+    let hooks = |run, step: Value| json!({"run": id_text(run), "expected": null, "form": "ANY", "step": step});
     let node = json!({"kind": "node", "node": "a"});
     let (answer, _values) = answered(
         world
@@ -245,11 +247,11 @@ async fn step_address_refusal(op: &str, step: Value) -> (String, String) {
     let args = match op {
         "read_step" => json!({
             "run": id_text(id),
-            "expected": "wf.main",
+            "expected": "wf.main", "form": "GRAPH",
             "step": step,
             "definition": {"kind": "task", "name": "t.a"},
         }),
-        _ => json!({"run": id_text(id), "expected": null, "step": step}),
+        _ => json!({"run": id_text(id), "expected": null, "form": "ANY", "step": step}),
     };
     let refusal = invalid_call_of(&refused(world.call(op, args).await));
     world.teardown().await;
@@ -273,4 +275,88 @@ async fn a_node_id_above_255_bytes_and_a_step_number_above_32_bits_are_invalid_c
             "{op}"
         );
     }
+}
+
+/// The arguments of each read and wait of the workflow run `run`, by a ref
+/// that names no workflow and names the form `form`.
+fn each_call_by_form(run: uuid::Uuid, form: &str) -> Vec<(&'static str, Value)> {
+    let token = ChangeTokenText(ChangeToken::of_state_change_seq(run, 1).to_bytes().to_vec())
+        .to_text()
+        .expect("a token text");
+    let page = json!({"size": 10, "after": null});
+    let step = json!({"kind": "number", "number": 1});
+    let definition = json!({"kind": "task", "name": "t.a"});
+    let wait = json!(SHORT_WAIT_MICROS);
+    let calls = vec![
+        ("read_workflow_state", json!({})),
+        ("read_workflow_input", json!({})),
+        ("read_workflow_published", json!({"value": "status"})),
+        ("read_steps", json!({"page": page})),
+        ("read_step", json!({"step": step, "definition": definition})),
+        ("read_run_end_hooks", json!({})),
+        ("read_step_end_hooks", json!({"step": step})),
+        ("read_history", json!({"page": page})),
+        ("wait_workflow_run", json!({"max_wait": wait})),
+        ("wait_change", json!({"max_wait": wait})),
+        (
+            "wait_change_after",
+            json!({"after": token, "max_wait": wait}),
+        ),
+        (
+            "wait_workflow_published",
+            json!({"value": "status", "max_wait": wait}),
+        ),
+        (
+            "wait_workflow_published_after",
+            json!({"value": "status", "after": token, "max_wait": wait}),
+        ),
+    ];
+    let of_ref = |mut args: Value| {
+        args["run"] = json!(id_text(run));
+        args["expected"] = Value::Null;
+        args["form"] = json!(form);
+        args
+    };
+    calls
+        .into_iter()
+        .map(|(op, args)| (op, of_ref(args)))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_read_and_wait_by_a_ref_of_the_other_form_names_the_workflow_of_the_run() {
+    let world = WorkflowWorld::new().await;
+    let graph = world.ended_graph_run().await;
+    let durable = world.h.start_graph("dur.w", 1, b"{}").await;
+    for (run, workflow, other_form) in [
+        (durable, "dur.w", "GRAPH"),
+        (graph, "wf.main", "DURABLE_FUNCTION"),
+    ] {
+        for (op, args) in each_call_by_form(run, other_form) {
+            let record = refused(world.call(op, args).await);
+            assert_eq!(record["class"], "RunOfAnotherDefinition", "{op}: {record}");
+            assert_eq!(record["found"]["name"], workflow, "{op}: {record}");
+        }
+    }
+    world.teardown().await;
+}
+
+#[tokio::test]
+async fn a_read_and_a_wait_by_a_ref_of_the_right_form_answer() {
+    let world = WorkflowWorld::new().await;
+    let graph = world.ended_graph_run().await;
+    let durable = world.h.start_graph("dur.w", 1, b"{}").await;
+    for (run, form) in [(durable, "DURABLE_FUNCTION"), (graph, "GRAPH")] {
+        for (op, args) in each_call_by_form(run, form) {
+            if !matches!(
+                op,
+                "read_workflow_state" | "wait_workflow_run" | "wait_change"
+            ) {
+                continue;
+            }
+            let (answer, _values) = answered(world.call(op, args).await);
+            assert!(answer.is_object(), "{op}: {answer}");
+        }
+    }
+    world.teardown().await;
 }

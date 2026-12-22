@@ -51,6 +51,7 @@ use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, StatementFailure, Transaction, WorkDeadline,
 };
+use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::version_move;
 use crate::workflow_engine::signals::{poke_notices, wait_for_replication};
 
@@ -182,8 +183,9 @@ pub enum CommandRefusal {
     CommandOnOwnRun,
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
-    /// A version move of a graph run: a started graph never changes version.
-    VersionMoveOfGraphRun,
+    /// The run is a run of the graph `found`. A version move names a run of a
+    /// durable function: a started graph never changes version.
+    RunOfAnotherDefinition { found: RegisteredName },
     /// A version move to a version that is not registered for the run's
     /// workflow (a deployment problem: retry after a worker registers it).
     VersionNotRegistered { version: i16 },
@@ -242,23 +244,31 @@ impl From<crate::broker::core_rows::RowDecodeError> for CommandError {
     }
 }
 
-/// Validates a command at the client boundary. Pure.
-pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
-    let bytes = command.operator_reason.len();
+/// Checks the action and the reason of a command, whoever gives it. Pure.
+pub(crate) fn check_command_arguments(
+    action: WorkflowRunCommandAction,
+    reason: &str,
+) -> Result<(), CommandValidationError> {
+    let bytes = reason.len();
     if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
         return Err(CommandValidationError::ReasonLength { bytes });
     }
-    match command.action {
+    match action {
         WorkflowRunCommandAction::MoveToVersion { version } if version < 1 => {
-            return Err(CommandValidationError::VersionNotPositive { version });
+            Err(CommandValidationError::VersionNotPositive { version })
         }
         WorkflowRunCommandAction::MoveToVersion { .. }
         | WorkflowRunCommandAction::Pause
         | WorkflowRunCommandAction::Resume
         | WorkflowRunCommandAction::Unblock { .. }
         | WorkflowRunCommandAction::Fail { .. }
-        | WorkflowRunCommandAction::Cancel { .. } => {}
+        | WorkflowRunCommandAction::Cancel { .. } => Ok(()),
     }
+}
+
+/// Validates a command at the client boundary. Pure.
+pub fn validate_command(command: &WorkflowRunCommand) -> Result<(), CommandValidationError> {
+    check_command_arguments(command.action, &command.operator_reason)?;
     let needs_client_id = match command.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,
@@ -398,6 +408,14 @@ pub(crate) async fn run_command_locked_in_tx(
             }))
         }
         CommandDecision::Refuse(refusal) => nothing(NoWriteAnswer::Refused(refusal)),
+        CommandDecision::RefuseGraphRun => {
+            let found = target
+                .wake
+                .definition_name(command.target.workflow_run_id)?;
+            nothing(NoWriteAnswer::Refused(
+                CommandRefusal::RunOfAnotherDefinition { found },
+            ))
+        }
     }
 }
 

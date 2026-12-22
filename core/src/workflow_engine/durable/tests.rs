@@ -2763,7 +2763,7 @@ async fn a_panicking_durable_body_quarantines_its_run_as_code_raised() {
 }
 
 /// A body that starts a `work.echo` step with a deadline `deadline` after its
-/// due time, has a second start with a deadline in the past refused, and
+/// due time, has a second start with a deadline of zero length refused, and
 /// returns the first step's output.
 pub(super) async fn deadline_step_body(
     ctx: &mut DurableContext,
@@ -2776,8 +2776,8 @@ pub(super) async fn deadline_step_body(
     });
     let handle = ctx.start_task(timed).await?;
     let mut late = DurableTaskRequest::new("work.echo", b"{\"n\":2}".to_vec());
-    late.deadline = Some(TaskSendDeadline::At {
-        instant: chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
+    late.deadline = Some(TaskSendDeadline::AfterDue {
+        duration: Duration::ZERO,
         scope: DeadlineScope::BeforeFirstAttempt,
     });
     let refusal = match ctx.start_task(late).await {
@@ -2798,9 +2798,9 @@ pub(super) async fn deadline_step_body(
 }
 
 /// The deadline of a queued task step is written on its task run, with its
-/// scope, and on its entry, resolved at the step's due time. A deadline not
-/// after the due time is refused to the body (`DEADLINE_NOT_AFTER_DUE_TIME`)
-/// and writes nothing. The deadline is a call option, not the call's
+/// scope, and on its entry, resolved at the step's due time. A deadline of
+/// zero length is refused to the body (`DEADLINE_NOT_AFTER_DUE_TIME`) and
+/// writes nothing. The deadline is a call option, not the call's
 /// identity: a replay that passes another deadline replays the step.
 #[tokio::test]
 async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_call() {

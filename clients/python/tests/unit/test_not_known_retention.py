@@ -8,7 +8,7 @@ from typing import cast
 from horsies import DurableRunRef, GraphRunRef, NOT_KNOWN, NotKnown, Retention, TaskRunId, TaskRunRef, WorkflowRunId
 from horsies._catalog import wire_context as wc
 from horsies.core.codec import decode_parsed, to_json_native
-from horsies.core.durable import encode_ctx_location_retention, retention_of_ref
+from horsies.core.durable import encode_ctx_location_retention
 from horsies.core.wire_sends import build_rerun_in_caller_call
 from horsies._outcomes import Ok
 
@@ -28,10 +28,6 @@ def test_of_id_refs_return_not_known_instead_of_empty_string_or_zero() -> None:
     assert durable_ref.workflow_version is NOT_KNOWN
     assert graph_ref.workflow_name is NOT_KNOWN
     assert graph_ref.workflow_version is NOT_KNOWN
-
-    assert retention_of_ref(task_ref) is None
-    assert retention_of_ref(durable_ref) is None
-    assert retention_of_ref(graph_ref) is None
 
 
 def test_encode_ctx_location_retention_sends_not_known_for_none() -> None:

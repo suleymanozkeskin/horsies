@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. |
+| `name` | The name of the worker. Required. It is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. `Horsies.create` refuses another name with `NAME_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |
@@ -174,6 +174,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
 - `maxDrainTime` is the longest time a draining child waits for stuck seats before the worker kills it. Work that a drain kills ends with `NEIGHBOUR_STUCK`.
+- The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue.
 - `databaseStepConnections` gives each child that many pooled connections for database steps. The default is 0: the child runs no database step.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
@@ -225,15 +226,17 @@ no-workflow-policy: WORKFLOW_POLICY_MISSING (worker)
 
 ## Run a Worker
 
-`horsies worker <module>` imports the module, reads its `app` export and calls `app.serve()`. The module also exports `definitions` for `horsies check`.
+`horsies worker <module>` imports the module, reads its `app` export and calls `app.serve()`. Each child process of the worker serves the definitions of that app, and `horsies check` reads them.
 
 ```bash
 horsies worker app.ts
 ```
 
 - The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims runs.
-- Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input or from a compiled executable is refused with `WORKER_ENTRY_NOT_RERUNNABLE`.
+- Each child process runs the same command line again with a child marker. The command must name a script file. A worker started from inline code (`-e`), from standard input, from a compiled executable or from a bundle that holds the `horsies` package is refused with `WORKER_ENTRY_NOT_RERUNNABLE`. Keep the package out of the bundle.
 - The first `SIGINT` or `SIGTERM` starts a stop. The worker drains its seats and ends. A later signal does not end the stop again.
+- After the drain the process ends when nothing of your module is open any more. A cleanup of the module (a listener for `SIGTERM` or `SIGINT`, or for `beforeExit`) has up to `shutdownWaitLimit` for it. Close in it what the module opened. Without a cleanup, a handle that stays open (a timer, a client that connects at import) ends the process 5 seconds after the drain. In a child process, open handles and a cleanup at `beforeExit` have 5 seconds.
+- A worker whose liveness check fails stops itself (exit code 5). Its process writes the cause to standard error and ends at once. No cleanup of the module runs.
 
 | `horsies worker` exit code | Meaning |
 |----------------------------|---------|
@@ -252,7 +255,7 @@ horsies worker app.ts
 | 1 | The check listed findings only. |
 | 2 | The check listed a problem, or the live check was refused by the deployment. |
 | 3 | The live check did not run for a transient cause. |
-| 5 | Importing the module raised, or the module has no `definitions`. |
+| 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.

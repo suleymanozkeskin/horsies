@@ -220,3 +220,48 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         )
         assert isinstance(sos_keyed, horsies.MaybeSignaledOrStarted), sos_keyed
         assert sos_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos_keyed
+
+
+async def _idle(rt: horsies.TestRuntime) -> None:
+    ran = await rt.run_until_idle(max_steps=200)
+    assert isinstance(ran, horsies.Ok), ran
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_lost_keyed_rerun_names_its_run_and_the_same_call_again_answers_that_run(db_url: str) -> None:
+    created = await horsies.TestRuntime.create(_DEFS, url=db_url)
+    assert isinstance(created, horsies.Ok), created
+    async with created.value as rt:
+        sent = await rt.app.send(_lr_task, Num(n=1))
+        started = await rt.app.start(_wf, Num(n=1))
+        assert isinstance(sent, horsies.Sent) and isinstance(started, horsies.Started), (sent, started)
+        for cancelled in (
+            await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='a source to rerun'),
+            await rt.app.cancel(
+                started.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='a source to rerun'
+            ),
+        ):
+            assert isinstance(cancelled, horsies.Applied), cancelled
+        await _idle(rt)
+
+        for source in (sent.run, started.run):
+            key = horsies.Once('lr-until-give-up', keep=timedelta(days=1))
+            rt.lose_reply_until_give_up(horsies.CallName.RERUN)
+            lost = await rt.app.rerun_keyed(source, reason='again', key=key)
+            assert isinstance(lost, horsies.MaybeRerun), lost
+            assert lost.reason.retry is RetryCondition.SAME_CALL_AGAIN, lost
+            again = await rt.app.rerun_keyed(source, reason='again', key=key)
+            assert isinstance(again, horsies.Rerun), again
+            assert again.run.id == lost.run.id, (again, lost)
+            assert again.already_rerun, again
+
+            # The run of the task ends here, so the run limit has a place for the next rerun, and only one: the call
+            # that loses its reply once finds the run that it made.
+            await _idle(rt)
+            rt.lose_next_reply(horsies.CallName.RERUN)
+            repaired = await rt.app.rerun_keyed(
+                source, reason='again', key=horsies.Once('lr-once', keep=timedelta(days=1))
+            )
+            assert isinstance(repaired, horsies.Rerun), repaired
+            assert not repaired.already_rerun, repaired

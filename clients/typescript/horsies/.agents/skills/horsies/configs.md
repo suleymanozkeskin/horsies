@@ -162,7 +162,7 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 
 | Option | Purpose |
 |---|---|
-| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
+| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
 | `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
 | `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
@@ -170,9 +170,9 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 ## The CLI
 
 ```bash
-horsies check  ./setup.ts          # static checks, no database; the module exports `definitions` (or a default export)
-horsies check  ./setup.ts --live   # the static checks, then the live checks; the module also exports `app`
-horsies worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export); the module also exports `definitions`
+horsies check  ./setup.ts          # static checks, no database; of the exported `app` (or a default export), else of `definitions`
+horsies check  ./setup.ts --live   # the static checks, then the live checks; the module exports `app`
+horsies worker ./setup.ts          # runs `app.serve()` of the exported `app` (or a default export)
 horsies get-docs [--output DIR]    # fetches the docs pages of this release
 horsies skills install --target DIR [--force]   # copies the skill files to DIR/horsies/
 horsies --version
@@ -189,7 +189,7 @@ The CLI has no installation reset.
 | 1 | Findings only. |
 | 2 | A problem, or a live check that the deployment refused. |
 | 3 | A live check that a transient fault stopped. Run it again. |
-| 5 | The module raised on import, or exports no `definitions`. |
+| 5 | The module raised on import, or exports no app and no `definitions`. |
 | 64 | The command line is wrong. |
 
 `horsies worker` exit codes:

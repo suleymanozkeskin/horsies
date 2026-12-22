@@ -608,7 +608,7 @@ export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENT
 /** No run has this id yet, and its id window is still open (a transaction can still commit it). */
 export interface RunNotFoundMayStillCommit
   extends FlatReason<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
-/** The typed ref names a run of another definition (or of the other workflow form). `found` names it. */
+/** The ref names a run of another definition, or of the other workflow form. `found` names it. */
 export interface RunOfAnotherDefinition extends FlatReason<"RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"> {
   readonly found: NamedTarget;
 }

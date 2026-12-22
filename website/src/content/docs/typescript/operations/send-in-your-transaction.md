@@ -125,6 +125,8 @@ export { definitions };
 export const app = created.value;
 ```
 
+`app.inTransaction` takes one connection of your driver, for example a client of `await pool.connect()`. It does not take a `Pool`: a pool runs each statement on a connection of its choice, so the statements would not be in one transaction. A `Pool` of `pg` is a `HorsiesDefect`.
+
 ## The Outcome of the Transaction
 
 | Outcome | Meaning |
@@ -132,9 +134,11 @@ export const app = created.value;
 | `COMMITTED` | The transaction committed. `value` is what the body returned. Every `SENT_ON_COMMIT` and `..._HELD` outcome of the body now holds. |
 | `ROLLED_BACK` | A horsies call or a SQL statement of the body failed, so PostgreSQL turned the `COMMIT` into a rollback. Nothing is stored. `value` is what the body returned. |
 | `NOT_COMMITTED` | The `BEGIN` or the `COMMIT` failed. Nothing is stored. The same transaction later can work. |
-| `MAYBE_COMMITTED` | The reply of the `COMMIT` was lost. The transaction may have committed. Read `reason.runIds`, the runs that the transaction wrote or held, and reconcile. |
+| `MAYBE_COMMITTED` | The reply of the `COMMIT` was lost, or the server ended the session at the `COMMIT`. The transaction may have committed. Read `reason.runIds`, the runs that the transaction wrote or held, and reconcile. |
 
 An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
+
+A call of `tx` that the body did not await ends before the `COMMIT` or the `ROLLBACK`, so each of its rows is stored with the transaction or not at all.
 
 In `place_order.ts` the second order inserts a duplicate row. The statement fails inside the transaction. PostgreSQL then rolls back the `COMMIT`: the order row and the receipt run do not exist.
 
@@ -150,6 +154,10 @@ A call in `tx` has one of two forms.
 A held outcome has a `call` and, for a call that makes a run, the pre-assigned `run`. The run that the apply makes is that run. A signal in the same transaction as the start of its run arrives, because the apply finds the run after the commit.
 
 A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transaction able only to roll back. A call in `tx` has no `MAYBE_...` outcome: the commit decides.
+
+The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit. A statement or a call that the body did not await ends before the step does. One that starts after the body returned is refused.
+
+In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCount }`. A row is an array of its values in column order. `rowCount` is the count that PostgreSQL gives for the command, as in `pg`: an `UPDATE` with no `RETURNING` counts the rows that it changed. It is `null` for a command that has no count, for example `CREATE TABLE`, and for a `CREATE TABLE ... AS` that stored no row.
 
 ## Read the Answer of a Held Call
 

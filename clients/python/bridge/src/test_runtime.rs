@@ -68,7 +68,8 @@ use crate::process_core::core_for_call;
 pub struct CoreTestRuntime {
     slot: Arc<RwLock<Option<TestRuntime>>>,
     loop_slot: EventLoopSlot,
-    web_client: Arc<ClientCore>,
+    /// The app client of the runtime.
+    client: Arc<ClientCore>,
 }
 
 fn runtime_closed_defect() -> ! {
@@ -77,6 +78,19 @@ fn runtime_closed_defect() -> ! {
         cause: DefectCause::ClientUsedAfterClose,
     }
     .raise()
+}
+
+/// Holds the runtime of `slot` for the length of one call of the runtime;
+/// `close` waits for every holder.
+///
+/// It never waits behind a `close`: a body that a step runs may call the
+/// runtime, and the step, for which `close` waits, ends only after that call.
+/// A call that comes after `close` was asked is a defect.
+fn held_runtime(
+    slot: &RwLock<Option<TestRuntime>>,
+) -> tokio::sync::RwLockReadGuard<'_, Option<TestRuntime>> {
+    slot.try_read()
+        .unwrap_or_else(|_close_was_asked| runtime_closed_defect())
 }
 
 struct PyCreateOutcome {
@@ -94,13 +108,13 @@ impl<'py> IntoPyObject<'py> for PyCreateOutcome {
         match self.result {
             Ok(rt) => {
                 d.set_item("ok", true)?;
-                let web_client = rt.app_arc();
+                let client = rt.app_arc();
                 let py_rt = Py::new(
                     py,
                     CoreTestRuntime {
                         slot: Arc::new(RwLock::new(Some(rt))),
                         loop_slot: self.loop_slot,
-                        web_client,
+                        client,
                     },
                 )?;
                 d.set_item("runtime", py_rt)?;
@@ -277,11 +291,7 @@ impl CoreTestRuntime {
     }
 
     fn app(&self) -> CoreClient {
-        CoreClient::from_test_runtime(
-            Arc::clone(&self.slot),
-            Arc::clone(&self.web_client),
-            self.loop_slot.clone(),
-        )
+        CoreClient::new(Arc::clone(&self.client), self.loop_slot.clone())
     }
 
     fn run_wire_async<'py>(
@@ -307,7 +317,7 @@ impl CoreTestRuntime {
             "CoreTestRuntime.run_wire_async",
             kind,
             async move {
-                let guard = slot.read().await;
+                let guard = held_runtime(&slot);
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
@@ -445,7 +455,7 @@ impl CoreTestRuntime {
             "CoreTestRuntime.replay_test_async",
             CallKind::Read,
             async move {
-                let guard = slot.read().await;
+                let guard = held_runtime(&slot);
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };

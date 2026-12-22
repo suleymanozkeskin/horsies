@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::decode::{decode_event, needs_of, read_facts, DecodeFacts, EventDecodeError, NameCache};
 use super::event::{
-    ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, FeedEvent,
-    FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, EndRequestReason,
+    FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
     WorkflowRunEndCause, WorkflowRunEvent,
 };
@@ -896,8 +896,9 @@ fn a_signal_names_itself_in_its_data_and_the_end_request_is_the_reserved_name() 
         decode_event(&request, &layout_facts()),
         Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
             window_ends_at: _,
+            reason: EndRequestReason::Given(ref reason),
             ..
-        }))
+        })) if reason == "wind down"
     ));
     // The writer of an end request always stores its operator reason: an event
     // without one is refused, and its reason is not read as an empty text.

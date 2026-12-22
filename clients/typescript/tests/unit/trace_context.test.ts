@@ -82,4 +82,43 @@ describe("the trace context of the caller's active span", () => {
       span.end();
     }
   });
+
+  test("a propagator that throws gives no trace and tells it as a warning of the process", async () => {
+    install();
+    otel.propagation.disable();
+    otel.propagation.setGlobalPropagator({
+      inject() {
+        throw new Error("the propagator of the program failed");
+      },
+      extract(context) {
+        return context;
+      },
+      fields() {
+        return [];
+      },
+    });
+    const warnings: Error[] = [];
+    const collect = (warning: Error): void => void warnings.push(warning);
+    const span = otel.trace.getTracer("trace-context-test").startSpan("caller");
+
+    process.on("warning", collect);
+
+    try {
+      await otel.context.with(otel.trace.setSpan(otel.context.active(), span), async () => {
+        assert.equal(sendTrace(), null);
+        assert.equal(contextTrace(), null);
+
+        // A warning of the process comes on a later turn of the event loop.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      // The second failure is not told: a program that sends often must not fill its log.
+      assert.equal(warnings.length, 1);
+      assert.equal(warnings[0]?.name, "HorsiesWarning");
+      assert.match(warnings[0]?.message ?? "", /the propagator of the program failed/u);
+    } finally {
+      process.off("warning", collect);
+      span.end();
+    }
+  });
 });

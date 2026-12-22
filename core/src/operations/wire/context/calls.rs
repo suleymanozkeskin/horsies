@@ -18,7 +18,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::host::{ContextCall, DurableContextHandle};
+use crate::host::{ContextCall, ContextCallName, DurableContextHandle};
 use crate::operations::wire::context::answers::{
     RecordBegunWire, RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
     RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
@@ -59,19 +59,37 @@ pub enum CallUnread {
     /// The metadata is not what a generated encoder writes: a defect of the
     /// client library.
     Shape(ShapeRefused),
-    /// A value outside the bound of its wire type: the call answers it as an
-    /// invalid call, as the typed methods answer a value outside its bound.
-    Value(ValueRefused),
+    /// A value outside the bound of its wire type, in an argument of `call`:
+    /// the call is refused, as a typed method refuses a value outside its
+    /// bound.
+    Value {
+        call: ContextCallName,
+        refused: ValueRefused,
+    },
     /// A `record_finish` names a slot that no `record_begin` of the body
     /// holds: a defect of the client library.
     RecordSlotNotHeld { number: u64 },
 }
 
-impl From<ReadFailure> for CallUnread {
-    fn from(failure: ReadFailure) -> Self {
+impl CallUnread {
+    /// The failure of the read of the arguments of `call`. Pure.
+    pub(crate) fn in_call(call: ContextCallName, failure: ReadFailure) -> Self {
         match failure {
             ReadFailure::Shape(shape) => Self::Shape(shape),
-            ReadFailure::Value(value) => Self::Value(value),
+            ReadFailure::Value(refused) => Self::Value { call, refused },
+        }
+    }
+
+    /// The failure of the read of the member [`CALL_TAG`]. Pure.
+    ///
+    /// Panics (a defect, with the refusal) for a refused value: the name of a
+    /// call is one of a closed set, and it has no bound.
+    fn at_the_tag(failure: ReadFailure) -> Self {
+        match failure {
+            ReadFailure::Shape(shape) => Self::Shape(shape),
+            ReadFailure::Value(refused) => {
+                panic!("the name of a context call was read as a bounded value: {refused:?}")
+            }
         }
     }
 }
@@ -106,13 +124,32 @@ pub enum WireContextCall {
     WaitAll(WaitAllCall),
 }
 
+impl WireContextCall {
+    /// The name of the call. Pure.
+    pub const fn name(&self) -> ContextCallName {
+        match self {
+            Self::Direct(call) => call.name(),
+            Self::Send(_) => ContextCallName::Send,
+            Self::Start(_) => ContextCallName::Start,
+            Self::Signal(_) => ContextCallName::Signal,
+            Self::SignalOrStart(_) => ContextCallName::SignalOrStart,
+            Self::RequestEnd(_) => ContextCallName::RequestEnd,
+            Self::CommandWorkflowRun(_) => ContextCallName::CommandWorkflowRun,
+            Self::CancelTaskRun(_) => ContextCallName::CancelTaskRun,
+            Self::ReadOtherRun(_) => ContextCallName::ReadOtherRun,
+            Self::WaitFirst(_) => ContextCallName::WaitFirst,
+            Self::WaitAll(_) => ContextCallName::WaitAll,
+        }
+    }
+}
+
 /// The conversion of the members of a call into the parsed wire call. It may
 /// read the handle (a held record slot).
 type IntoCall<R> = fn(R, &DurableContextHandle) -> Result<WireContextCall, CallUnread>;
 
 /// The table of the context calls.
 macro_rules! context_calls {
-    ( $( $text:literal => $record:ty, answer $answer:ty, $convert:expr; )+ ) => {
+    ( $( $text:literal $name:ident => $record:ty, answer $answer:ty, $convert:expr; )+ ) => {
         /// The schema of every context call, in the order of the table.
         pub const CONTEXT_CALL_SCHEMAS: &[ContextCallSchema] = &[
             $( ContextCallSchema {
@@ -135,10 +172,11 @@ macro_rules! context_calls {
             from: &Reader<'_>,
             handle: &DurableContextHandle,
         ) -> Result<WireContextCall, CallUnread> {
-            match name.text()? {
+            match name.text().map_err(CallUnread::at_the_tag)? {
                 $( $text => {
-                    only_call_members(from, <$record>::NAMES)?;
-                    let record = <$record as ReadArguments>::read_arguments(from)?;
+                    let unread = |failure| CallUnread::in_call(ContextCallName::$name, failure);
+                    only_call_members(from, <$record>::NAMES).map_err(unread)?;
+                    let record = <$record as ReadArguments>::read_arguments(from).map_err(unread)?;
                     let convert: IntoCall<$record> = $convert;
                     convert(record, handle)
                 } )+
@@ -152,68 +190,68 @@ macro_rules! context_calls {
 }
 
 context_calls! {
-    "run_step" => TaskStepCall, answer StepOutcomeWire,
+    "run_step" RunStep => TaskStepCall, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunStep(call.into())));
-    "start_step" => TaskStepCall, answer HandleWire,
+    "start_step" StartStep => TaskStepCall, answer HandleWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::StartStep(call.into())));
-    "await_step" => AwaitStepCall, answer StepOutcomeWire,
+    "await_step" AwaitStep => AwaitStepCall, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::AwaitStep(call.handle.into())));
-    "run_inline_step" => InlineStepCallWire, answer StepOutcomeWire,
+    "run_inline_step" RunInlineStep => InlineStepCallWire, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunInlineStep(call.into())));
-    "run_database_step" => DatabaseStepCallWire, answer StepOutcomeWire,
+    "run_database_step" RunDatabaseStep => DatabaseStepCallWire, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunDatabaseStep(call.into())));
-    "step_statement" => StepStatementCall, answer StatementOutcomeWire,
+    "step_statement" StepStatement => StepStatementCall, answer StatementOutcomeWire,
         |call, _| {
             let (tx, statement) = call.into_parts();
             Ok(WireContextCall::Direct(ContextCall::StepStatement { tx, statement }))
         };
-    "run_child" => ChildCall, answer StepOutcomeWire,
+    "run_child" RunChild => ChildCall, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunChild(call.into())));
-    "start_child" => ChildCall, answer HandleWire,
+    "start_child" StartChild => ChildCall, answer HandleWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::StartChild(call.into())));
-    "sleep" => SleepCall, answer NoMembers,
+    "sleep" Sleep => SleepCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Sleep(call.into())));
-    "stop_steps" => StopStepsCall, answer NoMembers,
+    "stop_steps" StopSteps => StopStepsCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::StopSteps(call.handles.0.into_iter().map(Into::into).collect())));
-    "record_begin" => EmptyCall, answer RecordBegunWire,
+    "record_begin" RecordBegin => EmptyCall, answer RecordBegunWire,
         |_, _| Ok(WireContextCall::Direct(ContextCall::RecordBegin));
-    "record_finish" => RecordFinishCall, answer StepOutcomeWire,
+    "record_finish" RecordFinish => RecordFinishCall, answer StepOutcomeWire,
         |call, handle| match handle.take_record_slot(call.slot.0) {
             Some(slot) => Ok(WireContextCall::Direct(ContextCall::RecordFinish { slot, computed: call.computed.into() })),
             None => Err(CallUnread::RecordSlotNotHeld { number: call.slot.0 }),
         };
-    "patch_applies" => PatchAppliesCall, answer bool,
+    "patch_applies" PatchApplies => PatchAppliesCall, answer bool,
         |call, _| Ok(WireContextCall::Direct(ContextCall::PatchApplies(call.patch_id.0)));
-    "now" => EmptyCall, answer DateTime<Utc>,
+    "now" Now => EmptyCall, answer DateTime<Utc>,
         |_, _| Ok(WireContextCall::Direct(ContextCall::Now));
-    "new_id" => EmptyCall, answer Uuid,
+    "new_id" NewId => EmptyCall, answer Uuid,
         |_, _| Ok(WireContextCall::Direct(ContextCall::NewId));
-    "publish" => PublishCall, answer NoMembers,
+    "publish" Publish => PublishCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Publish { name: call.name.0, plain_value: call.plain_value.0 }));
-    "send" => SendCall, answer RecordedSendWire,
+    "send" Send => SendCall, answer RecordedSendWire,
         |call, _| Ok(WireContextCall::Send(call));
-    "start" => StartCall, answer RecordedStartWire,
+    "start" Start => StartCall, answer RecordedStartWire,
         |call, _| Ok(WireContextCall::Start(call));
-    "signal" => SignalCall, answer RecordedSignalWire,
+    "signal" Signal => SignalCall, answer RecordedSignalWire,
         |call, _| Ok(WireContextCall::Signal(call));
-    "signal_or_start" => SignalOrStartCall, answer RecordedSignalOrStartWire,
+    "signal_or_start" SignalOrStart => SignalOrStartCall, answer RecordedSignalOrStartWire,
         |call, _| Ok(WireContextCall::SignalOrStart(call));
-    "reply" => ReplyCall, answer RecordedReplyWire,
+    "reply" Reply => ReplyCall, answer RecordedReplyWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Reply {
             received: call.received.into(),
             plain_value: call.plain_value.0,
         }));
-    "request_end" => RequestEndCall, answer RecordedEndRequestWire,
+    "request_end" RequestEnd => RequestEndCall, answer RecordedEndRequestWire,
         |call, _| Ok(WireContextCall::RequestEnd(call));
-    "command_workflow_run" => CommandCall, answer RecordedCommandWire,
+    "command_workflow_run" CommandWorkflowRun => CommandCall, answer RecordedCommandWire,
         |call, _| Ok(WireContextCall::CommandWorkflowRun(call));
-    "cancel_task_run" => CancelTaskCall, answer RecordedCancelWire,
+    "cancel_task_run" CancelTaskRun => CancelTaskCall, answer RecordedCancelWire,
         |call, _| Ok(WireContextCall::CancelTaskRun(call));
-    "read_other_run" => ReadOtherRunCall, answer RecordedReadWire,
+    "read_other_run" ReadOtherRun => ReadOtherRunCall, answer RecordedReadWire,
         |call, _| Ok(WireContextCall::ReadOtherRun(call));
-    "wait_first" => WaitFirstCall, answer WaitFirstAnswerWire,
+    "wait_first" WaitFirst => WaitFirstCall, answer WaitFirstAnswerWire,
         |call, _| Ok(WireContextCall::WaitFirst(call));
-    "wait_all" => WaitAllCall, answer WaitAllAnswerWire,
+    "wait_all" WaitAll => WaitAllCall, answer WaitAllAnswerWire,
         |call, _| Ok(WireContextCall::WaitAll(call));
 }
 
@@ -225,6 +263,24 @@ pub fn read_context_call(
     from: &Reader<'_>,
     handle: &DurableContextHandle,
 ) -> Result<WireContextCall, CallUnread> {
-    let name = from.member(CALL_TAG)?;
+    let name = from.member(CALL_TAG).map_err(CallUnread::at_the_tag)?;
     read_named_call(&name, from, handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names of [`ContextCallName`] are the names of the table: a refused
+    /// call and its quarantine have one name.
+    #[test]
+    fn the_table_of_the_calls_and_their_names_agree() {
+        let of_the_table: Vec<&str> = CONTEXT_CALL_SCHEMAS.iter().map(|call| call.name).collect();
+        let of_the_names: Vec<&str> = ContextCallName::ALL
+            .into_iter()
+            .filter(|call| *call != ContextCallName::NewSegment)
+            .map(ContextCallName::text)
+            .collect();
+        assert_eq!(of_the_table, of_the_names);
+    }
 }

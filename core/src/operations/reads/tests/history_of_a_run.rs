@@ -23,7 +23,9 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
 use crate::catalog::{CancelCause, RunEndKind, WorkflowRunStateCode, WorkflowStateChangeCause};
 use crate::client::Connected;
-use crate::events::{FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice};
+use crate::events::{
+    EndRequestReasonNotice, FeedEventNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
+};
 use crate::operations::reads::answers::HistoryEventRead;
 use crate::operations::reads::paging::PageAsked;
 use crate::operations::reads::*;
@@ -74,6 +76,7 @@ fn history_of(id: Uuid, page: PageAsked) -> ReadHistory {
     ReadHistory {
         run: run_id(id),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         page,
     }
 }
@@ -286,7 +289,7 @@ async fn a_run_that_ends_by_its_end_request_in_one_step_has_an_ended_event_with_
 }
 
 #[tokio::test]
-async fn the_end_request_of_an_erased_key_is_value_erased_and_one_with_no_codec_is_codec_refused() {
+async fn an_end_request_with_an_erased_key_says_so_and_the_history_stays_readable() {
     let (h, plain) = world().await;
     let id = h.start_graph("dur.w", 1, b"{}").await;
     let codec = ErasableCodec::new();
@@ -316,15 +319,56 @@ async fn the_end_request_of_an_erased_key_is_value_erased_and_one_with_no_codec_
         "no codec reads an encoded end request"
     );
     let keyed = connect_app(h.db.url(), std::sync::Arc::<ErasableCodec>::clone(&codec)).await;
-    run(&keyed, history_of(id, page(1_000, None)))
+    let readable = run(&keyed, history_of(id, page(1_000, None)))
         .await
         .expect("the key is there");
+    let (window_ends_at, reason) = end_request_of(&readable.items);
+    let EndRequestReasonNotice::Given { value } = reason else {
+        panic!("the key is there, and the reason is {reason:?}");
+    };
+    assert_eq!(value.as_str(), "encoded end request");
     codec.erase();
+    let erased = run(&keyed, history_of(id, page(1_000, None)))
+        .await
+        .expect("the history stays readable");
     assert_eq!(
-        refusal_of(&keyed, history_of(id, page(1_000, None))).await,
-        RefusalKind::ValueErased
+        end_request_of(&erased.items),
+        (window_ends_at, EndRequestReasonNotice::Erased),
+        "the event keeps the end of its window"
+    );
+    assert_eq!(
+        erased.items.iter().map(label).collect::<Vec<_>>(),
+        readable.items.iter().map(label).collect::<Vec<_>>(),
+        "every other event is there"
     );
     h.teardown().await;
+}
+
+/// The end of the window and the reason of the one end request of a history.
+fn end_request_of(
+    events: &[HistoryEventRead],
+) -> (chrono::DateTime<chrono::Utc>, EndRequestReasonNotice) {
+    let requests: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.notice.event {
+            FeedEventNotice::WorkflowRun {
+                event:
+                    WorkflowRunNotice::EndRequested {
+                        window_ends_at,
+                        reason,
+                        ..
+                    },
+            } => Some((*window_ends_at, reason.clone())),
+            FeedEventNotice::WorkflowRun { .. }
+            | FeedEventNotice::TaskRun { .. }
+            | FeedEventNotice::ChildProcessIncident { .. }
+            | FeedEventNotice::ScheduleFireRefused { .. } => None,
+        })
+        .collect();
+    let [request] = requests.as_slice() else {
+        panic!("one end request is due: {requests:?}");
+    };
+    request.clone()
 }
 
 /// How many runs end while their history is read, and by how many readers.

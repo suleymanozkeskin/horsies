@@ -6,22 +6,9 @@ use uuid::Uuid;
 
 use crate::caller_adapter::{
     format_pg_array_text_elem, hex_encode, parse_pg_array, parse_pg_bool, parse_pg_bytea,
-    parse_pg_timestamptz,
+    parse_pg_timestamptz, server_error_text,
 };
 use crate::client::{CallerConnection, CallerStatementError};
-
-fn server_error_text(message: &str, detail: Option<&str>, hint: Option<&str>) -> String {
-    let mut text = message.to_owned();
-    if let Some(detail) = detail {
-        text.push_str("\nDETAIL: ");
-        text.push_str(detail);
-    }
-    if let Some(hint) = hint {
-        text.push_str("\nHINT: ");
-        text.push_str(hint);
-    }
-    text
-}
 
 fn pg_err(err: tokio_postgres::Error) -> CallerStatementError {
     let sqlstate = err.code().map(|c| c.code().to_owned()).unwrap_or_else(|| {
@@ -243,32 +230,5 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
             out.push(cells);
         }
         Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::server_error_text;
-
-    #[test]
-    fn a_server_error_text_keeps_message_detail_and_hint() {
-        assert_eq!(
-            server_error_text(
-                "could not serialize access due to read/write dependencies",
-                Some("Reason code: Canceled on identification as a pivot"),
-                Some("Retry the transaction"),
-            ),
-            "could not serialize access due to read/write dependencies\n\
-             DETAIL: Reason code: Canceled on identification as a pivot\n\
-             HINT: Retry the transaction",
-        );
-    }
-
-    #[test]
-    fn a_server_error_text_without_detail_or_hint_is_the_message() {
-        assert_eq!(
-            server_error_text("could not serialize access", None, None),
-            "could not serialize access",
-        );
     }
 }

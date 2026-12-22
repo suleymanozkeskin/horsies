@@ -337,12 +337,12 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
         issuer: EndRequestIssuer::Operator,
     };
     let refused = request_end(&h.pool, StatementLog::Off, None, None, &command).await;
-    assert!(matches!(
-        refused,
-        Err(EndRequestError::Refused(
-            EndRequestRefusal::GraphRunRefusesEndRequest
-        ))
-    ));
+    let Err(EndRequestError::Refused(EndRequestRefusal::RunOfAnotherDefinition { found })) =
+        refused
+    else {
+        panic!("a graph run takes no end request: {refused:?}");
+    };
+    assert_eq!(found.as_str(), "wf.sig");
     let rows = count(
         &h,
         "SELECT count(*) FROM horsies.horsies_operator_commands WHERE subject_id = $1",
@@ -1126,11 +1126,11 @@ async fn peer_replies(ctx: &mut DurableContext) -> Result<DurableBodyResult, Dur
         panic!("expected a signal, got {answer:?}")
     };
     ctx.reply(&signal, b"\"pong\"").await?;
-    let again = ctx.reply(&signal, b"\"late\"").await?;
-    assert!(matches!(
-        again,
-        crate::workflow_engine::durable::recorded_calls::RecordedReply::AlreadyReplied { .. }
-    ));
+    let again = ctx.reply(&signal, b"\"late\"").await;
+    assert!(
+        matches!(again, Err(DurableBodyError::Quarantine(_))),
+        "a second reply is refused: {again:?}"
+    );
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }
 

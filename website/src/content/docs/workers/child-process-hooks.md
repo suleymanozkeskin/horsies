@@ -17,6 +17,8 @@ tags: [workers, hooks, child process, startup]
 | Bound | `max_duration` (required). A hook that passes it fails. |
 | Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. |
 
+There is no hook for the end of a child. A child that stops in order runs its `atexit` handlers and flushes its standard streams, for at most 10 seconds. A child that the worker kills does neither.
+
 Use the hook for state that must not cross a process boundary: dispose the connection pools that the parent opened at import, warm a cache, load a model. Keep imports of the app module free of work that opens connections: every child imports the same module as the worker process.
 
 ## Example
@@ -125,8 +127,8 @@ child 83774 is ready
 A hook that raises stops the worker at the start:
 
 ```text
-Worker cannot start a child: an on_child_start hook failed
-worker refused (CHILD_START_HOOK_FAILED): an on_child_start hook failed
+Worker cannot start a child: the child_process_start hook failed
+worker refused (CHILD_START_HOOK_FAILED): the child_process_start hook failed
 ```
 
 The exit code of that command is 3 (`DEPLOYMENT_PROBLEM`).

@@ -235,6 +235,21 @@ def track_if_failed[O](value: O, call: str) -> O:
     return value
 
 
+# SAFETY: the caller of `ignore` discards an outcome of any class; the function only compares it by identity and reads its class.
+def discard_outcome(value: object) -> None:
+    """Marks as looked at every failed outcome that `track_if_failed` lists for `value`: `value` itself, the member of
+    a wait answer (`First(...)` to `Eighth(...)`) or the members of a tuple."""
+    record_looked_at(value)
+    if isinstance(value, tuple):
+        # SAFETY: `isinstance(value, tuple)` above holds; the members have any class.
+        for member in typing_cast('tuple[object, ...]', value):
+            discard_outcome(member)
+        return
+    inner = getattr(value, 'value', None)
+    if inner is not None and type(value).__name__ in _NUMBERED_ANSWERS:
+        discard_outcome(inner)
+
+
 _NUMBERED_ANSWERS: frozenset[str] = frozenset(
     {'First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'}
 )
@@ -315,14 +330,29 @@ def is_maybe_outcome(value: object) -> bool:
     return isinstance(type(value), MaybeOutcomeKind)
 
 
+# SAFETY: a body returns a value of any class; the function only asks whether it is an `Err`, whose error has any class too.
+def _answers_of_the_body(returned: object) -> tuple[object, ...]:
+    """What the body gives as its answer: the returned value, and the error inside a returned `Err`."""
+    from horsies._outcomes import Err
+
+    if not isinstance(returned, Err):
+        return (returned,)
+    # SAFETY: the isinstance above proves an `Err`; its error has any class.
+    answer = typing_cast('Err[object]', returned)
+    return (answer, answer.error)
+
+
 # SAFETY: a body returns a value of any class; the function compares it by identity and reads its class.
 def judge_body_end(returned: object, ledger: LookedAtLedger) -> BodyEnd:
     """What the end of a body means for its run. A Maybe outcome that nobody looked at comes first (the write may
     have happened, and no retry takes this end), then a certain failure that nobody looked at, then a returned failed
-    outcome. The first one of each kind is named. A returned failed outcome counts as looked at (it is the answer of
-    the body). The core gives the end codes (`UNHANDLED_MAYBE_OUTCOME`, `UNHANDLED_FAILED_OUTCOME`,
-    `FAILED_OUTCOME_RETURNED`) and their messages."""
-    open_outcomes = [entry for entry in ledger.not_looked_at() if entry.outcome is not returned]
+    outcome. The first one of each kind is named. A returned failed outcome, and a declared error that the body returns
+    in an `Err`, count as looked at (they are the answer of the body). The core gives the end codes
+    (`UNHANDLED_MAYBE_OUTCOME`, `UNHANDLED_FAILED_OUTCOME`, `FAILED_OUTCOME_RETURNED`) and their messages."""
+    answers = _answers_of_the_body(returned)
+    open_outcomes = [
+        entry for entry in ledger.not_looked_at() if all(entry.outcome is not answer for answer in answers)
+    ]
     open_maybes = [entry for entry in open_outcomes if is_maybe_outcome(entry.outcome)]
     if open_maybes:
         first_maybe = open_maybes[0]

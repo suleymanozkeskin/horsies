@@ -6,7 +6,8 @@
 
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { DEFAULT_RETENTION_DAYS } from "./generated_defaults.ts";
-import { getAddon, unwrapSync } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapSync } from "./bridge.ts";
+import type { NativeFireTimesOutcome } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
@@ -53,6 +54,7 @@ import type {
   Err,
   FireTimesInvalid,
   GraphRunRef,
+  LostCall,
   LostReply,
   Ok,
   ParseLostInvalid,
@@ -262,6 +264,8 @@ export interface WorkflowImplementationInternal extends WorkflowImplementation {
     | ((ctx: WorkflowContext, input: unknown) => Promise<WorkflowResult<unknown, unknown>>)
     | undefined;
   readonly _graphBody?: GraphBody<unknown, unknown> | undefined;
+  /** The `implement` call: where the body stands. */
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface SchedulePatternInternal extends SchedulePatternType {
@@ -825,39 +829,53 @@ export const EndHook: EndHookApi = Object.freeze({
   },
 });
 
-/** The `MAYBE_...` outcome kind and the run field of each lost-call operation of the core. */
-const LOST_CALL_OUTCOMES = {
+/** The operation of a lost call that `app.repeat` takes, as the core names it. */
+type RepeatableSubtag =
+  | "TASK_SEND"
+  | "TASK_SEND_BATCH"
+  | "WORKFLOW_START"
+  | "WORKFLOW_START_BATCH"
+  | "SIGNAL"
+  | "TASK_RERUN"
+  | "WORKFLOW_RERUN";
+
+/** The `LostCall` kind and the run field of each operation that `app.repeat` takes. */
+const LOST_CALL_OUTCOMES: Readonly<
+  Record<RepeatableSubtag, { readonly kind: LostCall["kind"]; readonly runField: "run" | "runs" | "none" }>
+> = {
   TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
   TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
   WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
   WORKFLOW_START_BATCH: { kind: "MAYBE_BATCH_STARTED", runField: "runs" },
   SIGNAL: { kind: "MAYBE_SIGNALED", runField: "none" },
-  SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", runField: "run" },
   TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
-} as const;
+};
 
-type LostCallSubtag = keyof typeof LOST_CALL_OUTCOMES;
-
-function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
+function isRepeatableSubtag(subtag: string): subtag is RepeatableSubtag {
   return Object.hasOwn(LOST_CALL_OUTCOMES, subtag);
 }
 
 /** The definition that a typed parse reads a lost call as: a task or a workflow, which makes the refs of the runs. */
 interface LostCallDefinition {
-  readonly kind: string;
+  readonly kind: "TASK" | "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly version?: number | undefined;
   ref(id: TaskRunId | WorkflowRunId): unknown;
 }
 
+/** The refusal of a lost call text that a typed parse of `definition` reads: its runs are runs of `found`, another task,
+ * workflow, version or form. Pure. */
 function runsOfAnotherDefinition(definition: LostCallDefinition, found: string): Err<InvalidCall<ParseLostInvalid>> {
+  const expected =
+    definition.kind === "TASK" ? `task ${definition.name}` : `workflow ${definition.name} version ${String(definition.version)} (${definition.kind})`;
+
   return err(
-    // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+    // SAFETY: TEXT_OF_ANOTHER_DEFINITION is a code of the parse of a lost call.
     makeInvalidCall(
-      "TEXT_OF_ANOTHER_KIND",
+      "TEXT_OF_ANOTHER_DEFINITION",
       "PARSE",
-      `expected a lost call of ${definition.kind} ${definition.name}, the text is of ${found}`,
+      `expected a lost call of ${expected}, the text is of ${found}`,
       "text",
     ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
   );
@@ -872,11 +890,7 @@ function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undef
         return named.runs.map((id) => makeTaskRunRef<EncodedValue, EncodedValue, EncodedError>(id, undefined, true, named.taskName));
       }
 
-      if (definition.kind !== "TASK") {
-        return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
-      }
-
-      if (definition.name !== named.taskName) {
+      if (definition.kind !== "TASK" || definition.name !== named.taskName) {
         return runsOfAnotherDefinition(definition, `task ${named.taskName}`);
       }
 
@@ -908,12 +922,13 @@ function lostRefsOf(named: LostRunsFacts, definition: LostCallDefinition | undef
  * Reads the text of a lost write as the `MAYBE_...` outcome of its operation (`expectedSubtag`, when given, is the
  * operation that the caller expects; `definition`, when given, is the task or workflow that the runs must be runs of).
  * The runs are the refs of the runs that the call made, with the definition that the core reads from the text.
+ * A text of an operation that `app.repeat` does not take is refused as a text of another kind.
  */
 export function parseLostWrite(
   text: string,
-  expectedSubtag?: LostCallSubtag,
+  expectedSubtag?: RepeatableSubtag,
   definition?: LostCallDefinition,
-): Ok<{ readonly kind: string; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
+): Ok<{ readonly kind: LostCall["kind"]; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
   const parsed = parseLostCallTextForm(text, expectedSubtag);
 
   if (parsed.kind !== "OK") {
@@ -922,7 +937,20 @@ export function parseLostWrite(
 
   const { subtag, reason, named } = parsed.value;
 
-  if (!isLostCallSubtag(subtag)) {
+  // The core reads this text too. `LostCall` does not hold it, because `app.repeat` does not take it.
+  if (subtag === "SIGNAL_OR_START") {
+    return err(
+      // SAFETY: TEXT_OF_ANOTHER_KIND is a code of every parse of a stored text.
+      makeInvalidCall(
+        "TEXT_OF_ANOTHER_KIND",
+        "PARSE",
+        "the text is of a lost signal-or-start, which app.repeat does not take",
+        "text",
+      ) as InvalidCall<ParseLostInvalid & InvalidCallCode>,
+    );
+  }
+
+  if (!isRepeatableSubtag(subtag)) {
     throw new HorsiesDefect("parseLostCall", `the core named the lost call operation ${subtag}, which this client does not know`);
   }
 
@@ -1146,6 +1174,7 @@ function implementImpl(
         ctx: WorkflowContext,
         input: unknown,
       ) => Promise<WorkflowResult<unknown, unknown>>,
+      _site: callerSite(),
     };
 
     return Object.freeze(impl);
@@ -1158,6 +1187,7 @@ function implementImpl(
     _kind: "GRAPH",
     _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as GraphDefinitionInternal<unknown, unknown>,
     _graphBody: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ body as GraphBody<unknown, unknown>,
+    _site: callerSite(),
   };
 
   return Object.freeze(impl);
@@ -1167,8 +1197,10 @@ function implementImpl(
 // SAFETY: `implementImpl` accepts every body form of `implementApi`; the overloads of the public type pick the form.
 export const implement: implementApi = implementImpl as implementApi;
 
+/** A part of a time of day with two digits. A number that is not whole stands in the text as it is, so the core refuses
+ * the time and nothing is cut. */
 function formatTwoDigits(value: number): string {
-  return String(Math.trunc(value)).padStart(2, "0");
+  return String(value).padStart(2, "0");
 }
 
 function formatHms(hour: number, minute: number, second: number): string {
@@ -1221,6 +1253,56 @@ function fractionalIsoSeconds(microseconds: number): string {
   return `PT${String(whole)}.${part}S`;
 }
 
+/** The refusal of `fireTimes`: the code of the core and the argument that it is for. */
+function refusedFireTimes(code: FireTimesInvalid, field: string, detail: string): Err<InvalidCall<FireTimesInvalid>> {
+  // SAFETY: `makeInvalidCall` keeps the code that it gets, and `code` is one of the declared refusals of `fireTimes`.
+  return err(makeInvalidCall(code, "PARSE", detail, field) as InvalidCall<FireTimesInvalid>);
+}
+
+/** The argument of `fireTimes` that a refusal with `code` is for. `instant`: the one that the core cannot hold, when the
+ * bridge names one. Defect: a code that no check of these arguments gives. Pure. */
+function fieldOfFireTimesCode(
+  code: FireTimesInvalid,
+  instant: NativeFireTimesOutcome["field"],
+): "pattern" | "timezone" | "start" | "end" | "limit" {
+  switch (code) {
+    case "TEXT_FORM_MALFORMED":
+      return "pattern";
+    case "TIME_ZONE_MISSING":
+      return "timezone";
+    case "COUNT_OUT_OF_RANGE":
+      return "limit";
+    case "WINDOW_ENDS_BEFORE_START":
+      return "end";
+    case "DURATION_OUT_OF_RANGE":
+      if (instant === null || instant === undefined) {
+        throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the refusal of an instant does not say which one it is for");
+      }
+
+      return instant;
+    case "TIME_BEFORE_MINIMUM":
+    case "TIME_NOT_WHOLE_MICROSECONDS":
+    case "TEXT_OF_ANOTHER_KIND":
+    case "TEXT_FROM_NEWER_FORMAT":
+    case "DURATION_OVER_MAXIMUM":
+    case "DURATION_NOT_WHOLE_MICROSECONDS":
+    default:
+      throw new HorsiesDefect("SchedulePattern.fireTimes", `the core refused the arguments with ${code}, a code that none of its checks gives`);
+  }
+}
+
+/** The refusal of `fireTimes` that the bridge gave. Defect: a refusal with no code or no text. Pure. */
+function refusalOfFireTimes({ code, detail, field }: NativeFireTimesOutcome): Err<InvalidCall<FireTimesInvalid>> {
+  if (typeof code !== "string" || typeof detail !== "string") {
+    throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the refusal of the arguments has no code or no text");
+  }
+
+  // SAFETY: `fieldOfFireTimesCode` refuses a text that is none of the codes.
+  const refused = code as FireTimesInvalid;
+
+  return refusedFireTimes(refused, fieldOfFireTimesCode(refused, field), detail);
+}
+
 function makeSchedulePattern(
   patternDoc: Record<string, unknown> | string,
 ): SchedulePatternType {
@@ -1237,11 +1319,14 @@ function makeSchedulePattern(
       readonly end: Date;
       readonly limit: number;
     }): Ok<readonly Date[]> | Err<InvalidCall<FireTimesInvalid>> {
-      if (!Number.isInteger(options.limit)) {
-        return err(
-          // SAFETY: COUNT_OUT_OF_RANGE is one of the declared refusals of `fireTimes`.
-          makeInvalidCall("COUNT_OUT_OF_RANGE", "PARSE", `limit ${String(options.limit)} is not a whole number`, "limit") as InvalidCall<FireTimesInvalid>,
-        );
+      if (!Number.isInteger(options.limit) || options.limit < 0 || options.limit > LARGEST_BRIDGE_COUNT) {
+        return refusedFireTimes("COUNT_OUT_OF_RANGE", "limit", `limit ${String(options.limit)} is not a whole number from 0 to ${LARGEST_BRIDGE_COUNT}`);
+      }
+
+      for (const [field, time] of [["start", options.start], ["end", options.end]] as const) {
+        if (Number.isNaN(time.getTime())) {
+          return refusedFireTimes("DURATION_OUT_OF_RANGE", field, `${field} is no valid Date`);
+        }
       }
 
       const startUs = BigInt(options.start.getTime()) * 1_000n;
@@ -1257,16 +1342,12 @@ function makeSchedulePattern(
         ),
       );
 
-      if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
-        // SAFETY: core refusal envelope narrows to the declared codes of this call.
-        const invalid = makeInvalidCall(
-          (res.code ?? "TEXT_FORM_MALFORMED") as InvalidCallCode,
-          "PARSE",
-          res.detail ?? "invalid schedule fireTimes arguments",
-          "pattern",
-        ) as InvalidCall<FireTimesInvalid>;
+      if (!res.ok) {
+        return refusalOfFireTimes(res);
+      }
 
-        return err(invalid);
+      if (res.timesUs === null || res.timesUs === undefined) {
+        throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the answer holds no fire times");
       }
 
       return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));
@@ -1278,12 +1359,12 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    // A part of a second is written in the text as it is, so the core refuses it and no part is cut.
-    const wholeSeconds = Math.trunc(every.microseconds / MICROS_PER_SECOND);
-    const partMicroseconds = every.microseconds - wholeSeconds * MICROS_PER_SECOND;
-    const text = formatIso8601Seconds(wholeSeconds);
+    // A part of a second and a sign stand in the text as they are, so the core refuses them and nothing is cut.
+    const length = Math.abs(every.microseconds);
+    const wholeSeconds = Math.trunc(length / MICROS_PER_SECOND);
+    const text = length === wholeSeconds * MICROS_PER_SECOND ? formatIso8601Seconds(wholeSeconds) : fractionalIsoSeconds(length);
 
-    return makeSchedulePattern({ kind: "interval", every: partMicroseconds <= 0 ? text : fractionalIsoSeconds(every.microseconds) });
+    return makeSchedulePattern({ kind: "interval", every: every.microseconds < 0 ? `-${text}` : text });
   },
   hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
     return makeSchedulePattern({

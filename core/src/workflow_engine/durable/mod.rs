@@ -45,6 +45,8 @@ mod hosted_step_tests;
 #[cfg(test)]
 mod inline_attempt_work_tests;
 pub mod inline_step;
+#[cfg(test)]
+mod inline_step_app_tests;
 mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
@@ -62,6 +64,8 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+#[cfg(test)]
+mod refused_calls_tests;
 pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
@@ -86,12 +90,17 @@ pub(crate) mod step_hooks;
 mod step_retry;
 #[cfg(test)]
 mod step_run_read_tests;
+pub(crate) mod step_without_body;
+#[cfg(test)]
+mod step_without_body_tests;
 mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
+#[cfg(test)]
+mod wake_up_work_tests;
 
 #[cfg(test)]
 mod tests;
@@ -125,6 +134,7 @@ pub use database_step::{
 };
 pub(crate) use frontier::{
     run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+    RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,

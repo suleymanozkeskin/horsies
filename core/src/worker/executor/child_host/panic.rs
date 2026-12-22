@@ -107,9 +107,11 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// The record that the hook kept on this thread for the panic with
-/// `payload`, or the payload text when the hook did not run (a hook set later
-/// replaced it).
+/// `payload`, or the payload text when the hook did not run for it: a hook set
+/// later replaced it, or the body raised the payload of an earlier panic again
+/// (`resume_unwind`), and the kept record is of another panic.
 fn take_record(payload: &(dyn std::any::Any + Send)) -> PanicRecord {
+    let text = cut(payload_text(payload), ExceptionTextBound::Text);
     let kept = LAST_PANIC
         .try_with(|slot| match slot.try_borrow_mut() {
             Ok(mut kept) => kept.take(),
@@ -118,9 +120,9 @@ fn take_record(payload: &(dyn std::any::Any + Send)) -> PanicRecord {
         .ok()
         .flatten();
     match kept {
-        Some(record) => record,
-        None => PanicRecord {
-            text: cut(payload_text(payload), ExceptionTextBound::Text),
+        Some(record) if record.text == text => record,
+        Some(_) | None => PanicRecord {
+            text,
             backtrace: PanicBacktrace::NotCaptured,
         },
     }
@@ -203,6 +205,20 @@ mod tests {
         let caught = catch_body_panic(|| -> u8 { panic!("the input was {}", 7) });
         let record = caught.expect_err("the body panics");
         assert_eq!(record.text, "the input was 7");
+    }
+
+    #[test]
+    fn a_payload_that_a_body_raises_again_keeps_its_own_text() {
+        install_panic_hook();
+        let _other_panic_of_this_thread =
+            std::panic::catch_unwind(|| panic!("a panic that nobody took"));
+        let caught = catch_body_panic(|| -> u8 {
+            std::panic::resume_unwind(Box::new("the panic of the body".to_owned()))
+        });
+        assert_eq!(
+            caught.expect_err("the body panics").text,
+            "the panic of the body"
+        );
     }
 
     #[test]

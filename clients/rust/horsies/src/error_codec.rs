@@ -19,6 +19,7 @@ use serde_json::value::RawValue;
 
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError};
+use crate::json_values::{json_text_of, present, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
 use crate::runs::WorkflowRunId;
@@ -80,8 +81,7 @@ fn encode_declared<E: HorsiesError>(value: &dyn Any) -> Result<EncodedErrorEnvel
     let err = value
         .downcast_ref::<E>()
         .ok_or_else(|| "error type mismatch while encoding declared error".to_owned())?;
-    let data = serde_json::to_string(err).map_err(|cause| cause.to_string())?;
-    let data = RawValue::from_string(data).map_err(|cause| cause.to_string())?;
+    let data = raw_json_of(err)?;
     Ok(EncodedErrorEnvelope {
         code: err.code().to_owned(),
         message: None,
@@ -99,13 +99,13 @@ fn decode_declared<E: HorsiesError>(
         ));
     }
     let data = data.ok_or_else(|| format!("declared error `{code}` has no stored data"))?;
-    let err: E = serde_json::from_str(data)
+    let err = value_of_json::<E>(data.as_bytes())
         .map_err(|cause| format!("declared error `{code}` did not decode: {cause}"))?;
     Ok(Box::new(err))
 }
 
 fn decode_declared_str<E: HorsiesError>(text: &str) -> Result<Box<dyn Any + Send + Sync>, String> {
-    let err: E = serde_json::from_str(text).map_err(|cause| cause.to_string())?;
+    let err = value_of_json::<E>(text.as_bytes())?;
     Ok(Box::new(err))
 }
 
@@ -329,7 +329,7 @@ pub(crate) fn returned_outcome_from_value(
         .map(str::to_owned);
     let data_text = match envelope.get("data_text") {
         Some(serde_json::Value::String(text)) => {
-            serde_json::from_str::<serde_json::Value>(text)
+            let _strict = horsies_core::values::JsonText::parse(text)
                 .map_err(|cause| format!("the returned outcome data_text is not JSON: {cause}"))?;
             Some(text.clone())
         }
@@ -412,7 +412,8 @@ pub(crate) fn returned_outcome_of_reason<R: Reason>(reason: &R) -> ReturnedOutco
     }
 }
 
-/// The subject of an end reason that was read from the wire: no call read it yet, so it names the step read.
+/// The subject of an end reason that was read from the wire: no call read it yet, so it names the step read. A read of
+/// the client puts its own name there ([`EndReasonWire::read_by`]).
 pub(crate) fn wire_subject() -> ReasonSubject {
     ReasonSubject {
         call: CallName::Step,
@@ -425,6 +426,8 @@ pub trait EndReasonWire: Sized {
     fn to_wire(&self) -> EndWire;
     /// Reads the end reason. Refuses a reason or a code that the set does not list.
     fn from_wire(wire: EndWire) -> Result<Self, String>;
+    /// The end reason with the name of the call that read it in its subject.
+    fn read_by(self, call: CallName) -> Self;
 }
 
 /// `value` in a narrower code set. A code that the set does not list is refused with its text.
@@ -589,6 +592,10 @@ macro_rules! end_reason_wire {
             fn from_wire(wire: $crate::error_codec::EndWire) -> Result<$set, String> {
                 $($crate::error_codec::end_arm_from_wire!($set, $variant, wire.clone());)*
                 Err($crate::error_codec::outside(stringify!($set), &wire))
+            }
+            fn read_by(mut self, call: $crate::CallName) -> $set {
+                match &mut self { $($set::$variant(reason) => reason.subject.call = call,)* }
+                self
             }
         }
         impl serde::Serialize for $set {
@@ -809,15 +816,11 @@ where
     }
 }
 
-fn option_none<T>() -> Option<T> {
-    None
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>"))]
 struct RawStepOutcome<T> {
     kind: String,
-    #[serde(default = "option_none")]
+    #[serde(default = "Option::default", deserialize_with = "present")]
     value: Option<T>,
     #[serde(default)]
     code: Option<String>,
@@ -936,11 +939,6 @@ where
     }
 }
 
-/// Decodes the stored text of a run value of the type `V`.
-pub(crate) fn decode_value<V: DeserializeOwned>(bytes: &[u8]) -> Result<V, String> {
-    serde_json::from_slice(bytes).map_err(|cause| cause.to_string())
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The placeholder of a node value in a graph node input
 // ---------------------------------------------------------------------------------------------------------------------
@@ -987,7 +985,7 @@ struct EndCauseWire {
 #[derive(Debug, Deserialize)]
 struct HookOutcomeWire {
     kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     value: Option<Box<RawValue>>,
     #[serde(default)]
     code: Option<String>,
@@ -1089,8 +1087,8 @@ fn hook_fields_of_end(
 }
 
 fn raw_json_of<T: Serialize>(value: &T) -> Result<Box<RawValue>, String> {
-    let text = serde_json::to_string(value).map_err(|cause| cause.to_string())?;
-    RawValue::from_string(text).map_err(|cause| cause.to_string())
+    let text = json_text_of(value)?;
+    RawValue::from_string(text.get().to_owned()).map_err(|cause| cause.to_string())
 }
 
 #[derive(Serialize)]
@@ -1256,7 +1254,7 @@ where
         header.outcome,
         header.ended_at,
     )?;
-    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
+    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
     Ok(RunEndHookParts {
         run_id,
         workflow_name: header.workflow_name,
@@ -1321,7 +1319,7 @@ fn decode_hook_end<
         let value = outcome
             .value
             .ok_or_else(|| Er::custom(format!("{state} end hook has no value")))?;
-        return serde_json::from_str::<T>(value.get())
+        return value_of_json::<T>(value.get().as_bytes())
             .map(Ok)
             .map_err(Er::custom);
     }
@@ -1481,7 +1479,7 @@ where
             header.ended_at,
         )?)
     };
-    let input: In = serde_json::from_str(header.input.get()).map_err(de::Error::custom)?;
+    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
     Ok((run, step, input, end))
 }
 
@@ -1763,6 +1761,55 @@ mod tests {
         );
         assert_eq!(back.run.id().to_string(), run_id().to_string());
         assert_eq!(back.input, OrderInput { order: 9 });
+    }
+
+    #[test]
+    fn an_end_hook_of_a_run_and_of_a_step_with_no_value_reads_as_completed() {
+        register_error::<Declined>();
+        type NoValueRunHook = RunEndHookInput<OrderInput, (), Declined>;
+        type NoValueStepHook = StepEndHookInput<OrderInput, Option<u32>, Declined, StepEndReason>;
+        let run = NoValueRunHook {
+            run: DurableRunRef::of_parts(run_id(), "order".to_owned(), 3),
+            input: OrderInput { order: 9 },
+            end: Ok(()),
+        };
+        let written = serde_json::to_string(&run).expect("writes");
+        assert!(written.contains(r#""value":null"#), "{written}");
+        let read = serde_json::from_str::<NoValueRunHook>(&written).expect("reads");
+        assert!(matches!(read.end, Ok(())), "{:?}", read.end);
+        let step = NoValueStepHook {
+            run: run_id(),
+            step: 4,
+            input: OrderInput { order: 2 },
+            end: StepEnd::Ended(Ok(None)),
+        };
+        let written = serde_json::to_string(&step).expect("writes");
+        let read = serde_json::from_str::<NoValueStepHook>(&written).expect("reads");
+        assert!(
+            matches!(read.end, StepEnd::Ended(Ok(None))),
+            "{:?}",
+            read.end
+        );
+    }
+
+    #[test]
+    fn a_step_outcome_with_the_value_null_reads_as_completed() {
+        register_error::<Declined>();
+        type NoValue = Result<(), StepError<Declined, StepEndReason>>;
+        let mut deserializer = serde_json::Deserializer::from_str(r#"{"kind":"ok","value":null}"#);
+        let read: NoValue =
+            deserialize_step_outcome::<(), Declined, StepEndReason, _>(&mut deserializer)
+                .expect("reads");
+        assert!(matches!(read, Ok(())), "{read:?}");
+        let absent = read_outcome_error(r#"{"kind":"ok"}"#);
+        assert!(absent.contains("value"), "{absent}");
+    }
+
+    fn read_outcome_error(text: &str) -> String {
+        match read(text) {
+            Ok(outcome) => panic!("the outcome was read: {outcome:?}"),
+            Err(refused) => refused.to_string(),
+        }
     }
 
     #[test]

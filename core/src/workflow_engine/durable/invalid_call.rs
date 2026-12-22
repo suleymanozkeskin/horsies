@@ -159,6 +159,24 @@ pub enum InvalidDurableCall {
 }
 
 impl InvalidDurableCall {
+    /// Whether the value codec refused a value: it can encode the value later.
+    /// Pure.
+    pub const fn is_codec_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::StepInputRefusedByCodec { .. } | Self::ReplyValueRefusedByCodec { .. }
+        )
+    }
+
+    /// The text of the cause, which ends with its code. Pure.
+    pub fn text_with_code(&self) -> String {
+        if matches!(self, Self::WireValueRefused { .. }) {
+            // The text of a refused wire value ends with the code already.
+            return self.to_string();
+        }
+        format!("{self} ({})", self.coded_argument().code.as_str())
+    }
+
     /// The code and the argument of the cause. Pure.
     #[expect(
         clippy::too_many_lines,

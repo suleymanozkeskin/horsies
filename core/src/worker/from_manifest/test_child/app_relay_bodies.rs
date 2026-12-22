@@ -1,7 +1,9 @@
-//! The bodies of the core test child that call `attempt.app` through the
-//! relay: each one sends a delayed task, starts a delayed workflow, reads its
-//! own run, tries a command on its own run, cancels the task that it sent, and
-//! returns what it saw and how many database connections its process opened.
+//! The bodies of the core test child that call `attempt.app`: each one sends a
+//! delayed task, starts a delayed workflow, reads its own run, tries a command
+//! on its own run, cancels the task that it sent, and returns what it saw and
+//! how many database connections its process opened. A queued attempt makes the
+//! calls through the relay. The durable function of this module runs the same
+//! bodies as inline steps, which make the calls on the pool of their child.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,16 +20,20 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use super::LEAF_FLOW;
+use super::{code_raised, register_test_durable, succeeded, LEAF_FLOW};
 use crate::broker::client_family::ClientFamily;
 use crate::client::AttemptHandle;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::host::current_attempt;
+use crate::host::{
+    current_attempt, DurableBody, DurableBodyFuture, DurableContextHandle, InlineStepCall,
+    WorkflowCode,
+};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::process_runtime::process_runtime;
 use crate::worker::executor::child_host::run_task_attempt;
+use crate::workflow_engine::durable::{DurableBodyResult, InlineStepConfig};
 
 /// The async task that calls `attempt.app`.
 pub(in crate::worker::from_manifest) const APP_RELAY_TASK: &str = "app.tasks.app_relay";
@@ -36,16 +42,23 @@ pub(in crate::worker::from_manifest) const APP_RELAY_TASK: &str = "app.tasks.app
 pub(in crate::worker::from_manifest) const APP_RELAY_BLOCKING_TASK: &str =
     "app.tasks.app_relay_blocking";
 
+/// The durable function that runs the task `step` of its input as one inline
+/// step, with its own input (`{"step": name, "target": name}`), and returns
+/// what the body of the step returned.
+pub(in crate::worker::from_manifest) const APP_RELAY_FLOW: &str = "app.flows.app_relay";
+
 /// How long the task and the workflow that the script creates wait before they
 /// are due: no worker runs them while the test reads.
 const DELAY_MICROS: i64 = 3_600_000_000;
 
-/// Registers the tasks of this module in the app of the core test child.
+/// Registers the tasks and the durable function of this module in the app of
+/// the core test child.
 ///
 /// # Panics
 ///
 /// When a name is registered twice: a defect of the test app.
-pub(super) fn register(registry: &mut TaskRegistry) {
+pub(super) fn register(registry: &mut TaskRegistry, workflows: &mut WorkflowCode) {
+    register_test_durable(workflows, APP_RELAY_FLOW, app_relay_flow());
     registry
         .register(
             APP_RELAY_TASK,
@@ -64,6 +77,29 @@ pub(super) fn register(registry: &mut TaskRegistry) {
             },
         )
         .expect("the blocking app relay task registers");
+}
+
+/// The durable function of [`APP_RELAY_FLOW`].
+fn app_relay_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let input = ctx.facts().input.clone();
+            let task_name = serde_json::from_slice::<Value>(&input)
+                .ok()
+                .and_then(|named| named["step"].as_str().map(str::to_owned))
+                .ok_or_else(|| code_raised("the input names no step"))?;
+            let outcome = ctx
+                .run_inline_step(InlineStepCall {
+                    task_name,
+                    plain_input: input,
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            let report = succeeded("the inline step", outcome)?;
+            Ok(DurableBodyResult::Completed(report))
+        })
+    })
 }
 
 struct AppRelayAsync;

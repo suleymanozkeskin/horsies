@@ -3,7 +3,10 @@
 handlers of `ops.on_notice`, and the frozen state values."""
 
 import dataclasses
+import functools
+from collections.abc import Callable, Iterator
 from datetime import timedelta
+from typing import cast
 
 import pytest
 
@@ -202,6 +205,39 @@ def test_a_notice_handler_that_is_not_callable_is_refused_at_registration() -> N
     app = _app(with_worker=True)
     with pytest.raises(horsies.HorsiesDefect):
         app.ops.on_notice(5)  # pyright: ignore[reportArgumentType]  # SAFETY: a number is no notice handler: the test passes it on purpose
+
+
+async def _async_handler(event: object) -> None:  # SAFETY: the notice handler takes the event as the app passes it
+    _ = event
+
+
+def _generator_handler(event: object) -> Iterator[object]:  # SAFETY: the notice handler takes the event as the app passes it
+    yield event
+
+
+class _AsyncCallable:
+    async def __call__(self, event: object) -> None:  # SAFETY: the notice handler takes the event as the app passes it
+        _ = event
+
+
+@pytest.mark.parametrize(
+    'handler',
+    [_async_handler, functools.partial(_async_handler), _generator_handler, _AsyncCallable()],
+    ids=['async_def', 'partial_of_an_async_def', 'generator', 'object_with_an_async_call'],
+)
+@pytest.mark.parametrize('app_class', [horsies.AsyncHorsies, horsies.Horsies])
+def test_a_notice_handler_that_runs_nothing_when_it_is_called_is_refused_at_registration(
+    handler: Callable[[object], object], app_class: type[horsies.AsyncHorsies | horsies.Horsies]
+) -> None:
+    created = app_class.create(
+        horsies.Definitions(tasks=(ok_task,)),
+        database=horsies.Database(url=URL),
+        worker=horsies.Worker('w', isolated=horsies.IsolatedProcesses(count=1)),
+    )
+    assert isinstance(created, horsies.Ok), created
+    given = cast('Callable[[horsies.FeedEvent], None]', handler)  # SAFETY: the type of `on_notice` refuses these handlers: the test passes them on purpose
+    with pytest.raises(horsies.HorsiesDefect, match='give a `def` function'):
+        created.value.ops.on_notice(given)
 
 
 # --- state values are frozen ----------------------------------------------------------------------------------------

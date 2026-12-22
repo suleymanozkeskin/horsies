@@ -15,6 +15,7 @@ import {
 } from "../../horsies/src/index.ts";
 import {
   checkSchemaBytes,
+  decodeEncodedValue,
   decodeSchemaBytes as decodeSchemaBytesResult,
   encodeSchemaBytes as encodeSchemaBytesResult,
   fromWireJsonValue as fromWireJsonValueResult,
@@ -22,7 +23,7 @@ import {
 } from "../../horsies/src/engine/schema.ts";
 import type { SchemaFailure, SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
-import { runEndKindOf } from "../../horsies/src/engine/wire_convert.ts";
+import { runEndKindOf } from "../../horsies/src/engine/end_kind.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {
@@ -125,6 +126,17 @@ describe("h.* primitive and composite schemas", () => {
     assert.equal(revivedWithoutNote.id, "ord-1");
   });
 
+  it("takes an optional member that is absent when its name is the name of a method of every object", () => {
+    const schema = h.object({ name: h.string(), constructor: h.optional(h.string()), valueOf: h.optional(h.int()) });
+
+    assert.deepEqual(toWireJsonValue(schema, { name: "a" }), { name: "a" });
+    assert.deepEqual(toWireJsonValue(schema, { name: "a", constructor: "b", valueOf: 1 }), {
+      name: "a",
+      constructor: "b",
+      valueOf: 1,
+    });
+  });
+
   it("refuses invalid primitive and composite values with a named failure", () => {
     assert.throws(() => toWireJsonValue(h.string(), 123), SchemaRefused);
     assert.throws(() => toWireJsonValue(h.int(), 1.5), SchemaRefused);
@@ -162,6 +174,15 @@ describe("h.* primitive and composite schemas", () => {
     );
 
     assert.ok(invalidCheck !== null);
+  });
+
+  it("refuses bytes that are no UTF-8 text, for a typed value as for an untyped one", () => {
+    // A value codec of the app that reads with another key gives such bytes.
+    const bytes = new Uint8Array([0x22, 0x61, 0xff, 0x22]);
+    const typed = decodeSchemaBytesResult(h.string(), bytes);
+
+    assert.deepEqual(typed, decodeEncodedValue(bytes));
+    assert.equal(typed.ok ? undefined : typed.error.kind, "BYTES_NOT_JSON");
   });
 });
 
@@ -512,6 +533,138 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
     }
   });
 
+  // One row for each way that a step ends, as the core writes it. A child step is `FAILED` also when its child run was
+  // cancelled or passed its deadline: `end_cause` names that end.
+  const NO_OUTCOME = { kind: "NONE" };
+  const STORED_ERROR = { kind: "STORED_ERROR" };
+  const RETURNED_OUTCOME = { v: 1, kind: "FAILED_OUTCOME", code: "RUN_LIMIT_FULL", message: null, data_text: null };
+
+  const STEP_ENDS: readonly (readonly [what: string, end: Record<string, unknown>, endKind: string, reason: string | undefined])[] = [
+    ["a declared error", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "DECLINED", data: { reason: "no" } } }, "FAILED", undefined],
+    ["a failure of horsies", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "SYSTEM_FAILURE"],
+    ["a returned failed outcome", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "FAILED_OUTCOME_RETURNED", data: RETURNED_OUTCOME } }, "FAILED", "FAILED_OUTCOME_RETURNED"],
+    ["an unmet end join of a child graph", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "END_JOIN_NOT_MET", data: { not_completed_node_ids: ["a"], total_not_completed: 1 } } }, "FAILED", "END_JOIN_NOT_MET"],
+    ["a fail command on the child run", { step_state: "FAILED", end_cause: { kind: "WORKFLOW_FAILURE", code: "FAILED_BY_OPERATOR", reason: "r" }, outcome: NO_OUTCOME }, "FAILED", "SYSTEM_FAILURE"],
+    ["a cancel", { step_state: "CANCELLED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_RUN" }, outcome: NO_OUTCOME }, "CANCELLED", "CANCELLED"],
+    ["a cancel of the child run", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_OPERATOR" }, outcome: { kind: "ERROR", code: "CANCELLED_BY_OPERATOR" } }, "CANCELLED", "CANCELLED"],
+    ["a full run limit", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "REFUSED_BY_RUN_LIMIT" }, outcome: { kind: "ERROR", code: "RUN_LIMIT_FULL", message: "run limit is full" } }, "CANCELLED", "CANCELLED"],
+    ["a passed deadline", { step_state: "CANCELLED", end_cause: { kind: "DEADLINE", code: "DEADLINE_PASSED_BEFORE_ATTEMPT" }, outcome: NO_OUTCOME }, "DEADLINE_PASSED", "DEADLINE_PASSED"],
+    ["a passed deadline of the child run", { step_state: "FAILED", end_cause: { kind: "DEADLINE", code: "WORKFLOW_RUN_DEADLINE_PASSED" }, outcome: { kind: "ERROR", code: "WORKFLOW_RUN_DEADLINE_PASSED" } }, "DEADLINE_PASSED", "DEADLINE_PASSED"],
+  ];
+
+  for (const [what, end, endKind, reason] of STEP_ENDS) {
+    it(`gives the hook of a step that ended by ${what} the end kind ${endKind}`, () => {
+      const hook = fromWireJsonValue(h.stepEndHookInput(orderWf), {
+        end_hook_input: 2,
+        subject: "STEP_END",
+        run_id: SAMPLE_WF_UUID,
+        step_seq: 4,
+        work: { kind: "CHILD_RUN", id: SAMPLE_CHILD_UUID },
+        input: { orderId: "ord-102" },
+        ended_at: "2026-06-15T11:00:00.000000Z",
+        ...end,
+      });
+
+      assert.equal(hook.endKind, endKind);
+      assert.equal(hook.end.kind === "NOT_COMPLETED" ? hook.end.reason.kind : undefined, reason);
+    });
+  }
+
+  it("writes an outcome of a node that a caller passes on so that it reads back the same, for each way to end", () => {
+    const schema = h.nodeOutcome(chargeTask);
+    const ended_at = "2026-06-15T10:00:00.000Z";
+
+    const forms = {
+      completed: { kind: "ok", value: { chargeId: "ch_1", chargedAt: "2026-06-15T10:00:00.123456Z" } },
+      declared: { kind: "err", code: "DECLINED", message: null, data: { reason: "funds" }, ended_at },
+      declaredWithNoData: { kind: "err", code: "NOT_FOUND", message: null, data: null, ended_at },
+      builtIn: { kind: "err", code: "UNHANDLED_EXCEPTION", message: "boom", data: null, ended_at },
+      returnedOutcome: {
+        kind: "err",
+        code: "FAILED_OUTCOME_RETURNED",
+        message: "returned",
+        data: { v: 1, kind: "FAILED_OUTCOME", code: "RUN_LIMIT_FULL", message: "full", data_text: null, cause: null },
+        ended_at,
+      },
+      unmetEndJoin: {
+        kind: "err",
+        code: "END_JOIN_NOT_MET",
+        message: "the join did not hold",
+        data: { not_completed_node_ids: ["a"], total_not_completed: 1 },
+        ended_at,
+      },
+      skipped: { kind: "skipped", code: "NODE_SKIPPED", node_id: "a", step_seq: 1 },
+      notEnded: { kind: "not_ended", node_id: "a", step_seq: 1 },
+      cancelled: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: "CANCELLED_BY_OPERATOR", deadline_cause: null },
+      deadlinePassed: { kind: "cancelled", node_id: "a", ended_at, cancel_cause: null, deadline_cause: "TASK_EXPIRED" },
+      released: { kind: "released", node_id: "a", child_run: SAMPLE_CHILD_UUID, released_at: ended_at },
+    };
+
+    for (const [end, form] of Object.entries(forms)) {
+      const outcome = fromWireJsonValue(schema, form);
+      const again = decodeSchemaBytes(schema, encodeSchemaBytes(schema, outcome));
+
+      assert.equal(JSON.stringify(again), JSON.stringify(outcome), end);
+    }
+
+    assert.throws(() => toWireJsonValue(schema, { kind: "NO_SUCH_END" }), SchemaRefused);
+    assert.throws(() => toWireJsonValue(schema, { kind: "NOT_COMPLETED", reason: { kind: "CANCELLED", code: "CANCELLED_BY_RUN" } }), SchemaRefused);
+  });
+
+  it("reads an output of null under h.json() as the value null, in a node outcome and in both end hook inputs", () => {
+    const anyJson = defineTask({
+      name: "any_json",
+      input: h.none(),
+      output: h.json(),
+      execution: "SHARED_ASYNC", queue: queue,
+      timeout: Duration.seconds(30),
+    });
+
+    const anyJsonFlow = defineDurableFunction({
+      name: "any_json_flow",
+      version: 1,
+      input: h.none(),
+      output: h.json(),
+      execution: "SHARED_ASYNC", queue: queue,
+      deadline: null,
+    });
+
+    const outcome = fromWireJsonValue(h.nodeOutcome(anyJson), { kind: "ok", value: null });
+
+    const run = fromWireJsonValue(h.runEndHookInput(anyJsonFlow), {
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
+      workflow_name: "any_json_flow",
+      workflow_version: 1,
+      form: "DURABLE_FUNCTION",
+      input: null,
+      end_kind: "COMPLETED",
+      end_cause: { kind: "NONE" },
+      outcome: { kind: "VALUE", value: null },
+      ended_at: "2026-06-15T10:05:00.123456Z",
+      end_request: { kind: "NOT_REQUESTED" },
+    });
+
+    const step = fromWireJsonValue(h.stepEndHookInput(anyJson), {
+      end_hook_input: 2,
+      subject: "STEP_END",
+      run_id: SAMPLE_WF_UUID,
+      step_seq: 1,
+      step_state: "SUCCEEDED",
+      end_cause: { kind: "NONE" },
+      work: { kind: "TASK_RUN", id: SAMPLE_CHILD_UUID, superseded_attempts: 0 },
+      input: null,
+      outcome: { kind: "VALUE", value: null },
+      ended_at: "2026-06-15T10:05:00.123456Z",
+    });
+
+    for (const ended of [outcome, run.end, step.end]) {
+      assert.equal(ended.kind, "COMPLETED");
+      assert.equal(ended.kind === "COMPLETED" ? ended.value : undefined, null);
+    }
+  });
+
   it("refuses an end hook input text of another format version or of the other subject", () => {
     assert.throws(
       () => fromWireJsonValue(h.runEndHookInput(orderWf), { end_hook_input: 1, subject: "RUN_END" }),
@@ -633,11 +786,11 @@ describe("a node that has not ended, as the core writes it", () => {
 describe("h.object refuses an input member that its schema does not name", () => {
   const schema = h.object({ a: h.int(), note: h.optional(h.string()) });
 
-  it("a value with an unnamed member does not fit, and names the member", () => {
+  it("a value with an unnamed member does not fit, and names the place of the member", () => {
     const result = toWireJsonValueResult(schema, { a: 1, extra: 2 });
 
     assert.equal(result.ok, false);
-    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$[entry 1]: "));
   });
 
   it("a value with exactly the named members fits, and an absent optional member fits", () => {
@@ -649,14 +802,14 @@ describe("h.object refuses an input member that its schema does not name", () =>
     const nested = h.object({ inner: h.object({ n: h.int() }) });
     const result = toWireJsonValueResult(nested, { inner: { n: 1, m: 2 } });
 
-    assert.ok(!result.ok && result.error.message.startsWith("$.inner.m: "));
+    assert.ok(!result.ok && result.error.message.startsWith("$.inner[entry 1]: "));
   });
 
-  it("a decoded value with an unnamed member does not fit, and names the member", () => {
+  it("a decoded value with an unnamed member does not fit, and names the place of the member", () => {
     const result = fromWireJsonValueResult(schema, { a: 1, extra: 2 });
 
     assert.equal(result.ok, false);
-    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$.extra: "));
+    assert.ok(!result.ok && result.error.kind === "VALUE_DOES_NOT_FIT" && result.error.message.startsWith("$[entry 1]: "));
   });
 
   it("a decoded value with exactly the named members fits", () => {

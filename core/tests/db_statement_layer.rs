@@ -25,8 +25,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use horsies_core::client::SqlStateOf;
 use horsies_core::db::{
-    open_connection, parse_connection_url, ChannelName, CheckoutClass, CheckoutFailure,
+    open_connection, parse_connection_url, AbortedBy, ChannelName, CheckoutClass, CheckoutFailure,
     ConnectFailure, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment, CorePool,
     DatabasePassword, DiscardReason, EnvironmentPassword, FailedTransactionOutcome, HomeDirectory,
     IdlePing, IsolationLevel, Listener, ListenerClose, NotSentCause, ParameterType, PayloadEvent,
@@ -1584,20 +1585,24 @@ async fn a_failed_statement_aborts_the_transaction_and_commit_is_not_sent() {
         }) => assert_eq!(error.code(), &SqlState::UNIQUE_VIOLATION),
         other => panic!("expected a unique violation, got {other:?}"),
     }
+    let refused_insert = AbortedBy::Statement {
+        name: INSERT_ITEM.name(),
+        state: SqlStateOf::of_database_error_code(Some("23505")),
+    };
     match insert_item(&mut transaction, 21).await {
         Err(StatementFailure::NotSent {
-            cause: NotSentCause::TransactionAborted { failed_statement },
+            cause: NotSentCause::TransactionAborted { by },
             ..
-        }) => assert_eq!(failed_statement, INSERT_ITEM.name()),
+        }) => assert_eq!(by, refused_insert),
         other => panic!("expected TransactionAborted, got {other:?}"),
     }
     let deadline = test_deadline();
     match transaction.commit(deadline).await {
         Err(StatementFailure::NotSent {
-            cause: NotSentCause::TransactionAborted { failed_statement },
+            cause: NotSentCause::TransactionAborted { by },
             statement,
         }) => {
-            assert_eq!(failed_statement, INSERT_ITEM.name());
+            assert_eq!(by, refused_insert);
             assert_eq!(statement, "commit");
         }
         other => panic!("expected TransactionAborted at commit, got {other:?}"),

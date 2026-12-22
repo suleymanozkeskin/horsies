@@ -28,6 +28,13 @@ function normalizeFile(file: string): string {
   return resolved;
 }
 
+/** Whether the file belongs to this package. Pure. */
+function isOfPackage(file: string): boolean {
+  const filePath = path.resolve(file.startsWith("file://") ? fileURLToPath(file) : file);
+
+  return filePath === PACKAGE_ROOT || filePath.startsWith(`${PACKAGE_ROOT}${path.sep}`);
+}
+
 /** The first call site outside this package, or `undefined` when the stack has none. */
 export function callerSite(): SourceSite | undefined {
   const capture: unknown = Reflect.get(Error, "captureStackTrace");
@@ -73,9 +80,7 @@ export function callerSite(): SourceSite | undefined {
         continue;
       }
 
-      const filePath = path.resolve(fileName.startsWith("file://") ? fileURLToPath(fileName) : fileName);
-
-      if (filePath === PACKAGE_ROOT || filePath.startsWith(`${PACKAGE_ROOT}${path.sep}`)) {
+      if (isOfPackage(fileName)) {
         continue;
       }
 
@@ -87,6 +92,28 @@ export function callerSite(): SourceSite | undefined {
     } else {
       Reflect.set(Error, "prepareStackTrace", previous);
     }
+  }
+
+  return undefined;
+}
+
+/** The place of a frame in the text of a stack: `at name (file:line:column)` or `at file:line:column`. */
+const STACK_PLACE = /^\s*at\s+(?:async\s+)?(?:.*?\s\()?(.+?):(\d+):(\d+)\)?\s*$/u;
+
+/** The place in the program where `error` was made: the first line of its stack outside this package, or `undefined` when
+ * the value has no stack or no such line. Pure. */
+export function raiseSite(error: unknown): SourceSite | undefined {
+  const stack = error instanceof Error ? error.stack : undefined;
+
+  for (const row of stack?.split("\n") ?? []) {
+    const [, file, line, column] = STACK_PLACE.exec(row) ?? [];
+
+    // A frame of the runtime names no file (`native`, `node:internal/..`, `<anonymous>`).
+    if (file === undefined || !(file.startsWith("file://") || path.isAbsolute(file)) || isOfPackage(file)) {
+      continue;
+    }
+
+    return { file: normalizeFile(file), line: Number(line), column: Number(column) };
   }
 
   return undefined;

@@ -19,7 +19,8 @@
 //! - A task body returns `Result<T, AttemptStop<E>>`. `AttemptStop` converts from the reason of a `Not…` fact and from
 //!   the Maybe of a KEYED call (the same call again is safe), never from the Maybe of an unkeyed call (a repeat would
 //!   write twice): returning one is a compile error.
-//! - `publish` and `output.write` give no outcome: horsies records a failure there, and the run goes on.
+//! - `publish` and `output.write` give no outcome. In a task attempt horsies records a failed write, and the attempt
+//!   goes on. In a durable body a published value over the registered limit quarantines the run.
 //! - A durable body returns `Result<T, RunStop<E>>`, so `?` works on a step with no declared error.
 //! - `std::error::Error` is on the types of a certain failure only: a reason, a reason set, [`StepError`],
 //!   [`WaitError`]. A type that may hide a write ([`MaybeSent`], [`LostReply`], [`OutcomeUnknowable`], an outcome enum)

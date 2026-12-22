@@ -1,5 +1,5 @@
 //! `CoreAttempt`: PyO3 wrapper around `horsies_core::client::AttemptHandle`
-//! plus attempt facts and live stop-request state.
+//! plus the facts of the attempt and the stop request of its run.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,12 +10,13 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use horsies_core::client::{AttemptHandle, ClientFamily, HeldFence};
 use horsies_core::host::{
-    run_stop_request, AttemptOrigin, AttemptPlace, CancelCause, RootOrigin, RunCancelSignal,
-    RunStopRequest, TaskAttempt, TestRunPlace,
+    enter_end_path, run_cancel_signal, AttemptOrigin, AttemptPlace, CancelCause, EndPathEntry,
+    EndPathRefused, FencingToken, RootOrigin, RunCancelSignal, RunStopRequest, TaskAttempt,
+    TestRunPlace,
 };
 use horsies_core::operations::wire::{WireCall, WireReply};
 use horsies_core::operations::CallOrigin;
@@ -29,6 +30,7 @@ use crate::bridge::completion_queue::call_async;
 use crate::bridge::CallKind;
 use crate::errors::refusal_error;
 use crate::process_core::core_for_call;
+use crate::run_tasks::RunTasks;
 
 /// Wire reply returned across PyO3: `(answered: bool, meta: bytes, values: bytes)`.
 pub struct PyWireReply(pub WireReply);
@@ -57,26 +59,6 @@ impl<'py> IntoPyObject<'py> for PyWireReply {
                 ],
             ),
         }
-    }
-}
-
-/// Shared stop-request observation captured from `run_stop_request()` when a
-/// task's `RunCancelSignal` fires.
-#[derive(Clone, Default)]
-pub struct StopSlot {
-    observed: Arc<Mutex<Option<(CancelCause, i64)>>>,
-}
-
-impl StopSlot {
-    pub fn record(&self, cause: CancelCause, requested_at_us: i64) {
-        let mut guard = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
-        if guard.is_none() {
-            *guard = Some((cause, requested_at_us));
-        }
-    }
-
-    pub fn get(&self) -> Option<(CancelCause, i64)> {
-        *self.observed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -109,18 +91,24 @@ fn required_i32(value: u64, what: &str) -> i32 {
 pub struct CoreAttempt {
     handle: AttemptHandle,
     meta: AttemptMeta,
+    /// The cancel signal of the run. None for the stand-in of a queued task:
+    /// a test runtime stops no queued attempt.
     cancel_signal: Option<RunCancelSignal>,
-    stop_slot: StopSlot,
+    /// The run of an async body, whose work is on the event loop. None for
+    /// the body of a thread, which is in its run on its own thread, and for a
+    /// stand-in body.
+    async_run: Option<Arc<RunTasks>>,
 }
 
 impl CoreAttempt {
     /// Build from live child host scope (`run_task_attempt` + `run_cancel_signal`).
-    pub fn from_scope(
+    /// `async_run` is the run of an async body.
+    pub(crate) fn from_scope(
         handle: AttemptHandle,
         task_name: String,
         scope: Option<TaskAttempt>,
         cancel_signal: Option<RunCancelSignal>,
-        stop_slot: StopSlot,
+        async_run: Option<Arc<RunTasks>>,
     ) -> Self {
         let meta = match scope {
             Some(facts) => {
@@ -144,13 +132,7 @@ impl CoreAttempt {
                     u64::from(facts.max_retries().get().saturating_add(1)),
                     "max_attempts",
                 );
-                let fencing_token = match i64::try_from(facts.fencing_token().value()) {
-                    Ok(token) => token,
-                    Err(err) => panic!(
-                        "client defect: the attempt meta fencing token {} does not fit i64: {err}",
-                        facts.fencing_token().value()
-                    ),
-                };
+                let fencing_token = fencing_token_number(facts.fencing_token());
                 AttemptMeta {
                     task_run_id: Some(facts.task_id().to_string()),
                     task_name,
@@ -171,11 +153,14 @@ impl CoreAttempt {
             handle,
             meta,
             cancel_signal,
-            stop_slot,
+            async_run,
         }
     }
 
-    /// Build from a `TestRuntime` stand-in `AttemptView`.
+    /// Build from a `TestRuntime` stand-in `AttemptView`. Call it where the
+    /// core calls the stand-in: a stand-in that runs as an inline step is there
+    /// in the run of its step, and the attempt takes the cancel signal of that
+    /// run.
     pub fn from_view(handle: AttemptHandle, view: &AttemptView) -> Self {
         Self {
             handle,
@@ -189,13 +174,24 @@ impl CoreAttempt {
                 worker_id: None,
                 retention_class_id: (view.retention_class_id != 0)
                     .then_some(view.retention_class_id),
-                fencing_token: Some(i64::from(view.attempt)),
+                fencing_token: Some(fencing_token_number(view.fencing_token())),
                 origin: Some(view.origin.clone()),
                 root_origin: Some(view.root_origin.clone()),
             },
-            cancel_signal: None,
-            stop_slot: StopSlot::default(),
+            cancel_signal: run_cancel_signal().ok(),
+            async_run: None,
         }
+    }
+}
+
+/// The number of the fencing token `token`. A token that does not fit is a defect: it is never cut or replaced.
+fn fencing_token_number(token: FencingToken) -> i64 {
+    match i64::try_from(token.value()) {
+        Ok(number) => number,
+        Err(err) => panic!(
+            "client defect: the attempt meta fencing token {} does not fit i64: {err}",
+            token.value()
+        ),
     }
 }
 
@@ -311,40 +307,44 @@ impl CoreAttempt {
         }
     }
 
-    fn stop_requested(&self) -> bool {
-        if self.stop_slot.get().is_some() {
-            return true;
-        }
-        if let Some(sig) = &self.cancel_signal {
-            if sig.is_cancelled() {
-                return true;
-            }
-        }
-        matches!(run_stop_request(), RunStopRequest::Requested { .. })
-    }
-
-    fn stop_cause(&self) -> Option<&'static str> {
-        if let Some((cause, _)) = self.stop_slot.get() {
-            return Some(cancel_cause_name(cause));
-        }
-        match run_stop_request() {
-            RunStopRequest::Requested { cause, .. } => Some(cancel_cause_name(cause)),
+    /// The stop request that reached the attempt: the name of its cause, and
+    /// the time at which it reached the run, in microseconds since the Unix
+    /// epoch. `None` while no stop reached it.
+    ///
+    /// It reads the cancel signal of the run, so every thread and task of the
+    /// body gets the same answer, and a cancel or a deadline that comes after
+    /// the notice of a worker drain replaces that notice.
+    fn stop_request(&self) -> Option<(&'static str, i64)> {
+        let signal = self.cancel_signal.as_ref()?;
+        match signal.stop_request() {
+            RunStopRequest::Requested {
+                cause,
+                requested_at,
+            } => Some((cancel_cause_name(cause), requested_at.timestamp_micros())),
             RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
         }
     }
 
-    fn stop_requested_at_us(&self) -> Option<i64> {
-        if let Some((_, at)) = self.stop_slot.get() {
-            return Some(at);
-        }
-        if let Some(sig) = &self.cancel_signal {
-            if let Some(at) = sig.requested_at() {
-                return Some(at.timestamp_micros());
-            }
-        }
-        match run_stop_request() {
-            RunStopRequest::Requested { requested_at, .. } => Some(requested_at.timestamp_micros()),
-            RunStopRequest::NotRequested | RunStopRequest::NotInARun => None,
+    /// The body returned a value or an error: ask the core whether the end
+    /// path of the run, the encode of the result, may run. Call it before the
+    /// encode, for a blocking body on its own thread.
+    ///
+    /// - `"ENTERED"`: the body returned first. The deadline of the run does
+    ///   not apply from now on.
+    /// - `"ALREADY_STOPPED"`: the deadline or a stop ended the run before. The
+    ///   core drops what the body returned, so nothing is encoded.
+    ///
+    /// The stand-in of a queued task has no run: nothing ends it before its
+    /// return. An async stand-in that runs as an inline step gets `"ENTERED"`
+    /// after a stop too, and the core drops what it returned.
+    fn enter_end_path(&self) -> &'static str {
+        let entry = match &self.async_run {
+            Some(run) => Ok(run.enter_end_path()),
+            None => enter_end_path(),
+        };
+        match entry {
+            Ok(EndPathEntry::Latched) | Err(EndPathRefused::NotInARun) => "ENTERED",
+            Ok(EndPathEntry::AlreadyStopped { cause: _ }) => "ALREADY_STOPPED",
         }
     }
 

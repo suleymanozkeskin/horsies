@@ -256,6 +256,15 @@ optional_value!(
     "The command has no reason."
 );
 
+/// The reason of an end request.
+#[derive(Debug, Clone, PartialEq, Eq, horsies_core_derive::EventSchema)]
+pub enum EndRequestReasonNotice {
+    /// The reason that the request gave.
+    Given { value: ReasonText },
+    /// The value codec of the app erased the reason with the key of the run.
+    Erased,
+}
+
 /// A typed run id: a task run or a workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, horsies_core_derive::EventSchema)]
 pub enum RunRefNotice {
@@ -526,7 +535,7 @@ pub enum WorkflowRunNotice {
     EndRequested {
         run: Uuid,
         window_ends_at: DateTime<Utc>,
-        reason: ReasonText,
+        reason: EndRequestReasonNotice,
     },
     /// A step took a signal.
     SignalConsumed {

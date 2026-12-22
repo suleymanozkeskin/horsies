@@ -2826,7 +2826,7 @@ fn graph_build_refused_detail(problems: &[GraphValidationProblem]) -> Quarantine
     QuarantineDetail::graph_build_refused(
         problems
             .iter()
-            .map(|problem| DetailProblem::new(problem.code(), &format!("{problem:?}"))),
+            .map(|problem| DetailProblem::new(problem.code(), &problem.to_string())),
     )
 }
 

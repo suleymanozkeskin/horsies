@@ -107,6 +107,29 @@ fn every_command_applies_exactly_in_the_states_whose_allowed_commands_name_it() 
 }
 
 #[test]
+fn a_version_move_of_a_graph_run_is_refused_as_a_graph_run_until_the_run_ended() {
+    let moved = WorkflowRunCommandAction::MoveToVersion { version: 2 };
+    for standing in standings() {
+        let expected = match standing {
+            RunStanding::Ended { state, ended_at } => {
+                CommandDecision::Refuse(CommandRefusal::RunAlreadyEnded { state, ended_at })
+            }
+            RunStanding::Active
+            | RunStanding::Paused
+            | RunStanding::Quarantined(_)
+            | RunStanding::QuarantinedWhilePaused(_)
+            | RunStanding::Ending { .. }
+            | RunStanding::QuarantinedWhileEnding { .. } => CommandDecision::RefuseGraphRun,
+        };
+        assert_eq!(
+            super::decide::decide(moved, &standing, WorkflowForm::Graph),
+            expected,
+            "{standing:?}"
+        );
+    }
+}
+
+#[test]
 fn each_command_moves_the_run_to_the_state_of_the_table() {
     let q = quarantine(7);
     let cases = [
@@ -164,6 +187,7 @@ fn an_unblock_and_a_resume_go_to_the_state_that_the_quarantine_was_entered_from(
         CommandDecision::Apply(transition) => transition.state_after(),
         other @ (CommandDecision::AlreadyInTargetState(_)
         | CommandDecision::Refuse(_)
+        | CommandDecision::RefuseGraphRun
         | CommandDecision::CheckVersionMove { .. }) => {
             panic!("{action:?} in {standing:?}: {other:?}")
         }

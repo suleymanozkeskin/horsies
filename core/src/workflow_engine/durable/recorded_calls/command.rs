@@ -42,7 +42,7 @@ use super::{
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{
-    cancel_task_run_in_tx, validate_task_run_cancel, CancelScope, CancelTaskRunError,
+    cancel_task_run_in_tx, check_cancel_reason, CancelScope, CancelTaskRunError,
     CancelTaskRunOutcome, TaskRunCancel,
 };
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
@@ -55,7 +55,7 @@ use crate::workflow_engine::durable::replay::{compute_durable_input_digest, Repl
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::lifecycle::{
-    run_command_locked_in_tx, validate_command, CommandAnswer, CommandError, CommandIssuer,
+    check_command_arguments, run_command_locked_in_tx, CommandAnswer, CommandError, CommandIssuer,
     CommandOutcome, CommandRefusal, NoWriteAnswer, StoredAnswer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
@@ -166,8 +166,9 @@ impl DurableContext {
     /// Commands another workflow run as a recorded command (step kind 7):
     /// pause, resume, unblock, fail, cancel or a version move.
     ///
-    /// Errors: an invalid reason ([`DurableBodyError::InvalidCall`], nothing
-    /// recorded); a lost fence; a failed statement (nothing committed).
+    /// Errors: an invalid reason or version ([`DurableBodyError::InvalidCall`];
+    /// the call takes no step number, so each replay gives the same answer); a
+    /// lost fence; a failed statement (nothing committed).
     pub async fn command_workflow_run(
         &mut self,
         target: WorkflowRunLocation,
@@ -186,6 +187,9 @@ impl DurableContext {
         action: WorkflowRunCommandAction,
         reason: &str,
     ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
+        check_command_arguments(action, reason).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
+        })?;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
@@ -228,9 +232,6 @@ impl DurableContext {
                     },
                     action,
                 };
-                validate_command(&command).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
-                })?;
                 let outcome = run_command_locked_in_tx(&mut tx, self.log, &command, deadline).await;
                 recorded_command_of(&command, outcome)?
             }
@@ -439,6 +440,8 @@ impl DurableContext {
         scope: CancelScope,
         reason: &str,
     ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        check_cancel_reason(reason)
+            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err)))?;
         let target_id = target.task_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
@@ -479,9 +482,6 @@ impl DurableContext {
                         step_seq,
                     },
                 };
-                validate_task_run_cancel(&cancel).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err))
-                })?;
                 let (outcome, _writes) =
                     cancel_task_run_in_tx(&mut tx, self.log, &cancel, deadline)
                         .await

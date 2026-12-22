@@ -2,9 +2,9 @@
 //!
 //! - Isolated: one task at a time; the parent holds the deadline. A body
 //!   that returns while work it started with `spawn_in_run` is alive sends
-//!   `body_returned`; the child waits 1 s for that work, aborts it in
-//!   rounds, writes the marker and sends `left_work_ended`, or sends
-//!   `left_work_stuck` for work that did not stop.
+//!   `body_returned`; the child waits the cancel grace of the task for that
+//!   work, aborts it in rounds, writes the marker and sends
+//!   `left_work_ended`, or sends `left_work_stuck` for work that did not stop.
 //! - Shared async: up to `seats` async bodies at once on the child's
 //!   runtime. At the deadline the run's cancel signal fires and
 //!   `deadline_fired` is sent; the run ends as a timeout whatever its body
@@ -46,9 +46,10 @@
 //! end path stopped.
 //!
 //! The operator cancel of a run (`cancel_run`, protocol version 4): the
-//! cancel statement has moved the row to history and recorded the attempt
-//! as `CANCELLED`. The child fires the run's cancel signal with the
-//! operator cause, and the run ends cancelled whatever the body returns:
+//! cancel statement left a stop request on the entry of the attempt, and the
+//! run ends when the child reports it. The child fires the run's cancel
+//! signal with the operator cause, and the run ends cancelled whatever the
+//! body returns:
 //!
 //! - A cancel that comes before the body starts (while the start write is
 //!   in flight) is kept; the body does not start, and the end is cancelled
@@ -66,8 +67,8 @@
 //! - Shared thread: `cancel_fired`; the thread runs on, and its return ends
 //!   the run cancelled. A deadline that fired first keeps the timeout.
 //! - A cancel of a run that the child does not run (its end and the cancel
-//!   crossed) is ignored. No run marker is written for a cancelled run: its
-//!   row is in history.
+//!   crossed) is ignored. The child writes nothing for a cancelled run: the
+//!   worker writes its end.
 //!
 //! Work that a body starts with plain `tokio::spawn` is not tracked; work
 //! started with `spawn_in_run` belongs to the run (`run_work`).
@@ -702,7 +703,8 @@ pub(super) async fn isolated_body(
 }
 
 /// `run_cancelled` for the isolated run of task `task_id`, whose start write
-/// returned at `started_at`. No marker is written: the row is in history.
+/// returned at `started_at`. The child writes nothing: the worker writes the
+/// end of the run.
 async fn send_run_cancelled(
     context: &HostContext,
     task_id: Uuid,
@@ -1690,8 +1692,8 @@ impl PollWatch {
 
     /// The `loop_blocked` frame of a host loop that has not turned for
     /// `blocked_ms`, not counting the end-path time that the host
-    /// bracketed. The culprit is the run of the held task while that run is
-    /// in flight on a seat; else no run is named.
+    /// bracketed. The culprit is the run of the held task, or the held
+    /// wake-up, while it is in flight on a seat; else none is named.
     pub(super) fn host_loop_frame(&self, blocked_ms: u64, culprit: HostCulprit) -> ChildFrame {
         let culprit = match culprit {
             HostCulprit::Unknown => LoopCulprit::Unknown,
@@ -1702,6 +1704,18 @@ impl PollWatch {
                     WatchedOccupant::Run(_) | WatchedOccupant::WakeUp { .. } => None,
                 })
                 .map_or(LoopCulprit::Unknown, LoopCulprit::Run),
+            HostCulprit::WakeUp(held) => lock_runs(&self.runs)
+                .iter()
+                .find_map(|(dispatch, watched)| match watched.occupant {
+                    WatchedOccupant::WakeUp { workflow_run_id } if workflow_run_id == held => {
+                        Some(LoopCulprit::WakeUp {
+                            dispatch: *dispatch,
+                            workflow_run_id,
+                        })
+                    }
+                    WatchedOccupant::Run(_) | WatchedOccupant::WakeUp { .. } => None,
+                })
+                .unwrap_or(LoopCulprit::Unknown),
         };
         ChildFrame::LoopBlocked(LoopBlockedFrame {
             culprit,
@@ -2287,8 +2301,8 @@ impl RunGate {
     /// first; the deadline now loses its step ([`Self::fire_deadline`]), and
     /// a stop moves the gate to an end-path stop. `AlreadyStopped`: the
     /// deadline or a stop came first, and its frame is queued. A second call
-    /// answers `Latched` while the end path runs, and the stop that ended it
-    /// after a stop.
+    /// answers `Latched` while the end path runs and after the run recorded
+    /// the return, and the stop that ended the end path after a stop.
     pub(super) fn enter_end_path(&self) -> EndPathEntry {
         match self.0.compare_exchange(
             GATE_RUNNING,
@@ -2296,7 +2310,7 @@ impl RunGate {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
-            Ok(_) | Err(GATE_END_PATH) => EndPathEntry::Latched,
+            Ok(_) | Err(GATE_END_PATH | GATE_RETURNED) => EndPathEntry::Latched,
             Err(GATE_DEADLINE_FIRED) => EndPathEntry::AlreadyStopped {
                 cause: CancelCause::Deadline,
             },
