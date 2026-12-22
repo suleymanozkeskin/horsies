@@ -45,6 +45,7 @@ use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPag
 
 use super::time_text::{
     optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
+    workflow_run_text,
 };
 
 /// A stored value as a view shows it: its size, or its erasure. The value
@@ -584,6 +585,15 @@ pub(crate) fn segment_fill_warning(
         steps_used,
         step_limit: i32::try_from(limit).unwrap_or(i32::MAX),
     })
+}
+
+/// The wait line of a run whose open child step runs the quarantined child
+/// `child`, with the child in the API text form of a run id.
+pub(crate) fn quarantined_child_wait(
+    child: Uuid,
+) -> Result<String, crate::text_forms::TextFormError> {
+    let child = workflow_run_text(child)?;
+    Ok(format!("waiting on a quarantined child run {child}"))
 }
 
 /// One wake-up that ended of a workflow run.

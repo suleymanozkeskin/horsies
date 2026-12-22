@@ -41,17 +41,18 @@ use crate::core::history::reads::{
 };
 use crate::core::task::TaskRunOrigin;
 use crate::workflow_engine::quarantine::list::{
-    list_quarantined_runs, QuarantinedRunCursor, QuarantinedRunListRequest, ReasonFilter,
-    VersionFilter,
+    first_quarantined_of, list_quarantined_runs, QuarantinedRunCursor, QuarantinedRunListRequest,
+    ReasonFilter, VersionFilter,
 };
 
 use super::app::WebState;
 use super::codec::WebPresenceCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::view::{
-    graph_nodes, quarantine_page, segment_fill_warning, task_page, workflow_page, PageView,
-    PublishedValueView, QuarantineEntryView, RunLimitView, ScheduleView, TaskDetailView,
-    TaskRunView, WakeUpTurnView, WorkflowDetailView, WorkflowRunView, WAKE_UP_TURNS_MAXIMUM,
+    graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, task_page,
+    workflow_page, PageView, PublishedValueView, QuarantineEntryView, RunLimitView, ScheduleView,
+    TaskDetailView, TaskRunView, WakeUpTurnView, WorkflowDetailView, WorkflowRunView,
+    WAKE_UP_TURNS_MAXIMUM,
 };
 use super::worker_facts::list_run_limit_names;
 
@@ -298,29 +299,20 @@ async fn list_workflows(
     Ok(Json(workflow_page(&page, cursor)))
 }
 
-/// The first open child step of `steps` whose child run is quarantined.
+/// The child run of the first open child step of `steps` whose child run is
+/// quarantined: one read for all of them.
 async fn quarantined_child(
     pool: &crate::db::CorePool,
     steps: &[WorkflowStepRecord],
-    codec: &WebPresenceCodec,
 ) -> Result<Option<Uuid>, ApiError> {
-    for step in steps {
-        if step.state.is_terminal() {
-            continue;
-        }
-        let Some(child_id) = step.child_workflow_run_id else {
-            continue;
-        };
-        let read = read_workflow_run(pool, LOG, child_id, None, Some(codec))
-            .await
-            .map_err(|error| workflow_read_error(&error))?;
-        if let WorkflowReadOutcome::Found(child) = read {
-            if child.run.state.is_quarantined() {
-                return Ok(Some(child_id));
-            }
-        }
-    }
-    Ok(None)
+    let open_children: Vec<Uuid> = steps
+        .iter()
+        .filter(|step| !step.state.is_terminal())
+        .filter_map(|step| step.child_workflow_run_id)
+        .collect();
+    first_quarantined_of(pool, LOG, &open_children)
+        .await
+        .map_err(|error| ApiError::from_broker("quarantined child read", &error))
 }
 
 /// The wake-up turns of a run, at most one page, and whether the page cut.
@@ -387,9 +379,12 @@ async fn workflow_detail(
         },
     )
     .await?;
-    let child = quarantined_child(pool, &step_records, &codec).await?;
+    let child = quarantined_child(pool, &step_records).await?;
     let mut run = WorkflowRunView::from(&detail);
-    run.wait_summary = child.map(|id| format!("waiting on a quarantined child run {id}"));
+    run.wait_summary = child
+        .map(quarantined_child_wait)
+        .transpose()
+        .map_err(|error| ApiError::stored_row("child run id", &error))?;
     run.segment_fill_warning = segment_fill_warning(&detail, &step_records, &state.segment_limits);
     Ok(Json(WorkflowDetailView {
         run,

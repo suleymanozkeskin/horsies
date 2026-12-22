@@ -56,3 +56,6 @@ mod fleet_tests;
 
 #[cfg(test)]
 mod read_suite_tests;
+
+#[cfg(test)]
+mod run_detail_tests;
