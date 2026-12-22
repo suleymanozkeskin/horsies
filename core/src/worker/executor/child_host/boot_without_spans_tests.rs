@@ -63,6 +63,7 @@ fn init_of(child_kind: ChildKind, endpoint: &str) -> InitFrame {
         start_hook: StartHookLimit::NoStartHook,
         stored_value_limit: StoredValueLimitBytes::new(1_048_576)
             .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: NoticeForwarding::NotForwarded,
         ended_spans: WorkerEndedSpans::MakeSpans {

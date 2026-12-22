@@ -202,6 +202,8 @@ fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Fou
         ),
         worker_site.location(),
     );
+}
+
 /// The problem of an OTLP trace endpoint to which no span can be sent. A
 /// process with no worker has it too: a client exports the spans of its calls.
 pub(crate) fn telemetry_problems(config: &ClientConfigData, found: &mut Found) {
