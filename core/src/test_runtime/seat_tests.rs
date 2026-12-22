@@ -24,7 +24,8 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::tests::{
-    app_call, definitions_with_echo, idle, registered_async, runtime_with, send_echo, ECHO,
+    app_call, definitions_with_echo, idle, registered_async, runtime_with, send_echo, BodyLimits,
+    ECHO,
 };
 use super::*;
 use crate::broker::registries::ExecutionMode;
@@ -41,13 +42,20 @@ use crate::worker::executor::child_host::{
 };
 
 /// A timeout of one second and a grace of half a second.
-const ONE_SECOND: &str = r#"{"timeout_micros": 1000000, "cancel_grace_micros": 500000}"#;
+const ONE_SECOND: BodyLimits = BodyLimits {
+    timeout: Duration::from_secs(1),
+    cancel_grace: Duration::from_millis(500),
+};
 /// A timeout of one second and a grace that no body of these tests uses up.
-const ONE_SECOND_LONG_GRACE: &str =
-    r#"{"timeout_micros": 1000000, "cancel_grace_micros": 10000000}"#;
+const ONE_SECOND_LONG_GRACE: BodyLimits = BodyLimits {
+    timeout: Duration::from_secs(1),
+    cancel_grace: Duration::from_secs(10),
+};
 /// A timeout that no body of these tests reaches, and a grace of one second.
-pub(super) const LONG_TIMEOUT: &str =
-    r#"{"timeout_micros": 60000000, "cancel_grace_micros": 1000000}"#;
+pub(super) const LONG_TIMEOUT: BodyLimits = BodyLimits {
+    timeout: Duration::from_secs(60),
+    cancel_grace: Duration::from_secs(1),
+};
 /// The longest wait of a test for what it expects.
 const WAIT: Duration = Duration::from_secs(20);
 /// The input of each run, and the output of a body that returns.
@@ -159,9 +167,9 @@ struct OneTask {
 }
 
 impl OneTask {
-    async fn with(mode: ExecutionMode, options: &str, body: RegisteredTask) -> Self {
+    async fn with(mode: ExecutionMode, limits: BodyLimits, body: RegisteredTask) -> Self {
         let database = TestDatabase::create_empty().await;
-        let inputs = definitions_with_echo(mode, options, body);
+        let inputs = definitions_with_echo(mode, limits, body);
         let runtime = runtime_with(inputs, &database).await;
         Self { database, runtime }
     }
@@ -516,6 +524,21 @@ async fn a_body_that_runs_on_after_its_child_ended_makes_no_call() {
     task.close().await;
 }
 
+/// Gives the sent run `run` the stored options `{}`, which name no timeout.
+async fn store_no_timeout(database: &TestDatabase, run: Uuid) {
+    let changed = database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_task_options o SET options = convert_to('{}', 'UTF8') \
+             FROM horsies.horsies_task_runs t \
+             WHERE t.id = $1 AND o.options_id = t.options_id",
+            &[&run],
+        )
+        .await
+        .expect("change the stored options");
+    assert_eq!(changed, 1, "the run has its stored options");
+}
+
 /// The stored options of a shared async task hold no timeout: a worker runs no
 /// body of it, and neither does the runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -526,9 +549,12 @@ async fn a_task_whose_stored_options_no_seat_can_use_ends_without_its_body() {
         seen.store(true, Ordering::SeqCst);
         async {}
     }));
-    let task = OneTask::with(ExecutionMode::SharedAsync, "{}", body).await;
+    let task = OneTask::with(ExecutionMode::SharedAsync, LONG_TIMEOUT, body).await;
+    let run = send_echo(&task.runtime, INPUT).await;
+    store_no_timeout(&task.database, run).await;
+    idle(&task.runtime).await;
     assert_eq!(
-        task.run_once().await,
+        end_of(&task.database, run).await,
         End::failed(SeatEndCode::BodyEnded, "WORKER_SERIALIZATION_ERROR")
     );
     assert!(!ran.load(Ordering::SeqCst), "no body ran");

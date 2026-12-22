@@ -27,6 +27,7 @@ use crate::broker::registries::{
     WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::WorkflowRunState;
+use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
@@ -84,32 +85,34 @@ pub(super) const FLOW_OUTPUT: &[u8] = br#"{"done":true}"#;
 pub(super) const SLEEP_LENGTH: Duration = Duration::from_secs(3_600);
 const STEPS: u32 = 200;
 
-/// The stored options of the queued tasks of the fixture: a task on a shared
-/// seat needs its timeout, and an async one its cancel grace.
-const SEAT_OPTIONS: &str = r#"{"timeout_micros": 30000000, "cancel_grace_micros": 1000000}"#;
-
-/// A queued task that runs on a child of `mode`, with the stored options
-/// `options`.
-fn queued_task(name: &str, mode: ExecutionMode, options: &str) -> TaskDeclaration {
-    TaskDeclaration {
-        name: name.to_owned(),
-        placement: TaskPlacement::Queued {
+fn task(name: &str, kind: TaskKind) -> TaskDeclaration {
+    let placement = match kind {
+        TaskKind::Queued => TaskPlacement::Queued {
             queue_name: "default".to_owned(),
-            execution_mode: mode,
+            execution_mode: ExecutionMode::SharedAsync,
             run_limit: None,
             retention: Some(RetentionKind::Period { days: 14 }),
         },
-        options: TaskOptionsSpec::from_encoded(options.as_bytes().to_vec()),
+        TaskKind::DatabaseStep => TaskPlacement::DatabaseStep,
+    };
+    TaskDeclaration {
+        name: name.to_owned(),
+        placement,
+        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
         published_value_names: Vec::new(),
     }
 }
 
-fn database_step(name: &str) -> TaskDeclaration {
+/// The blocking task: it runs on a thread of the blocking pool.
+fn blocking_task() -> TaskDeclaration {
     TaskDeclaration {
-        name: name.to_owned(),
-        placement: TaskPlacement::DatabaseStep,
-        options: TaskOptionsSpec::from_encoded(b"{}".to_vec()),
-        published_value_names: Vec::new(),
+        placement: TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: ExecutionMode::SharedThread,
+            run_limit: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
+        },
+        ..task(BLOCKING, TaskKind::Queued)
     }
 }
 
@@ -230,14 +233,6 @@ fn version_declarations() -> Vec<WorkflowVersionDeclaration> {
     versions
 }
 
-/// The task [`ECHO`] on a child of `mode`, with the stored options `options`.
-fn echo_task(mode: ExecutionMode, options: &str) -> TaskDeclaration {
-    TaskDeclaration {
-        published_value_names: vec![PUBLISHED_VALUE.to_owned()],
-        ..queued_task(ECHO, mode, options)
-    }
-}
-
 fn app() -> AppDefinitions {
     AppDefinitions {
         queues: Vec::new(),
@@ -252,11 +247,14 @@ fn app() -> AppDefinitions {
             scope: RunLimitScope::WholeLimit,
         }],
         tasks: vec![
-            echo_task(ExecutionMode::SharedAsync, SEAT_OPTIONS),
-            queued_task(FAIL_TASK, ExecutionMode::SharedAsync, SEAT_OPTIONS),
-            queued_task(BLOCKING, ExecutionMode::SharedThread, SEAT_OPTIONS),
-            queued_task(HOOK_TASK, ExecutionMode::SharedAsync, SEAT_OPTIONS),
-            database_step(WRITE_STEP),
+            TaskDeclaration {
+                published_value_names: vec![PUBLISHED_VALUE.to_owned()],
+                ..task(ECHO, TaskKind::Queued)
+            },
+            task(FAIL_TASK, TaskKind::Queued),
+            blocking_task(),
+            task(HOOK_TASK, TaskKind::Queued),
+            task(WRITE_STEP, TaskKind::DatabaseStep),
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
@@ -823,32 +821,6 @@ pub(super) fn definitions() -> TestRuntimeInputs {
 }
 
 pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
-    definitions_of(&app(), texts)
-}
-
-/// The definitions of the fixture with the task [`ECHO`] on a child of `mode`,
-/// with the stored options `options` and the body `body`.
-pub(super) fn definitions_with_echo(
-    mode: ExecutionMode,
-    options: &str,
-    body: RegisteredTask,
-) -> TestRuntimeInputs {
-    let mut app = app();
-    app.tasks.retain(|task| task.name != ECHO);
-    app.tasks.push(echo_task(mode, options));
-    let mut inputs = definitions_of(&app, HookTexts::default());
-    let _own_body = inputs.code.tasks.unregister(ECHO);
-    inputs
-        .code
-        .tasks
-        .register(ECHO, body)
-        .expect("the echo task has no other body");
-    inputs
-}
-
-/// The inputs of a runtime with the declarations of `app` and the bodies of the
-/// fixture, whose hook bodies write to `texts`.
-fn definitions_of(app: &AppDefinitions, texts: HookTexts) -> TestRuntimeInputs {
     let mut database_steps = BTreeMap::new();
     database_steps.insert(
         RegisteredName::new(WRITE_STEP.to_owned()).expect("a name"),
@@ -864,9 +836,59 @@ fn definitions_of(app: &AppDefinitions, texts: HookTexts) -> TestRuntimeInputs {
     };
     TestRuntimeInputs::new(
         ClientFamily::Rust,
-        crate::check::DeclaredDefinitions::widened_for_test(app),
+        crate::check::DeclaredDefinitions::widened_for_test(&app()),
         code,
     )
+}
+
+/// How long the body of a task runs at most, and how long it has to stop.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BodyLimits {
+    pub(super) timeout: Duration,
+    pub(super) cancel_grace: Duration,
+}
+
+/// The definitions of the fixture with the task [`ECHO`] on a child of `mode`,
+/// with the limits `limits` and the body `body`. A thread seat takes no cancel
+/// grace.
+pub(super) fn definitions_with_echo(
+    mode: ExecutionMode,
+    limits: BodyLimits,
+    body: RegisteredTask,
+) -> TestRuntimeInputs {
+    let mut inputs = definitions();
+    for task in &mut inputs.definitions.tasks {
+        if task.name == ECHO {
+            limit_task(task, mode, limits);
+        }
+    }
+    let _own_body = inputs.code.tasks.unregister(ECHO);
+    inputs
+        .code
+        .tasks
+        .register(ECHO, body)
+        .expect("the echo task has no other body");
+    inputs
+}
+
+/// Puts the queued task `task` on a child of `mode` with the limits `limits`.
+fn limit_task(task: &mut DeclaredTask, mode: ExecutionMode, limits: BodyLimits) {
+    let DeclaredTaskPlacement::Queued {
+        execution_mode,
+        cancel_grace,
+        ..
+    } = &mut task.placement
+    else {
+        panic!("the task {} is a queued task", task.name);
+    };
+    *execution_mode = mode;
+    *cancel_grace = match mode {
+        ExecutionMode::Isolated | ExecutionMode::SharedAsync => {
+            DeclaredCancelGrace::Microseconds(DeclaredNumber::microseconds_of(limits.cancel_grace))
+        }
+        ExecutionMode::SharedThread => DeclaredCancelGrace::NotSet,
+    };
+    task.timeout_micros = DeclaredNumber::microseconds_of(limits.timeout);
 }
 
 /// A runtime on a fresh empty database.
