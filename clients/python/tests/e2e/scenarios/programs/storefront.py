@@ -150,11 +150,13 @@ def _app(name: str, relay_wake: horsies.RelayWake) -> horsies.AsyncHorsies:
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
-    if name == 'app_poll':
-        return _app('txn02-poll', horsies.RelayWake.poll(POLL_EVERY))
-    if name == 'app_listen':
-        return _app('txn02-listen', horsies.RelayWake.listen_on_database_url())
-    if name == 'app_listen_on_session_url':
-        session_url = environment.required_variable(SESSION_URL_VARIABLE)
-        return _app('txn02-listen-session', horsies.RelayWake.listen_on_session_url(session_url))
-    raise AttributeError(name)
+    match name:
+        case 'app_poll':
+            return _app('txn02-poll', horsies.RelayWake.poll(POLL_EVERY))
+        case 'app_listen':
+            return _app('txn02-listen', horsies.RelayWake.listen_on_database_url())
+        case 'app_listen_on_session_url':
+            session_url = environment.required_variable(SESSION_URL_VARIABLE)
+            return _app('txn02-listen-session', horsies.RelayWake.listen_on_session_url(session_url))
+        case _:
+            raise AttributeError(name)
