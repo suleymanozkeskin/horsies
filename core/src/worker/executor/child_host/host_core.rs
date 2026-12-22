@@ -22,6 +22,11 @@
 //! line and exits with its own code [`ENGINE_PANICKED_EXIT_CODE`] (84); the
 //! worker settles the wake-up, and every other occupant, by the exit of the
 //! child.
+//!
+//! A shared child whose seat panics outside the body of its task run ends in the
+//! same way ([`CoreStopCause::TaskSeat`]), with [`CORE_STOPPED_EXIT_CODE`] (80):
+//! the run has no end that the child could report, and its seat is never free
+//! again.
 
 use std::fmt;
 use std::sync::Arc;
@@ -120,13 +125,26 @@ impl CoreStopEnd {
     }
 }
 
-/// Why a child ends itself after its queued frames: its core stopped
-/// ([`CORE_STOPPED_EXIT_CODE`]), or the workflow engine of a wake-up
-/// panicked ([`ENGINE_PANICKED_EXIT_CODE`]).
+/// The seat of a task run panicked outside the body of the run, whose own panic
+/// is an end of its task: a defect of the core, or of a client that the seat
+/// calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TaskSeatPanic {
+    pub(super) task_id: Uuid,
+    /// The panic message, or a fixed text for a payload that is not text.
+    pub(super) cause: String,
+}
+
+/// Why a child ends itself after its queued frames: its core stopped or a seat
+/// of a task run panicked ([`CORE_STOPPED_EXIT_CODE`]), or the workflow engine of
+/// a wake-up panicked ([`ENGINE_PANICKED_EXIT_CODE`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CoreStopCause {
     /// A run met the stopped host core.
     HostCore(CoreStopEnd),
+    /// The seat of a task run panicked outside its body. No end of the run was
+    /// sent; the worker settles it as an occupant of the exit of the child.
+    TaskSeat(TaskSeatPanic),
     /// The workflow engine of a wake-up panicked outside the wake-up's body
     /// (the body's own panic is caught in the engine): a defect of the
     /// core. No end of the wake-up was committed or sent; the worker
@@ -139,6 +157,11 @@ impl CoreStopCause {
     pub(super) fn line(&self) -> String {
         match self {
             Self::HostCore(end) => end.line(),
+            Self::TaskSeat(panic) => format!(
+                "The seat of task {} panicked outside the body of the task ({}); the child ends \
+                 itself with exit code {CORE_STOPPED_EXIT_CODE}",
+                panic.task_id, panic.cause,
+            ),
             Self::WakeUpEngine(panic) => format!(
                 "The workflow engine of the wake-up of workflow run {} (claim generation {}) \
                  panicked outside its body ({}); the child ends itself with exit code \

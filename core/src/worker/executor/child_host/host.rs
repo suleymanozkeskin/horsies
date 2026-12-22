@@ -223,7 +223,8 @@ pub enum ChildHostExit {
     /// after a `boot_failed` frame that names the cause.
     ChildHookFailed,
     /// The core of the child stopped: a run met the stopped host core
-    /// ([`HostCoreWatch`]); the frames queued before are written: exit 80.
+    /// ([`HostCoreWatch`]), or the seat of a run panicked outside its body; the
+    /// frames queued before are written: exit 80.
     CoreStopped,
     /// The workflow engine of a wake-up panicked outside its body; the
     /// frames queued before are written: exit 84.

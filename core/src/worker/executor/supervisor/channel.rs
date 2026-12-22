@@ -23,6 +23,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use super::exit::{ChildExit, ExitState, ReapedExit};
 use super::notice_route::NoticeRoute;
@@ -32,10 +33,10 @@ use super::relay::{
 };
 use super::spawner::{wait_for_exit, ChildId, KillOutcome, SpawnedChild, SpawnerHandle};
 use crate::worker::executor::protocol::{
-    decode_child_frame, encode_parent_frame, AttemptReply, AttemptReplyFrame, ChildFrame,
-    ChildFrameRefusal, DispatchNumber, EncodedFrame, FrameEncodeError, FrameOverBound, FrameReader,
-    MalformedFrame, ParentFrame, ProcessId, ReceivedProtocol, RunLease, RunRef, MAX_BODY_BYTES,
-    MAX_META_BYTES,
+    decode_child_frame, encode_parent_frame, encode_waited_parent_frame, AttemptReply,
+    AttemptReplyFrame, ChildFrame, ChildFrameRefusal, DispatchNumber, EncodedFrame, EndWork,
+    FrameEncodeError, FrameOverBound, FrameReader, MalformedFrame, ParentFrame, ProcessId,
+    ReceivedProtocol, RunLease, RunRef, MAX_BODY_BYTES, MAX_META_BYTES,
 };
 
 /// After an EOF, the wait for the child's exit before it is killed.
@@ -176,8 +177,8 @@ pub enum SendFailure {
 }
 
 /// The frames that one seat of a child holds in the mailbox at most: the 4
-/// frames of the stop and the end of its run, and one `end_progress` frame
-/// (the inbox keeps one per run: [`enqueue`]).
+/// frames of the stop and the end of its run, and one progress frame of its end
+/// path (the inbox keeps one per run: [`enqueue`]).
 const MAILBOX_FRAMES_PER_SEAT: usize = 5;
 /// The frames of the child as a whole that the mailbox holds besides those of
 /// its seats.
@@ -229,10 +230,10 @@ enum Violation {
     },
     /// A call of the attempt relay that the child may not make.
     Relay(RelayViolation),
-    /// An `end_progress` frame of a run whose count is not larger than the
-    /// count of the frame queued before it.
+    /// A progress frame of the end path of a run whose count is not larger than
+    /// the count of the frame queued before it.
     EndProgressNotGrowing {
-        run: RunRef,
+        run: ProgressRun,
     },
 }
 
@@ -264,42 +265,61 @@ struct Inbox {
     reception: Reception,
 }
 
+/// The run whose end path a progress frame counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgressRun {
+    /// A run on a seat of a shared child (`end_progress`).
+    Shared(RunRef),
+    /// The run of a task in an isolated child (`isolated_end_path`).
+    Isolated { task_id: Uuid },
+}
+
 /// What the inbox did with a decoded frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Enqueued {
     Queued,
-    /// An `end_progress` frame that took the place of the queued one of its
-    /// run: only the count changed.
+    /// A progress frame that took the place of the queued one of its run: only
+    /// the count changed.
     Merged,
     /// The inbox holds its bound; the frame was not queued.
     Full,
-    /// An `end_progress` frame whose count is not larger than the count of
-    /// the queued frame of its run; the frame was not queued.
-    ProgressNotGrowing(RunRef),
+    /// A progress frame whose count is not larger than the count of the queued
+    /// frame of its run; the frame was not queued.
+    ProgressNotGrowing(ProgressRun),
+}
+
+/// How a frame names the run that it is about: by its dispatch in a shared
+/// child, by its task in an isolated child, which runs one task at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameRun {
+    Dispatch(DispatchNumber),
+    Task(Uuid),
 }
 
 /// The run that a frame is about, when it is about one run.
-fn dispatch_of(frame: &ChildFrame) -> Option<DispatchNumber> {
+fn run_of(frame: &ChildFrame) -> Option<FrameRun> {
     match frame {
-        ChildFrame::SharedResult(result) => Some(result.run.dispatch),
+        ChildFrame::SharedResult(result) => Some(FrameRun::Dispatch(result.run.dispatch)),
         ChildFrame::DeadlineFired(run)
         | ChildFrame::SecondCancel(run)
-        | ChildFrame::CancelFired(run) => Some(run.dispatch),
-        ChildFrame::RunStuck(stuck) => Some(stuck.run.dispatch),
-        ChildFrame::LeftoverCancel(cancel) => Some(cancel.run.dispatch),
-        ChildFrame::LeftoverStuck(stuck) => Some(stuck.run.dispatch),
-        ChildFrame::EndProgress(progress) => Some(progress.run.dispatch),
-        ChildFrame::WakeUpEnded(ended) => ended.dispatch,
-        ChildFrame::WakeUpEndNotWritten(not_written) => not_written.dispatch,
-        ChildFrame::WakeUpStuck(stuck) => stuck.dispatch,
+        | ChildFrame::CancelFired(run) => Some(FrameRun::Dispatch(run.dispatch)),
+        ChildFrame::RunStuck(stuck) => Some(FrameRun::Dispatch(stuck.run.dispatch)),
+        ChildFrame::LeftoverCancel(cancel) => Some(FrameRun::Dispatch(cancel.run.dispatch)),
+        ChildFrame::LeftoverStuck(stuck) => Some(FrameRun::Dispatch(stuck.run.dispatch)),
+        ChildFrame::EndProgress(progress) => Some(FrameRun::Dispatch(progress.run.dispatch)),
+        ChildFrame::WakeUpEnded(ended) => ended.dispatch.map(FrameRun::Dispatch),
+        ChildFrame::WakeUpEndNotWritten(not_written) => {
+            not_written.dispatch.map(FrameRun::Dispatch)
+        }
+        ChildFrame::WakeUpStuck(stuck) => stuck.dispatch.map(FrameRun::Dispatch),
+        ChildFrame::Result(result) => Some(FrameRun::Task(result.task_id)),
+        ChildFrame::BodyReturned(returned) => Some(FrameRun::Task(returned.task_id)),
+        ChildFrame::LeftWorkEnded(ended) => Some(FrameRun::Task(ended.task_id)),
+        ChildFrame::LeftWorkStuck(stuck) => Some(FrameRun::Task(stuck.task_id)),
+        ChildFrame::RunCancelled(cancelled) => Some(FrameRun::Task(cancelled.task_id)),
+        ChildFrame::IsolatedEndPath(end_path) => Some(FrameRun::Task(end_path.task_id)),
         ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)
-        | ChildFrame::Result(_)
-        | ChildFrame::BodyReturned(_)
-        | ChildFrame::LeftWorkEnded(_)
-        | ChildFrame::LeftWorkStuck(_)
-        | ChildFrame::RunCancelled(_)
-        | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::NoticeEvents(_)
         | ChildFrame::AttemptCall(_)
@@ -322,21 +342,22 @@ fn push_within_bound(
     }
 }
 
-/// Queue a decoded frame. An `end_progress` frame whose run has an
-/// `end_progress` frame as its last queued frame takes the place of that
-/// frame, with the larger count: the frame keeps its place, so the frames of
-/// the run keep their order, and a run holds one progress frame at most. A
-/// count that is not larger is refused. Every other frame, and an
-/// `end_progress` frame behind another frame of its run, is queued at the
-/// back while the inbox is below its bound.
+/// Queue a decoded frame. A progress frame (`end_progress`, or
+/// `isolated_end_path` of an isolated child) whose run has a progress frame as
+/// its last queued frame takes the place of that frame, with the larger count:
+/// the frame keeps its place, so the frames of the run keep their order, and a
+/// run holds one progress frame at most. A count that is not larger is refused.
+/// Every other frame, and a progress frame behind another frame of its run, is
+/// queued at the back while the inbox is below its bound.
 pub(super) fn enqueue(
     frames: &mut VecDeque<ChildFrame>,
     frame: ChildFrame,
     bound: MailboxBound,
 ) -> Enqueued {
-    let new = match frame {
-        ChildFrame::EndProgress(new) => new,
-        other @ (ChildFrame::Ready(_)
+    let run = match &frame {
+        ChildFrame::EndProgress(new) => FrameRun::Dispatch(new.run.dispatch),
+        ChildFrame::IsolatedEndPath(new) => FrameRun::Task(new.task_id),
+        ChildFrame::Ready(_)
         | ChildFrame::BootFailed(_)
         | ChildFrame::Result(_)
         | ChildFrame::BodyReturned(_)
@@ -350,30 +371,48 @@ pub(super) fn enqueue(
         | ChildFrame::RunStuck(_)
         | ChildFrame::LeftoverCancel(_)
         | ChildFrame::LeftoverStuck(_)
-        | ChildFrame::IsolatedEndPath(_)
         | ChildFrame::LoopBlocked(_)
         | ChildFrame::HandlerStats(_)
         | ChildFrame::NoticeEvents(_)
         | ChildFrame::WakeUpEnded(_)
         | ChildFrame::WakeUpEndNotWritten(_)
         | ChildFrame::WakeUpStuck(_)
-        | ChildFrame::AttemptCall(_)) => return push_within_bound(frames, other, bound),
+        | ChildFrame::AttemptCall(_) => return push_within_bound(frames, frame, bound),
     };
     let last_of_run = frames
         .iter_mut()
         .rev()
-        .find(|queued| dispatch_of(queued) == Some(new.run.dispatch));
-    match last_of_run {
-        Some(ChildFrame::EndProgress(queued)) if queued.run == new.run => {
-            match new.work > queued.work {
-                true => {
-                    queued.work = new.work;
-                    Enqueued::Merged
-                }
-                false => Enqueued::ProgressNotGrowing(new.run),
-            }
+        .find(|queued| run_of(queued) == Some(run));
+    let merged = match (last_of_run, &frame) {
+        (Some(ChildFrame::EndProgress(queued)), ChildFrame::EndProgress(new))
+            if queued.run == new.run =>
+        {
+            let run = ProgressRun::Shared(new.run);
+            Some(merge_count(&mut queued.work, new.work, run))
         }
-        Some(_) | None => push_within_bound(frames, ChildFrame::EndProgress(new), bound),
+        (Some(ChildFrame::IsolatedEndPath(queued)), ChildFrame::IsolatedEndPath(new)) => {
+            let run = ProgressRun::Isolated {
+                task_id: new.task_id,
+            };
+            Some(merge_count(&mut queued.work, new.work, run))
+        }
+        (Some(_) | None, _) => None,
+    };
+    match merged {
+        Some(enqueued) => enqueued,
+        None => push_within_bound(frames, frame, bound),
+    }
+}
+
+/// Gives the queued progress frame of `run`, whose count is `queued`, the count
+/// `new` when it is larger.
+fn merge_count(queued: &mut EndWork, new: EndWork, run: ProgressRun) -> Enqueued {
+    match new > *queued {
+        true => {
+            *queued = new;
+            Enqueued::Merged
+        }
+        false => Enqueued::ProgressNotGrowing(run),
     }
 }
 
@@ -1044,16 +1083,24 @@ impl ChildChannel {
     /// Send one frame, bounded by [`FRAME_WRITE_BOUND`]. A body up to
     /// [`JOINED_WRITE_BODY_BYTES`] goes in one write with its header; a
     /// larger one in a write of its own, so it is not copied.
+    ///
+    /// The run lease that a frame carries counts from this call: the time that
+    /// the frame waits for the socket is taken from it. So the wait never makes
+    /// the lease of the child reach past the window of the worker, as in a
+    /// renewal ([`RunLeaseLine::renew`]).
     pub async fn send(&mut self, frame: &ParentFrame) -> Result<(), SendFailure> {
-        let encoded = encode_parent_frame(frame).map_err(SendFailure::Encode)?;
+        let asked_at = Instant::now();
         let written = async {
             let mut writer = self.writer.lock().await;
-            write_frame(&mut writer, &encoded).await
+            let encoded = encode_waited_parent_frame(frame, asked_at.elapsed())
+                .map_err(SendFailure::Encode)?;
+            write_frame(&mut writer, &encoded)
+                .await
+                .map_err(|error| SendFailure::Write(error.kind()))
         };
         match tokio::time::timeout(FRAME_WRITE_BOUND, written).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(SendFailure::Write(error.kind())),
-            Err(_) => Err(SendFailure::TimedOut),
+            Ok(sent) => sent,
+            Err(_elapsed) => Err(SendFailure::TimedOut),
         }
     }
 
@@ -1110,16 +1157,29 @@ impl ChildChannel {
         }
     }
 
+    /// The next frame that is in the inbox now. It waits for nothing, and it
+    /// gives no verdict. For a wait that another event ended: a frame that came
+    /// before the event is not lost.
+    pub fn frame_at_hand(&mut self) -> Option<ChildFrame> {
+        self.shared.lock().frames.pop_front()
+    }
+
     /// Wait for the next frame, or for a verdict that none will come.
     /// `None` waits until a frame or a loss. One waiter at a time: the slot
     /// task that owns this child.
+    ///
+    /// The end of `bound` gets one more look at the child: the wait can be
+    /// polled after both a frame and the end of the bound came, and the frame
+    /// wins.
     pub async fn await_frame(&mut self, bound: Option<Duration>) -> FrameWait {
         let until = bound.map(|bound| Instant::now() + bound);
+        let mut bound_passed = false;
         loop {
             match self.observe() {
                 Observed::Frame(frame) => return FrameWait::Frame(frame),
                 Observed::Exited => return self.verdict_after_exit().await,
                 Observed::ChannelEnded(end) => return self.channel_lost(end).await,
+                Observed::Nothing if bound_passed => return FrameWait::Expired,
                 Observed::Nothing => {}
             }
             let shared = Arc::clone(&self.shared);
@@ -1137,7 +1197,7 @@ impl ChildChannel {
                         return FrameWait::Lost(self.lost(LossCause::SpawnerStopped, ChildExit::ExitUnknown));
                     }
                 }
-                () = expired => return FrameWait::Expired,
+                () = expired => bound_passed = true,
             }
         }
     }
@@ -1344,6 +1404,13 @@ impl ChildChannel {
     pub async fn dispose_lost(self) -> ChildExit {
         let _ = self.kill_group().await;
         self.dispose().await
+    }
+
+    /// The write half of the socket, for a test that holds it while a frame is
+    /// sent.
+    #[cfg(test)]
+    pub(super) fn writer_for_test(&self) -> SharedWriter {
+        Arc::clone(&self.writer)
     }
 
     /// Write raw bytes to the child, for tests of the reader rules.

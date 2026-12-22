@@ -1,7 +1,8 @@
-//! The reply of a relayed call on the socket of its child: a reply waits for
-//! the socket as long as the writers before it hold it, and a child that does
-//! not take a reply in time is killed. The children are real processes; the
-//! line of each is a socket pair of the test.
+//! The frames that wait for the socket of a child. The reply of a relayed call
+//! waits as long as the writers before it hold the socket, and a child that does
+//! not take it in time is killed. A run frame carries the lease that is left at
+//! its write. The children are real processes; the socket of each is a socket
+//! pair of the test.
 
 #![deny(
     clippy::too_many_lines,
@@ -12,6 +13,7 @@
     clippy::unused_result_ok
 )]
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,10 +24,12 @@ use tokio::net::UnixStream;
 use super::channel::WriterLine;
 use super::relay::ReplyNotSent;
 use super::*;
+use crate::events::{AttemptNumber, MaxRetries, QueueName, RunTrace};
 use crate::operations::wire::WireReply;
 use crate::worker::executor::protocol::{
-    decode_parent_frame, parse_header, AttemptCallId, AttemptReply, AttemptReplyFrame, ParentFrame,
-    HEADER_BYTES,
+    decode_parent_frame, parse_header, AttemptCallId, AttemptReply, AttemptReplyFrame,
+    CancelGraceMicros, IsolatedWork, ParentFrame, RunFrame, RunLease, RunLeaseMicros, RunWorkflow,
+    TaskInputText, HEADER_BYTES, MIN_CANCEL_GRACE_MICROS,
 };
 
 const TEST_WAIT: Duration = Duration::from_secs(10);
@@ -37,6 +41,10 @@ const SOCKET_HOLD: Duration = Duration::from_secs(1);
 /// bytes than a socket buffer holds.
 const MAX_FILL_WRITES: usize = 16_384;
 const FILL_CHUNK_BYTES: usize = 4_096;
+/// The lease of the worker when a test sends a run frame, and how long the frame
+/// waits for the socket: less than the bound of its send.
+const LEASE_MICROS: u64 = 20_000_000;
+const LEASE_WAIT: Duration = Duration::from_secs(8);
 
 /// A child that sleeps and reads nothing.
 async fn sleeping_child(spawner: &Spawner) -> SpawnedChild {
@@ -80,9 +88,9 @@ fn reply_frame() -> AttemptReplyFrame {
     AttemptReplyFrame::new(call_id, &answer())
 }
 
-/// The reply that comes next on `stream`.
-async fn next_reply(stream: &mut UnixStream) -> AttemptReply {
-    let frame = tokio::time::timeout(TEST_WAIT, async {
+/// The frame that comes next on `stream`.
+async fn next_frame(stream: &mut UnixStream) -> ParentFrame {
+    tokio::time::timeout(TEST_WAIT, async {
         let mut header = [0_u8; HEADER_BYTES];
         let _read = stream.read_exact(&mut header).await.expect("the header");
         let sizes = parse_header(header).expect("a header within its bounds");
@@ -93,7 +101,12 @@ async fn next_reply(stream: &mut UnixStream) -> AttemptReply {
         decode_parent_frame(&meta, body).expect("the frame decodes")
     })
     .await
-    .expect("the frame arrives in time");
+    .expect("the frame arrives in time")
+}
+
+/// The reply that comes next on `stream`.
+async fn next_reply(stream: &mut UnixStream) -> AttemptReply {
+    let frame = next_frame(stream).await;
     let ParentFrame::AttemptReply(reply) = frame else {
         panic!("the line writes replies: {frame:?}");
     };
@@ -120,6 +133,79 @@ async fn a_child_that_does_not_take_a_reply_in_time_is_killed() {
         ChildExit::Reaped(ReapedExit::KilledBySignal(libc::SIGKILL)),
         "the child that takes no reply is killed"
     );
+    let _report = spawner.stop(TEST_WAIT);
+}
+
+/// The frame of an isolated run, sent with the lease [`LEASE_MICROS`].
+fn run_frame() -> ParentFrame {
+    let task_id = uuid::Uuid::from_u128(7);
+    ParentFrame::Run {
+        run: RunFrame {
+            task_id,
+            task_name: "app.tasks.waits".to_owned(),
+            queue_name: QueueName::cut("default"),
+            attempt: AttemptNumber::SMALLEST,
+            max_retries: MaxRetries::SMALLEST,
+            worker_id: 1,
+            claim_generation: 1,
+            begun_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+            retention_class_id: 1,
+            tree_root: task_id,
+            operation_chain_root: task_id,
+            lineage: crate::core::task::AttemptLineage::of_plain_send(),
+            origin: 1,
+            workflow: RunWorkflow::NotInWorkflow,
+            work: IsolatedWork::Run {
+                cancel_grace_micros: CancelGraceMicros::new(MIN_CANCEL_GRACE_MICROS)
+                    .expect("a cancel grace"),
+            },
+            trace: RunTrace::NoCarrier,
+            input: TaskInputText::new("{}".to_owned()),
+        },
+        run_lease: RunLease::Until {
+            remaining_micros: RunLeaseMicros::new(LEASE_MICROS).expect("a lease"),
+        },
+    }
+}
+
+/// The child counts the lease of a run frame from the time at which it reads the
+/// frame. So the frame carries what is left of the lease once it has the socket:
+/// a lease of the time before would let a run go on after its worker stopped.
+#[tokio::test]
+async fn a_run_frame_that_waited_for_the_socket_carries_the_lease_that_is_left() {
+    let spawner = Spawner::start().expect("the spawner starts");
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("a socket pair");
+    let mut child = sleeping_child(&spawner).await;
+    child.socket = ours;
+    let mut channel = ChildChannel::attach(
+        child,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+    )
+    .expect("the socket joins the runtime");
+    theirs.set_nonblocking(true).expect("a socket of the test");
+    let mut theirs = UnixStream::from_std(theirs).expect("a socket of the test");
+    let writer_before = channel.writer_for_test().lock_owned().await;
+    tokio::time::pause();
+
+    let frame = run_frame();
+    let mut sent = Box::pin(channel.send(&frame));
+    assert!(futures::poll!(sent.as_mut()).is_pending(), "it waits");
+    tokio::time::advance(LEASE_WAIT).await;
+    drop(writer_before);
+    assert_eq!(sent.await, Ok(()));
+    tokio::time::resume();
+
+    let ParentFrame::Run { run_lease, .. } = next_frame(&mut theirs).await else {
+        panic!("the channel wrote the run frame");
+    };
+    let left = run_lease.remaining().expect("the lease is enforced");
+    assert!(
+        left <= Duration::from_micros(LEASE_MICROS) - LEASE_WAIT,
+        "the lease does not count the wait for the socket: {left:?}"
+    );
+    let _exit = channel.dispose_lost().await;
     let _report = spawner.stop(TEST_WAIT);
 }
 

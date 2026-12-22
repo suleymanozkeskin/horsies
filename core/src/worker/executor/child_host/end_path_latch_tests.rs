@@ -204,6 +204,16 @@ fn a_step_that_finds_a_stop_gives_its_cause() {
     assert_eq!(signal.end_work(), work(3));
 }
 
+/// The signal of a thread run does not latch its end path, so it keeps the
+/// advice of a draining worker. That is no stop: what the body returned is kept.
+#[test]
+fn a_step_in_a_draining_worker_continues() {
+    let signal = RunCancelSignal::new();
+    assert_eq!(signal.fire(CancelCause::WorkerDraining), Fire::Won);
+    assert_eq!(signal.end_path_step(3), EndPathStep::Continue);
+    assert_eq!(signal.end_work(), work(3));
+}
+
 /// The count stays at the bound of the protocol.
 #[test]
 fn the_work_count_stays_at_the_bound() {
@@ -626,6 +636,40 @@ async fn the_ticker_of_a_thread_run_sets_no_entry_after_a_stop_reached_the_end_p
     tokio::task::yield_now().await;
 
     assert_eq!(queued.count(), 0);
+}
+
+/// The advice of a draining worker does not end the ticker: the worker waits for
+/// the result of a body that returned, and without progress it would kill the
+/// child at the backstop of the run.
+#[tokio::test(start_paused = true)]
+async fn the_ticker_of_a_thread_run_goes_on_in_a_draining_worker() {
+    let (writer, mut queued) = FrameWriter::without_thread(LANES_BOUND);
+    let signal = RunCancelSignal::new();
+    let ticker = std::sync::Arc::new(ProgressTicker::new(
+        tokio::runtime::Handle::current(),
+        writer.clone(),
+        run(1),
+        signal.clone(),
+    ));
+    let _step = signal.end_path_step(2);
+    ticker.start();
+    tokio::task::yield_now().await;
+    assert_eq!(signal.fire(CancelCause::WorkerDraining), Fire::Won);
+    for _turn in 0..TURNS_FOR_A_TASK {
+        tokio::task::yield_now().await;
+    }
+
+    tokio::time::advance(END_PROGRESS_INTERVAL).await;
+    for _turn in 0..TURNS_FOR_A_TASK {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(
+        queued.count(),
+        1,
+        "the worker reads the progress of the run"
+    );
+    assert_eq!(queued.take().await, progress_frame(1, 2));
 }
 
 /// A stop ends the ticker at once: the clock is paused and never advances, so

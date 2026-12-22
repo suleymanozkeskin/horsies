@@ -727,6 +727,16 @@ fn signal_state_of(word: u64) -> SignalState {
     }
 }
 
+/// The time at which the stop in the stored signal value `word` reached the run.
+/// Pure.
+fn stop_time_of(word: u64) -> DateTime<Utc> {
+    let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
+        unreachable!("the stop time of a fired signal fits an i64: {outside}")
+    });
+    DateTime::<Utc>::from_timestamp_micros(micros)
+        .unwrap_or_else(|| unreachable!("the stop time {micros} of a fired signal is a time"))
+}
+
 impl RunCancelSignal {
     /// A signal that has not fired, for one run.
     pub(crate) fn new() -> Self {
@@ -786,30 +796,22 @@ impl RunCancelSignal {
         let word = self.shared.state.load(Ordering::Acquire);
         match signal_state_of(word) {
             SignalState::NotFired | SignalState::EndPath => None,
-            SignalState::Fired { cause: _ } => {
-                let micros = i64::try_from(word >> STATE_BITS).unwrap_or_else(|outside| {
-                    unreachable!("the stop time of a fired signal fits an i64: {outside}")
-                });
-                Some(
-                    DateTime::<Utc>::from_timestamp_micros(micros).unwrap_or_else(|| {
-                        unreachable!("the stop time {micros} of a fired signal is a time")
-                    }),
-                )
-            }
+            SignalState::Fired { cause: _ } => Some(stop_time_of(word)),
         }
     }
 
-    /// The stop request that fired this signal: its first cause and the time it reached the run. Pure read.
+    /// The stop request that fired this signal: its first cause and the time it
+    /// reached the run. Both come from one read of the signal: between two reads
+    /// another stop can take the place of a worker drain, or the end path of the
+    /// run can. Pure read.
     pub fn stop_request(&self) -> RunStopRequest {
-        match (self.state(), self.requested_at()) {
-            (SignalState::Fired { cause }, Some(requested_at)) => RunStopRequest::Requested {
+        let word = self.shared.state.load(Ordering::Acquire);
+        match signal_state_of(word) {
+            SignalState::Fired { cause } => RunStopRequest::Requested {
                 cause,
-                requested_at,
+                requested_at: stop_time_of(word),
             },
-            (SignalState::Fired { cause: _ }, None) => {
-                unreachable!("a signal that fired holds the time of its stop")
-            }
-            (SignalState::NotFired | SignalState::EndPath, _) => RunStopRequest::NotRequested,
+            SignalState::NotFired | SignalState::EndPath => RunStopRequest::NotRequested,
         }
     }
 
@@ -974,7 +976,9 @@ impl RunCancelSignal {
     /// Add `work` to the end-path work of the run, saturating at
     /// [`END_WORK_BOUND`], then read the run's stop. The work bound makes a
     /// count that does not grow impossible to exceed; a count at the bound
-    /// stays there.
+    /// stays there. The advice of a draining worker
+    /// ([`CancelCause::WorkerDraining`]) stops no end path: what the body
+    /// returned is kept.
     pub(super) fn end_path_step(&self, work: u64) -> EndPathStep {
         let _before =
             self.shared
@@ -983,8 +987,12 @@ impl RunCancelSignal {
                     Some(count.saturating_add(work).min(END_WORK_BOUND))
                 });
         match self.state() {
+            SignalState::NotFired
+            | SignalState::EndPath
+            | SignalState::Fired {
+                cause: CancelCause::WorkerDraining,
+            } => EndPathStep::Continue,
             SignalState::Fired { cause } => EndPathStep::Stopped { cause },
-            SignalState::NotFired | SignalState::EndPath => EndPathStep::Continue,
         }
     }
 
@@ -2979,6 +2987,44 @@ mod stop_request_tests {
             assert_eq!(signal.requested_at(), Some(at()));
         })
         .await;
+    }
+
+    /// How often a reader and a latch meet in the test below.
+    const LATCHES_BESIDE_A_READER: u32 = 2_000;
+
+    /// A helper thread of a body reads the stop request of its draining worker
+    /// while the body returns and its end path takes the place of the drain. Each
+    /// read gives the whole request, or none.
+    #[test]
+    fn a_stop_request_that_is_read_while_the_end_path_latches_is_answered() {
+        for latch in 0..LATCHES_BESIDE_A_READER {
+            let signal = RunCancelSignal::new();
+            assert_eq!(signal.fire_at(CancelCause::WorkerDraining, at()), Fire::Won);
+            let drain = RunStopRequest::Requested {
+                cause: CancelCause::WorkerDraining,
+                requested_at: at(),
+            };
+            let reads = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let reader =
+                    scope.spawn(|| loop {
+                        match signal.stop_request() {
+                            RunStopRequest::NotRequested => return,
+                            request @ (RunStopRequest::Requested { .. }
+                            | RunStopRequest::NotInARun) => assert_eq!(request, drain),
+                        }
+                        reads.store(true, Ordering::Release);
+                    });
+                while !reads.load(Ordering::Acquire) && !reader.is_finished() {
+                    std::hint::spin_loop();
+                }
+                assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
+                assert!(
+                    reader.join().is_ok(),
+                    "latch {latch}: the read has an answer"
+                );
+            });
+        }
     }
 
     #[tokio::test]

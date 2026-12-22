@@ -17,9 +17,10 @@
 //!    [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`] ([`WorkerAttemptCalls`]), on
 //!    batch checkouts, which cannot take the connections that the worker pool
 //!    keeps free.
-//! 4. Orphans: the parent runs each call to its end. A reply for a child that
-//!    exited, or for a run that ended, is dropped and logged. A write call
-//!    commits or not as one transaction.
+//! 4. Orphans: a call whose run ends while it waits for its place never runs
+//!    ([`RelayEnd::RunEndedFirst`]). The parent runs each call that has its place
+//!    to its end. A reply for a child that exited, or for a run that ended, is
+//!    dropped and logged. A write call commits or not as one transaction.
 //! 5. The socket: a reply waits for the writers before it, and it is written
 //!    or its child ends. A child that does not take the frame within the write
 //!    bound is killed ([`ReplyNotSent::Stalled`]).
@@ -44,10 +45,11 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::ClientFamily;
 use crate::caught_future::caught;
@@ -63,16 +65,32 @@ use crate::worker::executor::protocol::{
     ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
 };
 
-/// The future of one relayed call that the parent runs.
-pub type AttemptCallFuture<'a> = Pin<Box<dyn Future<Output = AttemptReply> + Send + 'a>>;
+/// How a relayed call ended in the parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelayEnd {
+    /// The call ran: the reply for the child.
+    Reply(AttemptReply),
+    /// The run of the call ended while the call waited for its place: nothing
+    /// ran.
+    RunEndedFirst,
+}
+
+/// The future of one relayed call in the parent.
+pub type AttemptCallFuture<'a> = Pin<Box<dyn Future<Output = RelayEnd> + Send + 'a>>;
 
 /// The runner of the relayed calls of a worker.
 pub trait AttemptCalls: Send + Sync {
     /// Runs `call` as the attempt `attempt` and gives the reply for the
     /// child. It never fails: a refusal of the operation is a reply, and a
     /// defect that the call or the parent met is [`AttemptReply::ParentDefect`]
-    /// after the runner logged it.
-    fn run(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptCallFuture<'_>;
+    /// after the runner logged it. A call that waits for its place when
+    /// `run_ended` is cancelled does not run.
+    fn run(
+        &self,
+        attempt: QueuedAttempt,
+        call: WireCall,
+        run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_>;
 }
 
 /// What a channel does with an `attempt_call` frame of its child.
@@ -98,7 +116,8 @@ impl std::fmt::Debug for AttemptRoute {
 struct Admitted {
     attempt: QueuedAttempt,
     in_flight: AtomicUsize,
-    ended: AtomicBool,
+    /// Cancelled when the run ends.
+    ended: CancellationToken,
 }
 
 /// The runs that the parent holds on one child, by occupant.
@@ -121,7 +140,7 @@ impl Admissions {
         let admitted = Arc::new(Admitted {
             attempt,
             in_flight: AtomicUsize::new(0),
-            ended: AtomicBool::new(false),
+            ended: CancellationToken::new(),
         });
         let _replaced = self.lock().insert(occupant, Arc::clone(&admitted));
         Admission {
@@ -151,7 +170,7 @@ pub struct Admission {
 
 impl Drop for Admission {
     fn drop(&mut self) {
-        self.admitted.ended.store(true, Ordering::SeqCst);
+        self.admitted.ended.cancel();
         let mut held = self.admissions.lock();
         let still_this = held
             .get(&self.occupant)
@@ -348,12 +367,30 @@ impl<L: ReplyLine> RunningCall<L> {
     async fn run(self, call: AttemptCallFrame) {
         let call_id = call.call_id;
         let task_id = call.occupant.task_id();
-        let reply = self
+        let end = self
             .runner
-            .run(self.admitted.attempt, call.into_call())
+            .run(
+                self.admitted.attempt,
+                call.into_call(),
+                self.admitted.ended.clone(),
+            )
             .await;
         let _done = self.admitted.in_flight.fetch_sub(1, Ordering::SeqCst);
-        if self.admitted.ended.load(Ordering::SeqCst) {
+        let reply = match end {
+            RelayEnd::Reply(reply) => reply,
+            RelayEnd::RunEndedFirst => {
+                tracing::warn!(
+                    pid = self.pid,
+                    task_run_id = %task_id,
+                    attempt = self.admitted.attempt.fence.attempt,
+                    call_id = call_id.get(),
+                    "the run of a relayed call ended while the call waited for its place; \
+                     nothing ran",
+                );
+                return;
+            }
+        };
+        if self.admitted.ended.is_cancelled() {
             tracing::warn!(
                 pid = self.pid,
                 task_run_id = %task_id,
@@ -380,7 +417,8 @@ impl<L: ReplyLine> RunningCall<L> {
 /// The runner of a worker: its calls run on the pool of the worker parent,
 /// under a semaphore of [`relay_places`] places: at most
 /// [`ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER`], and never more than the batch
-/// work of the pool may hold. A call waits for a place and fails nothing.
+/// work of the pool may hold. A call waits for a place and fails nothing; the
+/// end of its run ends the wait.
 pub struct WorkerAttemptCalls {
     connected: Arc<Connected>,
     family: ClientFamily,
@@ -420,10 +458,22 @@ impl WorkerAttemptCalls {
         self.permits.available_permits()
     }
 
-    async fn run_one(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptReply {
-        let Ok(_place) = self.permits.acquire().await else {
+    async fn run_one(
+        &self,
+        attempt: QueuedAttempt,
+        call: WireCall,
+        run_ended: CancellationToken,
+    ) -> RelayEnd {
+        // The end of the run is asked first: a call whose place comes free with
+        // the end of its run does not run.
+        let place = tokio::select! {
+            biased;
+            () = run_ended.cancelled() => return RelayEnd::RunEndedFirst,
+            place = self.permits.acquire() => place,
+        };
+        let Ok(_place) = place else {
             tracing::error!("the semaphore of the relayed calls is closed");
-            return AttemptReply::ParentDefect;
+            return RelayEnd::Reply(AttemptReply::ParentDefect);
         };
         let handle = AttemptHandle::direct(
             CallOrigin::Attempt(attempt),
@@ -432,7 +482,7 @@ impl WorkerAttemptCalls {
         )
         .serving_app(self.app.clone());
         match caught(run_attempt_wire(call, &handle, self.family)).await {
-            Ok(reply) => AttemptReply::Reply(reply),
+            Ok(reply) => RelayEnd::Reply(AttemptReply::Reply(reply)),
             Err(panicked) => {
                 tracing::error!(
                     task_run_id = %attempt.fence.task_run_id,
@@ -440,14 +490,19 @@ impl WorkerAttemptCalls {
                     defect = %panicked.0,
                     "a relayed call ended in a defect; the child gets a parent defect",
                 );
-                AttemptReply::ParentDefect
+                RelayEnd::Reply(AttemptReply::ParentDefect)
             }
         }
     }
 }
 
 impl AttemptCalls for WorkerAttemptCalls {
-    fn run(&self, attempt: QueuedAttempt, call: WireCall) -> AttemptCallFuture<'_> {
-        Box::pin(self.run_one(attempt, call))
+    fn run(
+        &self,
+        attempt: QueuedAttempt,
+        call: WireCall,
+        run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_> {
+        Box::pin(self.run_one(attempt, call, run_ended))
     }
 }

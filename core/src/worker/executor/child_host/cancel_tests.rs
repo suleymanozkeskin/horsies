@@ -1197,6 +1197,75 @@ async fn a_shared_async_cancel_before_the_body_keeps_the_body_from_starting() {
     assert_eq!(log.starts(), 0);
 }
 
+/// How far another task of the runtime moves the clock in
+/// [`ReturnsBeforeALateSeat`]: past the deadline of the run.
+const PAST_THE_DEADLINE: Duration = Duration::from_micros(2 * SHORT_TIMEOUT_MICROS);
+/// How many runs return before a late seat: a seat that picks the return or the
+/// deadline at random does not take the return each time.
+const LATE_SEAT_RUNS: u64 = 64;
+
+/// An async body that returns at once. The runtime is busy: before it polls the
+/// seat of the run again, another task takes the time past the deadline.
+struct ReturnsBeforeALateSeat;
+
+impl AsyncTaskFn for ReturnsBeforeALateSeat {
+    fn execute(&self, _args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        Box::pin(async move {
+            let _other_task = tokio::spawn(tokio::time::advance(PAST_THE_DEADLINE));
+            returns_one()
+        })
+    }
+}
+
+/// The end of the run `number` on a seat of a shared async child, whose deadline
+/// is the smallest one.
+async fn end_of_a_seat_run(context: HostContext, number: u64) -> SeatEnd {
+    let (task_id, begun_at) = begun_attempt();
+    let run = RunRef {
+        dispatch: dispatch(number),
+        task_id,
+    };
+    let frame = shared_run_frame(run, begun_at, async_work(SHORT_TIMEOUT_MICROS));
+    let (end, _started, _after) = super::seats::async_seat_run(
+        &context,
+        &PollWatch::without_thread(Instant::now()),
+        &frame,
+        &super::seats::facts_of(&frame),
+        super::seats::AsyncSeatWork::Task {
+            timeout: TaskTimeoutMicros::new(SHORT_TIMEOUT_MICROS).expect("timeout"),
+            grace: CancelGraceMicros::new(SHORT_GRACE_MICROS).expect("grace"),
+        },
+        super::run_work::RunCancelSignal::new(),
+    )
+    .await;
+    end
+}
+
+/// A body that returned before its deadline has its result, also when its seat
+/// is polled only after the deadline.
+///
+/// The runtime has one thread and reads its timers after each task that it
+/// polls. So it polls the body, then the task that moves the clock past the
+/// deadline, and then the seat: the return and the deadline are both there.
+#[test]
+fn a_body_that_returned_in_time_has_its_result_when_its_seat_is_polled_after_the_deadline() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .event_interval(1)
+        .build()
+        .expect("a runtime starts");
+    runtime.block_on(async {
+        let (context, _child) = context_with(async_task(ReturnsBeforeALateSeat));
+        for number in 1..=LATE_SEAT_RUNS {
+            let end = tokio::spawn(end_of_a_seat_run(context.clone(), number))
+                .await
+                .expect("the seat does not panic");
+            assert!(matches!(end, SeatEnd::Finished(_)), "run {number}: {end:?}");
+        }
+    });
+}
+
 /// Host-held work past the grace after the deadline: `second_cancel`, each
 /// round asks the work to stop with the deadline cause, `run_stuck` names
 /// the work, and the run keeps its seat until the host ends the work; the

@@ -575,6 +575,22 @@ impl RunLease {
             Self::NotEnforced => None,
         }
     }
+
+    /// The lease that is left once `waited` more passed: less by that time, and
+    /// never below 0. Pure.
+    fn after(self, waited: Duration) -> Self {
+        match self {
+            Self::Until { remaining_micros } => {
+                let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+                let left = remaining_micros.get().saturating_sub(waited);
+                match RunLeaseMicros::new(left) {
+                    Some(remaining_micros) => Self::Until { remaining_micros },
+                    None => unreachable!("a shorter lease is within the bound of its frame"),
+                }
+            }
+            Self::NotEnforced => Self::NotEnforced,
+        }
+    }
 }
 
 /// Run one already-begun workflow wake-up in a child process (isolated or shared seat).
@@ -1240,6 +1256,16 @@ fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
 /// Encode a parent frame. `Err`: the metadata or the input is over a bound
 /// of the header; nothing is sent then.
 pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    encode_waited_parent_frame(frame, Duration::ZERO)
+}
+
+/// [`encode_parent_frame`] for a frame that waited for `waited` since it was
+/// made: its run lease, if it carries one, has that time less, so the child
+/// never counts a longer lease than its worker has.
+pub fn encode_waited_parent_frame(
+    frame: &ParentFrame,
+    waited: Duration,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
     match frame {
         ParentFrame::Init(init) => pack(
             &ParentWire::Init {
@@ -1277,7 +1303,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1300,7 +1326,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1335,7 +1361,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1375,7 +1401,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1420,7 +1446,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
         ),
         ParentFrame::RunLease(lease) => pack(
             &ParentWire::RunLease {
-                lease: run_lease_wire(*lease),
+                lease: run_lease_wire(lease.after(waited)),
             },
             NO_BODY,
         ),

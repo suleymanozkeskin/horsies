@@ -302,11 +302,12 @@ pub use notice_frames::{
 };
 pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{
-    decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
-    ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,
-    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
-    RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
-    SharedWork, StartHookLimit, StoredOptionsRefusal, WakeUpCancelCause, WakeUpFrame,
+    decode_parent_frame, encode_parent_frame, encode_waited_parent_frame, CancelRunCause,
+    CancelTarget, ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool,
+    ChildProgram, DatabaseUrl, EventsFrame, InitFrame, IsolatedChild, IsolatedWork, ParentFrame,
+    ParentFrameRefusal, PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild,
+    SharedRunFrame, SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal,
+    WakeUpCancelCause, WakeUpFrame,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,

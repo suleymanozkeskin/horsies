@@ -304,8 +304,9 @@ impl ProgressTicker {
 }
 
 /// Set the run's progress entries at each interval until `stopped` gives, or
-/// until the signal of the run fires: a stop ends the ticker at once, not at
-/// the next interval.
+/// until a stop fires the signal of the run: a stop ends the ticker at once, not
+/// at the next interval. The advice of a draining worker is no stop: the end path
+/// goes on, and the worker still waits for its progress.
 pub(super) async fn report_until_stopped(
     writer: FrameWriter,
     run: RunRef,
@@ -323,13 +324,17 @@ pub(super) async fn report_until_stopped(
         tokio::select! {
             // A stop, or a dropped sender, ends the ticker.
             _stopped = &mut stopped => return,
-            _cause = signal.fired_cause() => return,
+            _cause = signal.cancelling_cause() => return,
             _tick_time = ticks.tick() => {
                 // The gate of a thread run latches the end path, not its
-                // signal: the signal is not fired until a stop reaches it,
-                // and no progress frame follows a stop.
+                // signal: the signal is not fired until a stop or a drain
+                // reaches it, and no progress frame follows a stop.
                 match signal.state() {
-                    SignalState::NotFired | SignalState::EndPath => {
+                    SignalState::NotFired
+                    | SignalState::EndPath
+                    | SignalState::Fired {
+                        cause: CancelCause::WorkerDraining,
+                    } => {
                         let _report = sender.report(&writer, signal.end_work());
                     }
                     SignalState::Fired { .. } => return,

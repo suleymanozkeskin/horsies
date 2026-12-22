@@ -86,6 +86,21 @@ fn the_wake_up_frames_carry_the_run_span_facts_before_run_lease() {
 }
 
 #[test]
+fn a_wake_up_frame_that_waited_carries_the_lease_that_is_left() {
+    assert_the_wait_is_taken_from_the_lease("run_wake_up", |run_lease| ParentFrame::RunWakeUp {
+        wake_up: wake_up(),
+        run_lease,
+    });
+    assert_the_wait_is_taken_from_the_lease("shared_run_wake_up", |run_lease| {
+        ParentFrame::SharedRunWakeUp {
+            dispatch: DispatchNumber::new(4).unwrap(),
+            wake_up: wake_up(),
+            run_lease,
+        }
+    });
+}
+
+#[test]
 fn a_wake_up_frame_with_a_zero_or_malformed_span_fact_is_refused() {
     let cases: [(&str, &str, Value); 4] = [
         ("zero run span id", "run_span_id", json!(0)),

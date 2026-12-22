@@ -44,7 +44,7 @@ use super::booting::lost_after_kill;
 use super::child_exit::{ChildExitReport, LossTrigger, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
 use super::dispatch::{ExecutionMode, NotRunCause};
-use super::isolated::AfterRun;
+use super::isolated::{first_answer, AfterRun, FirstAnswer};
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
@@ -354,16 +354,15 @@ async fn wait_for_end(
     let key = signals.held.key();
     let mut cancel_sent = false;
     loop {
-        let bound = Some(until.saturating_duration_since(Instant::now()));
         let stopping = async {
             match cancel_sent {
                 true => std::future::pending::<()>().await,
                 false => shared.board.stop.cancelled().await,
             }
         };
-        let waited = tokio::select! {
-            wait = channel.await_frame(bound) => wait,
-            () = shared.board.drain_deadline.cancelled() => return WakeUpWait::DrainDeadline,
+        let first = tokio::select! {
+            biased;
+            first = first_answer(&shared.board, channel, Some(until)) => first,
             () = stopping => {
                 cancel_sent = true;
                 match send_cancel(channel, key).await {
@@ -378,10 +377,11 @@ async fn wait_for_end(
                 }
             }
         };
-        return match waited {
-            FrameWait::Frame(frame) => WakeUpWait::Frame(frame),
-            FrameWait::Lost(lost) => WakeUpWait::Lost(lost),
-            FrameWait::Expired => WakeUpWait::BoundPassed,
+        return match first {
+            FirstAnswer::Wait(FrameWait::Frame(frame)) => WakeUpWait::Frame(frame),
+            FirstAnswer::Wait(FrameWait::Lost(lost)) => WakeUpWait::Lost(lost),
+            FirstAnswer::Wait(FrameWait::Expired) => WakeUpWait::BoundPassed,
+            FirstAnswer::DrainDeadline => WakeUpWait::DrainDeadline,
         };
     }
 }

@@ -19,11 +19,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::channel::{frame_that_fits, ReplyBound};
 use super::relay::{
-    Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
+    Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay, RelayEnd,
     RelayViolation, ReplyLine, ReplyNotSent,
 };
 use crate::core::lifecycle::AttemptFence;
@@ -70,7 +71,12 @@ impl GatedRunner {
 }
 
 impl AttemptCalls for GatedRunner {
-    fn run(&self, attempt: QueuedAttempt, _call: WireCall) -> AttemptCallFuture<'_> {
+    fn run(
+        &self,
+        attempt: QueuedAttempt,
+        _call: WireCall,
+        _run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_> {
         Box::pin(async move {
             self.seen
                 .lock()
@@ -79,7 +85,7 @@ impl AttemptCalls for GatedRunner {
             self.started.fetch_add(1, Ordering::SeqCst);
             let place = self.gate.acquire().await.expect("the gate stays open");
             place.forget();
-            answer()
+            RelayEnd::Reply(answer())
         })
     }
 }

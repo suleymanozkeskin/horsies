@@ -244,7 +244,7 @@ fn code_that_holds_its_thread(kind: WakeUpChild) -> (AppCode, Release) {
 }
 
 /// A database with one begun wake-up of [`FLOW`].
-async fn begun_wake_up() -> (GraphTestHarness, BegunWakeUp) {
+pub(super) async fn begun_wake_up() -> (GraphTestHarness, BegunWakeUp) {
     let flow = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph(FLOW)
@@ -257,7 +257,7 @@ async fn begun_wake_up() -> (GraphTestHarness, BegunWakeUp) {
 
 /// The frame that sends `begun` to a child, with the short times of these
 /// tests.
-fn wake_up_frame(begun: &BegunWakeUp) -> WakeUpFrame {
+pub(super) fn wake_up_frame(begun: &BegunWakeUp) -> WakeUpFrame {
     WakeUpFrame {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
@@ -291,7 +291,7 @@ fn wake_up_frame(begun: &BegunWakeUp) -> WakeUpFrame {
 
 /// The context of a child that runs `code` on the database of `harness`, with
 /// its wake-up bodies in `body_hosting`, and the frames that it writes.
-fn wake_up_context(
+pub(super) fn wake_up_context(
     harness: &GraphTestHarness,
     code: AppCode,
     body_hosting: BodyHosting,

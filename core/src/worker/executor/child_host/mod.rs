@@ -112,6 +112,8 @@ mod result_blocks_tests;
 #[cfg(test)]
 mod run_lease_tests;
 #[cfg(test)]
+mod seat_panic_tests;
+#[cfg(test)]
 mod stop_return_tests;
 #[cfg(test)]
 mod stored_form_vector_tests;

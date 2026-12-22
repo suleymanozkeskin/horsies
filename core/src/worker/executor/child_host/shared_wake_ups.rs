@@ -20,7 +20,8 @@
 //!   task of the runtime.
 //! - A wake-up whose engine panicked outside its body sends no end: its
 //!   seat notes the panic on the core stop watch of the child, whose serve
-//!   loop then ends the child (the core of the child stopped).
+//!   loop then ends the child (the core of the child stopped). A panic of the
+//!   seat before or after the engine ends the child in the same way.
 
 #![deny(
     clippy::too_many_lines,
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::panic::CatchPanic;
 use super::run::HostContext;
 use super::seats::{take_seat, CoreStopWatch};
 use super::wake_up_seat::{
@@ -45,7 +47,7 @@ use super::wake_up_seat::{
     WAKE_UP_CONTROL_SIGNALS,
 };
 use crate::worker::executor::protocol::{ChildFrame, DispatchNumber, WakeUpFrame};
-use crate::worker::executor::wake_up_host::WakeUpControlSignal;
+use crate::worker::executor::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
 
 /// Whether a shared child took a wake-up on a seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +130,7 @@ impl SeatWakeUpHosts {
             dispatch,
             key,
         };
-        drop(tokio::spawn(seat.run(frame, control)));
+        drop(tokio::spawn(seat.run_or_panic(frame, control)));
         SeatStart::Started
     }
 
@@ -170,6 +172,22 @@ struct WakeUpOnSeat {
 }
 
 impl WakeUpOnSeat {
+    /// [`Self::run`]. A panic of it, outside the engine of the wake-up, ends the
+    /// child as a panic of the engine does: the wake-up would have no end, and
+    /// its seat would never be free again.
+    async fn run_or_panic(self, frame: WakeUpFrame, control: mpsc::Receiver<WakeUpControlSignal>) {
+        let core_stop = self.hosts.core_stop.clone();
+        let (workflow_run_id, claim_generation) = (frame.workflow_run_id, frame.claim_generation);
+        match CatchPanic::new(self.run(frame, control)).await {
+            Ok(()) => {}
+            Err(panic) => core_stop.note_engine_panic(WakeUpEnginePanic {
+                workflow_run_id,
+                claim_generation,
+                cause: panic.text,
+            }),
+        }
+    }
+
     /// Runs the wake-up `frame` with its control signals `control`, frees
     /// its seat, then queues its end frame. A body that did not stop is
     /// reported and frees no seat. A panic of its engine frees no seat and

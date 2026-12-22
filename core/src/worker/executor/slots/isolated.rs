@@ -374,8 +374,8 @@ enum ReadyNotice {
     Quiet,
 }
 
-/// What came first for a task in flight.
-enum FirstAnswer {
+/// What came first for an occupant in flight.
+pub(super) enum FirstAnswer {
     Wait(FrameWait),
     DrainDeadline,
 }
@@ -949,17 +949,24 @@ async fn next_run(
     }
 }
 
-/// The first answer to a task in flight, bounded by its deadline and by the
-/// drain deadline of the pool.
-async fn first_answer(
-    shared: &PoolShared,
+/// The first answer to an occupant in flight, bounded by its deadline and by the
+/// drain deadline of the pool. The child is asked first, and once more at the
+/// drain deadline: an occupant that ended before the deadline has its end, also
+/// when the slot looks after both.
+pub(super) async fn first_answer(
+    board: &PoolBoard,
     channel: &mut ChildChannel,
     until: Option<Instant>,
 ) -> FirstAnswer {
     let bound = until.map(|until| until.saturating_duration_since(Instant::now()));
     tokio::select! {
-        wait = channel.await_frame(bound) => FirstAnswer::Wait(wait),
-        () = shared.board.drain_deadline.cancelled() => FirstAnswer::DrainDeadline,
+        biased;
+        wait = channel.await_frame(bound) => return FirstAnswer::Wait(wait),
+        () = board.drain_deadline.cancelled() => {}
+    }
+    match channel.frame_at_hand() {
+        Some(frame) => FirstAnswer::Wait(FrameWait::Frame(frame)),
+        None => FirstAnswer::DrainDeadline,
     }
 }
 
@@ -976,16 +983,13 @@ async fn first_answer_or_cancel(
     let (bell, held) = match watch {
         CancelWatch::Watching(bell, held) => (bell, held),
         CancelWatch::NotWatching => {
-            return RunWait::Answer(first_answer(shared, channel, until).await)
+            return RunWait::Answer(first_answer(&shared.board, channel, until).await)
         }
     };
     loop {
-        let bound = until.map(|until| until.saturating_duration_since(Instant::now()));
         let rung = tokio::select! {
-            wait = channel.await_frame(bound) => return RunWait::Answer(FirstAnswer::Wait(wait)),
-            () = shared.board.drain_deadline.cancelled() => {
-                return RunWait::Answer(FirstAnswer::DrainDeadline)
-            }
+            biased;
+            first = first_answer(&shared.board, channel, until) => return RunWait::Answer(first),
             () = shared.board.stop.cancelled(), if !draining_notified => {
                 return RunWait::WorkerDraining
             }
@@ -1578,7 +1582,7 @@ async fn end_after_stop(
     let first = loop {
         // A frame of the end path that the child sent before it read the
         // stop is not out of turn, and it moves no bound.
-        match first_answer(shared, channel, bound.until()).await {
+        match first_answer(&shared.board, channel, bound.until()).await {
             FirstAnswer::Wait(FrameWait::Frame(ChildFrame::IsolatedEndPath(end_path)))
                 if end_path.task_id == task_id => {}
             other @ (FirstAnswer::Wait(
@@ -1820,7 +1824,7 @@ async fn end_after_return(
     };
     answer.body_returned(returned_end.clone());
     let until = Some(Instant::now() + isolated_leftover_backstop(grace));
-    match first_answer(shared, channel, until).await {
+    match first_answer(&shared.board, channel, until).await {
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::LeftWorkEnded(ended)))
             if ended.task_id == task_id =>
         {
@@ -1888,6 +1892,8 @@ async fn end_after_return(
     }
 }
 
+#[cfg(test)]
+mod answer_at_drain_tests;
 #[cfg(test)]
 mod answer_tests;
 #[cfg(test)]

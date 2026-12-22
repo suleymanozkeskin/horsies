@@ -102,9 +102,10 @@ use super::end_path::{
 use super::event_loop::{HostCulprit, HostLoopWatched, HostPass, WatchPasses};
 use super::host_core::{
     end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
+    TaskSeatPanic,
 };
 use super::link::FrameWriter;
-use super::panic::PanicRecord;
+use super::panic::{catch_body_panic, CatchPanic, PanicRecord};
 use super::rss::read_rss;
 use super::run::{
     async_body_in, checked_stop_return, kind_mismatch_end, prepare, refusal_end, result_end,
@@ -184,7 +185,8 @@ pub(super) enum TaskServeEnd {
     /// The control thread ended.
     ParentGone,
     /// The core of the child stopped ([`CoreStopCause::HostCore`]): a run
-    /// met the stopped host core; the frames queued before are written (or
+    /// met the stopped host core; or the seat of a run panicked outside its body
+    /// ([`CoreStopCause::TaskSeat`]). The frames queued before are written (or
     /// the flush reached its bound), and the cause is logged.
     CoreStopped,
     /// The workflow engine of a wake-up panicked outside its body
@@ -196,7 +198,7 @@ pub(super) enum TaskServeEnd {
 /// The end of the serve loop of a child that ends itself for `cause`. Pure.
 fn serve_end_of(cause: &CoreStopCause) -> TaskServeEnd {
     match cause {
-        CoreStopCause::HostCore(_) => TaskServeEnd::CoreStopped,
+        CoreStopCause::HostCore(_) | CoreStopCause::TaskSeat(_) => TaskServeEnd::CoreStopped,
         CoreStopCause::WakeUpEngine(_) => TaskServeEnd::EnginePanicked,
     }
 }
@@ -859,16 +861,16 @@ fn stop_end(in_flight: &AtomicUsize) -> TaskServeEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CoreStopNotice {
     NotSeen,
-    /// The first seat that met it: a run whose frame is queued, or a
-    /// wake-up whose engine panicked.
+    /// The first seat that met it: a run whose frame is queued, a seat that
+    /// panicked, or a wake-up whose engine panicked.
     Seen(CoreStopCause),
 }
 
 /// The notice of the first seat of a shared child whose core stopped (a run
-/// that met the stopped host core, or a wake-up whose engine panicked), for
-/// its serve loop. Later notices change nothing: the child ends after the
-/// first frame that says `ends_itself` (Python
-/// `shared_child._end_after_written`), or after the first engine panic.
+/// that met the stopped host core, a seat that panicked, or a wake-up whose
+/// engine panicked), for its serve loop. Later notices change nothing: the child
+/// ends after the first frame that says `ends_itself` (Python
+/// `shared_child._end_after_written`), or after the first panic.
 #[derive(Clone)]
 pub(super) struct CoreStopWatch {
     notice: Arc<watch::Sender<CoreStopNotice>>,
@@ -889,6 +891,15 @@ impl CoreStopWatch {
             return;
         };
         self.note_cause(CoreStopCause::HostCore(end));
+    }
+
+    /// The seat of the run of task `task_id` panicked outside the body: the
+    /// child ends. Never blocks.
+    fn note_seat_panic(&self, task_id: Uuid, panic: PanicRecord) {
+        self.note_cause(CoreStopCause::TaskSeat(TaskSeatPanic {
+            task_id,
+            cause: panic.text,
+        }));
     }
 
     /// The engine of a wake-up on a seat panicked: the child ends. Never
@@ -1190,7 +1201,7 @@ pub(super) async fn serve_shared_async(
             signal,
             core_stop: core_stop.clone(),
         };
-        tokio::spawn(async_seat(seat, run, work));
+        tokio::spawn(async_seat_or_panic(seat, run, work));
     }
 }
 
@@ -1205,6 +1216,17 @@ struct AsyncSeat {
     cancels: InFlightRuns<RunCancelSignal>,
     signal: RunCancelSignal,
     core_stop: CoreStopWatch,
+}
+
+/// Runs [`async_seat`]. A panic of it, outside the body of the run, ends the
+/// child: the run would have no end, and its seat would never be free again.
+async fn async_seat_or_panic(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
+    let core_stop = seat.core_stop.clone();
+    let task_id = run.task_id;
+    match CatchPanic::new(async_seat(seat, run, work)).await {
+        Ok(()) => {}
+        Err(panic) => core_stop.note_seat_panic(task_id, panic),
+    }
 }
 
 async fn async_seat(seat: AsyncSeat, run: SharedRunFrame, work: AsyncSeatWork) {
@@ -1411,8 +1433,11 @@ async fn async_body(
     let outcome = loop {
         // An arm that ends the run breaks out of the loop with its end; an
         // arm that does not (the deadline of a run in its end path, a
-        // progress tick) lets the wait go on.
+        // progress tick) lets the wait go on. The end of the body is asked
+        // first: the seat can be polled after both the body and the deadline,
+        // and a body that returned in time has its result.
         tokio::select! {
+            biased;
             joined = &mut handle => {
                 let result = joined_result(&facts.task_name, module, joined);
                 let result =
@@ -1988,7 +2013,7 @@ pub(super) async fn serve_shared_thread(
             cancel: seat_cancel,
             core_stop: core_stop.clone(),
         };
-        let job: SeatJob = Box::new(move || thread_seat(&seat, &run, work));
+        let job: SeatJob = Box::new(move || thread_seat_or_panic(&seat, &run, work));
         if let Err(refused) = threads.run(job) {
             // No start was written: the row is still CLAIMED.
             let frame = SharedResultFrame {
@@ -2064,6 +2089,15 @@ struct ThreadSeat {
     cancels: InFlightRuns<ThreadSeatCancel>,
     cancel: ThreadSeatCancel,
     core_stop: CoreStopWatch,
+}
+
+/// Runs [`thread_seat`] on the thread of the seat. A panic of it, outside the
+/// body of the run, ends the child, as in [`async_seat_or_panic`].
+fn thread_seat_or_panic(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
+    match catch_body_panic(|| thread_seat(seat, run, work)) {
+        Ok(()) => {}
+        Err(panic) => seat.core_stop.note_seat_panic(run.task_id, panic),
+    }
 }
 
 fn thread_seat(seat: &ThreadSeat, run: &SharedRunFrame, work: ThreadSeatWork) {
