@@ -140,6 +140,8 @@ Give the process supervisor a stop grace that is longer than the longest stop. A
 | Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
 | systemd | `TimeoutStopSec` | 90 s |
 
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
+
 ## Read the State of a Worker
 
 `app.ops.health()` returns `Found(HealthReport)`. The report lists each worker with its facts, and the checks of the cluster. A worker writes its first snapshot only after its first partition coverage pass; after that it writes one snapshot per 30 seconds by default. Its heartbeat beats continue while the coverage pass runs.
