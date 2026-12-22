@@ -289,6 +289,8 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 `horsies check` scans the body for direct reads of a clock, randomness, files and the network. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
+The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
+
 ## Declare Wait Targets
 
 The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waits_on`. `waits_on=(task_or_workflow, ...)` on `@horsies.durable_function` declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function. `@horsies.graph` accepts `waits_on` too.

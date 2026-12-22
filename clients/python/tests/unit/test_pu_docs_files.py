@@ -36,3 +36,19 @@ def test_the_unreleased_section_has_the_same_words_in_both_changelogs() -> None:
     website = _sections(WEBSITE_CHANGELOG.read_text())
     assert 'Unreleased' in root and 'Unreleased' in website
     assert root['Unreleased'] == website['Unreleased']
+
+
+def test_each_client_documents_the_limits_of_the_body_scan() -> None:
+    pages = {
+        'python': 'website/src/content/docs/concepts/workflows/durable-functions.md',
+        'typescript': 'website/src/content/docs/typescript/concepts/workflows/durable-functions.md',
+        'rust': 'website/src/content/docs/rust/concepts/workflows/workflow-api.md',
+    }
+    for client, relative in pages.items():
+        path = REPOSITORY_ROOT / relative
+        # guarantee: C04p
+        assert path.is_file(), (client, path)
+        text = path.read_text(encoding='utf-8')
+        for phrase in ('helpers', 'type aliases', 'renamed imports'):
+            # guarantee: C04p
+            assert phrase in text, (client, phrase)

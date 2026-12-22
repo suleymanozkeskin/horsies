@@ -247,6 +247,7 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
     assert isinstance(ended, horsies.NotCompleted) and isinstance(ended.reason, horsies.SystemFailure), ended
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
     if detail is not None:
+        # guarantee: K14
         assert ended.reason.detail == detail, ended.reason.detail
     assert neighbour_end == horsies.Completed('next')
 
