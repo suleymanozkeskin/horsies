@@ -39,7 +39,7 @@ const PROBE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 const ENDPOINT_THREAD_STOP_BOUND: Duration =
     ENDPOINT_REQUEST_TIMEOUT.saturating_add(Duration::from_secs(5));
 
-/// The endpoint of `--metrics-listen`: its address, the registry it serves,
+/// The endpoint of the worker metrics port: its address, the registry it serves,
 /// the state that the probes read, and the state of the endpoint.
 pub(crate) struct ListenEndpoint {
     address: ListenAddress,

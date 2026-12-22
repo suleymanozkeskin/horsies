@@ -286,8 +286,16 @@ impl QueryValues {
 
 /// The run id of a path segment.
 pub(crate) fn parse_run_id(raw: &str) -> Result<Uuid, ApiError> {
-    Uuid::parse_str(raw)
-        .map_err(|error| ApiError::invalid(format!("{raw:?} is not a run id: {error}")))
+    if let Ok(id) = Uuid::parse_str(raw) {
+        return Ok(id);
+    }
+    if let Ok(id) = crate::text_forms::TaskRunIdText::parse(raw) {
+        return Ok(id.0);
+    }
+    if let Ok(id) = crate::text_forms::WorkflowRunIdText::parse(raw) {
+        return Ok(id.0);
+    }
+    Err(ApiError::invalid(format!("{raw:?} is not a run id")))
 }
 
 /// The whole number of a path segment, at least `minimum`.
@@ -348,9 +356,18 @@ mod tests {
     }
 
     #[test]
-    fn a_run_id_that_is_not_a_uuid_is_refused() {
+    fn a_run_id_is_a_uuid_or_the_api_text_form_of_a_task_or_workflow_run() {
+        let id = Uuid::parse_str("0190a3c0-0000-7000-8000-000000000001").expect("a uuid");
         assert!(parse_run_id("not-a-uuid").is_err());
-        assert!(parse_run_id("0190a3c0-0000-7000-8000-000000000001").is_ok());
+        assert_eq!(parse_run_id(&id.to_string()).ok(), Some(id));
+        let task = crate::text_forms::TaskRunIdText(id)
+            .to_text()
+            .expect("a task run text form");
+        let workflow = crate::text_forms::WorkflowRunIdText(id)
+            .to_text()
+            .expect("a workflow run text form");
+        assert_eq!(parse_run_id(&task).ok(), Some(id));
+        assert_eq!(parse_run_id(&workflow).ok(), Some(id));
     }
 
     #[test]

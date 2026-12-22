@@ -1030,7 +1030,7 @@ static WORKFLOW_STARTED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Producer,
-    help: "Starts of workflow runs from this producer, by workflow and result.",
+    help: "Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.",
     labels: &[
         WORKFLOW,
         LabelSpec {
@@ -1281,6 +1281,17 @@ mod tests {
         assert!(
             text == CATALOG_SNAPSHOT,
             "the catalog differs from catalog_snapshot.txt; the catalog text is:\n{text}",
+        );
+    }
+
+    #[test]
+    fn the_workflow_started_help_names_the_batch_fact() {
+        assert!(
+            WORKFLOW_STARTED
+                .help
+                .contains("A call counts once, so a batch of starts adds 1."),
+            "{}",
+            WORKFLOW_STARTED.help
         );
     }
 

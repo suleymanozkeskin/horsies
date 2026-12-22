@@ -59,7 +59,7 @@ WORKFLOW_STARTED_NAME: Final = 'horsies.workflow.started'
 WORKFLOW_STARTED_UNIT: Final = '1'
 """The unit of the counter of workflow starts."""
 
-WORKFLOW_STARTED_DESCRIPTION: Final = 'Starts of workflow runs from this producer, by workflow and result.'
+WORKFLOW_STARTED_DESCRIPTION: Final = 'Starts of workflow runs from this producer, by workflow and result. A call counts once, so a batch of starts adds 1.'
 """The description of the counter of workflow starts."""
 
 WORKFLOW_START_DURATION_NAME: Final = 'horsies.workflow.start.duration'

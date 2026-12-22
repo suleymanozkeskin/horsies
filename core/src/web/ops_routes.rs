@@ -175,7 +175,7 @@ pub(crate) struct QuarantineMarkView {
 #[derive(Debug, Serialize)]
 pub(crate) struct RunSummaryView {
     kind: RunKindView,
-    run_id: Uuid,
+    run_id: String,
     retention_class_id: i16,
     name: String,
     /// The workflow version; `None` for a task run.
@@ -198,8 +198,14 @@ enum StateView {
 impl From<&PublicRunSummary> for RunSummaryView {
     fn from(run: &PublicRunSummary) -> Self {
         let (kind, run_id) = match run.subject {
-            RunSubject::TaskRun(id) => (RunKindView::TaskRun, id),
-            RunSubject::WorkflowRun(id) => (RunKindView::WorkflowRun, id),
+            RunSubject::TaskRun(id) => (
+                RunKindView::TaskRun,
+                super::time_text::task_run_text(id).unwrap_or_else(|_| id.to_string()),
+            ),
+            RunSubject::WorkflowRun(id) => (
+                RunKindView::WorkflowRun,
+                super::time_text::workflow_run_text(id).unwrap_or_else(|_| id.to_string()),
+            ),
         };
         Self {
             kind,

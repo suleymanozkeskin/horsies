@@ -38,7 +38,9 @@ use crate::workflow_engine::join_tree::GraphJoinTree;
 use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
-use super::time_text::{optional_utc, utc};
+use super::time_text::{
+    optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
+};
 
 /// A stored value as a view shows it: its size, or its erasure. The value
 /// itself is never in a view.
@@ -116,6 +118,7 @@ fn firing_text(state: ScheduleFiringState) -> &'static str {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskEntryView {
+    #[serde(serialize_with = "task_run")]
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
@@ -132,6 +135,7 @@ pub(crate) struct TaskEntryView {
     pub end_outcome: Option<RunEndKind>,
     #[serde(serialize_with = "optional_utc")]
     pub ended_at: Option<DateTime<Utc>>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
 }
 
@@ -266,6 +270,7 @@ pub(crate) enum LifecycleView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TaskRunView {
+    #[serde(serialize_with = "task_run")]
     pub task_run_id: Uuid,
     pub retention_class_id: i16,
     pub task_name: String,
@@ -274,10 +279,14 @@ pub(crate) struct TaskRunView {
     pub priority: i16,
     pub max_attempts: i16,
     pub origin: TaskRunOrigin,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub workflow_run_id: Option<Uuid>,
     pub step_seq: Option<i32>,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub sent_by_workflow_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_of_task_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_task_run")]
     pub rerun_root_task_run_id: Option<Uuid>,
     pub trace_id: Option<Uuid>,
     #[serde(serialize_with = "utc")]
@@ -413,6 +422,7 @@ pub(crate) struct TaskDetailView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowEntryView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub workflow_name: String,
@@ -526,8 +536,11 @@ impl From<&WorkflowRunFailureRead> for FailureView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct WorkflowRunView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
+    #[serde(serialize_with = "workflow_run")]
     pub root_workflow_run_id: Uuid,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub parent_workflow_run_id: Option<Uuid>,
     pub parent_step_seq: Option<i32>,
     pub retention_class_id: i16,
@@ -626,7 +639,9 @@ pub(crate) struct StepView {
     pub node_id: Option<String>,
     pub kind: String,
     pub state: String,
+    #[serde(serialize_with = "optional_task_run")]
     pub task_run_id: Option<Uuid>,
+    #[serde(serialize_with = "optional_workflow_run")]
     pub child_workflow_run_id: Option<Uuid>,
     #[serde(serialize_with = "optional_utc")]
     pub due_at: Option<DateTime<Utc>>,
@@ -731,6 +746,7 @@ pub(crate) struct WorkflowDetailView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct QuarantineEntryView {
+    #[serde(serialize_with = "workflow_run")]
     pub workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub workflow_name: String,
