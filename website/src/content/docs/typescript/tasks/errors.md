@@ -135,13 +135,13 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |
 | `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read names a run whose definition the worker does not have. |
 | `SEGMENT_FULL` | The segment reached `maxStepsPerSegment`. |
-| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record. The input or the output of a step, a recorded value, a published value or a reply that the value codec does not encode has this reason too: repair the codec, then unblock the run. |
+| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply. The detail names the record. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |
 | `NEW_SEGMENT_VERSION_NOT_REGISTERED` | `ctx.newSegment` names a version that is not registered. |
 | `DURABLE_SUSPEND_SWALLOWED` | A durable body went on after its suspend began (for example, a call on the context after a `catch` that caught the suspend). |
-| `STEP_START_DEPLOYMENT_PROBLEM` | A step start met a deployment cause. No step was written. |
+| `STEP_START_DEPLOYMENT_PROBLEM` | A step met a cause of the deployment, and its call recorded nothing. The detail has the number of the step, the call and the `DeployError` code. `VALUE_CODEC_REFUSED`: the value codec refused the input or the output of a step, a recorded value, a published value, a reply, or the input of a send, a start or a signal. Repair the cause, then unblock the run. |
 
 ## Reasons of Calls
 

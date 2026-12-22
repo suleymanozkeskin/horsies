@@ -48,7 +48,9 @@
 use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{
+    refused_by_codec, step_input_failure, InvalidDurableCall,
+};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -105,7 +107,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
+use crate::workflow_engine::quarantine::StepCallKind;
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
@@ -925,7 +927,7 @@ async fn prepare_step(
         &input_context,
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+    .map_err(|refusal| step_input_failure(req.step_seq, StepCallKind::RunDatabaseStep, &refusal))?;
     let pool = &call.target.pool;
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &STEP_TASK, deadline).await?;
@@ -1691,13 +1693,12 @@ async fn end_returned(
             };
             return end_failed(tx, call, step, open, failure, deadline).await;
         }
-        Err(error) => {
+        Err(refusal) => {
             roll_back_attempt(tx, named, deadline).await;
-            return Err(DurableBodyError::Quarantine(
-                QuarantineDetail::record_unreadable(
-                    UnreadableRecord::ValueToStore,
-                    &format!("failed to encode database step output: {error}"),
-                ),
+            return Err(refused_by_codec(
+                call.req.step_seq,
+                StepCallKind::RunDatabaseStep,
+                &refusal,
             ));
         }
     };
@@ -1832,11 +1833,10 @@ fn stored_error_data(
     match encode_stored_bytes(Some(call.codec), plain, &context, limit) {
         Ok(stored) => Ok(Some(stored)),
         Err(ValueCodecError::StoredSizeExceeded { .. }) => Ok(None),
-        Err(error) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode database step error data: {error}"),
-            ),
+        Err(refusal) => Err(refused_by_codec(
+            call.req.step_seq,
+            StepCallKind::RunDatabaseStep,
+            &refusal,
         )),
     }
 }

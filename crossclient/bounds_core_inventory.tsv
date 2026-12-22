@@ -839,11 +839,11 @@ core/src/workflow_engine/durable/replay.rs	48	DURABLE_SLEEP_DIGEST_DOMAIN	&[u8]	
 core/src/workflow_engine/durable/step_definitions.rs	32	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/graph_blueprint_data.rs	69	GRAPH_BLUEPRINT_DATA_VERSION	u32	4	no
 core/src/workflow_engine/graph_blueprint_data.rs	75	GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM	usize	64 * 1024 * 1024	no
-core/src/workflow_engine/graph_runtime.rs	58	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
-core/src/workflow_engine/graph_runtime.rs	61	DEFAULT_SHAPE_TRIES	usize	8	no
-core/src/workflow_engine/graph_runtime.rs	64	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
-core/src/workflow_engine/graph_runtime.rs	67	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
-core/src/workflow_engine/graph_runtime.rs	70	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
+core/src/workflow_engine/graph_runtime.rs	60	GRAPH_NODE_ID_MAX_BYTES	usize	255	no
+core/src/workflow_engine/graph_runtime.rs	63	DEFAULT_SHAPE_TRIES	usize	8	no
+core/src/workflow_engine/graph_runtime.rs	66	STEP_TASK_ID_DOMAIN	&[u8]	b"horsies:0.9:step_task"	no
+core/src/workflow_engine/graph_runtime.rs	69	CHILD_WORKFLOW_ID_DOMAIN	&[u8]	b"horsies:0.9:child_workflow"	no
+core/src/workflow_engine/graph_runtime.rs	72	GRAPH_SHAPE_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:graph_shape:v2"	no
 core/src/workflow_engine/graph_step_definitions.rs	34	EDGE_KIND_STEP	i16	1	no
 core/src/workflow_engine/hooks/ids.rs	13	STEP_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:step_end_hook_task_run"	no
 core/src/workflow_engine/hooks/ids.rs	14	RUN_HOOK_TASK_RUN_DOMAIN	&[u8]	b"horsies:0.9:run_end_hook_task_run"	no
@@ -866,12 +866,12 @@ core/src/workflow_engine/hooks/target_ids.rs	57	HOOK_TARGET_ROWS_MAXIMUM	i64	100
 core/src/workflow_engine/lifecycle/record.rs	26	OPERATOR_COMMAND_SWEEP_MARK	i16	2	no
 core/src/workflow_engine/lifecycle/record.rs	350	ID_BYTES	usize	16	no
 core/src/workflow_engine/lifecycle/record.rs	352	STEP_BYTES	usize	4	no
-core/src/workflow_engine/quarantine/detail.rs	37	QUARANTINE_DETAIL_TEXT_MAXIMUM	usize	8 * 1024	no
-core/src/workflow_engine/quarantine/detail.rs	40	QUARANTINE_DETAIL_PROBLEMS_KEPT	usize	100	no
-core/src/workflow_engine/quarantine/detail.rs	45	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
-core/src/workflow_engine/quarantine/detail.rs	47	QUARANTINE_PROBLEM_CODE_MAXIMUM	usize	64	no
-core/src/workflow_engine/quarantine/detail.rs	52	PROBLEM_JSON_OVERHEAD	usize	24	no
-core/src/workflow_engine/quarantine/detail.rs	54	BUILD_REFUSED_JSON_OVERHEAD	usize	96	no
+core/src/workflow_engine/quarantine/detail.rs	38	QUARANTINE_DETAIL_TEXT_MAXIMUM	usize	8 * 1024	no
+core/src/workflow_engine/quarantine/detail.rs	41	QUARANTINE_DETAIL_PROBLEMS_KEPT	usize	100	no
+core/src/workflow_engine/quarantine/detail.rs	46	QUARANTINE_PROBLEM_TEXT_MAXIMUM	usize	512	no
+core/src/workflow_engine/quarantine/detail.rs	48	QUARANTINE_PROBLEM_CODE_MAXIMUM	usize	64	no
+core/src/workflow_engine/quarantine/detail.rs	53	PROBLEM_JSON_OVERHEAD	usize	24	no
+core/src/workflow_engine/quarantine/detail.rs	55	BUILD_REFUSED_JSON_OVERHEAD	usize	96	no
 core/src/workflow_engine/quarantine/list.rs	39	QUARANTINED_LIST_CURSOR_VERSION	u8	1	no
 core/src/workflow_engine/quarantine/list.rs	41	QUARANTINED_LIST_CURSOR_LIST_TAG	u8	5	no
 core/src/workflow_engine/signals/apply.rs	47	NEW_SIGNAL_SEQ	i64	i64::MAX	no

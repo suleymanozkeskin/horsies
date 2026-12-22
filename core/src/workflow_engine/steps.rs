@@ -1275,10 +1275,7 @@ pub async fn run_graph_wake_up(
             Ok(encoded) => encoded,
             Err(not_encoded) => {
                 drop(conn);
-                let detail = QuarantineDetail::record_unreadable(
-                    UnreadableRecord::ValueToStore,
-                    &not_encoded.to_string(),
-                );
+                let detail = not_encoded.quarantine();
                 return Box::pin(quarantine_run(pool, log, begun, &detail, 0, notice_pump)).await;
             }
         };
@@ -3622,7 +3619,9 @@ async fn advance_graph_state_in(
                         match out_row {
                             Some(o) if o.signal_seq.is_some() => {
                                 if let Some(sseq) = o.signal_seq {
-                                    match signal_output_in(tx, &start_context, sseq).await? {
+                                    match signal_output_in(tx, &start_context, out_seq, sseq)
+                                        .await?
+                                    {
                                         Ok(output) => output,
                                         Err(detail) => {
                                             return Ok(PostSliceAction::Quarantine {

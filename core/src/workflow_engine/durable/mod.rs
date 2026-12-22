@@ -122,7 +122,7 @@ use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, Wo
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
-    render_quarantine_detail, QuarantineDetail, UnreadableRecord,
+    render_quarantine_detail, QuarantineDetail, StepCallKind,
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
@@ -145,6 +145,7 @@ pub use inline_step::{
     InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport,
 };
+use invalid_call::refused_by_codec;
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
 pub use origin::{HookSubject, WorkflowRunOrigin};
@@ -1310,11 +1311,10 @@ pub(crate) async fn persist_durable_publish_in_tx(
                 false,
             )))
         }
-        Err(other) => Err(DurableBodyError::Quarantine(
-            QuarantineDetail::record_unreadable(
-                UnreadableRecord::ValueToStore,
-                &format!("failed to encode published value {:?}: {other}", write.name),
-            ),
+        Err(refusal) => Err(refused_by_codec(
+            write.step_seq,
+            StepCallKind::Publish,
+            &refusal,
         )),
     }
 }

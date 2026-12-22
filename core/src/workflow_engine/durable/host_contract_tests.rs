@@ -1111,14 +1111,15 @@ async fn a_call_after_a_failure_that_ends_the_wake_up_records_nothing_and_gives_
 }
 
 /// A value codec that asks a key service. While the service is down, the codec
-/// encodes no input.
+/// encodes no value of the role `refused`.
 struct KeyServiceCodec {
+    refused: CodecRole,
     is_down: Arc<AtomicBool>,
 }
 
 impl ValueCodec for KeyServiceCodec {
     fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        let refuses = context.role == CodecRole::Input && self.is_down.load(Ordering::SeqCst);
+        let refuses = context.role == self.refused && self.is_down.load(Ordering::SeqCst);
         assert!(!refuses, "the key service is down");
         data.to_vec()
     }
@@ -1158,6 +1159,7 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
     let run = fx.start_parent(b"{}").await;
     let is_down = Arc::new(AtomicBool::new(true));
     let codec: Arc<dyn ValueCodec> = Arc::new(KeyServiceCodec {
+        refused: CodecRole::Input,
         is_down: Arc::clone(&is_down),
     });
     let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
@@ -1176,7 +1178,7 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
         matches!(
             refused.outcome,
             DurableTurnOutcome::Quarantined {
-                reason: QuarantineReason::RecordUnreadable,
+                reason: QuarantineReason::StepStartDeploymentProblem,
                 ..
             }
         ),
@@ -1198,6 +1200,46 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
         matches!(recorded.as_slice(), [(1, kind, _)] if *kind == queued),
         "{recorded:?}"
     );
+}
+
+/// A recorded value and a published value that the codec refuses hold the run
+/// for the reason that the input of a step does, and record nothing.
+#[tokio::test]
+async fn a_recorded_or_a_published_value_that_the_codec_refuses_is_a_deployment_problem() {
+    for refused in [CodecRole::RecordedValue, CodecRole::PublishedValue] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let codec: Arc<dyn ValueCodec> = Arc::new(KeyServiceCodec {
+            refused,
+            is_down: Arc::new(AtomicBool::new(true)),
+        });
+        let publishes = refused == CodecRole::PublishedValue;
+        let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                if publishes {
+                    let value = b"\"s\"".to_vec();
+                    or_pend(ctx.publish("status".to_owned(), value).await).await?;
+                } else {
+                    let _recorded = or_pend(ctx.record(|| b"1".to_vec()).await).await?;
+                }
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        };
+        let report = run_with_codec(&fx, &codec, &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::StepStartDeploymentProblem,
+                    ..
+                }
+            ),
+            "{refused:?}: {:?}",
+            report.outcome
+        );
+        let recorded = journal(&fx, run).await;
+        assert!(recorded.is_empty(), "{refused:?}: {recorded:?}");
+    }
 }
 
 /// Makes the wake-up entry of `begun` due again, as the worker does after a

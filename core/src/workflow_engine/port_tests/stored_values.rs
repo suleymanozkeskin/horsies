@@ -368,19 +368,22 @@ async fn an_input_that_a_builder_writes_is_stored_through_the_codec() {
     h.teardown().await;
 }
 
-/// The quarantine that the wake-up `turn` made of its run because a value of
-/// the run did not read or did not encode.
-fn quarantined_by(turn: Option<(Uuid, GraphWakeUpOutcome)>) -> QuarantineId {
+/// The quarantine that the wake-up `turn` made of its run for the reason
+/// `expected`.
+fn quarantined_by(
+    turn: Option<(Uuid, GraphWakeUpOutcome)>,
+    expected: QuarantineReason,
+) -> QuarantineId {
     match turn {
         Some((
             _,
             GraphWakeUpOutcome::Quarantined {
-                reason: QuarantineReason::RecordUnreadable,
+                reason,
                 quarantine_event_seq,
                 ..
             },
-        )) => QuarantineId::from_event_seq(quarantine_event_seq),
-        other => panic!("expected the quarantine RECORD_UNREADABLE, got {other:?}"),
+        )) if reason == expected => QuarantineId::from_event_seq(quarantine_event_seq),
+        other => panic!("expected the quarantine {expected:?}, got {other:?}"),
     }
 }
 
@@ -418,7 +421,10 @@ async fn a_static_input_that_the_codec_refuses_quarantines_a_run_that_an_unblock
     let run = h
         .start_graph_with_codec(GRAPH, 1, b"{}", Some(&RefusingCodec))
         .await;
-    let quarantine = quarantined_by(h.pump_one_wake_up(Some(&RefusingCodec)).await);
+    let quarantine = quarantined_by(
+        h.pump_one_wake_up(Some(&RefusingCodec)).await,
+        QuarantineReason::StepStartDeploymentProblem,
+    );
     assert_eq!(stored_inputs_of(&h, run).await.len(), 1, "no step, one run");
 
     h.command_applies(run, WorkflowRunCommandAction::Unblock { quarantine })
@@ -470,7 +476,10 @@ async fn a_part_that_the_codec_does_not_open_quarantines_the_run() {
     h.finish_running_attempt(&producer, output, Some(&SealingCodec))
         .await;
 
-    let _quarantine = quarantined_by(h.pump_one_wake_up(Some(&ClosedCodec)).await);
+    let _quarantine = quarantined_by(
+        h.pump_one_wake_up(Some(&ClosedCodec)).await,
+        QuarantineReason::RecordUnreadable,
+    );
     let stopped = h.read_run(run, Some(&SealingCodec)).await;
     assert_eq!(stopped.run.state, WorkflowRunState::Quarantined);
     assert_eq!(input_of(&claimed, "t.b"), None);
