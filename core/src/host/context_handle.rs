@@ -178,6 +178,14 @@ impl SealRecord {
         }
     }
 
+    /// Keeps `failure` as what ends the wake-up, when it is the first one.
+    fn keep_first(&mut self, failure: EndingFailure) {
+        match self.failed {
+            FailureSlot::Clear => self.failed = FailureSlot::Kept(failure),
+            FailureSlot::Kept(_) | FailureSlot::Settled => {}
+        }
+    }
+
     /// The reply of a call that comes after the body gave its end: code that
     /// the body left behind made it. It gets what ended the wake-up. When the
     /// body ended well, that is the lost claim: the wake-up writes its end, and
@@ -280,11 +288,7 @@ impl ContextCell {
         match EndingFailure::keep(error) {
             Keeping::Kept(failure) => {
                 let seen = failure.reply_for_body();
-                let mut record = self.seal_record();
-                if matches!(record.failed, FailureSlot::Clear) {
-                    record.failed = FailureSlot::Kept(failure);
-                }
-                drop(record);
+                self.seal_record().keep_first(failure);
                 self.suspend.arm();
                 seen
             }
@@ -518,21 +522,23 @@ impl DurableContextHandle {
     /// body that goes on would hide the record behind another value.
     ///
     /// After the body gave its end, code that it left behind read the record:
-    /// the end of the wake-up stays as it is.
+    /// the end of the wake-up stays as it is. The state of the body is read under
+    /// the lock that notes the record, so no end of the body comes between.
     pub fn keep_unreadable_record(
         &self,
         record: UnreadableRecord,
         declared_type: &BoundedText,
         cause: &BoundedText,
     ) {
-        if self.inner.seal_record().body == BodyState::Ended {
-            return;
-        }
         let detail =
             unreadable_record_detail(record, self.place_of_the_last_call(), declared_type, cause);
-        let _seen_by_the_body = self
-            .inner
-            .observe_failure(DurableBodyError::Quarantine(detail));
+        let mut seal = self.inner.seal_record();
+        match seal.body {
+            BodyState::Ended => return,
+            BodyState::Runs => seal.keep_first(EndingFailure::Quarantine(detail)),
+        }
+        drop(seal);
+        self.inner.suspend.arm();
     }
 
     /// The run and the step of the last context call.
