@@ -771,6 +771,78 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     assert_eq!(union, sent);
 }
 
+/// Sends one run on each of two routes, in both orders, and claims them one
+/// at a time over the two routes: the ids in the order of the sends, and the
+/// ids in the order of the claims.
+async fn sends_and_claims_over_two_routes(
+    fx: &TaskSendFixture,
+    routes: [ClaimRouteInput; 2],
+    tasks: [&str; 2],
+) -> (Vec<Uuid>, Vec<Uuid>) {
+    let request = ClaimAttemptsRequest {
+        routes: routes.to_vec(),
+        ..claim_request(fx, routes[0], 1)
+    };
+    let mut sent = Vec::new();
+    let mut claimed = Vec::new();
+    for [first, second] in [tasks, [tasks[1], tasks[0]]] {
+        sent.push(send_plain(fx, first, br#"{"due":"first"}"#).await);
+        sent.push(send_plain(fx, second, br#"{"due":"second"}"#).await);
+        for _ in 0..2 {
+            let pass = claim_attempts(&fx.core, StatementLog::Off, &request)
+                .await
+                .expect("claim over two routes");
+            claimed.extend(pass.claimed.iter().map(|entry| entry.task_run_id));
+        }
+    }
+    (sent, claimed)
+}
+
+/// One queue has one route for each execution mode of its tasks. At one queue
+/// priority and one task priority the run that was due first is claimed
+/// first, whatever its execution mode.
+#[tokio::test]
+async fn the_runs_of_one_queue_are_claimed_by_due_time_across_their_execution_modes() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let isolated = default_isolated_route(&fx, &client).await;
+    let shared = ClaimRouteInput {
+        route_id: route_id_for(&client, isolated.queue_id, 2).await,
+        execution_mode: ExecutionMode::SharedAsync,
+        ..isolated
+    };
+
+    let (sent, claimed) =
+        sends_and_claims_over_two_routes(&fx, [isolated, shared], ["plain_task", "shared_task"])
+            .await;
+
+    assert_eq!(claimed, sent);
+}
+
+/// Two queues of one priority share the claims of a worker: the run that was
+/// due first is claimed first, whatever its queue.
+#[tokio::test]
+async fn the_runs_of_two_queues_of_one_priority_are_claimed_by_due_time() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default = default_isolated_route(&fx, &client).await;
+    let secondary_id = fx.ids.queues["secondary"];
+    let secondary = ClaimRouteInput {
+        route_id: route_id_for(&client, secondary_id, 1).await,
+        queue_id: secondary_id,
+        ..default
+    };
+
+    let (sent, claimed) = sends_and_claims_over_two_routes(
+        &fx,
+        [default, secondary],
+        ["plain_task", "retrying_task"],
+    )
+    .await;
+
+    assert_eq!(claimed, sent);
+}
+
 #[tokio::test]
 async fn read_task_run_inputs_and_missing_leaf_handling() {
     let fx = TaskSendFixture::new().await;

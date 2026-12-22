@@ -156,6 +156,7 @@ async fn suspend_at_the_wait(
     let facts = SuspendFacts {
         steps_recorded: turn.steps_recorded,
         next_due_at: earliest_due(suspended.next_due_at, turn.run.end_window_ends_at),
+        before_inline_retry: false,
     };
     suspend_or_linger(
         turn.pool,
