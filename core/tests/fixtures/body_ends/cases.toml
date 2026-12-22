@@ -7,8 +7,16 @@
 # the number of the attempt or of the wake-up, the process id and the time. A case passes when
 #   - no line of a later body of the same run is older than the last line of an earlier one, unless the process of the
 #     earlier one was gone before;
+#   - no other run starts on the seat of a body before the last line of that body, and another one starts there soon after
+#     it. A seat that no other run asks for proves nothing, so runs that wait for a seat come to each seat of a case;
+#   - the body did what `does` says. Its lines hold what it saw (the stop request, a cancel) and when it returned: a body
+#     that ends at its first cancel proves nothing about one that goes on;
 #   - the first body ends with `end`, and what `then` names happens;
 #   - the child process does what `child` names.
+# One more test for each suite: a shared child with two seats never runs more bodies at once than it has seats.
+#
+# When a durable body ends its run, the end of the run is written first, and the child holds the seat until the work that the
+# body left has ended. A suspend, a new segment and a retry are written or started after that work.
 #
 # [[case]]
 # id      The name of the case, the same in every suite.
@@ -23,7 +31,8 @@
 #                               (in Rust: the drop of its future runs a destructor that needs this time)
 #         NEVER_ENDS            it ignores them, and only the end of its process ends it;
 #         BLOCKS_ITS_LOOP       it holds the event loop of its child and gives no turn;
-#         LEAVES_WORK           it returns while a task or a timer that it started runs on for about 1 s;
+#         LEAVES_WORK           it returns while a task or a timer that it started runs on for about 3 s, which is longer
+#                               than the shortest delay of a retry (1 s);
 #         LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL  the same, and that work runs until its host cancels it.
 # end     The code of the first attempt, COMPLETED, CANCELLED, or SUSPENDED for a wake-up of a durable body.
 # then    NOTHING, RETRY (attempt 2 returns), NEXT_WAKE_UP (the run goes on and completes).
