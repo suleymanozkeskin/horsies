@@ -328,6 +328,7 @@ fn wake_up_end_text(ended_how: i16) -> &'static str {
         21 => "neighbour_stuck",
         24 => "seat_lease_expired",
         25 => "seat_defect",
+        26 => "database_call_failed",
         _ => "unknown",
     }
 }
@@ -628,4 +629,31 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         }
     }
     super::submit(spans);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{wake_up_end_text, wake_up_is_error};
+    use crate::catalog::WakeUpEndCode;
+
+    /// The span of a wake-up names each end code of the catalog with a text of
+    /// its own.
+    #[test]
+    fn the_span_of_a_wake_up_names_each_end_code_of_the_catalog() {
+        let mut texts = HashSet::new();
+        for code in WakeUpEndCode::ALL {
+            let text = wake_up_end_text(code.to_db_code());
+            assert_ne!(text, "unknown", "{code}");
+            assert!(texts.insert(text), "{code} has the text {text} of another");
+        }
+    }
+
+    #[test]
+    fn the_span_of_a_wake_up_that_a_failed_database_call_ended_is_an_error() {
+        let failed = WakeUpEndCode::DatabaseCallFailed.to_db_code();
+        assert_eq!(wake_up_end_text(failed), "database_call_failed");
+        assert!(wake_up_is_error(failed));
+    }
 }

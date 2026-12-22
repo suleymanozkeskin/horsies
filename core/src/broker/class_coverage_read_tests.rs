@@ -168,6 +168,54 @@ async fn a_stopped_worker_serves_nothing_although_its_snapshot_is_fresh() {
         .all(|s| s.coverage == StreamCoverageState::Unserved));
 }
 
+/// The seats out of service of a snapshot are of a mode with no child process
+/// that serves: a worker whose shared async child was killed with its exit not
+/// seen serves the isolated stream, and has no capacity for the shared one.
+#[tokio::test]
+async fn the_seats_out_of_service_are_of_the_mode_with_no_serving_child() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    send_on_default(&fx, "shared_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 1, 8, 0, 8).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET child_process_count = 2, child_pids = '{41, 42}', child_modes = '{1, 2}', \
+                 child_states = '{1, 3}', child_occupants = '{0, 5}', child_stuck = '{0, 0}'",
+            &[],
+        )
+        .await
+        .expect("name the children of the snapshot");
+
+    let coverage = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage");
+
+    let states: Vec<(ExecutionMode, StreamCoverageState)> = coverage
+        .streams
+        .iter()
+        .map(|stream| (stream.execution, stream.coverage))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (
+                ExecutionMode::Isolated,
+                StreamCoverageState::Served {
+                    workers: 1,
+                    capacity: 1,
+                }
+            ),
+            (
+                ExecutionMode::SharedAsync,
+                StreamCoverageState::NoCapacity { workers: 1 }
+            ),
+        ]
+    );
+}
+
 async fn send_on_default(fx: &TaskSendFixture, task_name: &str, due: TaskSendDue) -> uuid::Uuid {
     let item = TaskSendItem {
         due,

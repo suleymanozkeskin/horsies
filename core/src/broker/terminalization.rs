@@ -7,11 +7,11 @@
 //!
 //! Up to [`END_BATCH_MAXIMUM`] (64) items execute in one synchronous
 //! `READ COMMITTED` transaction with:
-//! - pre-transaction validation, UTF-8 `error_message` truncation at
-//!   [`ERROR_MESSAGE_MAXIMUM`], and [`ValueCodec`] framing (`CodecRole::Output`
-//!   and `CodecRole::ErrorData`), automatically downgrading oversized results
-//!   to `RESULT_TOO_LARGE` and dropping oversized `error_data` so no single
-//!   item can fail the batch;
+//! - pre-transaction validation, the stored form of each `error_message`
+//!   ([`stored_error_message`]), and [`ValueCodec`] framing
+//!   (`CodecRole::Output` and `CodecRole::ErrorData`), automatically
+//!   downgrading oversized results to `RESULT_TOO_LARGE` and dropping
+//!   oversized `error_data`, so none of these fails the batch;
 //! - global advisory lock order: shared workflow run locks (`LOCK_NS_WORKFLOW_RUN`)
 //!   ascending before exclusive run-limit key locks (`LOCK_NS_LIMIT_KEY`) ascending;
 //! - batched leaf-existence check (`to_regclass`) isolating any missing retention
@@ -216,6 +216,23 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
+
+/// Locks the entries of ends that need more than one batch, in the ascending
+/// id order in which every writer of several entries locks them.
+static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
+    "terminalization_lock_entries_of_several_batches",
+    "SELECT task_run_id \
+     FROM horsies.horsies_attempt_queue \
+     WHERE task_run_id = ANY($1::uuid[]) \
+     ORDER BY task_run_id \
+     FOR UPDATE",
+    &[ParameterType::UuidArray],
+);
+
+/// The SQLSTATE that `horsies_end_task_run_batch` raises for an item whose
+/// error code has no row in `horsies_error_codes`: no registered definition
+/// declares the code. Nothing of the call is written.
+pub(crate) const ERROR_CODE_NOT_REGISTERED_SQLSTATE: &str = "22H02";
 
 /// Retry scheduling fields passed to `horsies_end_task_run` when an attempt
 /// requests a retry.
@@ -668,6 +685,14 @@ impl From<TerminalizationError> for BrokerError {
     }
 }
 
+/// The text `message` as the error message column holds it: U+FFFD in place
+/// of each U+0000, which no PostgreSQL text holds, and at most
+/// [`ERROR_MESSAGE_MAXIMUM`] bytes, cut on a character boundary. Pure.
+pub(crate) fn stored_error_message(message: &str) -> String {
+    let storable = message.replace('\0', "\u{FFFD}");
+    truncate_utf8_to_bytes(&storable, ERROR_MESSAGE_MAXIMUM)
+}
+
 /// Truncates `text` on a valid UTF-8 character boundary so its byte length is
 /// at most `max_bytes`.
 pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
@@ -870,9 +895,7 @@ fn prepare_items(
                     error_data_limit,
                     &mut dropped_oversized_error_data,
                 )?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let stored_message = error_message.as_deref().map(stored_error_message);
                 let (do_retry, delay_us, route_id, suspect) = match retry {
                     Some(r) => {
                         if let Some(s) = r.next_suspect_count {
@@ -895,7 +918,7 @@ fn prepare_items(
                 (
                     RunEndKind::Failed.to_db_code(),
                     Some(error_code.clone()),
-                    truncated_msg,
+                    stored_message,
                     None,
                     encoded_err_data,
                     do_retry,
@@ -918,13 +941,11 @@ fn prepare_items(
                     error_data_limit,
                     &mut dropped_oversized_error_data,
                 )?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let stored_message = error_message.as_deref().map(stored_error_message);
                 (
                     RunEndKind::Cancelled.to_db_code(),
                     Some(error_code.clone()),
-                    truncated_msg,
+                    stored_message,
                     None,
                     encoded_err_data,
                     false,
@@ -938,13 +959,11 @@ fn prepare_items(
                 error_message,
             } => {
                 validate_error_code(item.task_run_id, error_code)?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let stored_message = error_message.as_deref().map(stored_error_message);
                 (
                     RunEndKind::DeadlinePassed.to_db_code(),
                     Some(error_code.clone()),
-                    truncated_msg,
+                    stored_message,
                     None,
                     None,
                     false,
@@ -1375,6 +1394,54 @@ pub async fn end_task_run_batch_in_tx(
     })
 }
 
+/// Ends any number of task runs in the caller's transaction: at most
+/// [`END_BATCH_MAXIMUM`] of them as one batch ([`end_task_run_batch_in_tx`]),
+/// more of them as several batches in ascending task run id order. The
+/// answer holds every item in the order of `items`.
+///
+/// The caller holds the limit key locks of every item before the call, so no
+/// batch takes a key lock below one of an earlier batch. Several batches
+/// lock every entry before the first one: a batch gives queue permits back
+/// after its entries are locked, so the entry locks of a later batch would
+/// else come after a permit row, against the order of every other writer.
+///
+/// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
+/// the failed one are in the transaction, so the caller rolls it back.
+pub(crate) async fn end_task_runs_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.len() <= END_BATCH_MAXIMUM {
+        return end_task_run_batch_in_tx(tx, log, codec, items, options, deadline).await;
+    }
+    let mut ascending = items.to_vec();
+    ascending.sort_by_key(|item| item.task_run_id);
+    let ids: Vec<Uuid> = ascending.iter().map(|item| item.task_run_id).collect();
+    let lock = LOCK_ENTRIES_OF_SEVERAL_BATCHES.bind().value(&ids).finish();
+    let _locked_rows = query_in(tx, log, &lock, deadline).await?;
+
+    let mut ended = EndTaskRunBatchOutcome::default();
+    for batch in ascending.chunks(END_BATCH_MAXIMUM) {
+        let answered = end_task_run_batch_in_tx(tx, log, codec, batch, options, deadline).await?;
+        ended.results.extend(answered.results);
+        ended.emitted_notices |= answered.emitted_notices;
+        ended.waited_for_replication |= answered.waited_for_replication;
+    }
+    let place_of: HashMap<Uuid, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(place, item)| (item.task_run_id, place))
+        .collect();
+    ended
+        .results
+        .sort_by_key(|(task_run_id, _)| place_of.get(task_run_id).copied());
+    Ok(ended)
+}
+
 /// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] = 64 items) in one
 /// synchronous `READ COMMITTED` transaction on `pool` via `horsies_end_task_run`.
 ///
@@ -1501,10 +1568,7 @@ pub(crate) async fn end_direct_step_task_in_tx(
         ));
     }
 
-    let truncated_msg = item
-        .error_message
-        .as_deref()
-        .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+    let stored_message = item.error_message.as_deref().map(stored_error_message);
 
     let retry_flag = item.retry.is_some();
     let retry_delay_us = item
@@ -1526,7 +1590,7 @@ pub(crate) async fn end_direct_step_task_in_tx(
     let exit_kinds = vec![exit_kind];
     let exit_values = vec![exit_value];
     let error_codes = vec![item.error_code.as_deref()];
-    let error_messages = vec![truncated_msg.as_deref()];
+    let error_messages = vec![stored_message.as_deref()];
     let results: Vec<Option<&[u8]>> = vec![None];
     let error_datas = vec![item.error_data.as_deref()];
     let retries = vec![retry_flag];

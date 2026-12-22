@@ -15,8 +15,9 @@
 //!   code's end before the recorded steps end): the body unwinds with nothing
 //!   of the replay written; one transaction clears the pending move by the
 //!   same compare-and-swap and writes the event "version move refused" with
-//!   the step and the difference; the wake-up yields to the route of the run's
-//!   own version, whose code the next wake-up runs.
+//!   the step and the difference; the wake-up yields, and the release gives
+//!   the entry the route of the run's own version, whose code the next
+//!   wake-up runs.
 //! - A second move that committed during the replay makes the compare-and-swap
 //!   change no row: the wake-up writes nothing of either move and yields; its
 //!   code is the code of neither the run's version nor its pending version.
@@ -44,7 +45,7 @@ use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{
-    settle_run_not_active, turn_outcome_of_release, DurableContext, DurableRunRow, VersionMeta,
+    settle_run_not_active, turn_outcome_of_release, DurableContext, VersionMeta,
 };
 use crate::workflow_engine::durable::replay::{ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -61,19 +62,6 @@ static READ_VERSION_META: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
-);
-
-static RESOLVE_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
-    "version_move_resolve_wake_up_route",
-    "SELECT r.route_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_claim_routes r \
-       ON r.kind = 2 \
-      AND r.workflow_version_id = v.workflow_version_id \
-      AND r.queue_id = v.wake_up_queue_id \
-      AND r.execution_mode = CASE WHEN $2::smallint = 2 THEN 1::smallint ELSE v.execution_mode END \
-     WHERE v.workflow_version_id = $1",
-    &[ParameterType::Int4, ParameterType::Int2],
 );
 
 /// The two versions of a move that a wake-up replays.
@@ -97,9 +85,11 @@ pub(crate) enum MoveReplay {
 }
 
 impl MoveReplay {
-    /// The move of a begun wake-up: the host runs the code of the version that
-    /// the begin read, so a pending version there is the one replayed. A move
-    /// that commits after the begin is replayed by a later wake-up. Pure.
+    /// The move of a begun wake-up: the host runs the code of the version of
+    /// the route that it claimed on, and the begin answers `BEGUN` only when
+    /// that is the pending version that it read, or the run's own version when
+    /// no move is pending. So a pending version there is the one replayed. A
+    /// move that commits after the begin is replayed by a later wake-up. Pure.
     pub(crate) const fn of_begun(begun: &BegunWakeUp) -> Self {
         match begun.pending_version_id {
             Some(to_version_id) if to_version_id != begun.workflow_version_id => {
@@ -433,18 +423,16 @@ pub(in crate::workflow_engine::durable) enum UnsettledMove {
 }
 
 /// Ends the wake-up of a refused or superseded move: the refusal's
-/// transaction (the fence, the compare-and-swap, the event, the route of the
-/// run's own version), then the yield. Errors: a failed statement.
+/// transaction (the fence, the compare-and-swap, the event), then the yield,
+/// whose release takes the entry to the route of the run's version. Errors: a
+/// failed statement.
 pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
     ctx: &DurableContext,
     unsettled: UnsettledMove,
     steps_recorded: i32,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let (next_route_id, outcome) = match unsettled {
-        UnsettledMove::Superseded => (
-            None,
-            DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
-        ),
+    let outcome = match unsettled {
+        UnsettledMove::Superseded => DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
         UnsettledMove::Refused(difference) => {
             let pair = match ctx.version_move {
                 MoveReplay::Replaying(pair) => pair,
@@ -454,17 +442,13 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
                 ),
             };
             match refuse_move(ctx, pair, difference, steps_recorded).await? {
-                RefusalWrite::Refused { route_id } => (
-                    Some(route_id),
-                    DurableTurnOutcome::VersionMoveRefused {
-                        difference,
-                        steps_recorded,
-                    },
-                ),
-                RefusalWrite::Superseded => (
-                    None,
-                    DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
-                ),
+                RefusalWrite::Refused => DurableTurnOutcome::VersionMoveRefused {
+                    difference,
+                    steps_recorded,
+                },
+                RefusalWrite::Superseded => {
+                    DurableTurnOutcome::VersionMoveSuperseded { steps_recorded }
+                }
                 RefusalWrite::Fenced(outcome) => return Ok(outcome),
             }
         }
@@ -476,7 +460,7 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         worker_id: claim.begun.worker_id,
         claim_generation: claim.begun.claim_generation,
         steps_recorded,
-        next_route_id,
+        next_route_id: None,
     };
     let released = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
     turn_outcome_of_release(claim.begun, released, outcome)
@@ -485,8 +469,8 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
 /// What the refusal's transaction wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RefusalWrite {
-    /// The move is cleared; the wake-up yields to this route.
-    Refused { route_id: i32 },
+    /// The move is cleared; the wake-up yields.
+    Refused,
     /// Another move committed during the replay: nothing written.
     Superseded,
     /// The fence failed: the wake-up ends with this outcome, nothing written.
@@ -494,8 +478,7 @@ enum RefusalWrite {
 }
 
 /// The refusal's transaction: under the fence, the compare-and-swap that
-/// clears the replayed move, the event "version move refused", and the route
-/// of the run's own version.
+/// clears the replayed move and the event "version move refused".
 async fn refuse_move(
     ctx: &DurableContext,
     pair: VersionPair,
@@ -508,8 +491,8 @@ async fn refuse_move(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let run = match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
-        Ok(run) => run,
+    match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
+        Ok(_fenced_run) => {}
         Err(DurableBodyError::Broker(err)) => return Err(err),
         Err(DurableBodyError::RunAbsent) => {
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
@@ -539,34 +522,34 @@ async fn refuse_move(
              fence never gives",
             ctx.workflow_run_id()
         ),
-    };
-    let Some(route_id) =
-        write_refusal_in_tx(ctx, &mut tx, pair, difference, &run, deadline).await?
-    else {
-        roll_back(tx, deadline).await?;
-        return Ok(RefusalWrite::Superseded);
-    };
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(RefusalWrite::Refused { route_id })
+    }
+    match write_refusal_in_tx(ctx, &mut tx, pair, difference, deadline).await? {
+        Swap::PendingVersionChanged => {
+            roll_back(tx, deadline).await?;
+            Ok(RefusalWrite::Superseded)
+        }
+        Swap::Changed => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(RefusalWrite::Refused)
+        }
+    }
 }
 
 /// In the refusal's transaction: the compare-and-swap that clears the move,
-/// the refused event and the route of the run's own version. `None`: another
-/// move committed during the replay.
+/// and the refused event when it changed the run.
 async fn write_refusal_in_tx(
     ctx: &DurableContext,
     tx: &mut Transaction<'_>,
     pair: VersionPair,
     difference: MoveDifference,
-    run: &DurableRunRow,
     deadline: WorkDeadline,
-) -> Result<Option<i32>, BrokerError> {
+) -> Result<Swap, BrokerError> {
     match ctx
         .swap_move_in(tx, pair, MoveSwap::Refuse, deadline)
         .await?
     {
         Swap::Changed => {}
-        Swap::PendingVersionChanged => return Ok(None),
+        Swap::PendingVersionChanged => return Ok(Swap::PendingVersionChanged),
     }
     let event = VersionMoveEvent::Refused {
         from_version_id: pair.from_version_id,
@@ -585,36 +568,5 @@ async fn write_refusal_in_tx(
         deadline,
     )
     .await?;
-    let route_id = wake_up_route_in(
-        tx,
-        ctx.log,
-        run.workflow_version_id,
-        run.wake_up_placement,
-        deadline,
-    )
-    .await?;
-    Ok(Some(route_id))
-}
-
-/// The wake-up route of a version for a run's placement.
-///
-/// Panics (a defect): a registered version with no wake-up route.
-async fn wake_up_route_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    workflow_version_id: i32,
-    placement: i16,
-    deadline: WorkDeadline,
-) -> Result<i32, BrokerError> {
-    let route = RESOLVE_WAKE_UP_ROUTE
-        .bind()
-        .value(&workflow_version_id)
-        .value(&placement)
-        .finish();
-    let row = first_row(query_in(tx, log, &route, deadline).await?).unwrap_or_else(|| {
-        panic!(
-            "workflow version {workflow_version_id} has no wake-up route for placement {placement}"
-        )
-    });
-    Ok(column(&row, &RESOLVE_WAKE_UP_ROUTE, "route_id")?)
+    Ok(Swap::Changed)
 }

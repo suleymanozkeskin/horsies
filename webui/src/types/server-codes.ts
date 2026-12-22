@@ -214,6 +214,7 @@ export const WAKE_UP_ENDS = [
   'KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT',
   'SEAT_OCCUPANT_LEASE_EXPIRED',
   'SEAT_DEFECT',
+  'DATABASE_CALL_FAILED',
 ] as const;
 export type WakeUpEnd = (typeof WAKE_UP_ENDS)[number];
 

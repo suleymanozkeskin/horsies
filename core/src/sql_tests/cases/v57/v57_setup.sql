@@ -133,7 +133,7 @@ INSERT INTO horsies_error_codes VALUES (1, 'TASK_CANCELLED'), (2, 'ATTEMPT_LOST_
     (27, 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE'), (28, 'END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE'),
     (29, 'SIGNAL_ALREADY_REPLIED'), (30, 'RUN_NOT_FOUND'), (31, 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED'),
     (32, 'CANCELLED_BY_RUN'), (33, 'WAIT_TARGET_RUNS_INSIDE_A_WAKE_UP'), (34, 'RUN_LIMIT_FULL'),
-    (35, 'REFUSED_BY_RUN_LIMIT');
+    (35, 'REFUSED_BY_RUN_LIMIT'), (36, 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE');
 INSERT INTO horsies_cluster_settings (registered_at, stored_value_limit, registered_by, cluster_cap,
     worker_snapshot_days, incident_record_days, request_record_days, batches_at_once)
 VALUES (now(), 268435456, 1, NULL, 30, 30, 30, 0);

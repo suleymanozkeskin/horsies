@@ -773,7 +773,9 @@ pub fn evaluate_retry_with_jitter(
         | SeatEndCode::KilledAsNeighbourOfStuckOccupant
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => {}
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => {}
     }
 
     let rule = match retry {

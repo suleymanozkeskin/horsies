@@ -16,6 +16,8 @@
 //! - [`outcome`]: the hand-off of each end to the existing outcome writers.
 //! - [`child_exit`]: the one report of a child that exited with seat
 //!   occupants, which the worker settles once for all of them.
+//! - `unseen_exit`: the occupants of a lost child whose exit was not seen:
+//!   they wait for the exit, at the latest until its seat lease ended.
 //! - [`shared_stop`] and [`seat_runs`]: the rules of shared children: the
 //!   stop report of each run, the named cause of a kill and the deadline
 //!   state of each run at it, the backstops, placement and recycle.
@@ -42,6 +44,7 @@ mod shared_slot;
 pub mod shared_stop;
 mod shared_wake_up;
 pub mod start;
+mod unseen_exit;
 pub mod wake_up_end;
 
 #[cfg(test)]
@@ -131,7 +134,7 @@ pub use board::ChildRss;
 pub use board::{ChildBaseline, PoolHealth, ReadyChild, StartEnd};
 pub use board::{ChildLayout, DownState, PoolBoard, SlotPhase};
 #[cfg(test)]
-pub use board::{DrainingChild, PoolFailure, SharedSlotChildren};
+pub use board::{DrainingChild, PoolFailure, SlotChildren};
 #[cfg(test)]
 pub use budgets::{isolated_capacity, shared_capacity, BudgetCapacity, SlotService};
 #[cfg(test)]
@@ -165,7 +168,11 @@ pub use route::{ClaimPlan, IsolatedCancelStop, IsolatedDeadline, UnservedClass};
 pub use shared::{SharedPool, SharedPoolConfig};
 #[cfg(test)]
 pub use start::{check_memory_baselines, guard_new_kind_baselines};
-pub use start::{start_children, BaselineLimits, ChildrenStart, ChildrenStartFailed};
+pub use start::{
+    children_failure_while_serving, start_children, BaselineLimits, ChildrenServeFailed,
+    ChildrenStart, ChildrenStartFailed,
+};
+pub use unseen_exit::SeatLeaseBound;
 pub use wake_up_end::{
     wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, SubmittedWakeUp,
     WakeUpEnd,

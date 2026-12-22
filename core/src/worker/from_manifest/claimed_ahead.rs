@@ -1,13 +1,15 @@
 //! The attempts that the worker claimed beyond its free seats (the
-//! claim-ahead option of the profile).
+//! claim-ahead option of the profile), and the attempts whose begin got no
+//! reply.
 //!
 //! A claim-ahead attempt is claimed, not begun: its task run reads
 //! `claimed`, and the claim renewal keeps its lease ([`HeldClaims`]) while
 //! it waits. When a seat of its mode is free, the claim loop takes it out of
 //! the buffer, begins it and sends it to its pool, so a run shows `running`
 //! only from the begin and its dispatch phase (claim to begin) covers the
-//! wait. A worker that stops releases every attempt of the buffer, which
-//! then waits for any worker to claim it again.
+//! wait. A begin that got no reply may have committed: its attempt waits here
+//! for the same begin again, which tells. A worker that stops releases every
+//! attempt of the buffer, which then waits for any worker to claim it again.
 //!
 //! [`HeldClaims`]: crate::worker::held_claims::HeldClaims
 
@@ -35,15 +37,15 @@ pub(super) struct HeldAhead {
 }
 
 /// Attempts drained from [`ClaimedAhead`] in one pass: those a free seat of
-/// their routed budget takes now, and those that must be released unstarted
-/// (unserved mode or held past the hold bound).
+/// their routed budget takes now, and those that must be released (unserved
+/// mode or held past the hold bound).
 #[derive(Debug, Default)]
 pub(super) struct TakenAhead {
     pub(super) to_begin: Vec<HeldAhead>,
     pub(super) to_release: Vec<ClaimedAheadAttempt>,
 }
 
-/// The claim-ahead attempts of a worker, oldest claim first.
+/// The waiting attempts of a worker, oldest first.
 #[derive(Debug, Default)]
 pub(super) struct ClaimedAhead {
     held: Mutex<Vec<HeldAhead>>,
@@ -153,13 +155,16 @@ mod tests {
     use crate::broker::claims::{ClaimedAttempt, ReplacedAttempt};
     use crate::broker::registries::ExecutionMode;
     use crate::worker::claim_pass::ReadAttempt;
+    use crate::worker::held_claims::HeldClaims;
 
     fn attempt(mode: ExecutionMode) -> ClaimedAheadAttempt {
         let now = Utc::now();
+        let task_run_id = Uuid::new_v4();
         ClaimedAheadAttempt {
             read: ReadAttempt {
+                hold: HeldClaims::default().hold(task_run_id, 1),
                 claimed: ClaimedAttempt {
-                    task_run_id: Uuid::new_v4(),
+                    task_run_id,
                     workflow_run_id: None,
                     limit_key_digest: None,
                     due_at: now,

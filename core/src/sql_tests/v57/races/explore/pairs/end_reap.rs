@@ -137,7 +137,14 @@ impl Pair for EndReap {
         Box::pin(async move {
             let mut failed = worker_failures(&ends[WORKER_SESSION.0]);
             let reaped = match &ends[REAPER_SESSION.0] {
-                SessionEnd::Returned(Outcome::Reaper(Ok(_))) => true,
+                SessionEnd::Returned(Outcome::Reaper(Ok(report))) => {
+                    let failure = report.failed_releases.first();
+                    failed.extend(
+                        failure
+                            .map(|release| format!("reaper: a release failed: {}", release.cause)),
+                    );
+                    failure.is_none()
+                }
                 SessionEnd::Returned(Outcome::Reaper(Err(error))) => {
                     failed.push(format!("reaper: the reap failed: {}", error_summary(error)));
                     false

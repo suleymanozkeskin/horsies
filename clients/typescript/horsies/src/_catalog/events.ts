@@ -869,6 +869,7 @@ const VALUES_BUILT_IN_CODE: ReadonlyArray<BuiltInCode> = Object.freeze([
   "TASK_TIMEOUT",
   "TASK_STUCK",
   "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
   "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
   "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
   "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED",
@@ -1006,6 +1007,8 @@ const VALUES_SEAT_END_CODE: ReadonlyArray<SeatEndCode> = Object.freeze([
   "STORED_INPUT_UNREADABLE",
   "SEAT_OCCUPANT_LEASE_EXPIRED",
   "SEAT_DEFECT",
+  "DATABASE_CALL_FAILED",
+  "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
 ]);
 
 function readSeatEndCode(value: EventWireValue | undefined): FieldResult<SeatEndCode> {
@@ -1034,6 +1037,7 @@ const VALUES_WAKE_UP_END_CODE: ReadonlyArray<WakeUpEndCode> = Object.freeze([
   "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT",
   "SEAT_OCCUPANT_LEASE_EXPIRED",
   "SEAT_DEFECT",
+  "DATABASE_CALL_FAILED",
 ]);
 
 function readWakeUpEndCode(value: EventWireValue | undefined): FieldResult<WakeUpEndCode> {

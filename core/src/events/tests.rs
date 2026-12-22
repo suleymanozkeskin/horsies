@@ -1565,7 +1565,7 @@ fn a_wake_up_end_code_is_a_seat_end_code_that_a_wake_up_holds() {
             "{seat_end:?}"
         );
     }
-    assert_eq!(WakeUpEndCode::ALL.len(), 21);
+    assert_eq!(WakeUpEndCode::ALL.len(), 22);
     for code in WakeUpEndCode::ALL {
         assert_eq!(WakeUpEndCode::from_db_code(code.to_db_code()), Some(code));
         assert_eq!(WakeUpEndCode::from_str_code(code.as_str()), Some(code));

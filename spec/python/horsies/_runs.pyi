@@ -1041,7 +1041,7 @@ class SignalNotConsumedAtEndEvent:
     signal: str
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (21 codes)."""
+    """How a workflow wake-up ended (22 codes)."""
     SUSPENDED = "SUSPENDED"
     """The body waited; the run suspends until its next wake-up."""
     RE_ARMED = "RE_ARMED"
@@ -1084,6 +1084,8 @@ class WakeUpEndCode(Enum):
     """The seat lease of the wake-up expired."""
     SEAT_DEFECT = "SEAT_DEFECT"
     """The seat failed with a defect."""
+    DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
 
 @final
 @dataclass(frozen=True)

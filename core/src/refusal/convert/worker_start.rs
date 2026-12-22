@@ -1,6 +1,7 @@
-//! The conversion of the refusals of a worker start ([`WorkerStartRefused`])
-//! into the answers of `serve`: `InvalidCall`, `DeployError`,
-//! `TransientError`, or a defect.
+//! The conversion of the refusals of a worker start ([`WorkerStartRefused`]),
+//! and of the failure of the children of a serving worker
+//! ([`ChildrenServeFailed`]), into the answers of `serve`: `InvalidCall`,
+//! `DeployError`, `TransientError`, or a defect.
 //!
 //! One rule decides each cause:
 //! - a cause that the deployment or its environment makes has its own
@@ -33,7 +34,9 @@ use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::start::ChildrenStartFailed;
+use crate::worker::executor::slots::start::{
+    BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
+};
 use crate::worker::from_manifest::{
     RegistrationRefused, StartRelaysRefused, WakeUpPolicyRefused, WorkerStartRefused,
 };
@@ -286,15 +289,27 @@ impl RefusalOf for SchedulerConfigError {
     }
 }
 
+impl RefusalOf for BaselineOverLimit {
+    fn failure(self, _site: &CallSite) -> Failure {
+        deploy(DeployCode::ChildBaselineOverLimit, &self.to_string())
+    }
+}
+
 impl RefusalOf for ChildrenStartFailed {
     fn failure(self, site: &CallSite) -> Failure {
-        let detail = self.to_string();
         match self {
             ChildrenStartFailed::Pool(failure) => failure.failure(site),
             ChildrenStartFailed::WorkerNotPlaced(refused) => refused.failure(site),
-            ChildrenStartFailed::BaselineOverLimit(_) => {
-                deploy(DeployCode::ChildBaselineOverLimit, &detail)
-            }
+            ChildrenStartFailed::BaselineOverLimit(over) => over.failure(site),
+        }
+    }
+}
+
+impl RefusalOf for ChildrenServeFailed {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            ChildrenServeFailed::Pool(failure) => failure.failure(site),
+            ChildrenServeFailed::BaselineOverLimit(over) => over.failure(site),
         }
     }
 }

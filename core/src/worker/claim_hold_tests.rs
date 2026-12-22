@@ -1,0 +1,749 @@
+//! The hold of the worker coordinator on each claim, from the claim to the
+//! end or the release of the attempt, on PostgreSQL 18.2:
+//!
+//! - a begin that committed and lost its reply gives its attempt to dispatch
+//!   when it is sent again: in a claim turn, for the second group of a begin
+//!   batch, and for a fresh-process confirmation;
+//! - an attempt whose read or begin is refused does not hold back the attempts
+//!   that were claimed with it, also when it waits for the lock of its workflow
+//!   run, and a pass sends no more release after a failure that may clear;
+//! - the claim of the worker skips the run of each attempt that the worker
+//!   holds, also of one that waits claimed for a seat;
+//! - the recovery turn ends a begun attempt that the worker lost sight of, and
+//!   no attempt that the worker holds or settled.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::broker::claims::{
+    claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, ClaimedAttempt,
+    ReplacedAttempt, SkippedTaskNameIds, WORKFLOW_RUN_ADVISORY_LOCK_NS,
+};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
+use crate::broker::registries::ExecutionMode;
+use crate::broker::terminalization::EndBatchOptions;
+use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::task::AttemptLineage;
+use crate::core::value_codec::CodecRoot;
+use crate::db::{CheckoutClass, CorePool};
+use crate::test_support::sql;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::claim_pass::{
+    begin_claimed_ahead, run_claim_and_begin_pass, AttemptConfirmation, BeginRoom, ClaimPassEnd,
+    ClaimPassOutcome, ClaimPassScope, ClaimedAheadAttempt, ReadAttempt, RegisteredTaskBodies,
+    RegisteredWorkflowVersions, UnbegunClaim,
+};
+use crate::worker::held_claims::HeldClaims;
+use crate::worker::held_ends::test_held_ends;
+use crate::worker::recovery::ReaperPassOptions;
+use crate::worker::relay::AppOutboxRelays;
+use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::worker::worker::{
+    AttemptConfirmationBegin, ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinator,
+    WorkerCoordinatorConfig,
+};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
+};
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+/// The state codes of the attempt queue that these tests read.
+const WAITING: i16 = 1;
+const CLAIMED: i16 = 2;
+const BEGUN: i16 = 3;
+
+/// The death span of the coordinators of these tests.
+const DEATH_SPAN: Duration = Duration::from_secs(30);
+
+/// The reply of an autocommit begin that began one attempt.
+const ONE_BEGUN: &[u8] = b"UPDATE 1\0";
+
+/// The isolated route of the `default` queue of the fixture.
+fn default_route(fx: &TaskSendFixture) -> ClaimRouteInput {
+    let queue_id = fx.ids.queues["default"];
+    ClaimRouteInput {
+        route_id: fx.ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)],
+        queue_id,
+        queue_priority: 50,
+        execution_mode: ExecutionMode::Isolated,
+    }
+}
+
+/// A coordinator of the fixture's worker for `plain_task` on the
+/// [`default_route`], whose main pool is `main_pool`.
+fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
+    WorkerCoordinator::new(
+        Arc::new(main_pool),
+        Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
+        StatementLog::Off,
+        None,
+        open_pools_for_test_url(fx.pool.url()),
+        AppOutboxRelays::none(),
+        WorkerCoordinatorConfig {
+            worker_id: fx.ids.worker_id,
+            routes: vec![default_route(fx)],
+            isolated_routes: HashMap::new(),
+            registered_bodies: RegisteredTaskBodies::from_ids([(
+                fx.ids.task_names["plain_task"],
+                ExecutionMode::Isolated,
+            )]),
+            wake_up_routes: Vec::new(),
+            registered_workflow_versions: RegisteredWorkflowVersions::default(),
+            segment_limits: HashMap::new(),
+            wake_up_policy: None,
+            claim_limit: ClaimLimit::from_constant(4),
+            claim_lease: Duration::from_secs(60),
+            max_claim_renew_age: Duration::from_secs(180),
+            end_batch_flushers: NonZeroUsize::MIN,
+            end_batch_queue_capacity: 64,
+            end_batch_options: EndBatchOptions::default(),
+            held_ends: test_held_ends(),
+            owner_death_span: DEATH_SPAN,
+            reaper_options: ReaperPassOptions::default(),
+            live_wake_ups: LiveWakeUps::default(),
+        },
+    )
+}
+
+/// The coordinator of [`coordinator_on`] with its own pool to the database.
+fn direct_coordinator(fx: &TaskSendFixture) -> WorkerCoordinator {
+    coordinator_on(fx, session_core_pool_for_test_url(fx.pool.url(), 2))
+}
+
+/// Sends one task `task_name` of `class`; returns its run.
+async fn sent(pool: &CorePool, task_name: &str, class: i16) -> Uuid {
+    let item = TaskSendItem::new(task_name, class, b"{}".to_vec());
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let answer = send_task(
+        pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send the task");
+    match answer.item {
+        SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+        other @ SendItemOutcome::Replayed { .. } => panic!("expected Sent, got {other:?}"),
+    }
+}
+
+async fn claim_turn(coordinator: &WorkerCoordinator, begin_room: BeginRoom) -> WorkerClaimTurn {
+    coordinator
+        .run_claim_turn(
+            &CancellationToken::new(),
+            NonZeroUsize::new(4).expect("4 is not zero"),
+            begin_room,
+        )
+        .await
+        .expect("the claim turn runs")
+}
+
+/// The runs that `turn` gives to dispatch.
+fn dispatched(turn: &WorkerClaimTurn) -> Vec<Uuid> {
+    turn.ready_to_dispatch
+        .iter()
+        .map(|dispatchable| dispatchable.attempt.task_run_id)
+        .collect()
+}
+
+/// The runs whose claims `unbegun` gives back.
+fn given_back(unbegun: &[UnbegunClaim]) -> Vec<Uuid> {
+    unbegun
+        .iter()
+        .map(|claim| claim.claimed.task_run_id)
+        .collect()
+}
+
+/// The runs of `attempts`.
+fn runs_of(attempts: &[ClaimedAheadAttempt]) -> Vec<Uuid> {
+    attempts
+        .iter()
+        .map(|attempt| attempt.read.claimed.task_run_id)
+        .collect()
+}
+
+async fn entry_state(client: &tokio_postgres::Client, run: Uuid) -> i16 {
+    client
+        .query_one(
+            "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the entry stays")
+        .get(0)
+}
+
+/// A claim turn whose begin commits and loses its reply does not fail and does
+/// not drop the attempt: the begin sent again gives it to dispatch.
+#[tokio::test]
+async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let url = proxy.proxy_url_for(fx.pool.url());
+    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(ONE_BEGUN));
+
+    let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
+
+    assert_eq!(proxy.fired().0, 1, "the begin lost its reply");
+    assert_eq!(entry_state(&client, run).await, BEGUN);
+    assert!(dispatched(&turn).is_empty());
+    assert_eq!(runs_of(&turn.begin_unanswered), vec![run]);
+    assert!(
+        matches!(&turn.end, ClaimPassEnd::Failed(failure) if failure.retryable),
+        "{:?}",
+        turn.end
+    );
+
+    let again = coordinator
+        .begin_claimed_ahead(&turn.begin_unanswered, &CancellationToken::new())
+        .await
+        .expect("the begin is sent again");
+    assert_eq!(dispatched(&again), vec![run]);
+    assert!(again.begin_unanswered.is_empty());
+}
+
+/// Asserts that `turn` gives the run `good` to dispatch, and gives back the
+/// claim of the run `refused` alone, for a failure that no send can clear.
+fn assert_only_the_refused_is_given_back(turn: &WorkerClaimTurn, good: Uuid, refused: Uuid) {
+    assert_eq!(dispatched(turn), vec![good]);
+    assert_eq!(given_back(&turn.unbegun), vec![refused]);
+    assert!(
+        matches!(&turn.end, ClaimPassEnd::Failed(failure) if !failure.retryable),
+        "{:?}",
+        turn.end
+    );
+}
+
+/// No read can decode the stored row of one claimed run. The task that was
+/// claimed with it begins in the same turn.
+#[tokio::test]
+async fn a_run_whose_row_cannot_be_read_does_not_hold_back_the_tasks_claimed_with_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let coordinator = direct_coordinator(&fx);
+    let unreadable = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    client
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_task_runs DROP CONSTRAINT horsies_task_runs_rerun_pair",
+        )
+        .await
+        .expect("allow a rerun epoch outside its CHECK");
+    let marked = client
+        .execute(
+            "UPDATE horsies.horsies_task_runs SET rerun_epoch = 0 WHERE id = $1",
+            &[&unreadable],
+        )
+        .await
+        .expect("store the rerun epoch");
+    assert_eq!(marked, 1);
+
+    let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
+
+    assert_only_the_refused_is_given_back(&turn, good, unreadable);
+    assert_eq!(entry_state(&client, good).await, BEGUN);
+    assert_eq!(entry_state(&client, unreadable).await, CLAIMED);
+}
+
+/// Refuses each begin of the attempt of `run` with the SQLSTATE `sqlstate`.
+async fn refuse_the_begin_of(client: &tokio_postgres::Client, run: Uuid, sqlstate: &str) {
+    client
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.refuse_the_begin() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'the begin is refused' USING ERRCODE = '{sqlstate}'; END $$; \
+             CREATE TRIGGER refuse_one_begin BEFORE UPDATE ON horsies.horsies_attempt_queue \
+             FOR EACH ROW WHEN (NEW.state = {BEGUN} AND NEW.task_run_id = '{run}') \
+             EXECUTE FUNCTION public.refuse_the_begin()"
+        ))
+        .await
+        .expect("refuse the begin of one attempt");
+}
+
+/// The database refuses the begin of one claimed attempt with `42501`, an
+/// error that no resend can clear. The task whose begin was in the same batch
+/// begins in the same turn.
+#[tokio::test]
+async fn an_attempt_whose_begin_is_refused_does_not_hold_back_the_tasks_claimed_with_it() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let coordinator = direct_coordinator(&fx);
+    let refused = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let good = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    refuse_the_begin_of(&client, refused, "42501").await;
+
+    let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
+
+    assert_only_the_refused_is_given_back(&turn, good, refused);
+    assert_eq!(entry_state(&client, good).await, BEGUN);
+    assert_eq!(entry_state(&client, refused).await, CLAIMED);
+}
+
+/// Two claimed attempts have no body on the worker, and the release of the
+/// first one loses its reply. The pass sends no second release, which could wait
+/// as long for the same cause: it gives both claims back.
+#[tokio::test]
+async fn a_claim_pass_sends_no_more_release_after_a_failure_that_may_clear() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let pool = session_core_pool_for_test_url(&proxy.proxy_url_for(fx.pool.url()), 1);
+    for _attempt in 0..2 {
+        let _run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    }
+    let request = ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes: vec![default_route(&fx)],
+        limit: ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    let scope = ClaimPassScope {
+        registered_bodies: &RegisteredTaskBodies::default(),
+        codec: None,
+        begin_room: BeginRoom::unbounded(),
+        held_claims: &HeldClaims::default(),
+    };
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"RELEASED"));
+
+    let pass = run_claim_and_begin_pass(
+        &pool,
+        StatementLog::Off,
+        &request,
+        scope,
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the claim commits");
+
+    assert_eq!(proxy.fired().0, 1, "the first release lost its reply");
+    let given_back = given_back(&pass.unbegun);
+    assert_eq!(given_back.len(), 2, "{given_back:?}");
+    assert_eq!(entry_state(&client, given_back[0]).await, WAITING);
+    assert_eq!(entry_state(&client, given_back[1]).await, CLAIMED);
+    pool.close();
+}
+
+/// The claimed attempts of the graph test harness's worker, as a claim pass
+/// holds them before their begin.
+async fn claimed_of(h: &GraphTestHarness, held_claims: &HeldClaims) -> Vec<ClaimedAheadAttempt> {
+    let request = ClaimAttemptsRequest {
+        worker_id: h.ids.worker_id,
+        routes: h.all_attempt_routes(),
+        limit: ClaimLimit::from_constant(4),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    };
+    claim_attempts(&h.pool, StatementLog::Off, &request)
+        .await
+        .expect("claim the attempts")
+        .claimed
+        .into_iter()
+        .map(|claimed| ClaimedAheadAttempt {
+            read: read_of(claimed, held_claims),
+            input: b"{}".to_vec(),
+        })
+        .collect()
+}
+
+/// The read of `claimed` before its begin, held in `held_claims`.
+fn read_of(claimed: ClaimedAttempt, held_claims: &HeldClaims) -> ReadAttempt {
+    ReadAttempt {
+        hold: held_claims.hold(claimed.task_run_id, claimed.claim_generation),
+        options_encoded: Vec::new(),
+        max_attempts: 3,
+        deadline_scope: None,
+        trace_id: None,
+        trace_carrier: None,
+        rerun_root_task_run_id: None,
+        lineage: AttemptLineage::of_plain_send(),
+        tree_root: CodecRoot::task_run(claimed.task_run_id),
+        step_seq: None,
+        replaced_attempt: ReplacedAttempt::FirstAttempt,
+        claimed,
+    }
+}
+
+/// A begin batch of a plain task and of a graph step begins in two
+/// transactions. The second one commits and loses its reply: the plain task
+/// goes to dispatch, and the step goes to dispatch when its begin is sent
+/// again.
+#[tokio::test]
+async fn a_step_whose_begin_loses_its_reply_after_the_other_tasks_began_is_begun_again() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only_step",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let _run = h.start_graph("wf.main", 1, b"{}").await;
+    let _step_sent = h.pump_one_wake_up(None).await.expect("a wake-up is due");
+    let plain = sent(&h.pool, "t.echo", h.task_class_id).await;
+    let held_claims = HeldClaims::default();
+    let claimed = claimed_of(&h, &held_claims).await;
+    let step = claimed
+        .iter()
+        .map(|attempt| attempt.read.claimed.task_run_id)
+        .find(|run| *run != plain)
+        .expect("the step is claimed");
+    assert_eq!(claimed.len(), 2);
+    let proxy = TaskFaultProxy::start_for_url(h.db.url()).await;
+    let pool = session_core_pool_for_test_url(&proxy.proxy_url_for(h.db.url()), 1);
+    // The first checkout of a pool commits a transaction of its own.
+    let opened = pool
+        .checkout_before(CheckoutClass::Batch, pool.worker_parent_work_deadline())
+        .await
+        .expect("open the proxied connection");
+    drop(opened);
+    // The begin of the plain task is in autocommit and sends no COMMIT.
+    proxy.arm(WireFaultRule::ResetOnNextCommitReply);
+
+    let begin = |attempts: Vec<ClaimedAheadAttempt>| {
+        let (pool, worker_id) = (&pool, h.ids.worker_id);
+        async move {
+            begin_claimed_ahead(
+                pool,
+                StatementLog::Off,
+                worker_id,
+                &attempts,
+                NoticeDrain::LeaveInOutbox,
+                &CancellationToken::new(),
+            )
+            .await
+        }
+    };
+    let first = begin(claimed).await;
+
+    assert_eq!(proxy.fired().0, 1, "the begin of the step lost its reply");
+    assert_eq!(entry_state(h.db.client(), step).await, BEGUN);
+    let begun: Vec<Uuid> = first
+        .ready_to_dispatch
+        .iter()
+        .map(|a| a.task_run_id)
+        .collect();
+    assert_eq!(begun, vec![plain]);
+    assert_eq!(runs_of(&first.begin_unanswered), vec![step]);
+
+    let again = begin(first.begin_unanswered).await;
+    let begun: Vec<Uuid> = again
+        .ready_to_dispatch
+        .iter()
+        .map(|a| a.task_run_id)
+        .collect();
+    assert_eq!(begun, vec![step]);
+    drop(proxy);
+    pool.close();
+    h.teardown().await;
+}
+
+/// How long the sessions of a test wait for a lock.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
+/// Ends each lock wait of the later sessions of the database after
+/// [`LOCK_WAIT`].
+async fn bound_the_lock_waits(client: &tokio_postgres::Client) {
+    client
+        .batch_execute(&format!(
+            "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET lock_timeout = {}', \
+             current_database()); END $$",
+            LOCK_WAIT.as_millis()
+        ))
+        .await
+        .expect("bound the lock waits");
+}
+
+/// A session that holds the lock of the workflow run `run` until it is dropped.
+async fn session_that_locks(url: &str, run: Uuid) -> tokio_postgres::Client {
+    let session = crate::test_support::connect(url).await;
+    session.batch_execute("BEGIN").await.expect("begin");
+    let _locked = session
+        .query_one(
+            "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+            &[&WORKFLOW_RUN_ADVISORY_LOCK_NS, &run],
+        )
+        .await
+        .expect("lock the workflow run");
+    session
+}
+
+/// Two parallel steps, both of the task `t.a`.
+fn two_steps() -> GraphBlueprint {
+    let step = |step_seq: i32, node_id: &str| {
+        GraphNodeSpec::task(step_seq, node_id, GraphTaskNodeSpec::new("t.a"), vec![])
+    };
+    GraphBlueprint {
+        nodes: vec![step(1, "left"), step(2, "right")],
+        end: GraphEndRule::all_of(
+            Some(1),
+            vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)],
+        ),
+    }
+}
+
+/// Another session holds the lock of one workflow run for longer than a begin
+/// waits. The two steps of that run are given back, and the steps of the other
+/// run, which were claimed with them, begin. The pass waits for the lock two
+/// times and not once for each step: in the begin of all four, and in the begin
+/// of one step of the locked run.
+#[tokio::test]
+async fn a_locked_workflow_run_holds_back_only_its_own_steps() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| Ok(two_steps()));
+    let locked = h.start_graph("wf.main", 1, b"{}").await;
+    let free = h.start_graph("wf.main", 1, b"{}").await;
+    for _run in [locked, free] {
+        let _steps_sent = h.pump_one_wake_up(None).await.expect("a wake-up is due");
+    }
+    let claimed = claimed_of(&h, &HeldClaims::default()).await;
+    let steps_of = |run: Uuid| -> Vec<Uuid> {
+        claimed
+            .iter()
+            .filter(|attempt| attempt.read.claimed.workflow_run_id == Some(run))
+            .map(|attempt| attempt.read.claimed.task_run_id)
+            .collect()
+    };
+    let (steps_of_locked, steps_of_free) = (steps_of(locked), steps_of(free));
+    assert_eq!((steps_of_locked.len(), steps_of_free.len()), (2, 2));
+    bound_the_lock_waits(h.db.client()).await;
+    let pool = session_core_pool_for_test_url(h.db.url(), 1);
+    let holder = session_that_locks(h.db.url(), locked).await;
+
+    let sent = Instant::now();
+    let pass: ClaimPassOutcome = begin_claimed_ahead(
+        &pool,
+        StatementLog::Off,
+        h.ids.worker_id,
+        &claimed,
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await;
+    let waited = sent.elapsed();
+
+    let begun: Vec<Uuid> = pass
+        .ready_to_dispatch
+        .iter()
+        .map(|a| a.task_run_id)
+        .collect();
+    assert_eq!(begun, steps_of_free);
+    assert_eq!(given_back(&pass.unbegun), steps_of_locked);
+    assert!(pass.begin_unanswered.is_empty());
+    assert!(
+        waited < LOCK_WAIT * 3,
+        "each step of the locked run waited for the lock: {waited:?}"
+    );
+    drop(holder);
+    pool.close();
+    h.teardown().await;
+}
+
+/// Claims `run` with `coordinator` and gives it as a fresh-process
+/// confirmation, not begun.
+async fn claimed_confirmation(coordinator: &WorkerCoordinator, run: Uuid) -> AttemptConfirmation {
+    let held = claim_turn(coordinator, BeginRoom::for_direct_modes(0, 0, 0)).await;
+    assert_eq!(runs_of(&held.claimed_ahead), vec![run]);
+    let mut read = held.claimed_ahead[0].read.clone();
+    read.replaced_attempt = ReplacedAttempt::Ended {
+        seat_end: SeatEndCode::LostInReusedChildProcess,
+    };
+    AttemptConfirmation {
+        read,
+        input: "{}".to_owned(),
+    }
+}
+
+/// The time for a begin that ends at its first refusal. The resend rule would
+/// send it again for the self-stop bound of 120 s.
+const FIRST_REFUSAL_BOUND: Duration = Duration::from_secs(20);
+
+/// The server refuses the begin of a fresh-process confirmation for a cause
+/// that may clear. The begin is not sent again while its child waits, so a lock
+/// of one workflow run cannot bring the worker to its self-stop bound.
+#[tokio::test]
+async fn a_confirmation_whose_begin_is_refused_is_not_sent_again() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let coordinator = direct_coordinator(&fx);
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let confirmation = claimed_confirmation(&coordinator, run).await;
+    refuse_the_begin_of(&client, run, "55P03").await;
+
+    let begun = tokio::time::timeout(
+        FIRST_REFUSAL_BOUND,
+        coordinator.begin_attempt_confirmation(&confirmation),
+    )
+    .await
+    .expect("the begin ends at its first refusal");
+
+    assert!(
+        matches!(&begun, Err(ConfirmationBeginError::Refused { .. })),
+        "{begun:?}"
+    );
+    assert_eq!(entry_state(&client, run).await, CLAIMED);
+}
+
+/// The begin of a fresh-process confirmation that commits and loses its reply
+/// is sent again on the same ready child, and begins the attempt.
+#[tokio::test]
+async fn a_confirmation_whose_begin_loses_its_reply_begins_on_its_fresh_child() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let url = proxy.proxy_url_for(fx.pool.url());
+    let coordinator = coordinator_on(&fx, session_core_pool_for_test_url(&url, 1));
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let confirmation = claimed_confirmation(&coordinator, run).await;
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(ONE_BEGUN));
+
+    let begun = coordinator.begin_attempt_confirmation(&confirmation).await;
+
+    assert_eq!(proxy.fired().0, 1, "the begin lost its reply");
+    assert_eq!(entry_state(&client, run).await, BEGUN);
+    assert!(
+        matches!(&begun, Ok(AttemptConfirmationBegin::Begun(attempt)) if attempt.task_run_id == run),
+        "{begun:?}"
+    );
+}
+
+/// The worker holds an attempt that waits claimed for a seat. Its lease ends,
+/// and the expiry pass gives the attempt back to the queue. The claim of the
+/// worker does not take the run a second time while it holds the first claim,
+/// and takes it once that claim is forgotten.
+#[tokio::test]
+async fn a_claim_skips_the_run_of_an_attempt_that_the_worker_holds_for_a_seat() {
+    let no_free_seat = BeginRoom::for_direct_modes(0, 0, 0);
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let coordinator = direct_coordinator(&fx);
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let held = claim_turn(&coordinator, no_free_seat).await;
+    assert_eq!(runs_of(&held.claimed_ahead), vec![run]);
+    assert_eq!(entry_state(&client, run).await, CLAIMED);
+    let lease_ended = sql::query(
+        "UPDATE horsies.horsies_attempt_queue \
+         SET claimed_at = horsies.horsies_now() - interval '10 seconds', \
+             lease_until = horsies.horsies_now() - interval '1 second' \
+         WHERE task_run_id = $1",
+    )
+    .bind(run)
+    .execute(&fx.pool)
+    .await
+    .expect("end the lease")
+    .rows_affected();
+    assert_eq!(lease_ended, 1);
+    let returned = run_lease_expiry_pass(
+        &fx.core,
+        StatementLog::Off,
+        PassBatchSize::from_constant(64),
+    )
+    .await
+    .expect("the lease expiry pass");
+    assert_eq!(returned, 1);
+    assert_eq!(entry_state(&client, run).await, WAITING);
+
+    let second = claim_turn(&coordinator, no_free_seat).await;
+
+    assert!(
+        second.claimed_ahead.is_empty(),
+        "the worker took the run a second time: {:?}",
+        second.claimed_ahead
+    );
+    drop(held);
+    let third = claim_turn(&coordinator, no_free_seat).await;
+    assert_eq!(runs_of(&third.claimed_ahead), vec![run]);
+}
+
+/// The outcome, the error code, the ender and the seat end of the end of `run`.
+async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i16)> {
+    sql::query_as(
+        "SELECT e.outcome, c.code, e.ended_by, e.ended_how \
+         FROM horsies.horsies_task_run_ends e \
+         JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         WHERE e.task_run_id = $1",
+    )
+    .bind(run)
+    .fetch_optional(&fx.pool)
+    .await
+    .expect("read the end")
+}
+
+/// The recovery turn ends a begun attempt that the worker lost sight of, once
+/// the death span passed since. It does not touch the attempt while a part of
+/// the worker holds it, however long that is, and not before the span.
+#[tokio::test]
+async fn a_begun_attempt_that_the_worker_lost_sight_of_ends_as_lost_after_the_death_span() {
+    let fx = TaskSendFixture::new().await;
+    let lost = BuiltInCode::AttemptLostWithWorker.as_str();
+    let _seeded = sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         VALUES (7300, $1) ON CONFLICT (code) DO NOTHING",
+    )
+    .bind(lost)
+    .execute(&fx.pool)
+    .await
+    .expect("seed the error code");
+    let coordinator = direct_coordinator(&fx);
+    let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
+    let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
+    assert_eq!(dispatched(&turn), vec![run]);
+    let end_unsettled = |now: Instant| {
+        let coordinator = &coordinator;
+        async move {
+            coordinator
+                .end_unsettled_attempts(now)
+                .await
+                .expect("the turn runs")
+        }
+    };
+
+    assert_eq!(end_unsettled(Instant::now() + DEATH_SPAN * 10).await, 0);
+    assert_eq!(end_of(&fx, run).await, None, "the worker holds the attempt");
+    drop(turn);
+    let lost_sight = Instant::now();
+    assert_eq!(end_unsettled(lost_sight).await, 0);
+    assert_eq!(end_of(&fx, run).await, None, "the death span did not pass");
+
+    assert_eq!(end_unsettled(lost_sight + DEATH_SPAN).await, 1);
+    assert_eq!(
+        end_of(&fx, run).await,
+        Some((
+            RunEndKind::Failed.to_db_code(),
+            lost.to_owned(),
+            AttemptEndedBy::Recovery.to_db_code(),
+            SeatEndCode::WorkerLost.to_db_code(),
+        ))
+    );
+    assert_eq!(end_unsettled(lost_sight + DEATH_SPAN * 2).await, 0);
+}

@@ -230,7 +230,6 @@ fn worker_config(h: &GraphTestHarness) -> WorkerCoordinatorConfig {
         isolated_routes: HashMap::new(),
         registered_bodies: RegisteredTaskBodies::default(),
         wake_up_routes: Vec::new(),
-        wake_up_isolated_routes: HashMap::new(),
         registered_workflow_versions: RegisteredWorkflowVersions::default(),
         segment_limits: HashMap::new(),
         wake_up_policy: None,

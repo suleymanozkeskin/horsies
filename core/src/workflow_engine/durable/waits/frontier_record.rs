@@ -54,7 +54,9 @@ use crate::workflow_engine::durable::{
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
-use crate::workflow_engine::signals::matching::{match_signals, read_matching_inputs_in_tx};
+use crate::workflow_engine::signals::matching::{
+    read_matching_inputs_in_tx, FirstAnswer, WaitInboxItem,
+};
 use crate::workflow_engine::signals::{
     decode_end_request_payload, lock_runs_in_key_order_in, signal_match_key_digest, EndRequested,
     RunLockMode, SignalMatchKey,
@@ -482,9 +484,10 @@ impl DurableContext {
         })
     }
 
-    /// The order rule's second and third parts, with the wait open: the buffered
-    /// signal that the matching gives it, else the time when `until` passed and
-    /// no inbox item answers it first.
+    /// The order rule's second and third parts, with the wait open: the signal
+    /// that the wait takes, else the time when `until` passed. The end of a
+    /// work member that waits in the inbox comes before both: the wait stays
+    /// open, and phase 1 of the next wake-up records the end and answers with it.
     async fn answer_after_open(
         &self,
         tx: &mut Transaction<'_>,
@@ -495,34 +498,40 @@ impl DurableContext {
     ) -> Result<Option<WaitAnswerDraft>, DurableBodyError> {
         let leaves = run_leaves(&self.leaves);
         let inputs = read_matching_inputs_in_tx(tx, self.log, &leaves, open.run, deadline).await?;
-        let matched = match_signals(&inputs.waits, &inputs.signals, &inputs.items);
-        let taken = matched
-            .iter()
-            .find(|(_, step)| **step == open.step_seq)
-            .and_then(|(seq, _)| {
-                inputs
-                    .signals
-                    .iter()
-                    .find(|signal| signal.signal_seq == *seq)
-            });
-        if let Some(signal) = taken {
-            return Ok(Some(WaitAnswerDraft::Signal {
-                signal_seq: signal.signal_seq,
-                signal_name_id: signal.name_id,
-            }));
-        }
         let wait = open_signal_wait(stored, open.step_seq, open.due_at, open.remaining_members)
             .map_err(BrokerError::RowDecode)?;
         let time_passed = open.due_at.is_some_and(|due| due <= db_now);
-        if time_passed && !wait.answered_first(&inputs.items) {
-            return Ok(Some(WaitAnswerDraft::Recorded(
-                RecordedWaitAnswer::TimeReached {
+        let items = items_that_can_answer_at_open(inputs.items);
+        Ok(match wait.first_answer(&inputs.signals, &items) {
+            FirstAnswer::Signal(signal) => Some(WaitAnswerDraft::Signal {
+                signal_seq: signal.signal_seq,
+                signal_name_id: signal.name_id,
+            }),
+            FirstAnswer::NoAnswerYet if time_passed => {
+                Some(WaitAnswerDraft::Recorded(RecordedWaitAnswer::TimeReached {
                     reached_at_micros: db_now.timestamp_micros(),
-                },
-            )));
-        }
-        Ok(None)
+                }))
+            }
+            FirstAnswer::NoAnswerYet | FirstAnswer::Members => None,
+        })
     }
+}
+
+/// The inbox items that can answer a wait in the transaction that opens it:
+/// every item but the change and reply items. Each of those was written before
+/// this transaction took lock X of the run, and the transaction read the fact of
+/// every other-run member after that, so the item brings no change that the read
+/// did not see.
+fn items_that_can_answer_at_open(items: Vec<WaitInboxItem>) -> Vec<WaitInboxItem> {
+    items
+        .into_iter()
+        .filter(|item| match item {
+            WaitInboxItem::RunChanged { .. } => false,
+            WaitInboxItem::StepEnded { .. }
+            | WaitInboxItem::SignalArrived { .. }
+            | WaitInboxItem::Command => true,
+        })
+        .collect()
 }
 
 /// The facts of a wait that its frontier records.

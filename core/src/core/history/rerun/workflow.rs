@@ -28,6 +28,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATED};
+use crate::broker::claims::is_undefined_table;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -37,13 +38,15 @@ use crate::broker::outbox::{OutboxError, RunDefinition};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
-use crate::broker::repeat::{probe_operator_command_repeat, OperatorCommandRepeatProbe};
+use crate::broker::repeat::{
+    end_of_start, probe_operator_command_repeat, EndOfRepeat, OperatorCommandRepeatProbe,
+};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
@@ -292,6 +295,10 @@ enum SourceRunLimit {
 /// Reruns an ended workflow run that did not complete: one synchronous
 /// transaction.
 ///
+/// A marked repeat first looks for the recorded command of its first copy. A
+/// first copy that still commits then is met by the start: a refused repeat
+/// looks for the command once more, and the command answers the call.
+///
 /// Errors: a refusal (nothing written); an invalid command; a source input
 /// that cannot be decoded now; a failed start check; a lost commit reply
 /// ([`WorkflowRerunError::OutcomeUnknown`]: repeat with the same command id
@@ -336,6 +343,15 @@ pub async fn rerun_workflow_run(
                     request.command_id, request.command_id
                 )
                 })
+        }
+        RerunCommit::NotStarted(failure) => {
+            let first_copy = match (mode, end_of_start(&failure)) {
+                (StartMode::Repeat, EndOfRepeat::Refused | EndOfRepeat::RangeNotOpen) => {
+                    probe_rerun_command(pool, log, request).await?
+                }
+                (StartMode::Repeat, EndOfRepeat::SaysNothing) | (StartMode::Fresh, _) => None,
+            };
+            first_copy.map_or_else(|| Err(start_failure(failure)), Ok)
         }
     }
 }
@@ -417,24 +433,51 @@ async fn read_rerun_source(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let absent_id = (location.workflow_run_id, location.retention_class_id);
-    let read = match workflow_run_leaves_in(&mut tx, log, location, deadline).await? {
-        None => SourceRead::Absent(
-            classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Missing, deadline)
-                .await?,
-        ),
-        Some(leaves) => match read_source_row_in(&mut tx, log, &leaves.run, location, deadline)
-            .await?
-        {
-            Some(row) => SourceRead::Found(Box::new(decode_source(&row, location)?)),
-            None => SourceRead::Absent(
-                classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Present, deadline)
-                    .await?,
-            ),
-        },
-    };
+    let read = look_for_source_in(&mut tx, log, location, deadline).await?;
     roll_back(tx, deadline).await?;
-    Ok(read)
+    let leaf = match read {
+        SourceRow::Found(row) => {
+            return Ok(SourceRead::Found(Box::new(decode_source(&row, location)?)));
+        }
+        SourceRow::Absent(leaf) => leaf,
+    };
+    // A second transaction: a missing leaf ends the first one.
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
+    let reason = classify_absent_run_in(&mut tx, log, absent_id, leaf, deadline).await?;
+    roll_back(tx, deadline).await?;
+    Ok(SourceRead::Absent(reason))
+}
+
+/// The row of a rerun's source, or the state of the leaf that has none.
+enum SourceRow {
+    Found(Row),
+    Absent(LeafPresence),
+}
+
+/// Looks for the row of the source in the leaf of its id. Retention can drop
+/// the leaf between the look at the leaf and the read of its row: the leaf is
+/// then missing, and `tx` is aborted.
+async fn look_for_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<SourceRow, BrokerError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(SourceRow::Absent(LeafPresence::Missing));
+    };
+    match read_source_row_in(tx, log, &leaves.run, location, deadline).await {
+        Ok(Some(row)) => Ok(SourceRow::Found(row)),
+        Ok(None) => Ok(SourceRow::Absent(LeafPresence::Present)),
+        Err(failure) if is_undefined_table(&failure) => {
+            Ok(SourceRow::Absent(LeafPresence::Missing))
+        }
+        Err(failure) => Err(BrokerError::from(failure)),
+    }
 }
 
 async fn read_source_row_in(
@@ -443,7 +486,7 @@ async fn read_source_row_in(
     run_leaf: &str,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<Row>, BrokerError> {
+) -> Result<Option<Row>, StatementFailure> {
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
@@ -628,9 +671,12 @@ fn prepare_rerun_start(
             plain_input.to_vec(),
         )
     };
-    let config = match codec {
-        Some(codec) => PrepareWorkflowStartConfig::default().with_codec(codec),
-        None => PrepareWorkflowStartConfig::default(),
+    // The transaction of the rerun checks the size of the input against the
+    // registered `stored_value_limit`.
+    let config = PrepareWorkflowStartConfig {
+        codec,
+        stored_value_limit: STORED_VALUE_MAXIMUM,
+        ..PrepareWorkflowStartConfig::default()
     };
     let mut prepared =
         prepare_workflow_start(&item, &config).map_err(WorkflowRerunError::Prepare)?;
@@ -645,11 +691,13 @@ fn prepare_rerun_start(
 }
 
 /// What the rerun's transaction did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum RerunCommit {
     Committed(WorkflowRerunAnswer),
     /// The new run's id exists: a copy of this command committed before.
     CopyCommitted,
+    /// The start of the new run ended with this error: nothing committed.
+    NotStarted(StartWorkflowError),
 }
 
 /// The rerun's transaction: the root start with the rerun lineage, then the
@@ -680,7 +728,7 @@ async fn commit_rerun(
             }
             Err(failure) => {
                 roll_back(tx, deadline).await?;
-                return Err(start_failure(failure));
+                return Ok(RerunCommit::NotStarted(failure));
             }
         };
     let outcome = applied.answer.items.into_iter().next().unwrap_or_else(|| {

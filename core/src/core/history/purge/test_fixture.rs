@@ -271,9 +271,8 @@ impl PinnedLeaf {
     /// Ends the pinning run: its task finishes and the run completes.
     pub(crate) async fn end_the_pinning_run(&self) {
         for running in &self.running {
-            self.h
-                .finish_running_attempt(running, TaskHandlerOutcome::ok_json(&json!(1)), None)
-                .await;
+            let one = TaskHandlerOutcome::ok_json(&json!(1));
+            self.h.finish_running_attempt(running, one, None).await;
         }
         let _ = self.h.drive_until_quiescent(None, 40).await;
         assert_eq!(
@@ -641,14 +640,14 @@ pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf, blocked: &Blocke
         observer,
         batch_backend,
         "a start in the current range",
-        async { leaf.start_in_the_current_range().await },
+        Box::pin(leaf.start_in_the_current_range()),
     )
     .await;
     finishes_not_blocked_by(
         observer,
         batch_backend,
         "the end of the pinning run",
-        leaf.end_the_pinning_run(),
+        Box::pin(leaf.end_the_pinning_run()),
     )
     .await;
 }

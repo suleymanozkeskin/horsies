@@ -20,6 +20,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::catalog::QuarantineReason;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::db::{ConnectPurpose, DEFAULT_SOCKET_SETTINGS};
+use crate::test_support::silent_server::SilentServer;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableContext, DurableTurnOutcome,
 };
@@ -136,6 +137,46 @@ async fn a_wait_waits_through_a_pause_and_answers_the_end_at_the_run_end_notice(
             panic!("expected the end, got {other:?}")
         }
     }
+    h.teardown().await;
+}
+
+/// The LISTEN of the wait hangs: the server of its session URL accepts the
+/// connection and never answers. The run ends after the first read. The wait
+/// hears no notice, and its limit comes before its slice: the read at the
+/// limit finds the end.
+#[tokio::test]
+async fn a_wait_whose_listen_hangs_answers_at_its_limit_the_end_that_came_before_it() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.w", 1, b"{}").await;
+    let server = SilentServer::start().await;
+    let listener = ProcessListener::on_session_url(
+        &server.url(),
+        DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
+    let opts = options(&h, Duration::from_secs(8), Duration::from_secs(60));
+    let log = StatementLog::Off;
+    let (outcome, _connection) = tokio::join!(
+        wait_workflow_run_end(&h.pool, Some(&listener), log, run, &opts, None),
+        async {
+            // The LISTEN starts after the first read, which found the run open.
+            let connection = server.client_connected().await;
+            let ended = h.durable_turn_of("dur.w", completes).await;
+            assert!(matches!(
+                ended.outcome,
+                DurableTurnOutcome::Completed { .. }
+            ));
+            connection
+        }
+    );
+    let outcome = outcome.expect("the wait");
+    assert!(
+        matches!(
+            &outcome,
+            WorkflowWaitOutcome::Ended(detail) if detail.run.state == WorkflowRunState::Completed
+        ),
+        "got {outcome:?}"
+    );
     h.teardown().await;
 }
 

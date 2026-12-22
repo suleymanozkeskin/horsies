@@ -1144,15 +1144,41 @@ pub(crate) fn caller_transaction(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwedAtCommit {
     /// The statements owe notices (`horsies_owe_notice`) in the caller's
-    /// transaction `0`: the doorbells of the task runs that they wrote, or
-    /// the relay notice of the command that they held. A drain sends them
-    /// after its commit.
+    /// transaction `0`: the doorbells of the runs that they wrote, the
+    /// arrival of a limited run that is due at once ([`RunsToArrive`]), or the
+    /// relay notice of the command that they held. A drain sends them after
+    /// its commit.
     Notices(CallerTransactionId),
     /// The statements owe no notice in `horsies_notice_outbox`: they wrote
-    /// no task run that a doorbell announces and held no command, or they
-    /// wrote an outbox row of a separate app database, whose relay wakes by
-    /// its own notice or poll.
+    /// no run that a notice announces and held no command, or they wrote an
+    /// outbox row of a separate app database, whose relay wakes by its own
+    /// notice or poll.
     Nothing,
+}
+
+/// Whether the statements wrote a run of a run limit that is due at once. In a
+/// caller's transaction such a run takes no place of its limit: it waits in
+/// state 7, and a worker arrives it at its limit after the commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunsToArrive {
+    /// A worker arrives a run at once: the transaction owes its notice.
+    DueAtOnce,
+    /// The statements wrote no limited run, or each is due later: a worker
+    /// finds a run that becomes due at its poll.
+    NoneDue,
+}
+
+impl RunsToArrive {
+    /// Of the due times `arrives_at` of the written limited runs. Pure.
+    pub(crate) fn by(
+        db_now: DateTime<Utc>,
+        mut arrives_at: impl Iterator<Item = DateTime<Utc>>,
+    ) -> Self {
+        match arrives_at.any(|due| due <= db_now) {
+            true => Self::DueAtOnce,
+            false => Self::NoneDue,
+        }
+    }
 }
 
 /// The answer of a call in a transaction that the caller owns, with what

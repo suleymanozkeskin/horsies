@@ -49,6 +49,8 @@ A cap bounds the attempts and the workflow wake-ups of one queue that are claime
 | Seats | `seats_per_process`, `count` | What one worker holds at once. |
 | Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/). |
 
+The newest registration of a worker sets each cap. A lower cap ends no run: no new run is claimed until fewer runs than the new cap are claimed or running. A registration with no cap removes the cap. A new cap counts the runs that are claimed or running.
+
 ## Pause and Resume
 
 `app.queues.pause(name, reason=...)` stops new claims from a queue. Running attempts go on. Sends still succeed, and the runs wait. `app.queues.resume(name, reason=...)` ends the pause. A run with a deadline can pass its deadline while its queue is paused: it ends as `DEADLINE_PASSED` with the cause `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`.

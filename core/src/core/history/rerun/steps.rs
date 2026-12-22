@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 use crate::broker::enqueue_task::{ReplayedRunEnd, RerunLineage};
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::TaskReadError;
+use crate::broker::history_reads::{retention_family_of_task_run_id, TaskReadError};
+use crate::broker::registries::RetentionFamily;
 use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::defaults::{
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MAX_ATTEMPTS_MAX, MAX_ATTEMPTS_MIN,
@@ -22,12 +23,12 @@ use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowEr
 use crate::core::history::identity::keys::task_key_digest;
 use crate::core::history::identity::uuid7::{is_client_uuid7, mint_task_id, uuid7_birth_at};
 use crate::core::history::reads::{
-    DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunRecord,
+    DecodedValue, TaskAbsenceReason, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
-    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodecError,
-    ValueErased,
+    encode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot, ValueCodec,
+    ValueCodecError, ValueErased,
 };
 use crate::db::StatementFailure;
 
@@ -231,6 +232,54 @@ pub fn validate_operator_reason(reason: &str) -> Result<(), TaskRerunError> {
         });
     }
     Ok(())
+}
+
+/// The prepare settings of a task rerun with `codec`. The transaction of the
+/// rerun checks the size of the input against the registered
+/// `stored_value_limit`, so the prepare step refuses only a value that no
+/// deployment can register.
+pub(crate) fn rerun_send_config(codec: &dyn ValueCodec) -> PrepareSendConfig<'_> {
+    PrepareSendConfig::default()
+        .with_codec(codec)
+        .with_stored_value_limit(STORED_VALUE_MAXIMUM)
+}
+
+/// Where the retention class of the new run of a task rerun comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RerunRetention {
+    /// The class of the source.
+    OfSource(i16),
+    /// The class that the task of the source registers.
+    OfTask,
+}
+
+/// The end of a run in `state`, `None` for a run that has not ended. Pure.
+pub(crate) fn end_kind_of(state: &TaskRunLifecycleState) -> Option<RunEndKind> {
+    match state {
+        TaskRunLifecycleState::Live(_) => None,
+        TaskRunLifecycleState::Ended(end) => Some(end.outcome),
+    }
+}
+
+/// Where the class of a rerun of `source` comes from. `outcome` is the end of
+/// the source, `None` while it has not ended. Pure.
+///
+/// A step run and a hook run are in the class of their workflow run. The new
+/// run of a rerun has no workflow run, so it takes the class of its task. A
+/// source that its state refuses keeps its class: the rerun writes no run.
+pub(crate) fn rerun_retention(
+    source: &TaskRunRecord,
+    outcome: Option<RunEndKind>,
+) -> RerunRetention {
+    let of_source = RerunRetention::OfSource(source.retention_class_id);
+    match (retention_family_of_task_run_id(source.task_run_id), outcome) {
+        (
+            Some(RetentionFamily::Workflow),
+            Some(RunEndKind::Failed | RunEndKind::Cancelled | RunEndKind::DeadlinePassed),
+        ) => RerunRetention::OfTask,
+        (Some(RetentionFamily::Workflow), Some(RunEndKind::Completed) | None)
+        | (Some(RetentionFamily::Task) | None, _) => of_source,
+    }
 }
 
 /// What the key of a rerun's run limit depends on besides the limit's scope.

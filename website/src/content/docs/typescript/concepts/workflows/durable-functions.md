@@ -283,7 +283,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 |------|--------------|
 | `ctx.runStep(task, input)` | Sends a task run as a step and waits for its end. The answer is `COMPLETED` with a `value`, a declared error of the task as itself, or `NOT_COMPLETED` with a `reason`. |
 | `ctx.startStep(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `waitFirst`, `waitAll` or `stopSteps`. |
-| `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. |
+| `ctx.runInlineStep(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancelGrace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. |
 | `ctx.runDatabaseStep(task, input)` | Runs a `defineDatabaseStepTask` task in the transaction of the wake-up. The `retry` of the task applies. |
 | `ctx.runChild(workflow, input)`, `ctx.startChild(workflow, input, { whenParentEnds })` | Starts a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `ctx.send`, `sendKeyed`, `start`, `startKeyed`, `signal`, `signalOrStart` | The writes of an app, recorded. The body does not wait for the run that it made. |

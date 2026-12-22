@@ -20,7 +20,7 @@ use std::pin::Pin;
 
 use crate::client::Connected;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{CallMode, CallName, LostReplyRepair};
+use crate::operations::{CallCopy, CallMode, CallName, LostReplyRepair};
 use crate::refusal::{Failure, Refusal, RefusalCode, SubjectTarget};
 
 /// The seal of the operation traits: only the core implements them.
@@ -63,6 +63,13 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// `None` for every other call, which is refused with
     /// `DATABASE_SCHEMA_OBJECT_MISSING`.
     const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> Self::Answer> = None;
+
+    /// The copy that the in-call repair runs after a lost reply that the same
+    /// call repairs (`RetryCondition::SameCallAgain`): the first copy for a
+    /// call that finds the lost copy by its key in every state of the run.
+    /// The repeat copy for a call whose key can name another run, or an ended
+    /// one, by then: the repeat finds the lost copy by the ids of the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::First;
 
     /// The run or the registered name that a refusal names.
     fn target(&self) -> SubjectTarget;

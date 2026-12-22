@@ -33,8 +33,8 @@ pub enum AttemptBegin {
     /// begin committed, goes to the fresh child.
     Begun(Box<ClaimedTask>),
     /// The begin began no attempt (the claim was lost, the deadline passed,
-    /// a stop request reached it, ...) and wrote what its case owes. No
-    /// child runs it.
+    /// a stop request reached it, the statement failed, ...). No child runs
+    /// it; the submitter settles what its claim still owes.
     NotBegun,
 }
 

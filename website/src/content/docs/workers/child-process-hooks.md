@@ -15,7 +15,7 @@ tags: [workers, hooks, child process, startup]
 | Where it runs | Each child process: shared async, shared thread and isolated, the first ones and every replacement. The handler child of [Event Handlers](/horsies/workers/event-handlers/) runs it too. |
 | When | After the child imported the app and before it takes work. |
 | Bound | `max_duration` (required). A hook that passes it fails. |
-| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). |
+| Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. |
 
 Use the hook for state that must not cross a process boundary: dispose the connection pools that the parent opened at import, warm a cache, load a model. Keep imports of the app module free of work that opens connections: every child imports the same module as the worker process.
 

@@ -938,8 +938,12 @@ mod app_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod limit_deadline_tests;
+#[cfg(test)]
 mod lost_reply_tests;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod start_time_tests;
 #[cfg(test)]
 mod tests;

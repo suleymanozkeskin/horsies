@@ -190,6 +190,17 @@ pub(crate) struct CommandRecord<'a> {
     pub applied_at: DateTime<Utc>,
 }
 
+/// The command that the row of a command id names, when it is another command
+/// than the caller's: another kind, or another subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherCommand {
+    /// `horsies_operator_commands.kind`: also a kind that this module does not
+    /// record (a queue pause, a drain).
+    pub kind: i16,
+    /// The run that it names; none for a kind that names no run.
+    pub subject_id: Option<Uuid>,
+}
+
 /// What the command id probe found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommandProbe {
@@ -200,6 +211,8 @@ pub(crate) enum CommandProbe {
         applied_at: DateTime<Utc>,
         answer: StoredAnswer,
     },
+    /// The row of another command: its caller gave the id to this one too.
+    IdOfAnotherCommand(OtherCommand),
     /// No row, and the command id is older than the sweep mark.
     LostToRetention { deleted_below: DateTime<Utc> },
 }
@@ -207,8 +220,8 @@ pub(crate) enum CommandProbe {
 /// Probes the command id after the command's locks, with the sweep mark in the
 /// same statement.
 ///
-/// Panics (a defect of the client, which never reuses a command id): a row of
-/// this id with another kind or another subject; a lost row with no mark time.
+/// Panics (a defect): a stored answer outside the answers of its kind; a lost
+/// row with no mark time.
 pub(crate) async fn probe_command_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -226,16 +239,13 @@ pub(crate) async fn probe_command_id_in(
     let found: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "command_id")?;
     if found.is_some() {
         let kind: i16 = column(&row, &PROBE_COMMAND_ID, "kind")?;
-        let subject: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "subject_id")?;
-        let expected_kind = command.kind.to_db_code();
-        assert!(
-            kind == expected_kind && subject == Some(command.subject_id),
-            "command id {} of a {:?} command on run {} is the id of a stored command of kind {kind} \
-             on subject {subject:?}: a client reused a command id",
-            command.command_id,
-            command.kind,
-            command.subject_id,
-        );
+        let subject_id: Option<Uuid> = column(&row, &PROBE_COMMAND_ID, "subject_id")?;
+        if kind != command.kind.to_db_code() || subject_id != Some(command.subject_id) {
+            return Ok(CommandProbe::IdOfAnotherCommand(OtherCommand {
+                kind,
+                subject_id,
+            }));
+        }
         let code: i16 = column(&row, &PROBE_COMMAND_ID, "answer")?;
         let answer = StoredAnswer::from_db_code(code).unwrap_or_else(|| {
             panic!(

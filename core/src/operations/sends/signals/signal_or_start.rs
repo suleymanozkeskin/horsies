@@ -203,6 +203,10 @@ impl CoreOperation for SignalOrStartWorkflow {
 
     type Answer = SignalOrStartAnswer;
 
+    /// The dedup row of the lost copy is in the run that the key named then:
+    /// that run can have ended, and the key can name another run.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         new_run_target(self.prepared.new_run_id())
     }
@@ -229,7 +233,8 @@ impl CoreOperation for SignalOrStartWorkflow {
     }
 }
 
-/// Runs the call; a repeat finds its first copy by the new run id and the key.
+/// Runs the call; a repeat finds its first copy by the ids of the call, in
+/// the new run or in the run of the key.
 async fn send(
     prepared: &PreparedSignalOrStart,
     on: &Connected,

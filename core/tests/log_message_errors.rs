@@ -596,8 +596,17 @@ const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 4] = [
 ];
 
 /// The events that name a workflow run and are about no wake-up of it: a wait
-/// of a client, and the spans of a run and of a step.
-const NAMES_NO_WAKE_UP: [(&str, &str); 5] = [
+/// of a client, a background pass over runs, a caller command, and the spans
+/// of a run and of a step.
+const NAMES_NO_WAKE_UP: [(&str, &str); 7] = [
+    (
+        "broker/failed_rows.rs",
+        "the {pass} could not settle workflow run",
+    ),
+    (
+        "worker/relay/app_databases.rs",
+        "the signal of caller command {command_id}",
+    ),
     (
         "broker/workflow_waits/change.rs",
         "a change wait cannot subscribe to run_change",
