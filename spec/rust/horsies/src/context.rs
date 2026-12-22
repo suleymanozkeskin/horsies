@@ -242,7 +242,8 @@ impl Attempt {
         unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
-    /// goes on.
+    /// goes on. A value that does not encode, a value over the stored value limit, or a name that horsies refuses is a
+    /// defect of the body.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         unimplemented!("API design crate")
     }
@@ -1166,8 +1167,8 @@ impl WorkflowContext {
     pub async fn new_id(&self) -> uuid::Uuid {
         unimplemented!("API design crate")
     }
-    /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
-    /// one).
+    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
+    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
     pub async fn patch_applies(&self, patch: Patch) -> bool {
         unimplemented!("API design crate")
     }

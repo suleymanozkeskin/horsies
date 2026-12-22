@@ -98,11 +98,12 @@ pub struct EncodedValue {
 impl serde::Serialize for EncodedValue {}
 impl<'de> serde::Deserialize<'de> for EncodedValue {}
 
-/// The declared error's data existed and was erased by retention.
+/// The declared error's data existed and was erased: its codec key was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorDataErased;
 
-/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+/// The data of a declared error left encoded: no data, encoded data, or data erased because its codec key was
+/// destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodedErrorData {
     NoData,
@@ -1424,7 +1425,7 @@ pub enum ChildProcessState {
 }
 
 /// The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
-/// `ChildProcessState::Draining`.
+/// [`ChildProcessState::Draining`].
 #[derive(Debug, Clone)]
 pub enum DrainClock {
     /// The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed.

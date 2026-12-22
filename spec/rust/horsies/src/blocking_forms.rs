@@ -470,6 +470,8 @@ impl Client {
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
+    /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         unimplemented!("API design crate")
     }
@@ -988,7 +990,8 @@ impl Attempt {
         unimplemented!("API design crate")
     }
     /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish, and the attempt
-    /// goes on.
+    /// goes on. A value that does not encode, a value over the stored value limit, or a name that horsies refuses is a
+    /// defect of the body.
     pub fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         unimplemented!("API design crate")
     }
@@ -1242,8 +1245,8 @@ impl WorkflowContext {
     pub fn new_id(&self) -> uuid::Uuid {
         unimplemented!("API design crate")
     }
-    /// Records and answers whether `patch` applies to this run (old runs keep the old branch; new runs take the new
-    /// one).
+    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
+    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
     pub fn patch_applies(&self, patch: Patch) -> bool {
         unimplemented!("API design crate")
     }

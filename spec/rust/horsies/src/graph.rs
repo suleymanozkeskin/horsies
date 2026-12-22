@@ -23,7 +23,8 @@ pub struct NodeValue<T> {
 }
 
 impl<T> NodeValue<T> {
-    /// The real value, in the body of the later node.
+    /// The real value, in the body of the later node. A stand-in has no value: using it outside a node input is a
+    /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
     pub fn into_inner(self) -> T {
         unimplemented!("API design crate")
     }

@@ -1271,7 +1271,7 @@ pub struct WorkerStopped {
     pub stopped_at: Timestamp,
 }
 
-/// The name of every outcome of the model, for a log line or a metric label. `text()` gives the stable text
+/// The name of every outcome of every call, for a log line or a metric label. `text()` gives the stable text
 /// (`"NOT_SENT"`).
 // `OutcomeKind` is exported in all three clients. The Rust outcome types do not
 // carry it: a `match` on the outcome enums names them.
