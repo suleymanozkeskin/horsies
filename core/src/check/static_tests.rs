@@ -4030,6 +4030,35 @@ fn a_node_problem_carries_the_captured_site_of_the_node_making_call() {
 }
 
 #[test]
+fn a_problem_of_the_join_of_a_node_names_the_node_and_points_at_the_call_that_made_it() {
+    let site = source_location("app/flows.ts", 34, 7);
+    let mut fixture = Fixture::clean();
+    let waiting = node(2, "b", vec![GraphEdge::succeeded(1)]).with_join_rule(
+        crate::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf { min_met: 2 },
+    );
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![node(1, "a", vec![]), waiting],
+            GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        ),
+    );
+    fixture.blueprints[0]
+        .node_sites
+        .insert(2, DefinitionSite::Captured(site.clone()));
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::QuorumAboveDependencyCount)
+        .expect("the quorum is above the members of the join");
+    assert_eq!(
+        problem.detail.as_str(),
+        "the join that the node `b` waits for needs 2 members, and it has 1"
+    );
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
 fn a_body_scan_problem_carries_the_captured_site_of_the_call() {
     let site = source_location("app/flows.py", 42, 9);
     let mut fixture = Fixture::clean();

@@ -503,6 +503,7 @@ fn task_and_child_node_deadlines_parse_and_validate() {
     assert!(problems.contains(
         &crate::workflow_engine::graph_runtime::GraphValidationProblem::InvalidDeadline {
             step_seq: 4,
+            duration: Duration::ZERO,
         }
     ));
 

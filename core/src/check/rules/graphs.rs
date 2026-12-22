@@ -24,9 +24,10 @@ use crate::check::{
     BuilderAnswer, BuiltBlueprint, CheckProblemCode, DefinitionSite, ProblemLocation,
 };
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
+use crate::workflow_engine::graph_problem_text::NodeNames;
 use crate::workflow_engine::graph_runtime::{
     validate_graph_blueprint, GraphBlueprint, GraphNodeKind, GraphNodeSpec, GraphTimerTarget,
-    GraphValidationProblem,
+    GraphValidationProblem, JoinPlace,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
 
@@ -164,16 +165,18 @@ fn structure_problems(
         return;
     };
     for problem in &problems {
+        let sentence = problem.sentence(NodeNames::Ids(graph));
         match route_of(problem) {
             BlueprintProblemRoute::Code(code) => found.add(
                 code,
                 owner,
-                &format!("{problem:?}"),
-                blueprint_problem_location(built, graph, defs, problem),
+                &sentence,
+                blueprint_problem_location(built, defs, problem),
             ),
             BlueprintProblemRoute::ClientDefect => panic!(
                 "the graph builder of {owner} gave a blueprint that no builder of a \
-                 client can make: {problem:?}"
+                 client can make: {}: {sentence}",
+                problem.code()
             ),
         }
     }
@@ -228,11 +231,10 @@ fn version_location(defs: &DeclaredDefinitions, built: &BuiltBlueprint) -> Probl
         )
 }
 
-/// The location of a structural problem of `graph`: a graph-wide problem points
+/// The location of a structural problem of a graph: a graph-wide problem points
 /// at the version declaration; a node problem points at the node's call.
 fn blueprint_problem_location(
     built: &BuiltBlueprint,
-    graph: &GraphBlueprint,
     defs: &DeclaredDefinitions,
     problem: &GraphValidationProblem,
 ) -> ProblemLocation {
@@ -242,7 +244,7 @@ fn blueprint_problem_location(
         P::InvalidNodeId { step_seq, .. }
         | P::InvalidPriority { step_seq, .. }
         | P::TimerDurationNotPositive { step_seq, .. }
-        | P::InvalidDeadline { step_seq }
+        | P::InvalidDeadline { step_seq, .. }
         | P::SignalWaitEndRequestForbidden { step_seq }
         | P::SignalWaitNameEmpty { step_seq }
         | P::RunLimitFieldIsNodeReference { step_seq, .. }
@@ -268,18 +270,14 @@ fn blueprint_problem_location(
         }
         P::EndJoinMemberRepeated { member_step_seq } => node_location(built, *member_step_seq),
         P::InvalidEndHooks { step_seq, .. } => node_location(built, *step_seq),
-        P::EmptyJoin { context }
-        | P::QuorumNotAboveZero { context, .. }
-        | P::QuorumAboveMemberCount { context, .. }
-        | P::JoinTreeTooDeep { context, .. }
-        | P::JoinTreeTooLarge { context, .. } => graph
-            .nodes
-            .iter()
-            .find(|node| format!("join node {}", node.node_id) == *context)
-            .map_or_else(
-                || version_location(defs, built),
-                |node| node_location(built, node.step_seq),
-            ),
+        P::EmptyJoin { place }
+        | P::QuorumNotAboveZero { place, .. }
+        | P::QuorumAboveMemberCount { place, .. }
+        | P::JoinTreeTooDeep { place, .. }
+        | P::JoinTreeTooLarge { place, .. } => match place {
+            JoinPlace::Node { step_seq, .. } => node_location(built, *step_seq),
+            JoinPlace::End => version_location(defs, built),
+        },
         P::GraphEmpty
         | P::CheckInputsEmpty
         | P::InvalidStepSeq { .. }
