@@ -403,22 +403,15 @@ function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earl
     // guarantee: O1
     assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
 
-    switch (event.kind) {
-      case "TASK_RUN_SENT_EVENT":
-      case "WORKFLOW_RUN_STARTED_EVENT":
-        started.set(event.run.toText(), item.at);
-        break;
-      case "TASK_RUN_ENDED_EVENT":
-      case "WORKFLOW_RUN_ENDED_EVENT": {
-        const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
+    if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
+      started.set(event.run.toText(), item.at);
+    }
 
-        // guarantee: O1
-        assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toISOString()}, before its start at ${startedAt.toISOString()}`);
-        break;
-      }
+    if (event.kind === "TASK_RUN_ENDED_EVENT" || event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
+      const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
 
-      default:
-        break;
+      // guarantee: O1
+      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toISOString()}, before its start at ${startedAt.toISOString()}`);
     }
   }
 }

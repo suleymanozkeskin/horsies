@@ -760,8 +760,8 @@ test("surface_02_child_drain_clock_reads_running_while_a_thread_occupant_is_stuc
       );
       assert.ok(child.pid > 0, JSON.stringify(child));
       process.kill(child.pid, "SIGKILL");
-      await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "surface: end the stuck task" });
-      await app.cancel(neighbour.run, { scope: "STOP_IF_RUNNING", reason: "surface: end the neighbour" });
+      H.ignore(await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "surface: end the stuck task" }));
+      H.ignore(await app.cancel(neighbour.run, { scope: "STOP_IF_RUNNING", reason: "surface: end the neighbour" }));
       const end = await app.wait(run, { maxWait: BOUND });
 
       mustBe(end, "NOT_COMPLETED");

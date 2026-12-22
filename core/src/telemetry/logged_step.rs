@@ -26,7 +26,7 @@ pub enum LoggedStep {
     /// The step at the position `step_seq` of the run `workflow_run_id`.
     Step {
         workflow_run_id: Uuid,
-        step_seq: i32,
+        step_seq: i64,
     },
 }
 
@@ -40,7 +40,7 @@ impl LoggedStep {
         match (workflow_run_id, step_seq) {
             (Some(workflow_run_id), Some(step_seq)) => Self::Step {
                 workflow_run_id,
-                step_seq,
+                step_seq: i64::from(step_seq),
             },
             (Some(_) | None, None) | (None, Some(_)) => Self::NotAStep,
         }
@@ -59,7 +59,7 @@ impl LoggedStep {
 
     /// The value of the field `step_seq`: no value for a task run that is no
     /// step.
-    pub fn seq_field(self) -> Option<i32> {
+    pub fn seq_field(self) -> Option<i64> {
         match self {
             Self::NotAStep => None,
             Self::Step { step_seq, .. } => Some(step_seq),
@@ -73,11 +73,11 @@ impl From<RunWorkflow> for LoggedStep {
             RunWorkflow::NotInWorkflow => Self::NotAStep,
             RunWorkflow::InWorkflow {
                 workflow_id,
-                node_index,
+                step_seq,
                 root_workflow_id: _,
             } => Self::Step {
                 workflow_run_id: workflow_id,
-                step_seq: node_index.as_i32(),
+                step_seq: i64::from(step_seq.get()),
             },
         }
     }

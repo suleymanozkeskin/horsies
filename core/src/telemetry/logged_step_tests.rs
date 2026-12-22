@@ -6,8 +6,9 @@ use uuid::Uuid;
 use super::logged_step::LoggedStep;
 use super::logs::{LogFormat, LogSubscriber};
 use super::logs_tests::SharedBuffer;
+use crate::events::StepNumber;
 use crate::text_forms::WorkflowRunIdText;
-use crate::worker::executor::protocol::{RunWorkflow, WorkflowNodeIndex};
+use crate::worker::executor::protocol::RunWorkflow;
 
 const RUN: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0007);
 const ROOT: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0009);
@@ -57,7 +58,7 @@ fn a_task_run_that_is_no_step_leaves_both_fields_out() {
 fn the_step_of_a_run_frame_is_its_workflow_node() {
     let frame = RunWorkflow::InWorkflow {
         workflow_id: RUN,
-        node_index: WorkflowNodeIndex::try_from(4).expect("a node index"),
+        step_seq: StepNumber::try_from(4).expect("a step number"),
         root_workflow_id: ROOT,
     };
 
