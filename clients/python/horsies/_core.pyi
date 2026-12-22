@@ -10,6 +10,8 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Literal, TypedDict, final
 
+from horsies.core.worker.child_loop import LoopOfTheChild
+
 
 class CoreError(Exception):
     """Base error raised by the horsies Rust bridge."""
@@ -298,7 +300,7 @@ class CoreStepTx:
 
 @final
 class CoreHostLoop:
-    def __init__(self) -> None: ...
+    def __init__(self, program: LoopOfTheChild | None = None) -> None: ...
     def turned(self) -> None: ...
     def hold(self, task_id: uuid.UUID) -> None: ...
     def release(self) -> None: ...

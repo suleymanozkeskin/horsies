@@ -19,11 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import sys
+import sysconfig
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import Context
-from typing import Any, Protocol, TypeGuard, cast, final
+from pathlib import Path
+from types import FrameType
+from typing import Any, Final, Protocol, TypeGuard, cast, final
 
+import horsies
 import horsies._core as _core
 
 
@@ -108,9 +113,64 @@ class HeldStepsTaskFactory:
 
 def set_executor_and_task_factory(loop: asyncio.AbstractEventLoop) -> None:
     """Give the new loop of a child its default executor, of the size that asyncio gives one, and its task factory. Call it
-    before the start hook."""
+    before the start hook. A shared async child gets the size of its worker at the boot (`LoopOfTheChild`)."""
     loop.set_default_executor(RunCallsExecutor(ThreadPoolExecutor(thread_name_prefix='asyncio')))
     loop.set_task_factory(HeldStepsTaskFactory())
+
+
+@final
+class LoopOfTheChild:
+    """What the core asks about the event loop of a child (`HostLoopProgram` of `core/src/worker/executor/child_host/event_loop.rs`)."""
+
+    __slots__ = ('_loop', '_thread_id')
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, thread_id: int) -> None:
+        """`thread_id`: the thread that runs `loop`."""
+        self._loop = loop
+        self._thread_id = thread_id
+
+    def set_executor_threads(self, threads: int) -> None:
+        """Gives the loop a default executor of `threads` threads, the size that the worker computed from the seats of a
+        shared async child. The core calls it at the boot, before the start hook, so the executor of the hook stays."""
+        executor = ThreadPoolExecutor(max_workers=threads, thread_name_prefix='asyncio')
+        self._loop.set_default_executor(RunCallsExecutor(executor))
+
+    def place(self) -> str | None:
+        """The source line that the thread of the loop runs now. The core asks for it when the loop is blocked."""
+        return place_of_thread(self._thread_id)
+
+
+_FOLDERS_OF_LIBRARIES: Final[tuple[Path, ...]] = (
+    Path(horsies.__file__).resolve().parent,
+    *(Path(sysconfig.get_path(scheme)).resolve() for scheme in ('stdlib', 'platstdlib', 'purelib', 'platlib')),
+)
+"""The folders of horsies, of the standard library and of the installed packages. A frame in another file is code of the
+app."""
+
+
+def _is_of_a_library(frame: FrameType) -> bool:
+    name = frame.f_code.co_filename
+    return name.startswith('<') or any(Path(name).resolve().is_relative_to(folder) for folder in _FOLDERS_OF_LIBRARIES)
+
+
+def _place_of(frame: FrameType) -> str:
+    return f'{frame.f_code.co_filename}:{frame.f_lineno} in {frame.f_code.co_name}'
+
+
+def place_of_thread(thread_id: int) -> str | None:
+    """The innermost line of the app that the thread runs, as `file:line in function`, and the line of the library that it
+    waits in, if any. `None` for a thread that has no frame. It reads the frames of another thread, so the line can be one
+    step past a block that just ended."""
+    # SAFETY: the standard library documents this read for a blocked thread, under a name with an underscore, and has no other.
+    innermost = sys._current_frames().get(thread_id)  # pyright: ignore[reportPrivateUsage]
+    if innermost is None:
+        return None
+    frame: FrameType | None = innermost
+    while frame is not None and _is_of_a_library(frame):
+        frame = frame.f_back
+    if frame is None or frame is innermost:
+        return _place_of(innermost)
+    return f'{_place_of(frame)} (inside {_place_of(innermost)})'
 
 
 def wrap_those_of_the_start_hook(loop: asyncio.AbstractEventLoop) -> None:

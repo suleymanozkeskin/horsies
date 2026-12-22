@@ -34,7 +34,7 @@ from horsies.core.exception_text import exception_message
 from horsies.core.settings import forget_app_locator
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
-from horsies.core.worker.child_loop import set_executor_and_task_factory
+from horsies.core.worker.child_loop import LoopOfTheChild, set_executor_and_task_factory
 
 if TYPE_CHECKING:
     from horsies._app import ValueCodec, Worker
@@ -168,7 +168,6 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
     if threading.current_thread() is threading.main_thread():
         install_child_signal_handlers()
     definitions, worker, value_codec, notice_handlers, log_format = extract_app_parts(app_obj)
-    host_loop = _core.CoreHostLoop()
 
     try:
         loop = asyncio.new_event_loop()
@@ -176,6 +175,7 @@ def run_child_with_app(socket_fd: int, worker_pid: int, app_obj: object) -> int:
         report_boot_failure(socket_fd, error, 'TASK_LOOP_CREATE_FAILED')
     asyncio.set_event_loop(loop)
     set_executor_and_task_factory(loop)
+    host_loop = _core.CoreHostLoop(LoopOfTheChild(loop, threading.get_ident()))
     code_dict = compile_app_code(
         definitions,
         worker=worker,
