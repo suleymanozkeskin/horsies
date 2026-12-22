@@ -296,6 +296,7 @@ export const schedules: DataSchedule[] = [
     catch_up: 1,
     retention_class_id: 1,
     next_fire_at: NOW,
+    next_fires: [],
     last_fire_at: EARLIER,
     last_fire_subject_id: RUN_ID,
     paused_at: EARLIER,

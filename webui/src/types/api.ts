@@ -446,12 +446,56 @@ export interface DataSchedule {
   catch_up: number;
   retention_class_id: number;
   next_fire_at: Instant;
+  /** The coming fire times that the request asked for; none while paused. */
+  next_fires: Instant[];
   last_fire_at: Instant | null;
   /** The run that the last fire started. */
   last_fire_subject_id: string | null;
   paused_at: Instant | null;
   fire_count: number;
   skipped_since_fire: number;
+}
+
+/** Why a fire time made no run. */
+export type FireRefusal =
+  | 'ID_RANGE_CLOSED'
+  | 'RUN_LIMIT_FULL'
+  | 'QUEUE_NOT_SERVED_FOR_TASK_MODE'
+  | 'VALUE_OVER_REGISTERED_LIMIT'
+  | 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN'
+  | 'LIMIT_KEY_INVALID'
+  | 'STORED_INPUT_UNREADABLE';
+
+export type FiredRun =
+  | { kind: 'OPEN'; state: TaskRunState | WorkflowRunStateCode }
+  | { kind: 'ENDED'; end_kind: RunEndKind; ended_at: Instant };
+
+/** One fire time of a schedule. */
+export type ScheduleFire =
+  | {
+      kind: 'FIRED';
+      fire_time: Instant;
+      run_id: string;
+      target_name: string;
+      fired_by: 'SCHEDULER' | 'COMMAND';
+      run: FiredRun;
+      /** The fire times passed over since the fire before this one. */
+      skipped_before: number;
+    }
+  | { kind: 'REFUSED'; fire_time: Instant; cause: FireRefusal; skipped_before: number };
+
+/** The deaths of the child processes of one worker with one exit kind. */
+export interface ChildExitGroup {
+  worker_id: number;
+  exit_kind: ChildExitKind;
+  /** The signal number or the exit code of the latest death. */
+  latest_exit_value: number | null;
+  incidents: number;
+  latest_at: Instant;
+}
+
+export interface ChildExits {
+  groups: ChildExitGroup[];
 }
 
 export interface PausedQueue {

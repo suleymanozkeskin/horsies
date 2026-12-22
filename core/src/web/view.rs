@@ -48,9 +48,10 @@ use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPag
 
 use super::common::ApiError;
 use super::run_parts::{EndHookView, OpenWaitView, PublishedValueView, SignalView};
+use super::schedule_fires::next_fires as coming_fires;
 use super::started_by::{task_run_starter, workflow_run_starter, StartedByView};
 use super::time_text::{
-    optional_task_run, optional_utc, optional_workflow_run, task_run, utc, workflow_run,
+    optional_task_run, optional_utc, optional_workflow_run, task_run, utc, utc_list, workflow_run,
     workflow_run_text, RunIdView,
 };
 
@@ -992,6 +993,10 @@ pub(crate) struct ScheduleView {
     pub retention_class_id: i16,
     #[serde(serialize_with = "utc")]
     pub next_fire_at: DateTime<Utc>,
+    /// The coming fire times, as many as the request asked for; none for a
+    /// paused schedule.
+    #[serde(serialize_with = "utc_list")]
+    pub next_fires: Vec<DateTime<Utc>>,
     #[serde(serialize_with = "optional_utc")]
     pub last_fire_at: Option<DateTime<Utc>>,
     /// The run that the last fire started.
@@ -1002,9 +1007,12 @@ pub(crate) struct ScheduleView {
     pub skipped_since_fire: i32,
 }
 
-impl From<&ScheduleRecord> for ScheduleView {
-    fn from(record: &ScheduleRecord) -> Self {
-        Self {
+impl ScheduleView {
+    /// The view of `record` with its first `next_fires` coming fire times.
+    ///
+    /// Errors: `STORED_ROW_REFUSED` for a stored time zone that is not known.
+    pub(crate) fn of(record: &ScheduleRecord, next_fires: usize) -> Result<Self, ApiError> {
+        Ok(Self {
             name: record.name.clone(),
             owner: owner_text(record.owner),
             firing_state: firing_text(record.firing_state),
@@ -1013,6 +1021,7 @@ impl From<&ScheduleRecord> for ScheduleView {
             catch_up: record.catch_up,
             retention_class_id: record.retention_class_id,
             next_fire_at: record.next_fire_at,
+            next_fires: coming_fires(record, next_fires)?,
             last_fire_at: record.last_fire_at,
             last_fire_subject_id: record.last_fire_subject_id.map(match record.target {
                 ScheduleTarget::Task { .. } => RunIdView::Task,
@@ -1021,7 +1030,7 @@ impl From<&ScheduleRecord> for ScheduleView {
             paused_at: record.paused_at,
             fire_count: record.fire_count,
             skipped_since_fire: record.skipped_since_fire,
-        }
+        })
     }
 }
 

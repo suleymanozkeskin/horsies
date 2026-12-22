@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::db_tests::{get, send_plain_task};
 use super::{Actions, StatusCode, WebHandler, WebHandlerConfig, WebUiConfig};
+use crate::broker::ops::child_exits_tests::insert_incident;
 use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait};
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
@@ -25,13 +26,13 @@ use crate::workflow_engine::port_tests::support::{
 };
 
 /// A handler, and the pools that its reads use.
-struct CountedWeb {
-    handler: WebHandler,
+pub(super) struct CountedWeb {
+    pub(super) handler: WebHandler,
     pools: Arc<OpenPools>,
 }
 
 impl CountedWeb {
-    async fn on(url: &str) -> Self {
+    pub(super) async fn on(url: &str) -> Self {
         let client: Arc<ClientCore> = Arc::new(client_on(url));
         let connected = client
             .connected_for_wire(
@@ -57,7 +58,7 @@ impl CountedWeb {
 
     /// The statements of one `GET path`, after a first one that warms the
     /// connection, with the answer.
-    async fn count(&self, path: &str) -> (u64, Value) {
+    pub(super) async fn count(&self, path: &str) -> (u64, Value) {
         let (warmed, body) = get(&self.handler, path).await;
         assert_eq!(warmed, StatusCode::OK, "{path}: {body}");
         let before = self.pools.main().statements_sent();
@@ -158,4 +159,23 @@ async fn the_registered_names_of_a_kind_are_one_statement() {
         (no_kind, unknown),
         (StatusCode::BAD_REQUEST, StatusCode::BAD_REQUEST)
     );
+}
+
+/// The deaths of child processes: one statement, one group for each worker and
+/// exit kind.
+#[tokio::test]
+async fn the_child_process_deaths_are_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    insert_incident(&client, fx.ids.worker_id, 1, Some(9), 30).await;
+    insert_incident(&client, fx.ids.worker_id, 1, Some(11), 5).await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (statements, body) = web.count("/api/workers/incidents").await;
+
+    assert_eq!(statements, 1);
+    let group = &body["groups"][0];
+    assert_eq!(group["exit_kind"], "OS_SIGNAL", "{body}");
+    assert_eq!(group["latest_exit_value"], 11, "{body}");
+    assert_eq!(group["incidents"], 2, "{body}");
 }
