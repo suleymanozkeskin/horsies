@@ -70,8 +70,11 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). `log_statements=True` logs each SQL statement of the client as
-    one INFO record on the `horsies.sql` logger (default false)."""
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
+    transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
+    logger.
+    """
 
     __slots__ = (
         '_url',
@@ -115,7 +118,12 @@ class Database:
 
 @final
 class RelayWake:
-    """How a worker learns that an app database's outbox has new rows."""
+    """How a worker learns that an app database's outbox has new rows. Required; there is no fallback.
+    `listen_on_database_url()`: LISTEN through the app database `url` (a worker refuses to start when `url` goes through a
+    transaction pooler, where LISTEN does not work). `listen_on_session_url(url)`: LISTEN through a session-mode URL of the
+    same database (never logged). `poll(every)`: no LISTEN; read the outbox every `every` (at least 100 ms, which keeps a
+    busy poll off the app database).
+    """
 
     __slots__ = ('_kind', '_session_url', '_every')
     _kind: Literal['LISTEN_ON_DATABASE_URL', 'LISTEN_ON_SESSION_URL', 'POLL']
@@ -148,7 +156,11 @@ class RelayWake:
 
 @final
 class AppDatabase:
-    """A separate application database; caller transactions on it defer every call into its outbox table."""
+    """A separate application database; caller transactions on it defer every call into its outbox table.
+    `url` is used by horsies to relay outbox rows and run live checks (never logged). `relay_wake` is required.
+    `schema`: the schema of the app database that holds the outbox table (1 to 63 bytes, the PostgreSQL name limit).
+    `name`: `[a-z][a-z0-9_]{0,62}`; an app declares at most 64 app databases.
+    """
 
     __slots__ = ('_name', '_url', '_relay_wake', '_schema', '_site')
     _name: str
@@ -167,7 +179,12 @@ class AppDatabase:
 
 @final
 class Cluster:
-    """Cluster-wide settings registered by workers (all optional with defaults)."""
+    """Cluster-wide settings registered by workers (all optional with defaults).
+    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000.
+    """
 
     __slots__ = (
         '_stored_value_limit_bytes',
@@ -215,7 +232,11 @@ _DEFAULT_CLUSTER._site = None
 
 @final
 class WorkflowPolicy:
-    """Workflow execution policy for a worker."""
+    """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
+    before quarantine. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
+    Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s.
+    """
 
     __slots__ = ('_wake_up_crash_limit', '_wake_up_time_limit', '_wake_up_time_slice', '_linger')
     _wake_up_crash_limit: int
@@ -239,7 +260,12 @@ class WorkflowPolicy:
 
 @final
 class SharedAsyncProcesses:
-    """Shared child processes running `async def` bodies on async seats."""
+    """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
+    `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
+    in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
+    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
+    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000.
+    """
 
     __slots__ = (
         '_count',
@@ -266,6 +292,8 @@ class SharedAsyncProcesses:
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:
+        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold.
+        """
         self._count = count
         self._seats_per_process = seats_per_process
         self._max_drain_time = max_drain_time
@@ -276,7 +304,8 @@ class SharedAsyncProcesses:
 
 @final
 class SharedThreadProcesses:
-    """Shared child processes running blocking `def` bodies on thread seats."""
+    """Shared child processes running blocking `def` bodies on thread seats; same rules as `SharedAsyncProcesses`, except `seats_per_process` is 1 to 256.
+    """
 
     __slots__ = (
         '_count',
@@ -313,7 +342,7 @@ class SharedThreadProcesses:
 
 @final
 class IsolatedProcesses:
-    """Dedicated child processes each running a single isolated attempt or workflow wake-up."""
+    """Dedicated child processes each running a single isolated attempt or workflow wake-up (`count`: 1 to 1,024)."""
 
     __slots__ = ('_count', '_recycle_after_count', '_recycle_above_memory_bytes')
     _count: int
@@ -334,7 +363,8 @@ class IsolatedProcesses:
 
 @final
 class ChildProcessStart:
-    """Hook run once in each new child process before any work, within `max_duration`."""
+    """Hook run once in each new child process before any work, within `max_duration` (sync or async callable; failure or timeout stops the child and fails startup).
+    """
 
     __slots__ = ('_function', '_max_duration')
     _function: Callable[[], None | Awaitable[None]]
@@ -346,7 +376,12 @@ class ChildProcessStart:
 
 
 class ParentCpu(Enum):
-    """Where the worker's parent process runs."""
+    """Where the worker's parent process runs. `SHARED` (default): the operating system places it on any CPU.
+    `OWN_CORE`: on Linux, the parent process gets a CPU core of its own, so its beats and claims stay on time while task
+    bodies use the other cores. Refusals at deploy (`DeployError`): `WORKER_PLACEMENT_NOT_ON_LINUX`,
+    `WORKER_ALLOWED_CPUS_UNREADABLE`, `WORKER_TOO_FEW_CORES_FOR_OWN_CORE`, `WORKER_CPU_TOPOLOGY_UNREADABLE`,
+    `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`.
+    """
 
     SHARED = 'SHARED'
     OWN_CORE = 'OWN_CORE'
@@ -354,7 +389,14 @@ class ParentCpu(Enum):
 
 @final
 class Worker:
-    """Worker profile run by `app.serve()`."""
+    """Worker profile run by `app.serve()`. Requires at least one child process group (`WORKER_HAS_NO_CHILD_PROCESSES`)
+    and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
+    claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap`). Defaults: `claim_lease` 60 s (claim expiry);
+    `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
+    (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
+    `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
+    (`ParentCpu.SHARED` by default): `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux (see `ParentCpu`).
+    """
 
     __slots__ = (
         '_name',
@@ -426,7 +468,8 @@ class Worker:
 
 @final
 class Scheduler:
-    """In-process schedule runner; multiple schedulers never fire the same slot twice."""
+    """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds, 1 to 60 (default 1 s).
+    """
 
     __slots__ = ('_check_interval', '_site')
     _check_interval: timedelta
@@ -455,7 +498,8 @@ class LogFormat(Enum):
 
 @final
 class Telemetry:
-    """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export."""
+    """Logging, Prometheus metrics port (bound on localhost when set), and OTLP trace export. Defaults: text logs, off.
+    """
 
     __slots__ = ('_logs', '_metrics_port', '_otlp_trace_endpoint', '_site')
     _logs: LogFormat
@@ -510,7 +554,8 @@ class CodecScheduleRoot:
 @final
 @dataclass(frozen=True)
 class CodecHeldCallRoot:
-    """(`CodecRoot`) The root of a signal held in a caller transaction."""
+    """(`CodecRoot`) The root of the `SIGNAL_PAYLOAD` and `MATCH_KEY_TEXT` of a signal or signal-or-start held in a caller transaction: the call's id, until the relay delivers it and encodes it again for the receiving run's tree (a destroyed key at that decode answers the call `ValueErased`).
+    """
 
     id: UUID
 
@@ -521,23 +566,28 @@ class CodecHeldCallRoot:
 """The root of the tree whose key protects a value."""
 
 type CodecRoot = TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot
-"""The root of the tree whose key protects a value."""
+"""The root of the tree whose key protects a value: a task run, a workflow run, a schedule, or a held call. Every member has `to_text()`, one text form for a codec that derives one key id and does not branch on the kind.
+"""
 
 
 @final
 @dataclass(frozen=True)
 class CodecContext:
-    """Metadata passed to `ValueCodec`: value `role` and the `root` of its tree."""
+    """Metadata passed to `ValueCodec`: value `role` and the `root` of its tree (one key per tree: erasure of a tree is one key destroyed).
+    """
 
     role: CodecRole
     root: CodecRoot
 
 
 class ValueCodec(Protocol):
-    """Encrypts or compresses stored values; every process must configure the same codec."""
+    """Encrypts or compresses stored values; every process must configure the same codec.
+    An exception of `encode` or `decode` gives `DeployError(VALUE_CODEC_REFUSED)`; `decode` returning `None` gives `ValueErased`.
+    """
 
     def encode(self, data: bytes, context: CodecContext) -> bytes: ...
-    def decode(self, data: bytes, context: CodecContext) -> bytes | None: ...
+    def decode(self, data: bytes, context: CodecContext) -> bytes | None:
+        """Returns `None` when the encryption key has been destroyed (value erased)."""
 
 
 @final
@@ -572,7 +622,7 @@ class UsedDefault:
 @final
 @dataclass(frozen=True)
 class DefinitionDefaults:
-    """The defaults that one definition uses: at least one."""
+    """The defaults that one definition uses: at least one. `subject` is the task or the workflow version."""
 
     subject: CheckSubject
     used: tuple[UsedDefault, *tuple[UsedDefault, ...]]
@@ -612,7 +662,7 @@ type ProblemLocation = SourceLocation | NoSourceLocation
 @final
 @dataclass(frozen=True)
 class ConfigProblem:
-    """One check problem (`severity == "PROBLEM"` blocks check; `"FINDING"` is an advisory live-check warning)."""
+    """One problem or finding that `create`, `check` or `ops.check_live` found. `remedy` is derived from `code`."""
 
     code: CheckProblemCode
     severity: Literal['PROBLEM', 'FINDING']
@@ -649,11 +699,10 @@ class InvalidConfig(_RetryAfterCallChange):
 @final
 @dataclass(frozen=True)
 class CheckPassed:
-    """`check` found no problem that blocks a start.
-
-    `findings` is every finding of that check. The tuple is empty when the check found none.
-    A passed check always states it. `defaults` lists the defaults that each definition uses (queue, retry, retention,
-    cancel grace), in the order of the definitions.
+    """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
+    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
+    prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """
 
     definitions: int
@@ -665,9 +714,6 @@ class CheckPassed:
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
     retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure.
-
-    A passed check carries its findings. `CheckPassed.findings` is the findings of the core, then the host findings
-    that the scan cannot read. A host problem that blocks is in `InvalidConfig`.
     """
     bounds_read = definition_bounds(definitions)
     bounds = bounds_read.problems
@@ -710,7 +756,9 @@ def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
 
 
 class AsyncDbConnection(Protocol):
-    """An async driver connection in an open transaction."""
+    """An async driver connection in an open transaction. horsies adapts `psycopg.AsyncConnection` and
+    `asyncpg.Connection`; both have this positional form.
+    """
 
     def execute(self, query: LiteralString, params: Sequence[object], /) -> Awaitable[object]: ...
 
@@ -878,7 +926,9 @@ def _nc_wf_target(workflow: AnyWorkflow | str | None) -> wo.ListRunsReqFilterNot
 
 @final
 class RunFilter:
-    """Filter for `ops.list_runs`."""
+    """Filter for `ops.list_runs`. Filters accepting `before` return only runs recorded before that UTC timestamp.
+    Passing a plain `str` name matches all registered versions of that definition (`InvalidCall(NAME_INVALID)` if bad).
+    """
 
     __slots__ = ('_wire_filter',)
     _wire_filter: wo.ListRunsReqFilter
@@ -893,6 +943,9 @@ class RunFilter:
         state: _OpenTaskState | None = None,
         before: datetime | None = None,
     ) -> RunFilter:
+        """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
+        passed). With `state`: the open task runs in that state. Completed task runs are read from the feed.
+        """
         scope: wo.ListRunsReqFilterTaskRunsScope = (
             wo.ListRunsReqFilterTaskRunsScopeOpenAndNotCompleted()
             if state is None
@@ -955,6 +1008,8 @@ class RunFilter:
 
     @staticmethod
     def live_task_runs(*, task: AnyTask | str | None = None) -> RunFilter:
+        """`CLAIMED`, `RUNNING` and `CANCELLING` task runs (bounded scan of up to 10,000 open entries per page; check `page.next_page` even if `page.items` is empty).
+        """
         target: wo.ListRunsReqFilterLiveTaskRunsTarget = (
             wo.ListRunsReqFilterLiveTaskRunsTargetEveryTask()
             if task is None
@@ -1001,7 +1056,7 @@ type _AsgiMessage = MutableMapping[str, Any]  # kein-slop: ignore[no-unsafe-dict
 
 
 class AsgiApp(Protocol):
-    """Standard ASGI 3.0 callable interface."""
+    """Standard ASGI 3.0 callable interface (external server boundary; mount in uvicorn, Starlette, or FastAPI)."""
 
     async def __call__(
         self,
@@ -1014,7 +1069,8 @@ class AsgiApp(Protocol):
 @final
 @dataclass(frozen=True)
 class ReplayQuarantineGroup:
-    """Live runs of one workflow version that would quarantine at the same first difference."""
+    """Live runs of one workflow version that would quarantine at the same first difference (`runs` samples up to 100 ids; `total` counts all).
+    """
 
     workflow_name: str
     workflow_version: int
@@ -1027,13 +1083,22 @@ class ReplayCouldNotTestReason(Enum):
     """Why a live run could not be replayed."""
 
     NO_BODY_IN_THIS_BUILD = 'NO_BODY_IN_THIS_BUILD'
+    """This build has no code for the run's workflow version."""
     READ_FAILED = 'READ_FAILED'
+    """Reading the run's recorded steps failed."""
     RUN_ENDED_DURING_TEST = 'RUN_ENDED_DURING_TEST'
+    """The run ended while the replay ran."""
     BODY_NEW_SEGMENT_REFUSED = 'BODY_NEW_SEGMENT_REFUSED'
+    """The body called `new_segment` and the call was refused during the replay (open steps remain, or the carried value is too large or does not encode).
+    """
     BODY_WORKFLOW_FAILED = 'BODY_WORKFLOW_FAILED'
+    """The body returned a declared workflow failure during the replay."""
     BODY_CALL_INVALID = 'BODY_CALL_INVALID'
+    """The body called a context method with an argument that the call refuses."""
     BODY_CALL_DEFERRED = 'BODY_CALL_DEFERRED'
+    """The body made a recorded call that the next wake-up makes again."""
     RECORD_UNREADABLE = 'RECORD_UNREADABLE'
+    """A recorded step of the run could not be decoded."""
 
 
 @final
@@ -1045,7 +1110,8 @@ class NoStepReached:
 @final
 @dataclass(frozen=True)
 class ReplayCouldNotTestGroup:
-    """Live runs of one workflow version that stopped at the same step for the same reason."""
+    """Live runs of one workflow version that stopped at the same 1-based `step` (or `NoStepReached`) for the same `reason` (`runs` samples up to 100 ids; `total` counts all).
+    """
 
     workflow_name: str
     workflow_version: int
@@ -1058,7 +1124,8 @@ class ReplayCouldNotTestGroup:
 @final
 @dataclass(frozen=True)
 class ReplayReport:
-    """Summary of a replay test run."""
+    """`tested` live runs were replayed; `not_tested` exceeded `max_runs`; `could_not_test` lists runs that were within `max_runs` but could not be replayed (a run counted there is in neither `tested` nor `not_tested`). The outcome of `replay_test` says which case holds.
+    """
 
     tested: int
     not_tested: int

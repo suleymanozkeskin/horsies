@@ -222,7 +222,7 @@ from typing import LiteralString
 
 
 class DbConnection(Protocol):
-    """A blocking driver connection in an open transaction. The query is a literal text, as the query of psycopg is."""
+    """A blocking driver connection in an open transaction (`psycopg.Connection` and the like)."""
 
     def execute(self, query: LiteralString, params: Sequence[object], /) -> object: ...
 
@@ -507,13 +507,16 @@ class NoWaitApp:
         )
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With no dedup key, a lost reply gives `MaybeSignaled` with `retry` `ONLY_AS_REPEAT`."""
 
     @overload
-    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """With a dedup key, a lost reply gives `MaybeSignaled` with `retry` `SAME_CALL_AGAIN`."""
 
     @overload
-    def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalAwaitingReply[R]]: ...
+    def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: None=None) -> SignalOutcome[SignalAwaitingReply[R]]:
+        """A signal with a reply type goes only to a durable-function run."""
 
     @overload
     def signal[R](self, run: AnyDurableRunRef, payload: Signal[R], *, match_key: str | None=None, dedup_key: str) -> DedupSignalOutcome[SignalAwaitingReply[R]]: ...
@@ -526,6 +529,12 @@ class NoWaitApp:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """With no dedup key, a lost reply gives `MaybeSignaled` with `retry` `ONLY_AS_REPEAT`.
+
+        With a dedup key, a lost reply gives `MaybeSignaled` with `retry` `SAME_CALL_AGAIN`.
+
+        A signal with a reply type goes only to a durable-function run.
+        """
         return _run_sync(
             self._core,
             build_signal_call(run, payload, match_key=match_key, dedup_key=dedup_key),
@@ -534,7 +543,8 @@ class NoWaitApp:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -561,6 +571,7 @@ class NoWaitApp:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
         return _run_sync(
             self._core,
             build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -569,7 +580,10 @@ class NoWaitApp:
         )
 
     @overload
-    def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]: ...
+    def repeat[R](self, maybe: MaybeSent[R, LostReplyOnlyAsRepeat]) -> RepeatSendOutcome[R]:
+        """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
+        request now. A lost write with a key is repaired by the same call again.
+        """
 
     @overload
     def repeat[R](self, maybe: MaybeBatchSent[R, LostReplyOnlyAsRepeat]) -> RepeatBatchSendOutcome[R]: ...
@@ -584,6 +598,9 @@ class NoWaitApp:
     def repeat[S](self, maybe: MaybeSignaled[S, LostReplyOnlyAsRepeat]) -> RepeatSignalOutcome[S]: ...
 
     def repeat(self, maybe: Any) -> Any:
+        """Repairs a lost write that had no key, with the same run id: the first call if it committed, else the same
+        request now. A lost write with a key is repaired by the same call again.
+        """
         meta, values = wo.encode_repeat(wo.RepeatReq(lost=maybe.to_text().encode('utf-8')))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_repeat_reply(answered, ans_meta, ans_values, maybe, verb=_repeat_verb(maybe))
@@ -749,6 +766,11 @@ class Horsies(NoWaitApp):
         refuse_sends_and_starts: bool = False,
         give_up_after: timedelta | None = None,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
+        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
+        call that makes a run
+        (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.
+        """
         from horsies._app import _DEFAULT_TELEMETRY
         from horsies._outcomes import Err as _Err, Ok as _Ok
         from horsies.core.compile import (
@@ -825,7 +847,10 @@ class Horsies(NoWaitApp):
         return self._ops
 
     @overload
-    def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
+        """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
+        bytes). A rerun keeps the run limit of its definition.
+        """
 
     @overload
     def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str) -> WorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
@@ -834,6 +859,9 @@ class Horsies(NoWaitApp):
     def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> WorkflowRerunOutcome[GraphRunRef[In, T]]: ...
 
     def rerun(self, source: Any, *, reason: str) -> Any:
+        """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
+        bytes). A rerun keeps the run limit of its definition.
+        """
         built = build_rerun_call(source, reason=reason, key=None)
         if isinstance(built, InvalidCall):
             return NotRerun(built)
@@ -905,12 +933,18 @@ class Horsies(NoWaitApp):
         return decode_run_for_key_reply(answered, ans_meta, ans_values, definition)
 
     @overload
-    def transaction[C: DbConnection](self, connection: C, *, database: None=None) -> CallerTransaction[C]: ...
+    def transaction[C: DbConnection](self, connection: C, *, database: None=None) -> CallerTransaction[C]:
+        """Wraps `connection`, which holds an open transaction on the horsies database. No I/O."""
 
     @overload
-    def transaction[C: DbConnection](self, connection: C, *, database: str) -> OutboxTransaction[C]: ...
+    def transaction[C: DbConnection](self, connection: C, *, database: str) -> OutboxTransaction[C]:
+        """Wraps `connection`, which holds an open transaction on the app database `database`. No I/O."""
 
     def transaction(self, connection: Any, *, database: str | None = None) -> Any:
+        """Wraps `connection`, which holds an open transaction on the horsies database. No I/O.
+
+        Wraps `connection`, which holds an open transaction on the app database `database`. No I/O.
+        """
         from horsies._blocking_calls import CallerTransaction, OutboxTransaction
 
         if database is None:
@@ -918,7 +952,10 @@ class Horsies(NoWaitApp):
         return OutboxTransaction(self._core, connection, database=database)
 
     @overload
-    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]: ...
+    def call_answer[R](self, call: DeferredSend[R]) -> CallAnswerOutcome[SendHeldAnswer[R]]:
+        """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
+        rolled back). One overload per held verb: the answer is that verb's own.
+        """
 
     @overload
     def call_answer[R](self, call: DeferredSendKeyed[R]) -> CallAnswerOutcome[SendKeyedHeldAnswer[R]]: ...
@@ -954,6 +991,9 @@ class Horsies(NoWaitApp):
     def call_answer[R](self, call: DeferredRerunKeyed[R]) -> CallAnswerOutcome[RerunKeyedHeldAnswer[R]]: ...
 
     def call_answer(self, call: DeferredCall) -> Any:
+        """The answer of a held call after the commit, or where it is now (not committed yet, not applied yet,
+        rolled back). One overload per held verb: the answer is that verb's own.
+        """
         meta, values = wo.encode_call_answer(wo.CallAnswerReq(call=call.to_text()))
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_call_answer_reply(answered, ans_meta, ans_values, call)
@@ -971,14 +1011,20 @@ class Horsies(NoWaitApp):
         return _run_sync(self._core, build_wait_call(run, max_wait), NotRead, _decoder(decode_wait_reply_run, run))
 
     @overload
-    def wait_change(self, run: AnyWorkflowRunRef, *, after: None=None, max_wait: timedelta) -> ChangeWaitOutcome: ...
+    def wait_change(self, run: AnyWorkflowRunRef, *, after: None=None, max_wait: timedelta) -> ChangeWaitOutcome:
+        """With no `after`: the current state at once. A task run has no state wait: wait for its end."""
 
     @overload
-    def wait_change(self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta) -> TokenChangeWaitOutcome: ...
+    def wait_change(self, run: AnyWorkflowRunRef, *, after: ChangeToken, max_wait: timedelta) -> TokenChangeWaitOutcome:
+        """Waits for a state newer than `after`."""
 
     def wait_change(
         self, run: AnyWorkflowRunRef, *, after: ChangeToken | None = None, max_wait: timedelta
     ) -> Any:
+        """With no `after`: the current state at once. A task run has no state wait: wait for its end.
+
+        Waits for a state newer than `after`.
+        """
         return _run_sync(
             self._core,
             build_wait_change_call(run, after=after, max_wait=max_wait),
@@ -1063,7 +1109,8 @@ class Horsies(NoWaitApp):
         return decode_steps_reply(answered, ans_meta, ans_values)
 
     @overload
-    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]: ...
+    def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: Task[In, T, E] | DatabaseStepTask[In, T, E]) -> StepReadOutcome[StepState[T, E]]:
+        """One step of a durable-function run by its 1-based number (at most 2,147,483,647)."""
 
     @overload
     def step[In, T, E](self, run: AnyDurableRunRef, step: int, definition: DurableFunction[In, T, E]) -> StepReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
@@ -1072,7 +1119,8 @@ class Horsies(NoWaitApp):
     def step[In, T](self, run: AnyDurableRunRef, step: int, definition: Graph[In, T]) -> StepReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     @overload
-    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]: ...
+    def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: Task[In, T, E]) -> NodeReadOutcome[StepState[T, E]]:
+        """One node of a graph run by its node id."""
 
     @overload
     def step[In, T, E](self, run: GraphRunRef[object, object], step: str, definition: DurableFunction[In, T, E]) -> NodeReadOutcome[StepState[T, E, DurableFunctionStepReadEnd]]: ...
@@ -1081,20 +1129,33 @@ class Horsies(NoWaitApp):
     def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
     def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
+        """One step of a durable-function run by its 1-based number (at most 2,147,483,647).
+
+        One node of a graph run by its node id.
+        """
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_step_reply(answered, ans_meta, ans_values, definition)
 
     @overload
-    def end_hooks(self, run: AnyWorkflowRunRef, *, step: None=None) -> EndHooksReadOutcome: ...
+    def end_hooks(self, run: AnyWorkflowRunRef, *, step: None=None) -> EndHooksReadOutcome:
+        """The runs that the end hooks of `run` started."""
 
     @overload
-    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome: ...
+    def end_hooks(self, run: AnyDurableRunRef, *, step: int) -> StepEndHooksReadOutcome:
+        """The runs that the end hooks of one step started."""
 
     @overload
-    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome: ...
+    def end_hooks(self, run: GraphRunRef[object, object], *, step: str) -> NodeEndHooksReadOutcome:
+        """The runs that the end hooks of one node started."""
 
     def end_hooks(self, run: AnyWorkflowRunRef, step: str | int | None = None) -> Any:
+        """The runs that the end hooks of `run` started.
+
+        The runs that the end hooks of one step started.
+
+        The runs that the end hooks of one node started.
+        """
         meta, values = build_end_hooks_call(run, step)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
         return decode_end_hooks_reply(answered, ans_meta, ans_values, step is not None)
@@ -1115,7 +1176,8 @@ class Horsies(NoWaitApp):
     def cancel(self, run: AnyTaskRunRef, *, scope: CancelScope, reason: str) -> TaskCancelOutcome: ...
 
     @overload
-    def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome: ...
+    def cancel(self, run: AnyWorkflowRunRef, *, running_steps: RunningSteps, reason: str) -> WorkflowCommandOutcome:
+        """A cancel of a run quarantined while ending lifts the quarantine and keeps the end of the run."""
 
     def cancel(
         self,
@@ -1125,6 +1187,7 @@ class Horsies(NoWaitApp):
         running_steps: RunningSteps | None = None,
         reason: str,
     ) -> Any:
+        """A cancel of a run quarantined while ending lifts the quarantine and keeps the end of the run."""
         if isinstance(run, TaskRunRef):
             task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
                 'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
