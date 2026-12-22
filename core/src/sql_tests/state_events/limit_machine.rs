@@ -334,6 +334,7 @@ fn answer_of_the_run(answer: RunAnswer) -> LimitAnswer {
         | RunAnswer::Released
         | RunAnswer::ReleaseQuarantined
         | RunAnswer::NothingToRelease
+        | RunAnswer::EngineSettled
         | RunAnswer::WorkerReaped
         | RunAnswer::StepBegun
         | RunAnswer::StepParked

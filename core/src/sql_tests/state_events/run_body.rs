@@ -24,7 +24,7 @@ use crate::workflow_engine::durable::{
 };
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::{run_workflow_run_command, WorkflowRunCommand};
-use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail};
+use crate::workflow_engine::quarantine::{CodePlace, QuarantineDetail, UnreadableRecord};
 use crate::workflow_engine::signals::SignalMatchKey;
 
 /// The task of the queued step. Its policy retries `RETRIED_CODE`.
@@ -85,6 +85,12 @@ pub(super) async fn run_body(
             CodePlace::DurableFunctionBody,
             "the code of the walk raises",
         ))),
+        Does::MeetsAnUnreadableRecord => Err(DurableBodyError::Quarantine(
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::EngineRow,
+                "the walk cannot read this record",
+            ),
+        )),
     }
 }
 
@@ -120,9 +126,12 @@ async fn recorded_call(
         }
         Does::RunFlakyStep(OwnStep::Inline) => run_the_inline_step(ctx, attempt).await?,
         Does::RunFlakyStep(OwnStep::Database) => run_the_database_step(ctx, pool, attempt).await?,
-        Does::NewSegment | Does::Yield | Does::Return | Does::ReturnError | Does::Raise => {
-            panic!("the journal records no {call:?}")
-        }
+        Does::NewSegment
+        | Does::Yield
+        | Does::Return
+        | Does::ReturnError
+        | Does::Raise
+        | Does::MeetsAnUnreadableRecord => panic!("the journal records no {call:?}"),
     }
     Ok(())
 }

@@ -149,6 +149,9 @@ pub(super) enum Does {
     Return,
     ReturnError,
     Raise,
+    /// Meets a stored record that it cannot read. This stops a paused and an ending
+    /// run too.
+    MeetsAnUnreadableRecord,
 }
 
 /// What a parent run sends to its open children.
@@ -187,6 +190,14 @@ pub(super) enum RunEvent {
     CrashAtLimit,
     /// No child process took the wake-up, so its worker gives it back.
     NoChildProcess,
+    /// The engine of the begun wake-up stops at a database call that failed for a cause
+    /// that can clear. The delay of the next try passes.
+    DatabaseFails,
+    /// The engine of the begun wake-up stops at a cause that stays, below the crash
+    /// limit. The delay of the next try passes.
+    EngineStops,
+    /// The same at the crash limit.
+    EngineStopsAtLimit,
     /// The worker that holds the wake-up and the running step is lost, and
     /// another worker takes its work back.
     WorkerLost,
@@ -247,6 +258,8 @@ pub(super) enum RunAnswer {
     Released,
     ReleaseQuarantined,
     NothingToRelease,
+    /// The engine that stopped wrote the end of its wake-up, or found its claim gone.
+    EngineSettled,
     WorkerReaped,
     // The step.
     StepBegun,
@@ -262,7 +275,7 @@ pub(super) enum RunAnswer {
 pub(super) type Row = Gives<RunState, RunAnswer>;
 
 /// What a body of the walk does.
-pub(super) const DOES: [Does; 10] = [
+pub(super) const DOES: [Does; 11] = [
     Does::WaitForSignal,
     Does::Sleep,
     Does::RunStep,
@@ -273,6 +286,7 @@ pub(super) const DOES: [Does; 10] = [
     Does::Return,
     Does::ReturnError,
     Does::Raise,
+    Does::MeetsAnUnreadableRecord,
 ];
 
 // ---------------------------------------------------------------------------
@@ -305,9 +319,12 @@ fn ended_run(event: RunEvent) -> RunAnswer {
         | RunEvent::TurnMeets(..)
         | RunEvent::LateTurn => RunAnswer::LostClaim,
         // The end deleted the entry.
-        RunEvent::Crash | RunEvent::CrashAtLimit | RunEvent::NoChildProcess => {
-            RunAnswer::NothingToRelease
-        }
+        RunEvent::Crash
+        | RunEvent::CrashAtLimit
+        | RunEvent::NoChildProcess
+        | RunEvent::DatabaseFails
+        | RunEvent::EngineStops => RunAnswer::NothingToRelease,
+        RunEvent::EngineStopsAtLimit => RunAnswer::EngineSettled,
         RunEvent::WorkerLost => RunAnswer::WorkerReaped,
         RunEvent::StepBegins => RunAnswer::NoStepDue,
         RunEvent::StepEnds | RunEvent::StepFails => RunAnswer::StepLostClaim,
@@ -356,6 +373,8 @@ fn open_run(run: OpenRun, event: RunEvent) -> Row {
         RunEvent::Crash => crash(run, CrashLimit::NotReached),
         RunEvent::CrashAtLimit => crash(run, CrashLimit::Reached),
         RunEvent::NoChildProcess => given_back(run),
+        RunEvent::DatabaseFails | RunEvent::EngineStops => engine_fails(run),
+        RunEvent::EngineStopsAtLimit => engine_stops_at_the_limit(run),
         RunEvent::WorkerLost => worker_lost(run),
         RunEvent::StepBegins => step_begins(run),
         RunEvent::StepEnds => step_ends(run),
@@ -701,7 +720,7 @@ fn goes_on(run: OpenRun, does: Does) -> Row {
         Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
         Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
         // D34p: the run keeps what it recorded and waits for a command.
-        Does::Raise => gives(
+        Does::Raise | Does::MeetsAnUnreadableRecord => gives(
             RunAnswer::TurnQuarantined,
             run.with_standing(Standing::Quarantined).sleeps(),
         ),
@@ -840,6 +859,11 @@ fn cancelled_in_the_turn(run: OpenRun, ending: Ending, does: Does) -> Row {
                 gives(RunAnswer::Suspended, wakes_again)
             }
             Does::NewSegment | Does::Return | Does::ReturnError | Does::Raise => drain(run, ending),
+            Does::MeetsAnUnreadableRecord => gives(
+                RunAnswer::TurnQuarantined,
+                run.with_standing(Standing::QuarantinedWhileEnding(ending))
+                    .sleeps(),
+            ),
         },
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
         Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForRetry(_) => {
@@ -868,6 +892,10 @@ fn paused_in_the_turn(run: OpenRun, does: Does) -> Row {
                 gives(RunAnswer::PausedAtCall, paused)
             }
             Does::NewSegment => gives(RunAnswer::PausedAtNewSegment, paused),
+            Does::MeetsAnUnreadableRecord => gives(
+                RunAnswer::TurnQuarantined,
+                run.with_standing(Standing::QuarantinedWhilePaused).sleeps(),
+            ),
             Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
             Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
         },
@@ -918,6 +946,24 @@ fn given_back(run: OpenRun) -> Row {
         Entry::Due | Entry::Later => gives(RunAnswer::LostClaim, run),
         Entry::Claimed | Entry::Begun => gives(RunAnswer::Released, run.with_entry(Entry::Due)),
     }
+}
+
+/// `engine_failure`: the run is due again, also after many failures.
+fn engine_fails(run: OpenRun) -> Row {
+    match run.entry {
+        Entry::Absent => gives(RunAnswer::NothingToRelease, run),
+        Entry::Due | Entry::Later | Entry::Claimed => gives(RunAnswer::LostClaim, run),
+        Entry::Begun => gives(RunAnswer::Released, run.with_entry(Entry::Due)),
+    }
+}
+
+/// The run cannot go on, whatever its state: the crash limit stops it.
+fn engine_stops_at_the_limit(run: OpenRun) -> Row {
+    let next = match run.entry {
+        Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed => run,
+        Entry::Begun => stopped_by_the_crash_limit(run),
+    };
+    gives(RunAnswer::EngineSettled, next)
 }
 
 /// The run whose last wake-up crashed. A cancel of its parent that waited for that

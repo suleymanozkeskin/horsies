@@ -168,6 +168,7 @@ const fn answer_of_a_graph(answer: RunAnswer) -> RunAnswer {
         | RunAnswer::Released
         | RunAnswer::ReleaseQuarantined
         | RunAnswer::NothingToRelease
+        | RunAnswer::EngineSettled
         | RunAnswer::WorkerReaped
         | RunAnswer::StepBegun
         | RunAnswer::StepParked
@@ -249,7 +250,7 @@ const EVERY_WALK: [RunEvent; 11] = [
     RunEvent::HourPasses,
 ];
 
-const COMMANDS_WALK: [RunEvent; 10] = [
+const COMMANDS_WALK: [RunEvent; 13] = [
     RunEvent::Command(Command::Cancel(RunningSteps::Stop)),
     RunEvent::Command(Command::Fail(RunningSteps::Finish)),
     RunEvent::Command(Command::Fail(RunningSteps::Stop)),
@@ -258,6 +259,9 @@ const COMMANDS_WALK: [RunEvent; 10] = [
     RunEvent::LateTurn,
     RunEvent::Crash,
     RunEvent::NoChildProcess,
+    RunEvent::DatabaseFails,
+    RunEvent::EngineStops,
+    RunEvent::EngineStopsAtLimit,
     RunEvent::WorkerLost,
     RunEvent::StepFails,
 ];

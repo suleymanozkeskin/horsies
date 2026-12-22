@@ -27,8 +27,10 @@ use super::task_world::one_place_limit;
 use crate::broker::claims::{
     claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, SkippedTaskNameIds, WakeUpClaimRouteInput,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::error::BrokerError;
 use crate::broker::pools::open_pools_with_held_pump_for_test_url;
 use crate::broker::registries::{RunLimitBinding, RunLimitScope, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -45,6 +47,7 @@ use crate::workflow_engine::child_cascade::{
 };
 use crate::workflow_engine::durable::{run_durable_wake_up, DurableRunOptions, DurableTurnOutcome};
 use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
+use crate::workflow_engine::engine_failure::{end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd};
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandError, CommandIssuer, CommandRefusal,
     QuarantineId, WorkflowRunCommand, WorkflowRunCommandAction,
@@ -85,6 +88,9 @@ const A_LONGER_WHILE: Duration = Duration::from_secs(45 * 60);
 /// The deadline after a start that is [`A_WHILE`] away.
 const A_SHORT_WHILE: Duration = Duration::from_secs(15 * 60);
 const AN_HOUR_SECONDS: i64 = 3_600;
+/// Longer than the largest delay after a wake-up whose engine failed (30 seconds), and so
+/// short that the failures of one chain take less than [`A_WHILE`].
+const PAST_THE_DELAY_SECONDS: i64 = 31;
 /// Test tuning: above the attempts of a step in every chain of a walk.
 const STEP_ATTEMPTS: u32 = 20;
 /// The lease of a claimed attempt. Its begin follows at once.
@@ -373,6 +379,19 @@ impl RunWorld {
             RunEvent::Crash => self.crash(subject, FAR_CRASH_LIMIT).await,
             RunEvent::CrashAtLimit => self.crash(subject, FIRST_CRASH_LIMIT).await,
             RunEvent::NoChildProcess => self.give_the_wake_up_back(subject).await,
+            // One failure is the limit here too, and it stops no run: the cause can clear.
+            RunEvent::DatabaseFails => {
+                self.stop_the_engine(subject, &BrokerError::ListenerClosed, FIRST_CRASH_LIMIT)
+                    .await
+            }
+            RunEvent::EngineStops => {
+                self.stop_the_engine(subject, &a_cause_that_stays(), FAR_CRASH_LIMIT)
+                    .await
+            }
+            RunEvent::EngineStopsAtLimit => {
+                self.stop_the_engine(subject, &a_cause_that_stays(), FIRST_CRASH_LIMIT)
+                    .await
+            }
             RunEvent::WorkerLost => {
                 self.lose_the_worker().await;
                 subject.wake_up = HeldWakeUp::Nothing;
@@ -746,6 +765,65 @@ impl RunWorld {
         .expect("the release with no record");
         answer_of_release(subject, outcome)
     }
+
+    /// Ends the begun wake-up whose engine stopped with `cause`, as its host does. When the
+    /// run is due again, the delay of its next try passes.
+    async fn stop_the_engine(
+        &self,
+        subject: &mut RunSubject,
+        cause: &BrokerError,
+        crash_limit: i16,
+    ) -> RunAnswer {
+        let begun = self.begun_of(subject);
+        let options = DurableRunOptions::for_test_url(self.h.db.url());
+        let failed = FailedWakeUp {
+            pool: &self.h.pool,
+            log: StatementLog::Off,
+            begun: &begun,
+            crash_limit,
+            notice_pump: &options.notice_pump,
+        };
+        match Box::pin(end_failed_wake_up(&failed, cause)).await {
+            FailedWakeUpEnd::Settled => {
+                if begun.claim_generation != GONE_GENERATION {
+                    subject.gave_its_wake_up_back();
+                }
+                RunAnswer::EngineSettled
+            }
+            FailedWakeUpEnd::DueAgain => self.try_again_later(subject, &begun, crash_limit).await,
+        }
+    }
+
+    async fn try_again_later(
+        &self,
+        subject: &mut RunSubject,
+        begun: &BegunWakeUp,
+        crash_limit: i16,
+    ) -> RunAnswer {
+        let request = WakeUpCrashRecordRequest {
+            workflow_run_id: subject.run,
+            retention_class_id: self.h.workflow_class_id,
+            worker_id: self.h.ids.worker_id,
+            claim_generation: begun.claim_generation,
+            crash_limit,
+            failure: WakeUpFailureKind::TransientDatabaseError {
+                steps_recorded: StepsRecorded::CountFromJournal,
+            },
+        };
+        let outcome = record_wake_up_crash_or_quarantine(&self.h.pool, StatementLog::Off, &request)
+            .await
+            .expect("the release after a failure of the engine");
+        let answer = answer_of_release(subject, outcome);
+        if answer == RunAnswer::Released {
+            self.h.advance_clock(PAST_THE_DELAY_SECONDS).await;
+        }
+        answer
+    }
+}
+
+/// An error that the next wake-up of the run meets again.
+fn a_cause_that_stays() -> BrokerError {
+    ContractBreach::impossible("the run of the walk", "its engine stops here").into()
 }
 
 /// The answer of a release. After one that applied, the worker holds no wake-up.
