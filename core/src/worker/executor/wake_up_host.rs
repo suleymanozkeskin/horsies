@@ -51,7 +51,7 @@ use crate::db::{CorePool, StatementFailure};
 use crate::worker::executor::protocol::{
     DispatchNumber, WakeUpCancelCause, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
 };
-use crate::workflow_engine::durable::{LingerWait, LingerWindow};
+use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, rearm_wake_up, reconcile_lost_wake_up_reply,
     record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
@@ -729,9 +729,10 @@ enum LingerEnd {
 /// The linger after a suspend that kept the claim: a wake that came while
 /// the body ran, or an inbox item, runs the body again at once; a
 /// suspend-now commits at once; otherwise the seat waits up to the linger
-/// time (and the time left) for a wake. A cancel, a suspend-now or the end
-/// of the window commits the suspend; a closed control channel commits at
-/// once (no wake can come).
+/// time (and the time left) for a wake, and never past the next due time of
+/// the run. A cancel, a suspend-now, the end of the window or the due time
+/// commits the suspend; a closed control channel commits at once (no wake
+/// can come).
 async fn linger_after_suspend(
     start: LingerStart,
     control_rx: &mut mpsc::Receiver<WakeUpControlSignal>,
@@ -741,17 +742,21 @@ async fn linger_after_suspend(
     if wait_for.is_zero() {
         return LingerEnd::Suspend;
     }
-    match (start.pending, start.wait) {
+    let next_due = match (start.pending, start.wait) {
         (PendingLinger::SuspendNow, _) => return LingerEnd::Suspend,
         (PendingLinger::Wake, _) => return LingerEnd::RunAgain(RunAgainCause::Woken),
         (PendingLinger::Nothing, LingerWait::InboxHasItems) => {
             return LingerEnd::RunAgain(RunAgainCause::InboxHasItems)
         }
-        (PendingLinger::Nothing, LingerWait::AwaitedInFlight) => {}
-    }
+        (PendingLinger::Nothing, LingerWait::AwaitedInFlight { next_due }) => next_due,
+    };
     if !*control_open {
         return LingerEnd::Suspend;
     }
+    let wait_for = match next_due {
+        NextDue::NoDueTime => wait_for,
+        NextDue::DueIn(left) => wait_for.min(left),
+    };
     tokio::select! {
         biased;
         signal = control_rx.recv() => match signal {
@@ -1518,7 +1523,9 @@ mod tests {
                 WakeUpBodyDecision::Suspend {
                     steps_recorded: ctx.steps_recorded_before + 1,
                     next_due_at: None,
-                    linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight),
+                    linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight {
+                        next_due: NextDue::NoDueTime,
+                    }),
                 }
             }
         })
@@ -1575,7 +1582,9 @@ mod tests {
                         WakeUpBodyDecision::Suspend {
                             steps_recorded: 1,
                             next_due_at: None,
-                            linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight),
+                            linger: SuspendLinger::Linger(LingerWait::AwaitedInFlight {
+                                next_due: NextDue::NoDueTime,
+                            }),
                         }
                     }
                     1 => WakeUpBodyDecision::Suspend {
@@ -1602,6 +1611,78 @@ mod tests {
             }
             other => panic!("expected Ended, got {other:?}"),
         }
+    }
+
+    /// The linger time of the due time tests.
+    const LINGER_TIME: Duration = Duration::from_secs(20);
+
+    /// How a linger of [`LINGER_TIME`] for a run that is due at `next_due`
+    /// ends, and after what time of the paused clock. `wake_after`: when a
+    /// wake comes, or none.
+    async fn lingered(next_due: NextDue, wake_after: Option<Duration>) -> (LingerEnd, Duration) {
+        let (control_tx, mut control_rx) = mpsc::channel(1);
+        let mut control_open = true;
+        let started = tokio::time::Instant::now();
+        let waker = async {
+            if let Some(after) = wake_after {
+                tokio::time::sleep(after).await;
+                control_tx
+                    .send(WakeUpControlSignal::LingerWake)
+                    .await
+                    .expect("the linger reads its signals");
+            }
+            // The channel stays open: only a wake or a time ends the linger.
+            std::future::pending::<()>().await;
+        };
+        let linger = linger_after_suspend(
+            LingerStart {
+                wait: LingerWait::AwaitedInFlight { next_due },
+                pending: PendingLinger::Nothing,
+                window: LINGER_TIME,
+                remaining: 3 * LINGER_TIME,
+            },
+            &mut control_rx,
+            &mut control_open,
+        );
+        tokio::select! {
+            end = linger => (end, started.elapsed()),
+            () = waker => unreachable!("the waker never returns"),
+        }
+    }
+
+    /// A linger with no wake commits the suspend at the next due time of the
+    /// run when that comes before the end of the linger time, at once when
+    /// the run is due already, and else at the end of the linger time.
+    #[tokio::test(start_paused = true)]
+    async fn a_linger_ends_at_the_next_due_time_of_the_run_or_at_its_linger_time() {
+        let seconds = Duration::from_secs;
+        for (next_due, ends_after) in [
+            (NextDue::DueIn(seconds(3)), seconds(3)),
+            (NextDue::DueIn(seconds(30)), LINGER_TIME),
+            (NextDue::NoDueTime, LINGER_TIME),
+            (NextDue::DueIn(Duration::ZERO), Duration::ZERO),
+        ] {
+            let (end, took) = lingered(next_due, None).await;
+            assert_eq!(end, LingerEnd::Suspend, "{next_due:?}");
+            // The timer of the paused clock counts whole milliseconds.
+            assert!(
+                (ends_after..=ends_after + Duration::from_millis(1)).contains(&took),
+                "{next_due:?}: ended after {took:?}, not after {ends_after:?}"
+            );
+        }
+    }
+
+    /// A wake that comes before the next due time runs the body again in the
+    /// same wake-up.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_before_the_next_due_time_runs_the_body_again() {
+        let (end, took) = lingered(
+            NextDue::DueIn(Duration::from_secs(3)),
+            Some(Duration::from_secs(1)),
+        )
+        .await;
+        assert_eq!(end, LingerEnd::RunAgain(RunAgainCause::Woken));
+        assert!(took < Duration::from_secs(3), "woken after {took:?}");
     }
 
     /// A suspend may keep the claim only while the time slice has time left

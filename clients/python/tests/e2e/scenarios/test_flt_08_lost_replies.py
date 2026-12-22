@@ -89,19 +89,29 @@ async def test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_ma
         assert len(batch.answers) == 2, batch
         task_ids.extend(answer.run.id for answer in batch.answers)
 
+        # A repaired start answers that this call started the run, not that a run of an earlier start exists.
         rt.lose_next_reply(call.START)
         quick = await app.start(prog.quick, Label(label='quick'))
         assert isinstance(quick, horsies.Started), quick
+        # guarantee: D19p
+        assert quick.already_started is False, f'a repaired start names an earlier start: {quick}'
         workflow_runs.append(quick.run)
         rt.lose_next_reply(call.START)
         graph = await app.start(prog.one_node, Label(label='graph'))
         assert isinstance(graph, horsies.Started), graph
+        # guarantee: D19p
+        assert graph.already_started is False, f'a repaired start of a graph names an earlier start: {graph}'
         workflow_runs.append(graph.run)
         rt.lose_next_reply(call.START)
-        started_keyed = await app.start_keyed(
-            prog.quick, Label(label='quick-keyed'), key=horsies.Once.forever('flt08-start-keyed')
-        )
+        start_key = horsies.Once.forever('flt08-start-keyed')
+        started_keyed = await app.start_keyed(prog.quick, Label(label='quick-keyed'), key=start_key)
         assert isinstance(started_keyed, horsies.Started), started_keyed
+        # guarantee: D19p
+        assert started_keyed.already_started is False, f'a repaired keyed start names an earlier start: {started_keyed}'
+        # The same keyed start made later is another call: it names the run of the earlier one.
+        later = await app.start_keyed(prog.quick, Label(label='quick-keyed'), key=start_key)
+        assert isinstance(later, horsies.Started), later
+        assert later.already_started is True and later.run.id == started_keyed.run.id, (later, started_keyed)
         workflow_runs.append(started_keyed.run)
         rt.lose_next_reply(call.START_BATCH)
         started_batch = await app.start_batch(
@@ -109,6 +119,10 @@ async def test_flt_08_a_reply_lost_once_is_repaired_in_the_call_and_each_call_ma
         )
         assert isinstance(started_batch, horsies.BatchStarted), started_batch
         assert len(started_batch.answers) == 2, started_batch
+        # guarantee: D19p
+        assert [answer.already_started for answer in started_batch.answers] == [False, False], (
+            f'a repaired batch names earlier starts: {started_batch}'
+        )
         workflow_runs.extend(answer.run for answer in started_batch.answers)
 
         rt.lose_next_reply(call.SIGNAL)

@@ -399,7 +399,7 @@ async fn a_lingering_wake_up_runs_its_body_again_after_the_code_that_the_first_r
         matches!(
             first,
             DurableTurnOutcome::Lingering {
-                wait: LingerWait::AwaitedInFlight,
+                wait: LingerWait::AwaitedInFlight { .. },
                 ..
             }
         ),

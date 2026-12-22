@@ -21,7 +21,9 @@ import * as ledger from "./ledger.ts";
 import { MODES } from "./programs/common.ts";
 import {
   DIGEST_GATE,
+  EMAIL3_GATE,
   EMAILS,
+  HELD_EMAIL_DAY,
   originText,
   program,
 } from "./programs/digest.ts";
@@ -421,5 +423,80 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
         });
       });
     }, 420_000);
+  }
+});
+
+describe("CMP-09 a sent run is untouched when the sender returns", () => {
+  for (const mode of MODES) {
+    test(`cmp_09_a_sent_run_is_untouched_when_the_sender_returns [${mode}]`, async () => {
+      await harness.withScenario("cmp09_sent_return", async ({ url, workers }) => {
+        const prog = program(mode);
+        const day = HELD_EMAIL_DAY;
+        const worker = workers.start(`digest:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const started = await harness.whenRangeOpen(() => app.start(prog.nightlyDigest, { day }));
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          const root = started.run;
+
+          // Every email body stands at its gate, so each sent run is open when the digest returns.
+          await helpers.waitBodyKeys(url, "email", new Set(SEND_STEPS.map((number) => `${day}:${String(number)}`)));
+          await helpers.waitBodyKeys(url, "mark_sent", new Set([day]));
+          await ledger.openGate(url, DIGEST_GATE);
+          const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { day } });
+          await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
+
+          const made = await invariants.stepRunId(app, root, EMAILS, prog.sendEmail);
+
+          assert.ok(made !== undefined, "the send step made no run");
+          const email = prog.sendEmail.ref(made as H.TaskRunId);
+          const state = await app.state(email);
+
+          // guarantee: D16p
+          assert.ok(
+            state.kind === "FOUND" && state.value.state.kind === "OPEN" && state.value.state.code === "RUNNING",
+            `sent run of the returned sender: ${JSON.stringify(state)}`,
+          );
+          const stillOpen = await invariants.waitWorkflow(app, email, H.Duration.microseconds(0));
+
+          // guarantee: D16p
+          assert.equal(stillOpen.kind, "STILL_OPEN", `sent run of the returned sender: ${JSON.stringify(stillOpen)}`);
+          const open = await invariants.attempts(app, email);
+
+          // guarantee: D16p
+          assert.ok(open.length === 1 && open[0]?.kind === "OPEN", `sent run of the returned sender: ${JSON.stringify(open)}`);
+
+          await ledger.openGate(url, EMAIL3_GATE);
+          const done = await invariants.waitWorkflow(app, email, harness.STEP_BOUND);
+
+          // guarantee: D16p
+          assert.deepEqual(done, { kind: "COMPLETED", value: { day, number: EMAILS } }, `sent run of the returned sender: ${JSON.stringify(done)}`);
+
+          const stops = (await ledger.effects(url))
+            .filter((effect) => effect.effect === "email3_stop")
+            .map((effect) => effect.key);
+
+          // guarantee: D16p
+          assert.deepEqual([...new Set(stops)], [`${day}|none`], `sent run of the returned sender: ${JSON.stringify(stops)}`);
+          const attempts = await invariants.attempts(app, email);
+          const attempt = attempts[0];
+
+          assert.ok(
+            attempts.length === 1 && attempt?.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
+            JSON.stringify(attempts),
+          );
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
   }
 });

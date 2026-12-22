@@ -84,6 +84,7 @@ class Program:
     vendor_session: horsies.DurableFunction[SessionIn, SessionOut, Any]
     orchestrate: horsies.DurableFunction[OrchestrateIn, Refusals, Any]
     vendor_graph: horsies.Graph[SessionIn, SessionOut]
+    two_steps: horsies.DurableFunction[SessionIn, str, Any]
 
 
 def code_of(outcome: object) -> str:  # SAFETY: `outcome` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
@@ -132,6 +133,16 @@ def program(mode: Mode) -> Program:
             case horsies.TimeReached():
                 return horsies.Ok(Refusals(step_code='RESUME_NEVER_CAME', child_code='RESUME_NEVER_CAME'))
 
+    @horsies.durable_function(
+        'lim01_two_steps', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, waits_on=(call_vendor,),
+    )
+    async def two_steps(ctx: horsies.AsyncWorkflowContext, value: SessionIn) -> horsies.WorkflowResult[str]:
+        # The first step takes the only place and keeps it at the gate, so the full limit refuses the second step.
+        first = await ctx.start_step(call_vendor, CallIn(ref=f'{value.ref}-first', hold=True))
+        second = await ctx.run_step(call_vendor, CallIn(ref=f'{value.ref}-second', hold=False))
+        _ = await ctx.wait_all_list([first])
+        return horsies.Ok(code_of(second))
+
     @horsies.graph(
         'lim01_vendor_graph', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(SessionIn(ref='check'),),
@@ -140,10 +151,10 @@ def program(mode: Mode) -> Program:
         session = g.child('session', vendor_session, value)
         return g.end(output=session, completes_when=horsies.AllOf(session))
 
-    definitions = horsies.Definitions(tasks=(call_vendor,), workflows=(vendor_session, orchestrate, vendor_graph))
+    definitions = horsies.Definitions(tasks=(call_vendor,), workflows=(vendor_session, orchestrate, vendor_graph, two_steps))
     return Program(
         mode=mode, definitions=definitions, call_vendor=call_vendor, vendor_session=vendor_session,
-        orchestrate=orchestrate, vendor_graph=vendor_graph,
+        orchestrate=orchestrate, vendor_graph=vendor_graph, two_steps=two_steps,
     )
 
 

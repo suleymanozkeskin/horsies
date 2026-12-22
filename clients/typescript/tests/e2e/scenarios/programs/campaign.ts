@@ -15,6 +15,7 @@ import {
   defineGraph,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -77,6 +78,11 @@ export interface Program {
   readonly waveStep: TaskDefinition<Label, Done, never>;
   readonly waveNode: TaskDefinition<Label, Done, never>;
   readonly announceStep: TaskDefinition<Label, Done, never>;
+  /** Starts two gated steps, waits for the first, and returns while the other stands at its gate. */
+  readonly raceReturn: DurableFunctionDefinition<Campaign, Launched, never>;
+  readonly sideStep: TaskDefinition<Label, Done, never>;
+  readonly raceA: TaskDefinition<Label, Done, never>;
+  readonly raceB: TaskDefinition<Label, Done, never>;
   readonly recordChildEnd: TaskDefinition<any, HookDone, never>;
 }
 
@@ -93,6 +99,19 @@ export function program(mode: Mode): Program {
   const waveStep = gatedTask("cmp06_wave_step", "wave", mode);
   const waveNode = gatedTask("cmp06_wave_node", "wave", mode);
   const announceStep = gatedTask("cmp06_announce", "announce", mode);
+  const sideStep = gatedTask("cmp06_side", "side", mode);
+  const raceA = gatedTask("cmp06_race_a", "race_a", mode);
+  const raceB = gatedTask("cmp06_race_b", "race_b", mode);
+
+  const raceReturn = defineDurableFunction({
+    name: "cmp06_race_return",
+    version: 1,
+    input: h.object({ campaignId: h.string() }),
+    output: h.object({ campaignId: h.string() }),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
 
   const sendWave = defineDurableFunction({
     name: "cmp06_send_wave",
@@ -225,6 +244,7 @@ export function program(mode: Mode): Program {
     await ctx.startChild(waveReport, { label: "report" }, { whenParentEnds: keep, endHooks: hook as never });
     await ctx.startChild(auditWave, { label: "audit" }, { whenParentEnds: cancel });
     await ctx.startChild(auditReport, { label: "audit_report" }, { whenParentEnds: cancel });
+    await ctx.startStep(sideStep.definition, { label: value.campaignId });
     const announced = await ctx.runStep(announceStep.definition, { label: value.campaignId });
 
     if (announced.kind === "COMPLETED") {
@@ -238,9 +258,18 @@ export function program(mode: Mode): Program {
     throw new Error(`launch_campaign: announce ended ${JSON.stringify(announced)}`);
   });
 
+  const raceReturnBody = implement(raceReturn, async (ctx, value) => {
+    const first = await ctx.startStep(raceA.definition, { label: value.campaignId });
+    const second = await ctx.startStep(raceB.definition, { label: value.campaignId });
+
+    ignore(await ctx.waitFirst([first, second], { until: WORKFLOW_DEADLINE }));
+
+    return ok({ campaignId: value.campaignId });
+  });
+
   const definitions = scenarioDefinitions({
-    tasks: [waveStep.body, waveNode.body, announceStep.body, recordChildEndBody],
-    workflows: [launchCampaignBody, sendWaveBody, auditWaveBody, waveReportBody, auditReportBody],
+    tasks: [waveStep.body, waveNode.body, announceStep.body, sideStep.body, raceA.body, raceB.body, recordChildEndBody],
+    workflows: [launchCampaignBody, raceReturnBody, sendWaveBody, auditWaveBody, waveReportBody, auditReportBody],
   });
 
   const result: Program = {
@@ -254,6 +283,10 @@ export function program(mode: Mode): Program {
     waveStep: waveStep.definition,
     waveNode: waveNode.definition,
     announceStep: announceStep.definition,
+    raceReturn,
+    sideStep: sideStep.definition,
+    raceA: raceA.definition,
+    raceB: raceB.definition,
     recordChildEnd,
   };
 

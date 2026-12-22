@@ -45,6 +45,26 @@ pub struct Claim {
     pub claim_id: String,
 }
 
+/// The input of build `ClaimBadRunInput` for the flow, and of build `ClaimBadStepInput` for `intake`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntClaim {
+    pub claim_id: i64,
+}
+
+/// The output of `assess` in build `ClaimCompatibleOutput`: a stored output of the other builds has no `note`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotedDone {
+    pub claim_id: String,
+    #[serde(default = "default_note")]
+    pub note: String,
+}
+
+pub const DEFAULT_NOTE: &str = "default-note";
+
+fn default_note() -> String {
+    DEFAULT_NOTE.to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assessment {
     pub claim_id: String,
@@ -150,6 +170,94 @@ macro_rules! async_program {
                 gate = None,
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
             );
+
+            async_effect_task!(
+                IntakeNumbered,
+                name = "ver02_intake",
+                input = IntClaim,
+                output = Done,
+                body = "intake",
+                key = |input: &IntClaim| input.claim_id.to_string(),
+                result = |input: IntClaim| Done {
+                    claim_id: input.claim_id.to_string()
+                },
+                gate = None,
+                spec = TaskSpec::new($execution, BODY_TIMEOUT).queue(INTAKE_QUEUE),
+            );
+
+            async_effect_task!(
+                AssessNoted,
+                name = "ver02_assess",
+                input = Assessment,
+                output = NotedDone,
+                body = "assess",
+                key = |input: &Assessment| input.claim_id.clone(),
+                result = |input: Assessment| NotedDone {
+                    claim_id: input.claim_id,
+                    note: DEFAULT_NOTE.to_owned()
+                },
+                gate = None,
+                spec = TaskSpec::new($execution, BODY_TIMEOUT),
+            );
+
+            async_effect_task!(
+                AssessNote,
+                name = "ver02_assess_note",
+                input = Assessment,
+                output = Done,
+                body = "assess_note",
+                key = |input: &Assessment| format!("{}|{}", input.claim_id, input.rules),
+                result = |input: Assessment| Done {
+                    claim_id: input.claim_id
+                },
+                gate = None,
+                spec = TaskSpec::new($execution, BODY_TIMEOUT),
+            );
+
+            pub struct ClaimFlowCompatibleOutput;
+
+            #[horsies::workflow]
+            impl DurableFunction for ClaimFlowCompatibleOutput {
+                const NAME: &'static str = WORKFLOW_NAME;
+                const VERSION: u16 = 1;
+                type Input = Claim;
+                type Output = Paid;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                }
+
+                async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
+                    let claim_id = value.claim_id.clone();
+                    ctx.run_step(Intake::call(value.clone())).await?;
+                    let assessed = ctx
+                        .run_step(AssessNoted::call(Assessment {
+                            claim_id: claim_id.clone(),
+                            rules: ASSESSMENT_RULES.to_owned(),
+                        }))
+                        .await?;
+                    ctx.run_step(Review::call(value)).await?;
+                    let adjuster = match ctx
+                        .wait_first((DECISION.arrival_matching(&claim_id),), DECISION_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(received) => received.payload.adjuster,
+                        FirstOf1::TimeReached(_) => {
+                            panic!("claim {claim_id}: no decision within the window")
+                        }
+                    };
+                    ctx.run_step(AssessNote::call(Assessment {
+                        claim_id: claim_id.clone(),
+                        rules: assessed.note,
+                    }))
+                    .await?;
+                    let paid = ctx
+                        .run_step(Pay::call(PayIn { claim_id, adjuster }))
+                        .await?;
+                    Ok(paid)
+                }
+            }
 
             pub struct ClaimFlowFirst;
 
@@ -385,6 +493,47 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct ClaimFlowIntInput;
+
+            #[horsies::workflow]
+            impl DurableFunction for ClaimFlowIntInput {
+                const NAME: &'static str = WORKFLOW_NAME;
+                const VERSION: u16 = 1;
+                type Input = IntClaim;
+                type Output = Paid;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: IntClaim,
+                ) -> Result<Paid, RunStop<NoError>> {
+                    // The calls name the four tasks, so this build has the same wait edges as the others.
+                    if value.claim_id < 0 {
+                        let claim_id = value.claim_id.to_string();
+                        let claim = Claim {
+                            claim_id: claim_id.clone(),
+                        };
+                        ctx.run_step(Intake::call(claim.clone())).await?;
+                        ctx.run_step(Assess::call(Assessment {
+                            claim_id: claim_id.clone(),
+                            rules: ASSESSMENT_RULES.to_owned(),
+                        }))
+                        .await?;
+                        ctx.run_step(Review::call(claim)).await?;
+                        ctx.run_step(Pay::call(PayIn {
+                            claim_id,
+                            adjuster: String::new(),
+                        }))
+                        .await?;
+                    }
+                    panic!("this body must not run on a stored string claim id")
+                }
+            }
+
             pub fn definitions(build: Build) -> Definitions {
                 match build {
                     Build::ClaimChangedOutput => Definitions::new()
@@ -393,6 +542,15 @@ macro_rules! async_program {
                         .task::<Review>()
                         .task::<Pay>()
                         .durable_function::<ClaimFlowChangedOutput>(),
+                    Build::ClaimCompatibleOutput => Definitions::new()
+                        .task::<Intake>()
+                        .task::<AssessNoted>()
+                        .task::<Review>()
+                        .task::<Pay>()
+                        .task::<AssessNote>()
+                        .durable_function::<ClaimFlowCompatibleOutput>(),
+                    // Only the task: this build runs the attempt of `intake` and no wake-up of the claim flow.
+                    Build::ClaimBadStepInput => Definitions::new().task::<IntakeNumbered>(),
                     other => {
                         let base = Definitions::new()
                             .task::<Intake>()
@@ -409,6 +567,7 @@ macro_rules! async_program {
                             Build::ClaimEarlyReturn => {
                                 base.durable_function::<ClaimFlowEarlyReturn>()
                             }
+                            Build::ClaimBadRunInput => base.durable_function::<ClaimFlowIntInput>(),
                             other => panic!("VER-02 has no claim build {other:?}"),
                         }
                     }
@@ -426,6 +585,7 @@ macro_rules! async_program {
                     Build::ClaimChangedInput => ClaimFlowChangedInput::call(input),
                     Build::ClaimEarlyReturn => ClaimFlowEarlyReturn::call(input),
                     Build::ClaimChangedOutput => ClaimFlowChangedOutput::call(input),
+                    Build::ClaimCompatibleOutput => ClaimFlowCompatibleOutput::call(input),
                     other => panic!("VER-02 has no claim build {other:?}"),
                 }
             }

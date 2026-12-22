@@ -190,8 +190,16 @@ async def check_catch_up[In, T, E](
     assert all(later - earlier == step for earlier, later in zip(times, times[1:], strict=False)), (
         f'{subject}: the catch-up fire times {times} are not consecutive by {step}'
     )
+    # The block holds the newest missed fire times: the first regular fire is one step after it.
+    assert len(fires_after) > len(block), f'{subject}: no regular fire follows the catch-up block: {fires_after}'
+    # guarantee: SC9
+    assert fires_after[len(block)].fire_time == times[-1] + step, (
+        f'{subject}: gap after catch-up block {times[-1]} -> {fires_after[len(block)].fire_time} (step {step})'
+    )
     missed_before_block = (times[0] - last_before) // step - 1
     assert missed_before_block >= 1, f'{subject}: the first catch-up fire {times[0]} follows {last_before}: nothing skipped'
+    # Oldest first: the first run that the catch-up makes records the skipped count, so it is the oldest fire.
+    # guarantee: SC9
     assert block[0].skipped_before == missed_before_block, (
         f'{subject}: skipped_before {block[0].skipped_before}, the {missed_before_block} due fire times older than {times[0]}'
     )

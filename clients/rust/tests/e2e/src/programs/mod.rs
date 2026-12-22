@@ -79,6 +79,7 @@ pub mod capture;
 pub mod catalog_import;
 pub mod checkout;
 pub mod claim_flow;
+pub mod claim_order;
 pub mod claims;
 pub mod claims_desk;
 pub mod command_line;
@@ -91,24 +92,31 @@ pub mod dock;
 pub mod draining_nodes;
 pub mod ending_poison;
 pub mod failures;
+pub mod fault_on_signal;
 pub mod fleet;
 pub mod fleet_churn;
 pub mod fulfilment;
+pub mod ignored_stop;
 pub mod imports;
 pub mod intake;
 pub mod invoices;
 pub mod joins;
 pub mod ledger_posting;
 pub mod limits;
+pub mod linger_and_suspend;
 pub mod load_point;
 pub mod loans;
 pub mod long_inline;
 pub mod lost_replies;
+pub mod many_open_steps;
+pub mod member_places;
 pub mod meter;
 pub mod metering;
 pub mod monthly_report;
+pub mod nested_waits;
 pub mod noisy;
 pub mod notifications;
+pub mod observed_blocked;
 pub mod observed_fulfilment;
 pub mod observed_logs;
 pub mod observed_metrics;
@@ -125,6 +133,7 @@ pub mod price_watch;
 pub mod pricing;
 pub mod publish_node;
 pub mod queue_claims;
+pub mod queue_places;
 pub mod queue_wakes;
 pub mod queues;
 pub mod quotes;
@@ -138,20 +147,32 @@ pub mod render_jobs;
 pub mod repricing;
 pub mod rerun_desk;
 pub mod retention;
+pub mod retention_periods;
+pub mod retry_route;
 pub mod reviews;
 pub mod rolling_restart;
+pub mod sch_fire;
 pub mod sched_ops;
 pub mod settlement;
+pub mod siblings;
 pub mod signal_window;
 pub mod stops;
 pub mod storefront;
+pub mod surface_codes;
 pub mod surface_ops;
+pub mod surface_reasons;
+pub mod survey;
 pub mod sweep;
+pub mod task_timeout;
 pub mod tickets;
 pub mod topologies;
+pub mod version_refusal;
+pub mod wait_bounds;
+pub mod wake_up_seats;
 pub mod web_ui;
 pub mod whole_key;
 pub mod worker_batch;
+pub mod worker_facts;
 pub mod worker_lifecycle;
 
 use horsies::{Client, Config, Database, InvalidConfig};
@@ -180,6 +201,9 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
     if matches!(selection.program, Program::SchedOps) {
         return sched_ops::create_worker_client(selection, database_url);
     }
+    if matches!(selection.program, Program::FireAtomic | Program::FireDaily) {
+        return sch_fire::create_worker_client(selection, database_url);
+    }
     if matches!(selection.program, Program::AppDatabaseIdentity) {
         let app_url = std::env::var(app_database_identity::APP_DATABASE_URL_VARIABLE)
             .unwrap_or_else(|_| {
@@ -194,11 +218,27 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             &app_url,
         );
     }
+    if matches!(selection.program, Program::SurfaceCodesOutbox) {
+        return surface_codes::create_outbox_client(database_url);
+    }
+    if matches!(
+        selection.program,
+        Program::SurfaceReasons
+            | Program::SurfaceReasonsCrashOne
+            | Program::SurfaceReasonsDrainClock
+            | Program::SurfaceReasonsSubset
+            | Program::SurfaceReasonsOutbox
+    ) {
+        return surface_reasons::create_worker_client(selection, database_url);
+    }
     if matches!(selection.program, Program::ObservedLogs) {
         return observed_logs::client(database_url);
     }
     if matches!(selection.program, Program::ObservedMetrics) {
         return observed_metrics::client(database_url, observed_metrics::port_from_environment());
+    }
+    if matches!(selection.program, Program::ObservedBlocked) {
+        return observed_blocked::client(database_url, observed_metrics::port_from_environment());
     }
     if matches!(selection.program, Program::ObservedFulfilment) {
         let config = observed_fulfilment::configure(
@@ -221,6 +261,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             orders::worker(selection.mode),
         ),
         Program::SignalWindow => (signal_window::definitions(), signal_window::worker()),
+        Program::ManyOpenSteps => (many_open_steps::definitions(), many_open_steps::worker()),
         Program::Tickets => (
             tickets::definitions(selection.mode),
             tickets::worker(selection.mode),
@@ -245,9 +286,19 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             repricing::definitions(selection.mode),
             repricing::worker(selection.mode),
         ),
+        Program::MemberPlaces => (member_places::definitions(), member_places::worker()),
+        Program::RetryRoute => (retry_route::definitions(), retry_route::worker()),
         Program::LoadPoint => (
             load_point::definitions(selection.mode),
             load_point::worker(selection.mode),
+        ),
+        Program::WaitBounds => (
+            wait_bounds::definitions(selection.mode),
+            wait_bounds::worker(selection.mode),
+        ),
+        Program::WaitBoundsLongLinger => (
+            wait_bounds::definitions(selection.mode),
+            wait_bounds::long_linger_worker(selection.mode),
         ),
         Program::PriceWatch => (
             price_watch::definitions(selection.mode),
@@ -329,14 +380,30 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             parked_step::definitions(),
             parked_step::worker("parked-no-prefetch", false),
         ),
-        Program::QueueClaimOneSeat => (
+        Program::QueueClaimOneSeat => {
+            (queue_claims::definitions(), queue_claims::one_seat_worker())
+        }
+        Program::QueueClaimPrefetch => {
+            (queue_claims::definitions(), queue_claims::prefetch_worker())
+        }
+        Program::QueueClaimPrefetchLongLease => (
             queue_claims::definitions(),
-            queue_claims::worker("qc-one-seat", false),
+            queue_claims::prefetch_long_lease_worker(),
         ),
-        Program::QueueClaimPrefetch => (
+        Program::QueueClaimPrefetchTwoPatient => (
             queue_claims::definitions(),
-            queue_claims::worker("qc-prefetch", true),
+            queue_claims::prefetch_two_patient_worker(),
         ),
+        Program::QueueClaimPeer => (
+            queue_claims::peer_definitions(),
+            queue_claims::peer_worker(),
+        ),
+        Program::QueueClaimPeerPatient => (
+            queue_claims::peer_definitions(),
+            queue_claims::patient_peer_worker(),
+        ),
+        Program::TaskTimeout => (task_timeout::definitions(), task_timeout::worker()),
+        Program::IgnoredStop => (ignored_stop::definitions(), ignored_stop::worker()),
         Program::FleetChurnMixed => (fleet_churn::definitions(), fleet_churn::worker_mixed()),
         Program::FleetChurnIsolated => (fleet_churn::definitions(), fleet_churn::worker_isolated()),
         Program::FleetChurnShared => (fleet_churn::definitions(), fleet_churn::worker_shared()),
@@ -430,10 +497,19 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             one_seat::definitions(selection.mode),
             one_seat::worker(selection.mode),
         ),
+        Program::ShortLinger => (
+            linger_and_suspend::definitions(selection.mode),
+            linger_and_suspend::worker(selection.mode, linger_and_suspend::SHORT_LINGER),
+        ),
+        Program::LongLinger => (
+            linger_and_suspend::definitions(selection.mode),
+            linger_and_suspend::worker(selection.mode, linger_and_suspend::LONG_LINGER),
+        ),
         Program::Topologies => (
             topologies::definitions(selection.mode),
             topologies::worker(selection.mode),
         ),
+        Program::WakeUpSeats => (wake_up_seats::definitions(), wake_up_seats::worker()),
         Program::BootFaults => (
             boot_faults::definitions(selection.mode),
             boot_faults::worker(selection.mode),
@@ -454,6 +530,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             storefront::definitions(selection.mode),
             storefront::worker(selection.mode),
         ),
+        Program::VersionRefusal => (version_refusal::definitions(), version_refusal::worker()),
         Program::Console => (
             console::definitions(selection.mode),
             console::worker(selection.mode),
@@ -490,11 +567,46 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             deploy_refusals::conflict_definitions(),
             deploy_refusals::worker(),
         ),
-        Program::AppDatabaseIdentity | Program::ObservedLogs | Program::ObservedMetrics => {
+        Program::SurfaceCodes => (surface_codes::definitions(), surface_codes::worker()),
+        Program::SurfaceCodesInline => {
+            (surface_codes::definitions(), surface_codes::inline_worker())
+        }
+        Program::SurfaceCodesCluster => (
+            surface_codes::definitions(),
+            surface_codes::cluster_worker("surface-codes-cluster"),
+        ),
+        Program::SurfaceCodesIsolatedOne => (
+            surface_codes::definitions(),
+            surface_codes::isolated_one_worker(),
+        ),
+        Program::AppDatabaseIdentity
+        | Program::ObservedLogs
+        | Program::ObservedMetrics
+        | Program::ObservedBlocked
+        | Program::SurfaceCodesOutbox => {
             panic!("this program is handled before the standard worker config")
         }
+        Program::FactsClaimed
+        | Program::FactsSplit
+        | Program::FactsFull
+        | Program::FactsWithoutQuick
+        | Program::FactsDrain => (
+            worker_facts::definitions(selection.program),
+            worker_facts::worker(selection.program),
+        ),
         Program::WebUi => (web_ui::definitions(), web_ui::worker()),
         Program::Retention => (retention::definitions(), retention::worker()),
+        Program::RetentionPeriods => (
+            retention_periods::definitions(),
+            retention_periods::worker(),
+        ),
+        Program::SurfaceReasons
+        | Program::SurfaceReasonsCrashOne
+        | Program::SurfaceReasonsDrainClock
+        | Program::SurfaceReasonsSubset
+        | Program::SurfaceReasonsOutbox => {
+            panic!("this program is handled before the standard worker config")
+        }
         Program::Pricing => (
             pricing::definitions(selection.mode, selection.build),
             pricing::worker(selection.mode),
@@ -532,10 +644,22 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             queues::worker(selection.mode, selection.build),
         ),
         Program::QueueWakes => (queue_wakes::definitions(), queue_wakes::worker()),
+        Program::ClaimOrder => (claim_order::definitions(), claim_order::worker()),
+        Program::QueuePlacesClaimsAhead => (
+            queue_places::definitions(),
+            queue_places::worker(queue_places::WorkerKind::ClaimsAhead),
+        ),
+        Program::QueuePlacesFreeTaskSeats => (
+            queue_places::definitions(),
+            queue_places::worker(queue_places::WorkerKind::FreeTaskSeats),
+        ),
         Program::BackOffice => (
             back_office::definitions(selection.mode),
             back_office::worker(selection.mode),
         ),
+        Program::FireAtomic | Program::FireDaily => {
+            (sch_fire::definitions(selection.program), sch_fire::worker())
+        }
         Program::SchedOps => (
             sched_ops::definitions(selection.mode),
             sched_ops::worker(selection.mode),
@@ -565,6 +689,10 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             whole_key::worker(selection.mode),
         ),
         Program::SurfaceOps => (surface_ops::definitions(), surface_ops::worker()),
+        Program::Survey => (survey::definitions(), survey::worker()),
+        Program::NestedWaits => (nested_waits::definitions(), nested_waits::worker()),
+        Program::Siblings => (siblings::definitions(), siblings::worker()),
+        Program::FaultOnSignal => (fault_on_signal::definitions(), fault_on_signal::worker()),
     };
     Client::create(
         definitions,

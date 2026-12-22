@@ -569,8 +569,8 @@ core/src/telemetry/fleet.rs	72	FLEET_READ_INTERVAL	Duration	Duration::from_secs(
 core/src/telemetry/hierarchy.rs	38	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	41	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	17	MAX_LISTEN_HOST_BYTES	usize	253	no
-core/src/telemetry/otlp.rs	62	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
-core/src/telemetry/otlp.rs	66	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	63	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
+core/src/telemetry/otlp.rs	67	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	109	MAX_SERIES_PER_METRIC	usize	10_000	no
 core/src/telemetry/registry.rs	112	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/trace_carrier.rs	21	MAX_TRACE_CARRIER_KEYS	usize	8	no
@@ -704,7 +704,6 @@ core/src/worker/executor/protocol/lineage_frame.rs	35	SCHEDULE_NAME_CHARS	usize	
 core/src/worker/executor/protocol/metadata.rs	16	MAX_KIND_ECHO_CHARS	usize	64	no
 core/src/worker/executor/protocol/reader.rs	13	FRAME_READ_BUFFER_BYTES	usize	1 << 16	no
 core/src/worker/executor/protocol/reader.rs	17	DIRECT_BODY_BYTES	usize	1 << 16	no
-core/src/worker/executor/protocol/run_workflow.rs	11	SMALLEST	Self	Self(0)	no
 core/src/worker/executor/protocol/timing.rs	12	LOOP_BLOCK_LIMIT	Duration	Duration::from_millis(5_000)	no
 core/src/worker/executor/protocol/timing.rs	17	STUCK_REPORT_DELAY	Duration	Duration::from_millis(300)	no
 core/src/worker/executor/protocol/timing.rs	24	END_PROGRESS_INTERVAL	Duration	Duration::from_secs(1)	no
@@ -877,7 +876,6 @@ core/src/workflow_engine/signals/replies.rs	46	CHECKOUT_TAG	TypedStatement	Typed
 core/src/workflow_engine/start_statement/resolve.rs	349	WORKFLOW_FAMILY	i16	2	no
 core/src/workflow_engine/start_statement/resolve.rs	351	PERIOD_KIND	i16	1	no
 core/src/workflow_engine/start_statement/resolve.rs	353	FOREVER_KIND	i16	2	no
-core/src/workflow_engine/steps/step_flush.rs	555	TASK_STEP_KIND	i16	1	no
 core/src/workflow_engine/stored_input.rs	37	FIRST_SEGMENT	i32	1	no
 clients/rust/horsies/src/caller_adapter.rs	196	HEX	&[u8; 16]	b"0123456789abcdef"	no
 clients/rust/horsies/src/child.rs	23	CHILD_REFUSED_EXIT_CODE	i32	2	no

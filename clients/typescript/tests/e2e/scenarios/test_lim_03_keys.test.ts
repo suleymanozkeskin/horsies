@@ -4,13 +4,18 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 
+import { Client } from "pg";
+
 import * as H from "../../../horsies/src/index.ts";
+import { taskRunIdToUuid, workflowRunIdToUuid } from "../../../horsies/src/engine/ids.ts";
 
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
+import * as helpersG from "./helpers_g.ts";
 import type { Mode } from "./programs/common.ts";
-import { effectKey, program, type Charged, type OrderIn } from "./programs/checkout.ts";
+import { effectKey, holdGate, program, type Charged, type OrderIn } from "./programs/checkout.ts";
 
 const KEEP = H.Duration.seconds(12);
 
@@ -65,6 +70,10 @@ interface StateRead {
   readonly kind: string;
   readonly value?: {
     readonly state: { readonly kind: string; readonly end?: H.RunEndKind | undefined };
+    /** A task run state. */
+    readonly sentAt?: Date;
+    /** A workflow run state. */
+    readonly startedAt?: Date;
   };
 }
 
@@ -202,21 +211,63 @@ function assertKeyedEnded(found: RunForKeyOutcome, run: AnyRun, subject: string)
   assertSameRunRef(value.run, run, subject);
 }
 
+async function keepEnd(url: string, run: AnyRun): Promise<Date> {
+  const client = new Client({ connectionString: url });
+
+  await client.connect();
+
+  try {
+    const found = await client.query(
+      "SELECT expires_at FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+      ["form" in run ? workflowRunIdToUuid(run.id as H.WorkflowRunId) : taskRunIdToUuid(run.id as H.TaskRunId)],
+    );
+
+    const at = found.rows[0]?.expires_at;
+
+    assert.ok(at instanceof Date, `no keep end for ${run.id.toText()}: ${JSON.stringify(found.rows)}`);
+
+    return at;
+  } finally {
+    await client.end();
+  }
+}
+
 async function exercise(
   app: H.Horsies,
+  url: string,
   form: Form,
 ): Promise<{ readonly keys: Set<string>; readonly runs: readonly (readonly [string, AnyRun])[] }> {
   // Run the key cases of one form; give the effect keys that its runs must have applied.
   const name = form.name;
   const timed = (suffix: string): H.Once => H.Once(`${name}-${suffix}`, { keep: KEEP });
-  const order = (suffix: string): OrderIn => ({ ref: `${name}-${suffix}` });
+  const order = (suffix: string, hold = false): OrderIn => ({ ref: `${name}-${suffix}`, hold });
   const runs: [string, AnyRun][] = [];
 
+  // A key that was never used names no run.
+  const unused = await runForKey(app, form.definition, `${name}-never-used`);
+
+  // guarantee: R05p
+  assert.equal(unused.kind, "NO_RUN_FOR_KEY", `${name}-never-used: ${JSON.stringify(unused)}`);
+
   // key_where replay and conflict: the same request gives the first run; another input names the first run.
-  const first = made(await form.call(order("main"), timed("main")));
+  const first = made(await form.call(order("main", true), timed("main")));
 
   assert.equal(first.already, false, JSON.stringify(first));
-  const again = made(await form.call(order("main"), timed("main")));
+  await harness.waitUntil(
+    async () =>
+      (await ledger.bodyStarts(url, form.effect)).some((start) => start.key.startsWith(`${name}-main:`))
+        ? true
+        : undefined,
+    { bound: STEP_BOUND, what: `${name}: the first main run at its gate` },
+  );
+  // While the run is open, its key names it as open.
+  const openKey = await runForKey(app, form.definition, `${name}-main`);
+
+  // guarantee: R05p
+  assert.equal(openKey.value?.kind, "OPEN", `${name}-main: ${JSON.stringify(openKey)}`);
+  assert.ok(openKey.value !== undefined);
+  assertSameRunRef(openKey.value.run, first.run, `${name}-main open`);
+  const again = made(await form.call(order("main", true), timed("main")));
 
   assert.equal(again.already, true, JSON.stringify(again));
   assertSameRunRef(again.run, first.run, `${name}: the replay gives the first run`);
@@ -224,6 +275,7 @@ async function exercise(
 
   assert.equal(conflict.kind, "CONFLICT", JSON.stringify(conflict));
   assertSameRunRef(conflict.run, first.run, `${name}: the conflict names the first run`);
+  await ledger.openGate(url, holdGate(`${name}-main`));
   runs.push(["main", first.run]);
 
   // key_where concurrent: ten callers of one key make one run.
@@ -262,14 +314,25 @@ async function exercise(
 
   // key_where after_end: inside the keep window the key names the ended run; after it, a request makes a new run.
   assert.equal((await waitRun(app, first.run, STEP_BOUND)).kind, "COMPLETED", `${name}: the first run ends`);
-  const inside = made(await form.call(order("main"), timed("main")));
+  // The key holds for the whole keep window: a replay 2 s before its end gives the first run, and the first new run is
+  // made at the end or later.
+  // The replay is made 2 s before the keep end: a margin for the call itself, far under the 12 s window.
+  const end = await keepEnd(url, first.run);
+  const remaining = end.getTime() - 2_000 - (await helpersG.databaseTime(app)).getTime();
 
-  assert.equal(inside.already, true, JSON.stringify(inside));
+  if (remaining > 0) {
+    await helpersG.passDatabaseTime(app, H.Duration.milliseconds(remaining), `${name}: inside the last 2 s of keep`);
+  }
+
+  const inside = made(await form.call(order("main", true), timed("main")));
+
+  // guarantee: P8-9
+  assert.equal(inside.already, true, JSON.stringify({ inside, end }));
   assertSameRunRef(inside.run, first.run, `${name}: inside the keep window`);
   assertKeyedEnded(await runForKey(app, form.definition, `${name}-main`), first.run, `${name}-main`);
 
   const newRun = async (): Promise<Made | undefined> => {
-    const answer = made(await form.call(order("main"), timed("main")));
+    const answer = made(await form.call(order("main", true), timed("main")));
 
     return answer.already ? undefined : answer;
   };
@@ -282,6 +345,11 @@ async function exercise(
   });
 
   assert.ok(!invariants.isSameId(second.run.id, first.run.id), JSON.stringify(second));
+  const secondState = await readState(app, second.run);
+  const createdAt = secondState.value?.sentAt ?? secondState.value?.startedAt;
+
+  // guarantee: P8-9
+  assert.ok(createdAt !== undefined && createdAt.getTime() >= end.getTime(), JSON.stringify({ createdAt, end }));
   runs.push(["main", second.run]);
   const newest = await runForKey(app, form.definition, `${name}-main`);
 
@@ -381,7 +449,7 @@ async function runKeyScenario(app: H.Horsies, url: string, mode: Mode): Promise<
   const madeByForm = new Map<string, readonly (readonly [string, AnyRun])[]>();
 
   for (const form of forms) {
-    const { keys, runs } = await exercise(app, form);
+    const { keys, runs } = await exercise(app, url, form);
 
     madeByForm.set(form.name, runs);
     expected[form.effect] = keys;

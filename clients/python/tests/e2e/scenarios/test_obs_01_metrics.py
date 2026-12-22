@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Final
 
 import psycopg
 import pytest
+from opentelemetry import metrics as otel_metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader, NumberDataPoint
 
 import horsies
 from tests.e2e.scenarios import invariants as inv
@@ -19,20 +24,27 @@ from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_e
 from tests.e2e.scenarios.programs import observed_metrics
 from tests.e2e.scenarios.programs.fulfilment import (
     PACK_GATE,
+    UNIT_PRICE_CENTS,
     Approved,
     Batch,
     BatchReport,
     Order,
+    OrderIn,
+    PackFailed,
+    Prices,
     program,
 )
 from tests.e2e.scenarios.test_composition import wait_open
-from tests.e2e.test_telemetry_and_health_live import HttpAnswered, _free_port, _http_get
+from tests.e2e.test_telemetry_and_health_live import HttpAnswered, free_port, http_get
 
 LOCATOR: Final = 'tests.e2e.scenarios.programs.observed_metrics:app_shared_async'
 APPROVER: Final = 'obs01metricsapprover'
 ORDER_ID: Final = 'o1'
 BATCH: Final = Batch(batch_id='obs01m-batch', orders=(Order(order_id=ORDER_ID, items=('a',), damaged_item=None),))
 REPORT: Final = BatchReport(batch_id=BATCH.batch_id, shipped=(ORDER_ID,), failed=())
+CATALOG: Final = Path(__file__).resolve().parents[5] / 'core' / 'src' / 'telemetry' / 'catalog_snapshot.txt'
+CATALOG_LABEL_RE: Final = re.compile(r'  label ([a-z_]+) \([^)]*\): (.*)')
+ID_RE: Final = re.compile(r'(?:tr|wr|wk)_[A-Za-z0-9_-]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 LABEL_RE: Final = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
 
@@ -55,6 +67,60 @@ def parse_metrics(text: str) -> dict[str, list[tuple[dict[str, str], float]]]:
     return series
 
 
+@dataclass(frozen=True)
+class CatalogMetric:
+    """One metric of the catalog: its labels, and the values of each label whose list in the catalog is closed."""
+
+    labels: frozenset[str]
+    closed_values: dict[str, frozenset[str]]
+
+
+def metric_catalog() -> dict[str, CatalogMetric]:
+    """The metrics of `core/src/telemetry/catalog_snapshot.txt`, by their Prometheus name."""
+    catalog: dict[str, CatalogMetric] = {}
+    name = ''
+    for line in CATALOG.read_text(encoding='utf-8').splitlines():
+        if line.startswith('  prometheus: '):
+            name = line.removeprefix('  prometheus: ')
+            catalog[name] = CatalogMetric(labels=frozenset(), closed_values={})
+            continue
+        matched = CATALOG_LABEL_RE.fullmatch(line)
+        if matched is None:
+            continue
+        label, listed = matched.group(1), matched.group(2)
+        closed = dict(catalog[name].closed_values)
+        if listed.startswith('"') and 'declared' not in listed:
+            closed[label] = frozenset(re.findall(r'"([^"]*)"', listed))
+        catalog[name] = CatalogMetric(labels=catalog[name].labels | {label}, closed_values=closed)
+    return catalog
+
+
+def family_of(served: str, catalog: dict[str, CatalogMetric]) -> str:
+    """The catalog name of a served series: a histogram serves `_bucket`, `_sum` and `_count` series."""
+    for suffix in ('_bucket', '_sum', '_count'):
+        base = served.removesuffix(suffix)
+        if base != served and base in catalog:
+            return base
+    return served
+
+
+def producer_counts(reader: InMemoryMetricReader, name: str) -> list[tuple[dict[str, str], int | float]]:
+    """The points of one counter that this process recorded, as (attributes, value)."""
+    data = reader.get_metrics_data()
+    points: list[tuple[dict[str, str], int | float]] = []
+    if data is None:
+        return points
+    for resource in data.resource_metrics:
+        for scope in resource.scope_metrics:
+            for metric in scope.metrics:
+                if metric.name != name:
+                    continue
+                for point in metric.data.data_points:
+                    assert isinstance(point, NumberDataPoint), point
+                    points.append(({key: str(value) for key, value in (point.attributes or {}).items()}, point.value))
+    return points
+
+
 def metric_total(series: dict[str, list[tuple[dict[str, str], float]]], name: str, **wanted: str) -> float:
     return sum(
         value
@@ -65,7 +131,7 @@ def metric_total(series: dict[str, list[tuple[dict[str, str], float]]], name: st
 
 async def scrape(port: int) -> dict[str, list[tuple[dict[str, str], float]]]:
     async def read() -> dict[str, list[tuple[dict[str, str], float]]] | None:
-        answer = await asyncio.to_thread(_http_get, port, '/metrics')
+        answer = await asyncio.to_thread(http_get, port, '/metrics')
         if not isinstance(answer, HttpAnswered) or answer.status != 200:
             return None
         parsed = parse_metrics(answer.body.decode())
@@ -76,12 +142,24 @@ async def scrape(port: int) -> dict[str, list[tuple[dict[str, str], float]]]:
     return parsed
 
 
+async def approval_open(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool | None:
+    """True once the order waits for its approval; `None` before that, so that `wait_until` reads again."""
+    return True if await wait_open(app, run) else None
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(scenario: Scenario) -> None:
+async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(
+    scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This process is the producer of the scenario: its own meter records the start call below.
+    producer_reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[producer_reader])
+    monkeypatch.setattr(otel_metrics, 'get_meter_provider', lambda: provider)
+    monkeypatch.setattr(otel_metrics, 'get_meter', provider.get_meter)
     prog = program(observed_metrics.PLAN)
     url = scenario.url
-    port = _free_port()
+    port = free_port()
     worker = scenario.workers.start(LOCATOR, name='w1', env={observed_metrics.METRICS_PORT_VARIABLE: str(port)})
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
@@ -89,13 +167,17 @@ async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(sce
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
         assert isinstance(started, horsies.Started), started
         root = started.run
+        # guarantee: E10p
+        assert producer_counts(producer_reader, 'horsies.workflow.started') == [
+            ({'horsies.workflow.name': 'cmp01_fulfil_batch', 'horsies.result': 'ok'}, 1)
+        ]
 
         async def order_run() -> horsies.AnyDurableRunRef | None:
             run_id = await inv.step_run_id(app, root, f'order_{ORDER_ID}', prog.fulfil_order)
             return None if run_id is None else prog.fulfil_order.ref(run_id)
 
         order = await wait_until(order_run, bound=STEP_BOUND, what='the order durable run')
-        await wait_until(lambda: wait_open(app, order), bound=STEP_BOUND, what='the approval wait open')
+        await wait_until(lambda: approval_open(app, order), bound=STEP_BOUND, what='the approval wait open')
         sent = await app.signal(order, Approved(approver=APPROVER), match_key=ORDER_ID)
         assert isinstance(sent, horsies.Signaled), sent
         end = await wait_for_end(app, root, bound=STEP_BOUND + timedelta(seconds=10))
@@ -162,6 +244,76 @@ async def test_obs_01_the_worker_metrics_match_the_history_of_a_composed_run(sce
         # guarantee: E10p
         assert metric_total(metrics, 'horsies_task_run_duration_seconds_count', task='cmp01_summarize') == 1, metrics.get('horsies_task_run_duration_seconds_count')
 
+        # One catalog: every served metric and label is in it, and a closed label has only its listed values.
+        catalog = metric_catalog()
+        task_names = {
+            'cmp01_price_batch', 'cmp01_reserve_stock', 'cmp01_pack_item', 'cmp01_seal_box', 'cmp01_ship_order',
+            'cmp01_summarize', '(unregistered)',
+        }
+        for served, points in metrics.items():
+            family = family_of(served, catalog)
+            # guarantee: O14
+            assert family in catalog, f'{served} is not in the metric catalog'
+            known = catalog[family]
+            for labels, _value in points:
+                extra = set(labels) - known.labels - ({'le'} if served.endswith('_bucket') else set())
+                # guarantee: O14
+                assert not extra, f'{served}: labels {extra} are not labels of {family} in the catalog'
+                for label, value in labels.items():
+                    # Labels are names, never ids.
+                    # guarantee: O14
+                    assert ID_RE.search(value) is None, f'{served}: the label {label} holds an id: {value}'
+                    if label in known.closed_values:
+                        # guarantee: O14
+                        assert value in known.closed_values[label], f'{served}: {label}={value!r} is not a listed value'
+                    if label == 'task':
+                        # guarantee: O14
+                        assert value in task_names, f'{served}: task={value!r} is not a task name of the program'
+
         exit_code = worker.terminate()
         assert exit_code == 0, (exit_code, worker.log_tail())
         assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_ended_runs_are_counted_by_their_end(scenario: Scenario) -> None:
+    prog = program(observed_metrics.PLAN)
+    url = scenario.url
+    port = free_port()
+    worker = scenario.workers.start(LOCATOR, name='w1', env={observed_metrics.METRICS_PORT_VARIABLE: str(port)})
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        ledger.open_gate(url, PACK_GATE)
+        prices = Prices(batch_id=BATCH.batch_id, unit_cents=UNIT_PRICE_CENTS)
+
+        # A damaged item fails the pack graph, and the order returns its error: two workflow runs end FAILED.
+        damaged = Order(order_id='damaged', items=('a', 'b'), damaged_item='b')
+        failed = await when_range_open(lambda: app.start(prog.fulfil_order, OrderIn(order=damaged, prices=prices)))
+        assert isinstance(failed, horsies.Started), failed
+        failed_end = await wait_for_end(app, failed.run, bound=STEP_BOUND)
+        assert failed_end == PackFailed(order_id='damaged'), failed_end
+
+        # The second order is cancelled while it waits for its approval: its pack graph has completed, so only the
+        # order itself ends CANCELLED.
+        sound = Order(order_id='cancelled', items=('a',), damaged_item=None)
+        waiting = await app.start(prog.fulfil_order, OrderIn(order=sound, prices=prices))
+        assert isinstance(waiting, horsies.Started), waiting
+        await wait_until(lambda: approval_open(app, waiting.run), bound=STEP_BOUND, what='the approval wait open')
+        cancelled = await app.cancel(waiting.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='e10p')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        cancelled_end = await wait_for_end(app, waiting.run, bound=STEP_BOUND)
+        assert isinstance(cancelled_end, horsies.NotCompleted), cancelled_end
+
+        async def all_counted() -> dict[str, list[tuple[dict[str, str], float]]] | None:
+            parsed = await scrape(port)
+            counted = (
+                metric_total(parsed, 'horsies_runs_ended_total', family='workflow') >= 4
+                and metric_total(parsed, 'horsies_feed_pending_groups') == 0
+            )
+            return parsed if counted else None
+
+        metrics = await wait_until(all_counted, bound=STEP_BOUND, what='the four ended workflow runs counted')
+        for end, count in (('FAILED', 2), ('CANCELLED', 1), ('COMPLETED', 1)):
+            # guarantee: E10p
+            assert metric_total(metrics, 'horsies_runs_ended_total', family='workflow', end=end) == count, (end, metrics.get('horsies_runs_ended_total'))

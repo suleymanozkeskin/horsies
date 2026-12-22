@@ -4,10 +4,18 @@
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use horsies::{StateChangeCause, WorkflowRunEvent};
+use horsies::{
+    DurableFunction, ReasonCode, RunDeadline, RunEndKind, StateChangeCause, WaitError,
+    WorkflowRunEvent,
+};
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, producer, wait_for_workers};
+use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
 use horsies_e2e::invariants::{self, body_key, effect_set};
+use horsies_e2e::ledger;
+use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::programs::payouts::{self as program, ChildForm, ROLES, child_label};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -139,3 +147,80 @@ scenario_per_mode!(
         SharedAsync => ctl_03_durable_parents_with_every_kind_of_child_failed_by_the_operator_or_ended_by_the_deadline_shared_async,
     ]
 );
+
+/// How far a deadline that counts from the start is before the right one.
+const START_DELAY: Duration = Duration::from_secs(3);
+
+/// Time for the step to stand at its gate before the deadline: a due run and a new step can each wait for one claim poll of
+/// 5 s. It is above `START_DELAY` too: the run table takes no deadline at or before the due time, so a longer delay would
+/// hide a deadline that counts from the start behind a refused start.
+const DEADLINE_OF_THE_DELAYED_RUN: Duration = Duration::from_secs(12);
+
+/// The run is due three seconds after its start. Its step stands at a gate, so the run ends at its deadline: the due time
+/// and the time that the start gave, and not the start time and that time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_03_the_deadline_of_a_delayed_start_counts_from_its_due_time() {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "ctl03_delayed")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let _worker = scenario
+        .workers
+        .start(Selection::standard(Program::Payouts, mode), "w1", &[])
+        .expect("the worker starts");
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    wait_for_workers(&app, 1).await;
+    let run = start_run(&app, || {
+        program::shared_async::ChildDurable::call(program::Label {
+            label: "delayed".to_owned(),
+        })
+        .delay(START_DELAY)
+        .deadline(RunDeadline::After(DEADLINE_OF_THE_DELAYED_RUN))
+    })
+    .await;
+    let facts = app
+        .state(&run)
+        .await
+        .unwrap_or_else(|reason| panic!("the delayed run: {reason}"));
+    assert_eq!(facts.due_at, facts.started_at + START_DELAY, "{facts:?}");
+    let deadline = facts.due_at + DEADLINE_OF_THE_DELAYED_RUN;
+    // guarantee: R52p
+    assert_eq!(
+        facts.deadline,
+        Some(deadline),
+        "the deadline of the delayed start: {facts:?}"
+    );
+
+    // The step stands at its gate from the due time on: only the deadline ends the run.
+    wait_body_keys(&url, "payout", &["delayed"], 1).await;
+    let starts = ledger::start_times(&url, "payout")
+        .await
+        .expect("read the starts of payout");
+    assert!(
+        starts["delayed"].iter().all(|began| *began >= facts.due_at),
+        "{starts:?}, {facts:?}"
+    );
+    let end = wait_for_end(&app, &run, STEP_BOUND).await;
+    // guarantee: R52p
+    assert!(matches!(&end, Err(WaitError::NotCompleted(_))), "{end:?}");
+    invariants::check_workflow_not_completed(
+        &app,
+        &run,
+        RunEndKind::DeadlinePassed,
+        ReasonCode::WorkflowRunDeadlinePassed,
+    )
+    .await;
+    let (ended_at, _) = invariants::end_event(&app, &run).await;
+    // guarantee: R52p
+    assert!(
+        ended_at >= deadline,
+        "ended at {ended_at}, before the deadline of {facts:?}"
+    );
+    invariants::check_effects_once(&url, &effect_set(&[])).await;
+    invariants::check_body_starts(&url, &BTreeMap::from([(body_key("payout", "delayed"), 1)]))
+        .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}

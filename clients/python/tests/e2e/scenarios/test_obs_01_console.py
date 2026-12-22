@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -18,6 +19,12 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.helpers_e import wait_body_keys
+from tests.e2e.scenarios.helpers_a import live_worker_id
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
+from tests.e2e.scenarios.helpers_g import database_time
+from tests.e2e.scenarios.helpers_h import wait_suspended_in
+from tests.e2e.scenarios.programs import version_refusal
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.console import NOTICES_VARIABLE
 from tests.e2e.scenarios.programs.fulfilment import (
@@ -26,13 +33,14 @@ from tests.e2e.scenarios.programs.fulfilment import (
     Order,
     OrderIn,
     PackFailed,
+    PackIn,
     PackItemIn,
     Prices,
     program,
     uniform,
 )
 from tests.e2e.scenarios.test_composition import BATCH, expected_effects, expected_report, order_runs, pack_task_runs, signal, wait_open
-from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref
+from tests.ss_support import unknown_task_run_ref, unknown_workflow_run_ref, uuid_of
 
 PLAN: Final = uniform(Mode.SHARED_ASYNC)
 END_BOUND: Final = timedelta(seconds=90)
@@ -66,6 +74,37 @@ feed event may hold one. The colon cannot occur in a base64url run id, so an id 
 EVENT_DEPTH_BOUND: Final = 8
 """Engine tuning: the deepest nesting of an event value that `carries_text` walks (an event nests a run, an origin and
 its run id, about three levels); a deeper value fails the walk loud instead of growing without end."""
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_the_feed_holds_the_end_of_a_skipped_task_node(scenario: Scenario) -> None:
+    prog = program(PLAN)
+    url = scenario.url
+    notices = scenario.workers.log_folder / 'notices.txt'
+    notices.write_text('')
+    scenario.workers.start(
+        'tests.e2e.scenarios.programs.console:app_shared_async', name='w1', env={NOTICES_VARIABLE: str(notices)}
+    )
+    async with open_app(prog.definitions, url) as app:
+        await wait_for_workers(app, 1)
+        feed_start = await watch_feed(app, 'skipped_node')
+        ledger.open_gate(url, PACK_GATE)
+        # The damaged item fails its node, so the node that seals the box never runs.
+        value = PackIn(order_id='s1', items=('a', 'b'), damaged_item='b')
+        started = await when_range_open(lambda: app.start(prog.pack_order, value))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        end = await app.wait(run, max_wait=END_BOUND)
+        assert isinstance(end, horsies.NotCompleted), end
+        skipped = [s.number for s in await inv.steps(app, run) if isinstance(s, horsies.StepSkipped)]
+        assert len(skipped) == 1, skipped
+        fed = await feed_since(app, 'skipped_node', feed_start)
+        recorded = [(e.step, e.state) for e in fed if isinstance(e, horsies.StepRecordedEvent) and e.run == run.id]
+        # A skipped node made no task run, so only a step event can tell its end.
+        # guarantee: E11p
+        assert recorded == [(skipped[0], horsies.StepStateCode.SKIPPED)], f'feed end of the skipped node: {recorded}'
+        await inv.check_no_stuck_run(app)
 
 
 def carries_text(value: object, texts: tuple[str, ...], depth: int) -> bool:  # SAFETY: `value` is a value of any type (an outcome, a read or a record of the scenario); the function checks its type before it reads it
@@ -113,12 +152,23 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             # guarantee: O3
             assert isinstance(registered, horsies.ReaderRegistered), registered
             starts[name] = registered.position
+        before_start = await database_time(app)
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
         # guarantee: E11p
         assert isinstance(started, horsies.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)
         await signal(app, orders['o2'], 'o2')
+        # Every pack body stands at the gate, so each pack task run that started is live until the gate opens.
+        await wait_body_keys(url, 'pack', {'o2:d', 'o2:e'})
+        live_packs: list[list[horsies.RunSummary]] = []
+        for filter in (horsies.RunFilter.live_task_runs(), horsies.RunFilter.live_task_runs(task=prog.pack_item)):
+            found = await app.ops.list_runs(filter, page_size=inv.PAGE_SIZE)
+            assert isinstance(found, horsies.Found), found
+            live_packs.append(list(found.value.items))
+        other = await app.ops.list_runs(horsies.RunFilter.live_task_runs(task='cmp01_seal_box'), page_size=inv.PAGE_SIZE)
+        # guarantee: E01p
+        assert isinstance(other, horsies.Found) and list(other.value.items) == [], other
         ledger.open_gate(url, PACK_GATE)
 
         async def o1_waits() -> bool | None:
@@ -131,6 +181,12 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         assert end == horsies.Completed(expected_report(BATCH)), end
         await inv.check_workflow_end(app, root, horsies.RunEndKind.COMPLETED, end)
         packs = await pack_task_runs(app, prog, orders)
+        after_end = await database_time(app)
+        pack_ids = {ref.id for ref in packs.values()}
+        for listed_live in live_packs:
+            live = {row.run for row in listed_live}
+            # guarantee: E01p
+            assert {packs['o2:d'].id, packs['o2:e'].id} <= live <= pack_ids, listed_live
 
         # The feed: a reader that takes pages of seven events, stops after a saved position, and resumes from the saved
         # text reads the same events at the same positions as a reader that reads the whole feed at once.
@@ -142,6 +198,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         )
         check_positions_dense(whole)
         runs_in_feed = check_one_start_and_one_end_per_run(whole)
+        check_event_times(whole, before_start, after_end)
         # guarantee: E10
         assert len(runs_in_feed) == 7 + 17, f'{len(runs_in_feed)} runs in the feed'
         forbidden_payload_fields = {
@@ -152,6 +209,30 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
             if dataclasses.is_dataclass(e.event):
                 names = {field.name for field in dataclasses.fields(e.event)}
                 assert not (names & forbidden_payload_fields), f'an event carries payload fields: {names}'
+        price_run = await inv.step_run_id(app, root, 'price', prog.price_batch)
+        assert price_run is not None, 'the price node made no run'
+        superseded = [(e.event.run, e.event.attempt) for e in whole if isinstance(e.event, horsies.AttemptSupersededEvent)]
+        # The price body fails its first attempt by construction and succeeds on the second.
+        # guarantee: E11p
+        assert superseded == [(price_run, 1)], superseded
+        approved = Counter([orders['o1'].id, orders['o2'].id])
+        accepted = Counter(e.event.run for e in whole if isinstance(e.event, horsies.SignalAcceptedEvent))
+        consumed = Counter(e.event.run for e in whole if isinstance(e.event, horsies.SignalConsumedEvent))
+        # The test sends one approval to o1 and one to o2, and none to o3.
+        # guarantee: E11p
+        assert accepted == approved, accepted
+        # guarantee: E11p
+        assert consumed == approved, consumed
+        assert [e.event for e in whole if isinstance(e.event, horsies.SignalNotConsumedAtEndEvent)] == []
+        with psycopg.connect(url, autocommit=True) as connection:
+            wake_up_rows = connection.execute(
+                'SELECT workflow_run_id, count(*) FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id'
+            ).fetchall()
+        wake_up_events = Counter(uuid_of(e.event.run) for e in whole if isinstance(e.event, horsies.WakeUpEndedEvent))
+        # The wake-up table is not the feed: each wake-up of each run has its event.
+        # guarantee: E11p
+        assert dict(wake_up_events) == {run_id: count for run_id, count in wake_up_rows}, (wake_up_events, wake_up_rows)
+
         positions = [e.position.to_text() for e in whole]
         assert len(positions) == len(set(positions)), 'two feed events share one position'
 
@@ -174,6 +255,7 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
 
         # Two more runs that the caller makes: a task that fails with its declared error, and an order that fails
         # PACK_FAILED. Both are top-level runs; the failed runs of the batch are children and steps.
+        between_the_groups = await database_time(app)
         sent = await app.send(prog.pack_item, PackItemIn(order_id='t1', item='z', damaged=True))
         assert isinstance(sent, horsies.Sent), sent
         top_task = sent.run
@@ -195,6 +277,26 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         pack_graphs = {o: prog.pack_order.ref(graph_id) for o, graph_id in graphs.items()}
         workflow_ids = {root.id, *(r.id for r in orders.values()), *(r.id for r in pack_graphs.values()), top_order.id, top_graph.id}
         damaged = packs['o3:g']
+
+        ended_task_runs = {e.event.run for e in whole if isinstance(e.event, horsies.TaskRunEndedEvent)}
+        for workflow_run in (root, *orders.values(), *pack_graphs.values()):
+            recorded = {
+                e.event.step
+                for e in whole
+                if isinstance(e.event, horsies.StepRecordedEvent) and e.event.run == workflow_run.id
+                and e.event.state in inv.GRAPH_STEP_END_STATES
+            }
+            steps = [s for s in await inv.steps(app, workflow_run) if not isinstance(s, horsies.StepOpen)]
+            # The end of a task step that made a task run is the end of that run. Each other step has its step event.
+            task_runs = {
+                s.number: s.run.run for s in steps
+                if s.kind is horsies.StepKind.TASK and isinstance(s, horsies.StepEnded) and isinstance(s.run, horsies.StepHasRun)
+            }
+            other_steps = {s.number for s in steps} - task_runs.keys()
+            # guarantee: E11p
+            assert set(task_runs.values()) <= ended_task_runs, (workflow_run.id, task_runs, ended_task_runs)
+            # guarantee: E11p
+            assert recorded == other_steps, (workflow_run.id, recorded, other_steps)
 
         async def listed(filter: horsies.RunFilter, *, page_size: int = inv.PAGE_SIZE) -> list[horsies.RunSummary]:
             rows: list[horsies.RunSummary] = []
@@ -249,6 +351,17 @@ async def test_obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_fil
         steps_of_o1 = await listed(horsies.RunFilter.steps_of(orders['o1']))
         assert [row.name for row in steps_of_o1] == ['cmp01_reserve_stock', 'cmp01_ship_order'], steps_of_o1
         assert await listed(horsies.RunFilter.reruns_of(root)) == []
+        # `before` cuts at a database time between the batch and the two runs that the caller made after it.
+        older = {row.run for row in await listed(horsies.RunFilter.workflow_runs(before=between_the_groups))}
+        # guarantee: E01p
+        assert older == workflow_ids - {top_order.id, top_graph.id}, older
+        # guarantee: E01p
+        assert await listed(horsies.RunFilter.not_completed_task_runs(before=between_the_groups)) == []
+        later = await database_time(app)
+        # guarantee: E01p
+        assert {row.run for row in await listed(horsies.RunFilter.workflow_runs(before=later))} == workflow_ids
+        # guarantee: E01p
+        assert {row.run for row in await listed(horsies.RunFilter.not_completed_task_runs(before=later))} == {top_task.id}
 
         # Ids that no run has: every read answers RunNotFound, never a retry.
         absent_graph = unknown_workflow_run_ref()
@@ -327,6 +440,25 @@ def check_positions_dense(events: list[horsies.EventAtPosition[horsies.FeedEvent
         assert [p._index for p in positions[:-1]] == list(range(len(positions) - 1)), (group, positions)
 
 
+def check_event_times(
+    events: list[horsies.EventAtPosition[horsies.FeedEvent]], earliest: datetime, latest: datetime
+) -> None:
+    """Each event carries the database time at which it happened: inside the two clock reads around the program, and no
+    run ends before it starts."""
+    started: dict[horsies.TaskRunId | horsies.WorkflowRunId, datetime] = {}
+    for e in events:
+        # guarantee: O1
+        assert earliest <= e.at <= latest, f'{e.event!r} at {e.at}, outside {earliest} to {latest}'
+        match e.event:
+            case horsies.TaskRunSentEvent(run=key) | horsies.WorkflowRunStartedEvent(run=key):
+                started[key] = e.at
+            case horsies.TaskRunEndedEvent(run=key) | horsies.WorkflowRunEndedEvent(run=key):
+                # guarantee: O1
+                assert started[key] <= e.at, f'{key} ended at {e.at}, before its start at {started[key]}'
+            case _:
+                pass
+
+
 def check_one_start_and_one_end_per_run(
     events: list[horsies.EventAtPosition[horsies.FeedEvent]]
 ) -> set[horsies.TaskRunId | horsies.WorkflowRunId]:
@@ -357,3 +489,115 @@ def notice_counts(notices: pathlib.Path) -> Counter[tuple[str, str]]:
         if run != '-':
             counted[(kind, run)] += 1
     return counted
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one(scenario: Scenario) -> None:
+    prog = program(PLAN)
+    url = scenario.url
+    notices = scenario.workers.log_folder / 'notices.txt'
+    notices.write_text('')
+    scenario.workers.start(
+        'tests.e2e.scenarios.programs.console:app_shared_async', name='w1', env={NOTICES_VARIABLE: str(notices)}
+    )
+    async with open_app(prog.definitions, url) as app:
+        await wait_for_workers(app, 1)
+        # A send in a caller transaction does not open a partition range. This run opens it.
+        warm = await when_range_open(lambda: app.send(prog.pack_item, PackItemIn(order_id='f0', item='w', damaged=False)))
+        assert isinstance(warm, horsies.Sent), warm
+        registered = await app.feed.register('order', start=horsies.FeedStart.NOW, max_lag=READER_LAG)
+        assert isinstance(registered, horsies.ReaderRegistered), registered
+        start = registered.position
+        async with await psycopg.AsyncConnection.connect(url) as connection:
+            async with connection.transaction():
+                # The scenario database ends a session that idles in a transaction (harness.py); this one does so on purpose.
+                await connection.execute("SET LOCAL idle_in_transaction_session_timeout = '0'")
+                # The first send writes its feed row in this transaction, which stays open.
+                first = await app.transaction(connection).send(
+                    prog.pack_item, PackItemIn(order_id='f1', item='a', damaged=False)
+                )
+                assert isinstance(first, horsies.SentOnCommit), first
+                pending = await (
+                    await connection.execute(
+                        'SELECT count(*) FROM horsies.horsies_feed_pending'
+                        ' WHERE xact_id = pg_current_xact_id()::text::bigint'
+                    )
+                ).fetchone()
+                # The precondition: the open transaction has written its feed row.
+                assert pending is not None and pending[0] >= 1, pending
+                # The second send writes its row later and commits at once.
+                second = await when_range_open(
+                    lambda: app.send(prog.pack_item, PackItemIn(order_id='f2', item='b', damaged=False))
+                )
+                assert isinstance(second, horsies.Sent), second
+                seen, after_second = await read_to_sent_event(app, 'order', start, second.run.id)
+                # guarantee: O2
+                assert first.run.id not in sent_runs(seen), 'the reader saw a send that was not committed'
+        # The transaction is committed. The reader goes on from its position after the second send.
+        later, _ = await read_to_sent_event(app, 'order', after_second, first.run.id)
+        # guarantee: O2
+        assert first.run.id in sent_runs(later), 'the reader never got the send that committed after its position'
+        whole = await read_all(app, 'order', start)
+        order = [run for run in sent_runs(whole) if run in (first.run.id, second.run.id)]
+        # guarantee: O2
+        assert order == [second.run.id, first.run.id], order
+        ledger.open_gate(url, PACK_GATE)
+        for run in (warm.run, first.run, second.run):
+            assert isinstance(await app.wait(run, max_wait=END_BOUND), horsies.Completed)
+        await inv.check_no_stuck_run(app)
+
+
+def sent_runs(events: list[horsies.EventAtPosition[horsies.FeedEvent]]) -> list[horsies.TaskRunId]:
+    """The task runs of the sent events, in feed order."""
+    return [e.event.run for e in events if isinstance(e.event, horsies.TaskRunSentEvent)]
+
+
+async def read_to_sent_event(
+    app: horsies.AsyncHorsies, name: str, after: horsies.FeedPosition, run: horsies.TaskRunId
+) -> tuple[list[horsies.EventAtPosition[horsies.FeedEvent]], horsies.FeedPosition]:
+    """Read window by window after `after` until a window holds the sent event of `run`. Gives the events up to that
+    event, and the position of that event."""
+    seen: list[horsies.EventAtPosition[horsies.FeedEvent]] = []
+    deadline = await database_time(app) + END_BOUND
+    while await database_time(app) < deadline:
+        window = await app.feed.read(name, after=after, max_wait=FEED_WAIT)
+        if isinstance(window, horsies.FeedEmpty):
+            continue
+        assert isinstance(window, horsies.FeedWindow), window
+        for e in window.events:
+            seen.append(e)
+            if isinstance(e.event, horsies.TaskRunSentEvent) and e.event.run == run:
+                return seen, e.position
+        after = window.last_position
+    raise AssertionError(f'no sent event of {run.to_text()} within {END_BOUND}: {[repr(e.event) for e in seen]}')
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_01_the_feed_holds_a_refused_version_move(scenario: Scenario) -> None:
+    prog = version_refusal.program()
+    url = scenario.url
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.version_refusal:app_shared_async', name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        feed_start = await watch_feed(app, 'refused_move')
+        started = await when_range_open(lambda: app.start(prog.version_one, version_refusal.MoveIn(label='m1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='the run waiting for its signal')
+        moved = await app.move_to_version(run, version=2, reason='a version with another first step')
+        assert moved == horsies.VersionMoveRecorded(version=2), moved
+        sent = await app.signal(run, version_refusal.MoveGo(label='m1'), match_key='m1')
+        assert isinstance(sent, horsies.Signaled), sent
+        end = await app.wait(run, max_wait=END_BOUND)
+        assert end == horsies.Completed(version_refusal.MoveIn(label='m1')), end
+        fed = await feed_since(app, 'refused_move', feed_start)
+        applied = [e.run for e in fed if isinstance(e, horsies.CommandAppliedEvent)]
+        # The move is a command that changes no state: it has its own event.
+        # guarantee: E11p
+        assert applied == [run.id], applied
+        refused = [e for e in fed if isinstance(e, horsies.VersionMoveRefusedEvent)]
+        # guarantee: E11p
+        assert [(e.run, e.version) for e in refused] == [(run.id, 2)], refused
+        await inv.check_no_stuck_run(app)

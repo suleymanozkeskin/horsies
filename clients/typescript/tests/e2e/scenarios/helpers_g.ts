@@ -197,6 +197,14 @@ export async function checkCatchUp(
     );
   }
 
+  // The block holds the newest missed fire times: the first regular fire is one step after it.
+  const regular = firesAfter[block.length];
+  const newestTime = times[times.length - 1];
+
+  assert.ok(regular !== undefined && newestTime !== undefined, `${subject}: no regular fire follows the block`);
+  // guarantee: SC9
+  assert.equal(microsOf(regular.fireTime) - microsOf(newestTime), stepMicros, `${subject}: gap after the catch-up block`);
+
   const firstTime = times[0];
 
   assert.ok(firstTime !== undefined, `${subject}: no first catch-up fire`);
@@ -206,6 +214,8 @@ export async function checkCatchUp(
     missedBeforeBlock >= 1,
     `${subject}: the first catch-up fire ${firstTime.toISOString()} follows ${lastBefore.toISOString()}: nothing skipped`,
   );
+  // Oldest first: the first run that the catch-up makes records the skipped count, so it is the oldest fire.
+  // guarantee: SC9
   assert.equal(
     block[0]?.skippedBefore,
     missedBeforeBlock,

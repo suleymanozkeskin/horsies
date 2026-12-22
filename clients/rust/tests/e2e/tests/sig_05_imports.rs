@@ -219,7 +219,6 @@ async fn scenario(mode: Mode) {
         .await;
     match again {
         EndRequestOutcome::EarlierEndRequestKept { window_ends_at } => {
-            // guarantee: P8-7
             assert_eq!(window_ends_at, windows["JD"])
         }
         other => panic!("JD second request_end: {other:?}"),
@@ -267,8 +266,38 @@ async fn scenario(mode: Mode) {
             job,
         )
         .await;
+        // Both times are of the database clock. The children of JD and JG stood at their gates and their code never looked
+        // at the request, so only the window could end them; the code of JA ended it inside its window.
+        let events = invariants::history(&app, root).await;
+        let ending_cause = if job == "JA" {
+            StateChangeCause::EndingByCodeAfterEndRequest
+        } else {
+            StateChangeCause::EndingByEndWindow
+        };
+        let ending_at = events
+            .iter()
+            .find_map(|row| match &row.event {
+                WorkflowRunEvent::StateChanged { cause, .. } if *cause == ending_cause => {
+                    Some(row.at)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{job}: no ending with the cause {ending_cause:?}"));
+        let window_ends_at = windows[job];
+        let times = format!("the ending began at {ending_at}, its window ends at {window_ends_at}");
         if job == "JA" {
-            let events = invariants::history(&app, root).await;
+            assert!(
+                ending_at < window_ends_at,
+                "{job}: after its window: {times}"
+            );
+        } else {
+            // guarantee: P8-7
+            assert!(
+                ending_at >= window_ends_at,
+                "{job}: before its window: {times}"
+            );
+        }
+        if job == "JA" {
             let requests = events
                 .iter()
                 .filter(|row| matches!(row.event, WorkflowRunEvent::EndRequested { .. }))

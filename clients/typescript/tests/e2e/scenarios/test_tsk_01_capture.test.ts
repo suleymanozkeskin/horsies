@@ -15,10 +15,17 @@ import * as ledger from "./ledger.ts";
 import { ALL_MODES, type Mode } from "./programs/common.ts";
 import {
   EVERY_ATTEMPT_START_BY,
+  CAPPED_ATTEMPTS,
+  CAPPED_JITTER_ATTEMPTS,
+  CAPPED_MAX_DELAY,
   FIRST_ATTEMPT_START_BY,
   HOLD_GATE,
+  JITTER_PERCENT,
+  JITTER_RETRY_BASE,
   PROGRESS,
+  RETRY_ATTEMPTS,
   RETRY_BASE,
+  STREAM_GATE,
   chunkText,
   program,
   type CaptureError,
@@ -478,5 +485,138 @@ describe("TSK-01 capture retries back off and stop at deadlines with output and 
     };
 
     test(name, body, 240_000);
+  }
+
+  test("tsk_01_retry_delays_stay_in_the_jitter_band_and_at_the_maximum_and_a_recorded_attempt_does_not_change", async () => {
+    await harness.withScenario("tsk01_delays", async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const worker = workers.start("capture:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.liveWorkerId(app, worker.pid);
+
+        const send = async (task: typeof prog.capture, ref: string): Promise<CaptureRun> => {
+          const sent = await harness.whenRangeOpen(() => app.send(task, { ref, case: "exhausts" }));
+
+          assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+          if (sent.kind !== "SENT") {
+            throw new Error(JSON.stringify(sent));
+          }
+
+          return sent.run;
+        };
+
+        const capped = await send(prog.captureCapped, "capped");
+        const runs = [capped];
+
+        for (let n = 0; n < 6; n += 1) {
+          runs.push(await send(prog.captureJitter, `jitter-${String(n)}`));
+          runs.push(await send(prog.captureCappedJitter, `capped-jitter-${String(n)}`));
+        }
+
+        const firstTwo = await harness.waitUntil(
+          async () => {
+            const ended = (await invariants.attempts(app, capped)).filter((attempt) => attempt.kind === "ENDED");
+
+            return ended.length >= 2 ? ended.slice(0, 2) : undefined;
+          },
+          { bound: STEP_BOUND, what: "two ended attempts of the capped run" },
+        );
+
+        for (const run of runs) {
+          await helpers.waitForEnd(app, run, { bound: TWO_STEPS });
+        }
+
+        const final = await invariants.attempts(app, capped);
+
+        assert.equal(final.length, CAPPED_ATTEMPTS, JSON.stringify(final));
+        // The later attempts and the end of the run left the two recorded attempts as they were.
+        // guarantee: R3
+        assert.deepEqual(final.slice(0, 2), firstTwo, "recorded attempts after later retries");
+
+        const delays = await ledger.retryDelays(url);
+        const cappedDelays = delays.filter((run) => run.length === CAPPED_ATTEMPTS - 1);
+        const jitterDelays = delays.filter((run) => run.length === RETRY_ATTEMPTS - 1);
+        const cappedJitterDelays = delays.filter((run) => run.length === CAPPED_JITTER_ATTEMPTS - 1);
+
+        assert.ok(
+          cappedDelays.length === 1 && jitterDelays.length === 6 && cappedJitterDelays.length === 6,
+          JSON.stringify(delays),
+        );
+        const maximum = harness.durationMs(CAPPED_MAX_DELAY) / 1_000;
+        const base = harness.durationMs(RETRY_BASE) / 1_000;
+
+        // guarantee: R4
+        assert.deepEqual(
+          cappedDelays[0],
+          Array.from({ length: CAPPED_ATTEMPTS - 1 }, (_, n) => Math.min(base * 2 ** n, maximum)),
+          "retry delays at the maximum",
+        );
+        const share = JITTER_PERCENT / 100;
+        const jitterBase = harness.durationMs(JITTER_RETRY_BASE) / 1_000;
+        const ratios = jitterDelays.flatMap((run) => run.map((seconds, n) => seconds / (jitterBase * 2 ** n)));
+
+        // guarantee: R4
+        assert.ok(ratios.every((ratio) => ratio >= 1 - share && ratio <= 1 + share), JSON.stringify(ratios));
+        // 18 uniform draws over a band of width 1.0 lie within 0.1 of each other with a chance below 1 in 10**15.
+        // guarantee: R4
+        assert.ok(Math.max(...ratios) - Math.min(...ratios) > 0.1, `spread of the retry jitter: ${JSON.stringify(ratios)}`);
+        // The maximum limits the delay before the jitter. From the second retry on, the delay before the jitter is the
+        // maximum: each delay lies in the band around the maximum.
+        const atMaximum = cappedJitterDelays.flatMap((run) => run.slice(1));
+
+        // guarantee: R4
+        assert.ok(
+          atMaximum.every((seconds) => seconds >= (1 - share) * maximum && seconds <= (1 + share) * maximum),
+          JSON.stringify(atMaximum),
+        );
+        // A jitter applied before the maximum would leave no delay above it. All 24 draws stay below it with a chance
+        // of 1 in 16 million.
+        // guarantee: R4
+        assert.ok(Math.max(...atMaximum) > maximum, `jitter above the maximum: ${JSON.stringify(atMaximum)}`);
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
+
+  for (const mode of MODES) {
+    test(`tsk_01_an_output_chunk_can_be_read_while_its_attempt_still_runs [${mode}]`, async () => {
+      await harness.withScenario(`tsk01_live_${mode}`, async ({ url, workers }) => {
+        const prog = program(mode);
+        const worker = workers.start(`capture:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const sent = await harness.whenRangeOpen(() => app.send(prog.stream, { ref: "stream" }));
+
+          assert.equal(sent.kind, "SENT", JSON.stringify(sent));
+
+          if (sent.kind !== "SENT") {
+            return;
+          }
+
+          await harness.waitUntil(
+            async () => ((await ledger.bodyStarts(url, "stream")).length > 0 ? true : undefined),
+            { bound: STEP_BOUND, what: "the stream body at its gate after chunk 1" },
+          );
+          const read = await app.waitOutput(sent.run, { maxWait: STEP_BOUND });
+
+          // guarantee: E19p
+          assert.ok(read.kind === "OUTPUT_READ" && read.chunks.length === 1, `output chunk of a running attempt: ${JSON.stringify(read)}`);
+          const state = await app.state(sent.run);
+
+          assert.ok(state.kind === "FOUND" && state.value.state.kind === "OPEN", JSON.stringify(state));
+          await ledger.openGate(url, STREAM_GATE);
+          const end = await helpers.waitForEnd(app, sent.run, { bound: STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { ref: "stream" } }, JSON.stringify(end));
+          const rest = await app.waitOutput(sent.run, { after: { attempt: 1, number: 1 }, maxWait: STEP_BOUND });
+
+          assert.ok(rest.kind === "OUTPUT_READ" && rest.chunks.length === 1, JSON.stringify(rest));
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 180_000);
   }
 });

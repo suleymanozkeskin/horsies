@@ -61,7 +61,15 @@ export const FIRST_ATTEMPT_START_BY = Duration.seconds(1);
 export const OUTLIVES_FOR = Duration.seconds(3);
 export const SLOW_FOR = Duration.seconds(3);
 export const BODY_TIMEOUT_LONG = Duration.seconds(30);
+export const JITTER_RETRY_BASE = Duration.seconds(2);
+export const JITTER_PERCENT = 50;
+export const CAPPED_ATTEMPTS = 5;
+export const CAPPED_JITTER_ATTEMPTS = 6;
+
+/** With `RETRY_BASE` 1 s the delays without a maximum would be 1, 2, 4 and 8 s: the last two are above it. */
+export const CAPPED_MAX_DELAY = Duration.seconds(2);
 export const HOLD_GATE = "tsk01_hold";
+export const STREAM_GATE = "tsk01_stream";
 export const CAPPED = Queue("tsk01_capped", { priority: 50, cap: Cap.atMost(1) });
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 4;
@@ -130,6 +138,10 @@ export interface Program {
   readonly hold: TaskDefinition<HoldIn, Held, never>;
   readonly slowHold: TaskDefinition<HoldIn, Held, never>;
   readonly lateCapture: TaskDefinition<HoldIn, Held, never>;
+  readonly captureJitter: TaskDefinition<CaptureIn, Captured, CaptureError>;
+  readonly captureCapped: TaskDefinition<CaptureIn, Captured, CaptureError>;
+  readonly captureCappedJitter: TaskDefinition<CaptureIn, Captured, CaptureError>;
+  readonly stream: TaskDefinition<HoldIn, Held, never>;
 }
 
 function sleep(span: Duration): Promise<void> {
@@ -284,8 +296,78 @@ export function program(mode: Mode): Program {
     return ok({ ref: value.ref });
   });
 
+  const captureJitter = makeCapture(
+    "tsk01_capture_jitter",
+    Retry.exponential({
+      maxAttempts: RETRY_ATTEMPTS,
+      base: JITTER_RETRY_BASE,
+      maxDelay: RETRY_MAX_DELAY,
+      jitterPct: JITTER_PERCENT,
+      on: [GatewayBusy],
+    }),
+    execution,
+  );
+
+  const captureCapped = makeCapture(
+    "tsk01_capture_capped",
+    Retry.exponential({
+      maxAttempts: CAPPED_ATTEMPTS,
+      base: RETRY_BASE,
+      maxDelay: CAPPED_MAX_DELAY,
+      jitterPct: 0,
+      on: [GatewayBusy],
+    }),
+    execution,
+  );
+
+  const captureCappedJitter = makeCapture(
+    "tsk01_capture_capped_jitter",
+    Retry.exponential({
+      maxAttempts: CAPPED_JITTER_ATTEMPTS,
+      base: RETRY_BASE,
+      maxDelay: CAPPED_MAX_DELAY,
+      jitterPct: JITTER_PERCENT,
+      on: [GatewayBusy],
+    }),
+    execution,
+  );
+
+  const stream = defineTask({
+    name: "tsk01_stream",
+    input: h.object({ ref: h.string() }),
+    output: h.object({ ref: h.string() }),
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const streamBody = implement(stream, async (attempt: Attempt, value) => {
+    await attempt.output.write(chunkText(attempt.number, 1));
+    await ledger.recordStart("stream", value.ref, factsOf(attempt));
+    const closed = await ledger.waitGate(STREAM_GATE);
+
+    if (closed !== undefined) {
+      throw new Error(`stream ${value.ref}: the gate ${closed.gate} was never opened`);
+    }
+
+    await attempt.output.write(chunkText(attempt.number, 2));
+
+    return ok({ ref: value.ref });
+  });
+
   const definitions = scenarioDefinitions({
-    tasks: [capture.body, captureWide.body, holdBody, slowHoldBody, lateCaptureBody],
+    tasks: [
+      capture.body,
+      captureWide.body,
+      holdBody,
+      slowHoldBody,
+      lateCaptureBody,
+      captureJitter.body,
+      captureCapped.body,
+      captureCappedJitter.body,
+      streamBody,
+    ],
   });
 
   const result: Program = {
@@ -296,6 +378,10 @@ export function program(mode: Mode): Program {
     hold,
     slowHold,
     lateCapture,
+    captureJitter: captureJitter.definition,
+    captureCapped: captureCapped.definition,
+    captureCappedJitter: captureCappedJitter.definition,
+    stream,
   };
 
   programs.set(mode, result);

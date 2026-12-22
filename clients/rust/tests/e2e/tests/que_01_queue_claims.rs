@@ -1,28 +1,41 @@
-//! Scenario QUE-01 extra queue tasks: retry claim order, a claim ahead across child death, and a stale release.
+//! Scenario QUE-01 extra queue tasks: retry claim order, a claim that no seat began, a late release, and a claim that its
+//! worker lost in an outage.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use horsies::{
-    AttemptEnd, AttemptFacts, Client, SendOutcome, TaskRunOpenCode, TaskRunRef, TaskRunState,
-    TaskRunStatus,
+    AttemptEnd, AttemptFacts, Client, NoError, SendOutcome, TaskRunOpenCode, TaskRunRef,
+    TaskRunState, TaskRunStatus, WorkerId, WorkerStateCode,
 };
+use horsies_e2e::claim_writes::{
+    AttemptClaim, ClaimState, WriteAnswer, attempt_claim, find_attempt_claim, release_attempt,
+    release_function,
+};
+use horsies_e2e::flt_helpers::{
+    state_at_next_beat, task_status_within, wait_body_starts, worker_beat,
+};
+use horsies_e2e::function_calls::{count_calls_of_new_sessions, counted_calls};
 use horsies_e2e::harness::{
-    Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
+    POLL, Scenario, Signal, WorkerExit, WorkerRef, live_worker_id, producer, wait_until,
+    when_range_open,
 };
 use horsies_e2e::invariants::{self, body_key, effect_set};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::mix;
+use horsies_e2e::mod_helpers::send_task;
 use horsies_e2e::programs::queue_claims::{
-    self as program, ClaimIn, Claimed, RETRY_GATE, hold_gate,
+    self as program, ClaimIn, Claimed, HoldIn, RETRY_GATE, hold_gate, quick_gate,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::worker_outage::WorkerOutage;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
-const WORKER_STOP_BOUND: Duration = Duration::from_secs(30);
-const SELF_STOPPED_BY_LIVENESS_EXIT: i32 = 5;
 const CLEAN_EXIT: i32 = 0;
+/// The longest time between two claims of a worker (`CLAIM_POLL_INTERVAL` of `core/src/worker/config.rs`).
+const CLAIM_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 async fn wait_body(url: &str, body: &str, key: &str, what: &str) -> Vec<ledger::BodyStart> {
     wait_until(
@@ -58,27 +71,6 @@ async fn wait_task_code<E>(
         what,
     )
     .await;
-}
-
-async fn wait_worker_exit(
-    scenario: &mut Scenario,
-    worker: horsies_e2e::harness::WorkerRef,
-    bound: Duration,
-) -> WorkerExit {
-    let _wait = wait_until(
-        async || {
-            let alive = scenario.workers.get(worker).alive().expect("poll worker");
-            (!alive).then_some(())
-        },
-        bound,
-        "the exit of the worker",
-    )
-    .await;
-    scenario
-        .workers
-        .get(worker)
-        .terminate()
-        .expect("the exit status of the worker")
 }
 
 fn assert_exit(exit: WorkerExit, expected: i32, subject: &str) {
@@ -238,14 +230,11 @@ async fn scenario_claimed_child(mode: Mode) {
     )
     .await;
     let before = invariants::attempts(&app, &quick).await;
-    assert_eq!(before.len(), 1, "{before:?}");
-    assert!(
-        matches!(&before[0], AttemptFacts::Open(open) if open.began_at.is_none()),
-        "{before:?}"
-    );
-    let pid = hold_starts[0].pid;
-    let sent = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    assert_eq!(sent, 0, "kill the hold child {pid}");
+    let claimed_at = match before.as_slice() {
+        [AttemptFacts::Open(open)] if open.began_at.is_none() => open.claimed_at,
+        other => panic!("the claim of the quick task: {other:?}"),
+    };
+    mix::kill_child(scenario.workers.get(worker), hold_starts[0].pid);
     match app.wait(&quick, STEP_BOUND).await {
         Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
             value,
@@ -260,11 +249,18 @@ async fn scenario_claimed_child(mode: Mode) {
         "the worker parent died with its isolated child"
     );
     let attempts = invariants::attempts(&app, &quick).await;
-    assert_eq!(attempts.len(), 1, "{attempts:?}");
-    // guarantee: R8
+    let ended = match attempts.as_slice() {
+        [AttemptFacts::Ended(ended)] => ended,
+        other => panic!("the attempts of the quick task: {other:?}"),
+    };
     assert!(
-        matches!(&attempts[0], AttemptFacts::Ended(ended) if matches!(ended.end, AttemptEnd::Completed { .. })),
-        "{attempts:?}"
+        matches!(ended.end, AttemptEnd::Completed { .. }),
+        "{ended:?}"
+    );
+    // guarantee: R8
+    assert_eq!(
+        ended.claimed_at, claimed_at,
+        "the kill of another child took the claim away"
     );
     let quick_starts: Vec<(String, u32)> = invariants::ledger_starts(&url, Some("quick"))
         .await
@@ -304,134 +300,310 @@ async fn scenario_claimed_child(mode: Mode) {
     scenario.finish().expect("the scenario finishes clean");
 }
 
-async fn scenario_stale_release(mode: Mode) {
-    let mut scenario = Scenario::start(WORKER, "que01_stale_release")
+/// Why the worker that claimed a task no longer holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaimLoss {
+    WorkerStopped,
+    LeaseEnded,
+    WorkerDeclaredDead,
+}
+
+/// Take the claim of `holder` away in the way of `loss`; gives the state that `ops().health()` then reads of the holder.
+/// The peer takes no work of the scenario, so the task keeps the state that the loss of the claim gives it.
+async fn lose_claim(
+    loss: ClaimLoss,
+    app: &Client,
+    scenario: &mut Scenario,
+    holder: WorkerRef,
+) -> WorkerStateCode {
+    match loss {
+        ClaimLoss::WorkerStopped => {
+            let exit = scenario.workers.get(holder).terminate();
+            assert_exit(exit.expect("the holder stops"), CLEAN_EXIT, "the holder");
+            WorkerStateCode::Stopped
+        }
+        ClaimLoss::LeaseEnded => {
+            let _peer = start_live(app, scenario, Program::QueueClaimPeerPatient, "peer").await;
+            scenario
+                .workers
+                .get(holder)
+                .signal_tree(Signal::Stop)
+                .expect("the freeze of the holder");
+            WorkerStateCode::Live
+        }
+        ClaimLoss::WorkerDeclaredDead => {
+            let _peer = start_live(app, scenario, Program::QueueClaimPeer, "peer").await;
+            let _exit = scenario
+                .workers
+                .get(holder)
+                .kill_parent()
+                .expect("the kill of the holder");
+            WorkerStateCode::DeclaredDead
+        }
+    }
+}
+
+/// Start a worker of `served` and wait until it is live.
+async fn start_live(
+    app: &Client,
+    scenario: &mut Scenario,
+    served: Program,
+    name: &str,
+) -> (WorkerRef, WorkerId) {
+    let worker = scenario
+        .workers
+        .start(Selection::standard(served, Mode::Isolated), name, &[])
+        .expect("the worker starts");
+    let id = live_worker_id(app, scenario.workers.pid(worker)).await;
+    (worker, id)
+}
+
+/// The run completed with the value of `key`, in one attempt with the number 1, on `worker`.
+async fn check_completed_in_one_attempt(
+    app: &Client,
+    run: &TaskRunRef<ClaimIn, Claimed, NoError>,
+    key: &str,
+    worker: &WorkerId,
+) {
+    let expected = Claimed {
+        key: key.to_owned(),
+    };
+    match app.wait(run, RECOVERY_BOUND).await {
+        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value, expected),
+        other => panic!("the end of {key}: {other:?}"),
+    }
+    let attempts = invariants::attempts(app, run).await;
+    let ended = match attempts.as_slice() {
+        [AttemptFacts::Ended(ended)] => ended,
+        other => panic!("the attempts of {key}: {other:?}"),
+    };
+    // guarantee: R8
+    assert_eq!(ended.number, 1, "{key}: {ended:?}");
+    assert!(
+        matches!(ended.end, AttemptEnd::Completed { .. }),
+        "{key}: {ended:?}"
+    );
+    assert_eq!(&ended.worker, worker, "{key}: {ended:?}");
+}
+
+async fn scenario_claim_loss(loss: ClaimLoss) {
+    let mut scenario = Scenario::start(WORKER, "que01_claim_loss")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
-    let w1 = scenario
-        .workers
-        .start(
-            Selection::standard(Program::QueueClaimPrefetch, mode),
-            "w1",
-            &[],
-        )
-        .expect("the first worker starts");
     let app = producer(program::definitions(), &url).expect("the producer");
-    let _w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
-    let hold = match when_range_open(async || {
-        app.send(program::hold_call(program::HoldIn {
+    let served = match loss {
+        ClaimLoss::WorkerStopped | ClaimLoss::WorkerDeclaredDead => {
+            Program::QueueClaimPrefetchLongLease
+        }
+        ClaimLoss::LeaseEnded => Program::QueueClaimPrefetchTwoPatient,
+    };
+    let (holder, holder_id) = start_live(&app, &mut scenario, served, "holder").await;
+    let _hold = send_task(&app, || {
+        program::hold_call(HoldIn {
             key: "h".to_owned(),
-        }))
-        .await
+        })
     })
-    .await
-    {
-        SendOutcome::Sent(sent) => sent.run,
-        other => panic!("send hold: {other:?}"),
-    };
-    let hold_starts = wait_body(&url, "hold", "h", "the hold body of W1 on the only child").await;
-    let quick = match app
-        .send(program::quick_call(ClaimIn {
-            key: "t".to_owned(),
-        }))
-        .await
-    {
-        SendOutcome::Sent(sent) => sent.run,
-        other => panic!("send quick: {other:?}"),
-    };
+    .await;
+    let _held = wait_body_starts(&url, "hold", "h", 1).await;
+    let quick = send_task(&app, || {
+        program::quick_call(ClaimIn {
+            key: "q".to_owned(),
+        })
+    })
+    .await;
     wait_task_code(
         &app,
         &quick,
         TaskRunOpenCode::Claimed,
-        "task t claimed ahead by W1",
+        "quick claimed ahead of the busy seat",
     )
     .await;
-    scenario
-        .workers
-        .get(w1)
-        .signal_tree(Signal::Stop)
-        .expect("the freeze of W1");
-    let w2 = scenario
-        .workers
-        .start(
-            Selection::standard(Program::QueueClaimOneSeat, mode),
-            "w2",
-            &[],
-        )
-        .expect("the second worker starts");
-    let w2_pid = scenario.workers.pid(w2);
-    let w2_id = live_worker_id(&app, w2_pid).await;
-    let mut w2_pids = scenario
-        .workers
-        .get(w2)
-        .descendants()
-        .expect("children of w2");
-    let _inserted = w2_pids.insert(w2_pid);
-    match app.wait(&quick, RECOVERY_BOUND).await {
-        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            Claimed {
-                key: "t".to_owned()
-            }
-        ),
-        other => panic!("quick end: {other:?}"),
-    }
-    let attempts = invariants::attempts(&app, &quick).await;
-    // guarantee: R7
-    assert_eq!(attempts.len(), 1, "{attempts:?}");
+    let claimed = invariants::attempts(&app, &quick).await;
+    // guarantee: R8
     assert!(
-        matches!(&attempts[0], AttemptFacts::Ended(ended)
-            if matches!(ended.end, AttemptEnd::Completed { .. }) && ended.worker == w2_id),
-        "{attempts:?}"
+        matches!(claimed.as_slice(), [AttemptFacts::Open(open)] if open.began_at.is_none()),
+        "{claimed:?}"
     );
-    let quick_starts = invariants::ledger_starts(&url, Some("quick")).await;
-    assert_eq!(quick_starts.len(), 1, "{quick_starts:?}");
-    assert!(w2_pids.contains(&quick_starts[0].pid), "{quick_starts:?}");
-    let pid = hold_starts[0].pid;
-    let sent = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-    assert_eq!(sent, 0, "kill the hold child {pid}");
-    let state_before = app.state(&quick).await.expect("state before");
-    let attempts_before = invariants::attempts(&app, &quick).await;
-    let effects_before = ledger::effects(&url).await.expect("effects");
-    let starts_before = invariants::ledger_starts(&url, None).await;
-    scenario
+
+    let holder_state = lose_claim(loss, &app, &mut scenario, holder).await;
+    let status = task_status_within(&app, &quick, TaskRunOpenCode::Waiting, STEP_BOUND).await;
+    // guarantee: R8
+    // guarantee: R7
+    assert!(
+        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        "{loss:?}: {status}"
+    );
+    // The state of the holder tells the causes apart: only the reaper needs a dead worker, only the lease a live one.
+    assert_eq!(
+        worker_beat(&app, &holder_id).await.state,
+        holder_state,
+        "{loss:?}: another cause gave the task back"
+    );
+    let after_loss = invariants::attempts(&app, &quick).await;
+    // guarantee: R8
+    // guarantee: R7
+    assert!(
+        after_loss.is_empty(),
+        "{loss:?}: the claim is read as an attempt: {after_loss:?}"
+    );
+    if scenario
         .workers
-        .get(w1)
-        .signal_tree(Signal::Continue)
-        .expect("the continuation of W1");
-    let exit = wait_worker_exit(&mut scenario, w1, WORKER_STOP_BOUND).await;
-    assert_exit(exit, SELF_STOPPED_BY_LIVENESS_EXIT, "W1");
-    let leaked = scenario
-        .workers
-        .get(w1)
-        .leaked_children()
-        .expect("leaked children");
-    assert!(leaked.is_empty(), "W1 left child processes: {leaked:?}");
-    let state_after = app.state(&quick).await.expect("state after");
-    assert_eq!(
-        state_after, state_before,
-        "the stale release changed the re-claimed row"
-    );
-    // guarantee: R9
-    assert_eq!(
-        invariants::attempts(&app, &quick).await,
-        attempts_before,
-        "the stale release changed its attempt"
-    );
-    assert_eq!(
-        ledger::effects(&url).await.expect("effects"),
-        effects_before,
-        "the stale release applied an effect"
-    );
-    assert_eq!(
-        invariants::ledger_starts(&url, None).await,
-        starts_before,
-        "the stale release started a body"
-    );
+        .get(holder)
+        .alive()
+        .expect("poll the holder")
+    {
+        let _exit = scenario
+            .workers
+            .get(holder)
+            .kill_parent()
+            .expect("the kill of the holder");
+    }
+
+    let (_last, last_id) =
+        start_live(&app, &mut scenario, Program::QueueClaimOneSeat, "last").await;
     ledger::open_gate(&url, &hold_gate("h"))
         .await
         .expect("the hold gate opens");
+    check_completed_in_one_attempt(&app, &quick, "q", &last_id).await;
+    let starts: Vec<(String, u32)> = invariants::ledger_starts(&url, Some("quick"))
+        .await
+        .into_iter()
+        .map(|start| (start.key, start.attempt))
+        .collect();
+    assert_eq!(starts, [("q".to_owned(), 1)]);
+    let effects: Vec<(String, u32)> = ledger::effects(&url)
+        .await
+        .expect("effects read")
+        .into_iter()
+        .filter(|effect| effect.effect == "quick")
+        .map(|effect| (effect.key, effect.attempt))
+        .collect();
+    assert_eq!(effects, [("q".to_owned(), 1)]);
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_claimed_task_that_no_seat_began_waits_again_after_its_worker_stopped() {
+    scenario_claim_loss(ClaimLoss::WorkerStopped).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_claimed_task_that_no_seat_began_waits_again_after_its_lease_ended() {
+    scenario_claim_loss(ClaimLoss::LeaseEnded).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_claimed_task_that_no_seat_began_waits_again_after_its_worker_was_declared_dead() {
+    scenario_claim_loss(ClaimLoss::WorkerDeclaredDead).await;
+}
+
+/// W1 holds two claims ahead of its busy seat when an outage cuts it off. Their leases end and W2 claims both rows. W1
+/// comes back, still holds the two lost claims, and releases them at its stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_late_release_does_not_touch_a_row_that_another_worker_claimed() {
+    let mut scenario = Scenario::start(WORKER, "que01_late_release")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(program::definitions(), &url).expect("the producer");
+    let outage = WorkerOutage::create(&url).await;
+    let selection = Selection::standard(Program::QueueClaimPrefetchTwoPatient, Mode::Isolated);
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[("DATABASE_URL", outage.url())])
+        .expect("the first worker starts");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let hold = send_task(&app, || {
+        program::hold_call(HoldIn {
+            key: "h".to_owned(),
+        })
+    })
+    .await;
+    let _held = wait_body_starts(&url, "hold", "h", 1).await;
+    let gated = |key: &'static str| {
+        move || {
+            program::quick_gated_call(ClaimIn {
+                key: key.to_owned(),
+            })
+        }
+    };
+    let begun = send_task(&app, gated("begun")).await;
+    let claimed = send_task(&app, gated("claimed")).await;
+    for run in [&begun, &claimed] {
+        wait_task_code(&app, run, TaskRunOpenCode::Claimed, "a task claimed by W1").await;
+    }
+    let begun_by_w1 = attempt_claim(&url, begun.id()).await;
+    let claimed_by_w1 = attempt_claim(&url, claimed.id()).await;
+    assert_eq!(
+        [begun_by_w1.state, claimed_by_w1.state],
+        [ClaimState::Claimed, ClaimState::Claimed]
+    );
+
+    // W2 takes both rows once their leases ended: one begins on its free seat, the other stays claimed behind it.
+    let (w2, w2_id) = start_live(
+        &app,
+        &mut scenario,
+        Program::QueueClaimPrefetchTwoPatient,
+        "w2",
+    )
+    .await;
+    outage.begin().await;
+    let _begun = wait_body_starts(&url, "quick_gated", "begun", 1).await;
+    let claimed_by_w2 = wait_until(
+        async || {
+            let claim = find_attempt_claim(&url, claimed.id()).await?;
+            (claim.worker_id != claimed_by_w1.worker_id).then_some(claim)
+        },
+        STEP_BOUND,
+        "the second row claimed by W2",
+    )
+    .await;
+    let begun_by_w2 = attempt_claim(&url, begun.id()).await;
+    assert_eq!(
+        [begun_by_w2.state, claimed_by_w2.state],
+        [ClaimState::Begun, ClaimState::Claimed]
+    );
+
+    // W1 reaches the database again and stops. Its sessions after the outage are new, so their calls are counted: both late
+    // releases ran before the rows are read.
+    let last_beat = worker_beat(&app, &w1_id).await.last_beat_at;
+    count_calls_of_new_sessions(&url).await;
+    outage.end();
+    assert_eq!(
+        state_at_next_beat(&app, &w1_id, last_beat).await,
+        WorkerStateCode::Live
+    );
+    let w1_exit = scenario.workers.get(w1).terminate();
+    assert_exit(w1_exit.expect("W1 stops"), CLEAN_EXIT, "W1");
+    let release = release_function(&url).await;
+    wait_until(
+        async || (counted_calls(&url, release).await >= 2).then_some(()),
+        STEP_BOUND,
+        "the two late releases of W1",
+    )
+    .await;
+    // guarantee: R9
+    assert_eq!(
+        find_attempt_claim(&url, claimed.id()).await,
+        Some(claimed_by_w2),
+        "the late release changed a claimed row"
+    );
+    // guarantee: R9
+    assert_eq!(
+        find_attempt_claim(&url, begun.id()).await,
+        Some(begun_by_w2),
+        "the late release changed a begun row"
+    );
+
+    for gate in [hold_gate("h"), quick_gate("begun"), quick_gate("claimed")] {
+        ledger::open_gate(&url, &gate)
+            .await
+            .expect("the gate opens");
+    }
+    check_completed_in_one_attempt(&app, &begun, "begun", &w2_id).await;
+    check_completed_in_one_attempt(&app, &claimed, "claimed", &w2_id).await;
     match app.wait(&hold, RECOVERY_BOUND).await {
         Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(
             value,
@@ -439,19 +611,367 @@ async fn scenario_stale_release(mode: Mode) {
                 key: "h".to_owned()
             }
         ),
-        other => panic!("hold end: {other:?}"),
+        other => panic!("the end of the held task: {other:?}"),
     }
-    invariants::check_effects_once(&url, &effect_set(&[("quick", &["t"]), ("hold", &["h"])])).await;
+    let expected_effects = effect_set(&[("quick_gated", &["begun", "claimed"]), ("hold", &["h"])]);
+    invariants::check_effects_once(&url, &expected_effects).await;
     invariants::check_body_starts(
         &url,
-        &BTreeMap::from([(body_key("quick", "t"), 1), (body_key("hold", "h"), 2)]),
+        &BTreeMap::from([
+            (body_key("quick_gated", "begun"), 1),
+            (body_key("quick_gated", "claimed"), 1),
+            (body_key("hold", "h"), 2),
+        ]),
     )
     .await;
-    assert_exit(
-        scenario.workers.get(w2).terminate().expect("worker stops"),
-        CLEAN_EXIT,
-        "W2",
+    let w2_exit = scenario.workers.get(w2).terminate();
+    assert_exit(w2_exit.expect("W2 stops"), CLEAN_EXIT, "W2");
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// Cut `worker`, which claimed `run` ahead of its busy seats, from the database until its claim lease ended and another
+/// worker gave the task back. Then let it reach the database again. Gives the lost claim.
+///
+/// The worker may claim the task again at once, or only when a seat is free. So this waits until the worker claimed it
+/// again or two claim polls passed, whichever comes first, and it does not tell which one it was.
+///
+/// The scenario needs a peer that recovers claims and has no seat for `run`.
+async fn lose_claim_in_outage(
+    app: &Client,
+    url: &str,
+    outage: &WorkerOutage,
+    worker: &WorkerId,
+    run: &TaskRunRef<ClaimIn, Claimed, NoError>,
+) -> AttemptClaim {
+    let lost = attempt_claim(url, run.id()).await;
+    assert_eq!(lost.state, ClaimState::Claimed, "{lost:?}");
+    outage.begin().await;
+    let status = task_status_within(app, run, TaskRunOpenCode::Waiting, STEP_BOUND).await;
+    assert!(
+        matches!(&status, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting),
+        "the claim did not end: {status}"
     );
+    let last_beat = worker_beat(app, worker).await.last_beat_at;
+    outage.end();
+    assert_eq!(
+        state_at_next_beat(app, worker, last_beat).await,
+        WorkerStateCode::Live
+    );
+    let polls_end = Instant::now() + 2 * CLAIM_POLL_INTERVAL;
+    while find_attempt_claim(url, run.id()).await.is_none() && Instant::now() < polls_end {
+        tokio::time::sleep(POLL).await;
+    }
+    lost
+}
+
+async fn check_value_of_claimed(
+    app: &Client,
+    run: &TaskRunRef<ClaimIn, Claimed, NoError>,
+    key: &str,
+) {
+    match app.wait(run, STEP_BOUND).await {
+        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
+        other => panic!("the end of {key}: {other:?}"),
+    }
+}
+
+async fn check_value_of_held(
+    app: &Client,
+    run: &TaskRunRef<HoldIn, program::Held, NoError>,
+    key: &str,
+) {
+    match app.wait(run, STEP_BOUND).await {
+        Ok(horsies::WaitAnswer::Completed(value)) => assert_eq!(value.key, key),
+        other => panic!("the end of the hold {key}: {other:?}"),
+    }
+}
+
+/// The keys and attempt numbers of the starts of `body`, oldest first.
+async fn starts_of_body(url: &str, body: &str) -> Vec<(String, u32)> {
+    invariants::ledger_starts(url, Some(body))
+        .await
+        .into_iter()
+        .map(|start| (start.key, start.attempt))
+        .collect()
+}
+
+/// W1 claimed a task ahead of its busy seat and lost the claim in an outage. It claims the task again, at once or when
+/// its seat gets free. Both claims name the same worker, so only the claim generation can refuse a release under the
+/// lost one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_worker_that_claims_a_task_again_uses_only_its_new_claim() {
+    let mut scenario = Scenario::start(WORKER, "que01_claim_again")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(program::definitions(), &url).expect("the producer");
+    let outage = WorkerOutage::create(&url).await;
+    let selection = Selection::standard(Program::QueueClaimPrefetchTwoPatient, Mode::Isolated);
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[("DATABASE_URL", outage.url())])
+        .expect("the first worker starts");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let (peer, _peer_id) =
+        start_live(&app, &mut scenario, Program::QueueClaimPeerPatient, "peer").await;
+    let hold = send_task(&app, || {
+        program::hold_call(HoldIn {
+            key: "h".to_owned(),
+        })
+    })
+    .await;
+    let _held = wait_body_starts(&url, "hold", "h", 1).await;
+    let task = send_task(&app, || {
+        program::quick_gated_call(ClaimIn {
+            key: "q".to_owned(),
+        })
+    })
+    .await;
+    wait_task_code(
+        &app,
+        &task,
+        TaskRunOpenCode::Claimed,
+        "the task claimed ahead of the busy seat",
+    )
+    .await;
+    let lost = lose_claim_in_outage(&app, &url, &outage, &w1_id, &task).await;
+
+    // The release of the lost claim while the seat of W1 is busy: the task waits, or W1 holds it again.
+    let release = release_attempt(&url, &lost).await;
+    // guarantee: R9
+    assert_eq!(
+        release.answer,
+        WriteAnswer::LostClaim,
+        "the release was not refused"
+    );
+    // guarantee: R9
+    assert_eq!(
+        release.after, release.before,
+        "the refused release changed the row"
+    );
+
+    // The seat gets free, and the body stands at its gate under the new claim. The same release once more.
+    ledger::open_gate(&url, &hold_gate("h"))
+        .await
+        .expect("the hold gate opens");
+    let _started = wait_body_starts(&url, "quick_gated", "q", 1).await;
+    let held = attempt_claim(&url, task.id()).await;
+    assert_eq!(
+        (held.state, held.worker_id),
+        (ClaimState::Begun, lost.worker_id),
+        "{lost:?} {held:?}"
+    );
+    assert!(
+        held.claim_generation > lost.claim_generation,
+        "{lost:?} {held:?}"
+    );
+    let release = release_attempt(&url, &lost).await;
+    // guarantee: R9
+    assert_eq!(
+        release.answer,
+        WriteAnswer::LostClaim,
+        "the release was not refused while the body ran"
+    );
+    // guarantee: R9
+    assert_eq!(
+        release.after, release.before,
+        "the refused release changed the row while the body ran"
+    );
+
+    ledger::open_gate(&url, &quick_gate("q"))
+        .await
+        .expect("the gate of the task opens");
+    check_value_of_claimed(&app, &task, "q").await;
+    let starts = starts_of_body(&url, "quick_gated").await;
+    assert_eq!(
+        starts,
+        [("q".to_owned(), 1)],
+        "the body of the task ran {} times",
+        starts.len()
+    );
+    let attempts = invariants::attempts(&app, &task).await;
+    let ended = match attempts.as_slice() {
+        [AttemptFacts::Ended(ended)] => ended,
+        other => panic!("the attempts of the task: {other:?}"),
+    };
+    assert_eq!(ended.worker, w1_id, "{ended:?}");
+    assert_eq!((ended.number, ended.claims), (1, 2), "{ended:?}");
+    assert!(
+        matches!(ended.end, AttemptEnd::Completed { .. }),
+        "{ended:?}"
+    );
+    check_value_of_held(&app, &hold, "h").await;
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[("quick_gated", &["q"]), ("hold", &["h"])]),
+    )
+    .await;
+    invariants::check_body_starts(
+        &url,
+        &BTreeMap::from([
+            (body_key("quick_gated", "q"), 1),
+            (body_key("hold", "h"), 1),
+        ]),
+    )
+    .await;
+    assert!(
+        scenario.workers.get(w1).alive().expect("poll W1"),
+        "{}",
+        scenario.workers.get(w1).log_tail()
+    );
+    for (worker, name) in [(w1, "W1"), (peer, "the peer")] {
+        let exit = scenario.workers.get(worker).terminate();
+        assert_exit(exit.expect("the worker stops"), CLEAN_EXIT, name);
+    }
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// W1 claimed a task ahead of its busy seat and lost the claim in an outage. W2 claimed the task, also behind a busy
+/// seat. When the seat of W1 gets free, W1 begins the task under its lost claim. The row is claimed and not begun, so
+/// only the claim fence of the begin can refuse that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn que_01_a_worker_does_not_begin_a_task_that_another_worker_claimed_from_it() {
+    let mut scenario = Scenario::start(WORKER, "que01_lost_begin")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(program::definitions(), &url).expect("the producer");
+    let outage = WorkerOutage::create(&url).await;
+    let selection = Selection::standard(Program::QueueClaimPrefetchTwoPatient, Mode::Isolated);
+    let w1 = scenario
+        .workers
+        .start(selection, "w1", &[("DATABASE_URL", outage.url())])
+        .expect("the first worker starts");
+    let w1_id = live_worker_id(&app, scenario.workers.pid(w1)).await;
+    let hold = |key: &'static str| {
+        move || {
+            program::hold_call(HoldIn {
+                key: key.to_owned(),
+            })
+        }
+    };
+    let quick = |key: &'static str| {
+        move || {
+            program::quick_call(ClaimIn {
+                key: key.to_owned(),
+            })
+        }
+    };
+    let hold_of_w1 = send_task(&app, hold("w1")).await;
+    let _held = wait_body_starts(&url, "hold", "w1", 1).await;
+    let task = send_task(&app, quick("q")).await;
+    wait_task_code(
+        &app,
+        &task,
+        TaskRunOpenCode::Claimed,
+        "the task claimed by W1",
+    )
+    .await;
+    let lost = attempt_claim(&url, task.id()).await;
+
+    // W1 is cut off, and W2 starts with two tasks to claim: one for its seat, one for the first of its two places. No
+    // other worker lives, so only the first recovery pass of W2 gives the task of W1 back, and it takes the last place
+    // of W2.
+    outage.begin().await;
+    let hold_of_w2 = send_task(&app, hold("w2")).await;
+    let filler = send_task(&app, quick("filler")).await;
+    let (w2, w2_id) = start_live(
+        &app,
+        &mut scenario,
+        Program::QueueClaimPrefetchTwoPatient,
+        "w2",
+    )
+    .await;
+    let _held = wait_body_starts(&url, "hold", "w2", 1).await;
+    let claim_of_w2 = wait_until(
+        async || {
+            let claim = find_attempt_claim(&url, task.id()).await?;
+            (claim.worker_id != lost.worker_id).then_some(claim)
+        },
+        STEP_BOUND,
+        "the task claimed by W2",
+    )
+    .await;
+    assert_eq!(claim_of_w2.state, ClaimState::Claimed, "{claim_of_w2:?}");
+
+    // W1 is back. W2 has no place left, so W1 claims the next task, behind its lost claim.
+    let last_beat = worker_beat(&app, &w1_id).await.last_beat_at;
+    outage.end();
+    assert_eq!(
+        state_at_next_beat(&app, &w1_id, last_beat).await,
+        WorkerStateCode::Live
+    );
+    let next_task = send_task(&app, quick("next")).await;
+    wait_task_code(
+        &app,
+        &next_task,
+        TaskRunOpenCode::Claimed,
+        "the next task claimed by W1",
+    )
+    .await;
+    assert_eq!(
+        attempt_claim(&url, next_task.id()).await.worker_id,
+        lost.worker_id
+    );
+
+    // The seat of W1 gets free. W1 begins its oldest claim first, the lost one, so the database answered that begin when
+    // the next task runs.
+    ledger::open_gate(&url, &hold_gate("w1"))
+        .await
+        .expect("the gate of the hold on W1 opens");
+    let _started = wait_body_starts(&url, "quick", "next", 1).await;
+    // guarantee: C7
+    assert_eq!(
+        find_attempt_claim(&url, task.id()).await,
+        Some(claim_of_w2),
+        "W1 began a task that W2 holds"
+    );
+    let keys: Vec<String> = starts_of_body(&url, "quick")
+        .await
+        .into_iter()
+        .map(|(key, _attempt)| key)
+        .collect();
+    // guarantee: C9
+    assert_eq!(keys, ["next"], "W1 ran the body of W2");
+
+    ledger::open_gate(&url, &hold_gate("w2"))
+        .await
+        .expect("the gate of the hold on W2 opens");
+    for (run, key) in [(&task, "q"), (&filler, "filler"), (&next_task, "next")] {
+        check_value_of_claimed(&app, run, key).await;
+    }
+    for (run, key) in [(&hold_of_w1, "w1"), (&hold_of_w2, "w2")] {
+        check_value_of_held(&app, run, key).await;
+    }
+    let attempts = invariants::attempts(&app, &task).await;
+    let ended = match attempts.as_slice() {
+        [AttemptFacts::Ended(ended)] => ended,
+        other => panic!("the attempts of the task: {other:?}"),
+    };
+    assert_eq!(ended.worker, w2_id, "{ended:?}");
+    assert_eq!((ended.number, ended.claims), (1, 2), "{ended:?}");
+    invariants::check_effects_once(
+        &url,
+        &effect_set(&[("quick", &["q", "filler", "next"]), ("hold", &["w1", "w2"])]),
+    )
+    .await;
+    invariants::check_body_starts(
+        &url,
+        &BTreeMap::from([
+            (body_key("quick", "q"), 1),
+            (body_key("quick", "filler"), 1),
+            (body_key("quick", "next"), 1),
+            (body_key("hold", "w1"), 1),
+            (body_key("hold", "w2"), 1),
+        ]),
+    )
+    .await;
+    for (worker, name) in [(w1, "W1"), (w2, "W2")] {
+        let exit = scenario.workers.get(worker).terminate();
+        assert_exit(exit.expect("the worker stops"), CLEAN_EXIT, name);
+    }
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }
@@ -463,8 +983,4 @@ scenario_per_mode!(
 scenario_per_mode!(
     scenario_claimed_child,
     [Isolated => que_01_a_claimed_task_of_a_killed_child_runs_once_with_no_lost_attempt_isolated]
-);
-scenario_per_mode!(
-    scenario_stale_release,
-    [Isolated => que_01_a_stale_release_does_not_touch_a_reclaimed_and_completed_row_isolated]
 );

@@ -101,6 +101,36 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
           "PAUSED",
           JSON.stringify(state),
         );
+
+        // A restart of both schedulers keeps the paused state and fires nothing.
+        for (const worker of started) {
+          await worker.terminate();
+        }
+
+        for (const worker of [workers.start(locator, { name: "w3" }), workers.start(locator, { name: "w4" })]) {
+          await harness.liveWorkerId(app, worker.pid);
+        }
+
+        const restartedAt = await helpers_g.databaseTime(app);
+
+        await harness.waitUntil(
+          async () =>
+            (await helpers_g.firesOf(app, "tick")).some((fire) => fire.fireTime.getTime() > restartedAt.getTime())
+              ? true
+              : undefined,
+          { bound: STEP_BOUND, what: "a tick fire by a restarted scheduler" },
+        );
+        await helpers_g.passDatabaseTime(app, H.Duration.milliseconds(3 * harness.durationMs(NIGHTLY_EVERY)), "paused across a restart");
+        const restartedState = await app.schedules.state("nightly");
+
+        // guarantee: SC11
+        assert.equal(restartedState.kind === "FOUND" ? restartedState.value.state : undefined, "PAUSED", JSON.stringify(restartedState));
+        // guarantee: SC11
+        assert.deepEqual(
+          (await helpers_g.firesOf(app, "nightly")).map((fire) => fire.fireTime.getTime()),
+          before.map((fire) => fire.fireTime.getTime()),
+          "a fire after restart while paused",
+        );
         const resumed = await app.schedules.resume("nightly", { reason: "scenario" });
 
         assert.equal(resumed.kind, "APPLIED", JSON.stringify(resumed));
@@ -111,7 +141,7 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
               (fire) => fire.fireTime.getTime() > lastBefore.getTime(),
             );
 
-            return fired.length >= NIGHTLY_CATCH_UP ? fired : undefined;
+            return fired.length >= NIGHTLY_CATCH_UP + 1 ? fired : undefined;
           },
           { bound: STEP_BOUND, what: "the catch-up fires of nightly after the resume" },
         );
@@ -355,11 +385,17 @@ describe("SCH-02 two schedulers pause resume fire by hand and a data schedule th
                   state.value.state.kind === "ENDED" && state.value.state.end === "COMPLETED",
                   JSON.stringify({ fire, state }),
                 );
+                // guarantee: SC11
+                assert.ok(state.value.sentAt.getTime() >= fire.fireTime.getTime(), JSON.stringify({ fire, state }));
               }
 
               freshReads.push([ref, expected]);
             } else if (name === "nightly") {
               const ref = prog.nightlyGraph.ref(fire.run as H.WorkflowRunId);
+              const made = await app.state(ref);
+
+              // guarantee: SC11
+              assert.ok(made.kind === "FOUND" && made.value.startedAt.getTime() >= fire.fireTime.getTime(), JSON.stringify({ fire, made }));
               const expected = { kind: "COMPLETED", value: { label: name } };
 
               await invariants.checkOrigin(app, ref, {

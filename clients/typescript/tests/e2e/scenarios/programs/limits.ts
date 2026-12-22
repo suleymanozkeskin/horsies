@@ -16,6 +16,7 @@ import {
   defineSignal,
   defineTask,
   h,
+  ignore,
   implement,
   ok,
   type Attempt,
@@ -85,6 +86,7 @@ export interface Program {
   readonly vendorSession: DurableFunctionDefinition<SessionIn, SessionOut, never>;
   readonly orchestrate: DurableFunctionDefinition<OrchestrateIn, Refusals, never>;
   readonly vendorGraph: GraphDefinition<SessionIn, SessionOut>;
+  readonly twoSteps: DurableFunctionDefinition<SessionIn, string, never>;
 }
 
 const programs = new Map<Mode, Program>();
@@ -146,6 +148,17 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
   });
 
+  const twoSteps = defineDurableFunction({
+    name: "lim01_two_steps",
+    version: 1,
+    input: h.object({ ref: h.string() }),
+    output: h.string(),
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    waitsOn: [callVendor],
+    retention: RETENTION,
+  });
+
   const vendorGraph = defineGraph({
     name: "lim01_vendor_graph",
     version: 1,
@@ -197,6 +210,22 @@ export function program(mode: Mode): Program {
     throw new Error(`orchestrate: wait gave ${JSON.stringify(waited)}`);
   });
 
+  const twoStepsBody = implement(twoSteps, async (ctx, value) => {
+    // The first step takes the only place and keeps it at the gate, so the full limit refuses the second step.
+    const first = await ctx.startStep(callVendor, { ref: `${value.ref}-first`, hold: true });
+
+    const second: StepOutcome<string, never> = await ctx.runStep(callVendor, {
+      ref: `${value.ref}-second`,
+      hold: false,
+    });
+
+    for (const outcome of await ctx.waitAllList([first])) {
+      ignore(outcome);
+    }
+
+    return ok(codeOf(second));
+  });
+
   const vendorGraphBody = implement(vendorGraph, {
     checkInputs: [{ ref: "check" }],
     build(g, value) {
@@ -208,7 +237,7 @@ export function program(mode: Mode): Program {
 
   const definitions = scenarioDefinitions({
     tasks: [callVendorBody],
-    workflows: [vendorSessionBody, orchestrateBody, vendorGraphBody],
+    workflows: [vendorSessionBody, orchestrateBody, vendorGraphBody, twoStepsBody],
   });
 
   const result: Program = {
@@ -218,6 +247,7 @@ export function program(mode: Mode): Program {
     vendorSession,
     orchestrate,
     vendorGraph,
+    twoSteps,
   };
 
   programs.set(mode, result);

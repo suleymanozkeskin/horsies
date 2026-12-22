@@ -5,7 +5,7 @@ roll; a run that ignores the segment size quarantines."""
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import pytest
 
@@ -39,6 +39,7 @@ from tests.e2e.scenarios.programs.meter import (
     ProbeOut,
     MeterIn,
     MeterOut,
+    Program,
     Usage,
     program,
 )
@@ -46,14 +47,39 @@ from tests.e2e.scenarios.programs.meter import (
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.SHARED_ASYNC, Mode.SHARED_THREAD)]
 
 CUSTOMER: Final = 'c1'
-# The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 2 of
+# The specification of DUR-05: usage n bills 10 * n cents; version 1 has 12 steps per segment and a usage takes 3 of
 # them (the record of the steps left, the wait and the bill), so with the roll below 5 steps left, version 1 bills 3
 # usages (12 - 3 * 3 = 3 < 5; after 2 usages 6 are left).
 CENTS_OF_USAGE: Final = {n: 10 * n for n in range(1, TOTAL_USAGES + 1)}
 EXPECTED_TOTAL_CENTS: Final = sum(CENTS_OF_USAGE.values())
 USAGES_IN_FIRST_SEGMENT: Final = 3
+EXPECTED_STEPS_LEFT: Final = (12, 9, 6, 3, 1_000)
+"""The steps left at each record of them: version 1 before each of its three usages and before its checkpoint, then
+version 2 at its first line, which has recorded no step of the new segment (1,000: a version that names no limit)."""
 REPEATED_KEYS: Final = (2, 9)
 """Usages that the caller sends a second time with the same dedup key."""
+
+
+async def segment_full_run(
+    app: horsies.AsyncHorsies, prog: Program, name: str
+) -> horsies.DurableRunRef[GreedyIn, GreedyOut, Never]:
+    """Start a greedy run and wait until it is quarantined SEGMENT_FULL, with its fifth recorded value as its last step."""
+    started = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name=name)))
+    assert isinstance(started, horsies.Started), started
+    run = started.run
+
+    async def quarantined() -> horsies.WorkflowRunQuarantined | None:
+        read = await app.state(run)
+        assert isinstance(read, horsies.Found), read
+        status = read.value.state
+        return status if isinstance(status, horsies.WorkflowRunQuarantined) else None
+
+    status = await wait_until(quarantined, bound=STEP_BOUND, what=f'the greedy run {name} quarantined')
+    assert status.code is horsies.WorkflowRunStateCode.QUARANTINED, status
+    assert status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL, status
+    recorded = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.RECORDED_VALUE]
+    assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
+    return run
 
 
 @pytest.mark.e2e
@@ -67,7 +93,9 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
     first = scenario.workers.start(locator, name='w1')
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
-        started = await when_range_open(lambda: app.start(prog.meter_v1, MeterIn(customer=CUSTOMER, billed=0, cents=0)))
+        started = await when_range_open(
+            lambda: app.start(prog.meter_v1, MeterIn(customer=CUSTOMER, billed=0, cents=0, steps_left=()))
+        )
         # guarantee: D45p
         assert isinstance(started, horsies.Started), started
         run = started.run
@@ -87,7 +115,6 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
             )
             # guarantee: D49p
             assert isinstance(again, horsies.Signaled), again
-            # guarantee: D50p
             assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
 
         # Version 1 bills its usages, then stands in the inline step before the roll: kill the worker there.
@@ -101,7 +128,6 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
                 f'{failure}: {await describe_run(app, run)}; bills {[e.key for e in ledger.effects(scenario.url)]}'
             ) from failure
         first_try = ledger.body_starts(scenario.url, 'checkpoint')
-        # guarantee: D51p
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
         billed_before_roll = {e.key for e in ledger.effects(scenario.url) if e.effect == 'bill'}
         # guarantee: R33p
@@ -118,10 +144,14 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         ledger.open_gate(scenario.url, ROLL_GATE)
 
         end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert isinstance(end, horsies.Completed), f'{end}: {await describe_run(app, run)}'
+        # The values come from the record: the wake-up that rolled replayed all four of version 1, in a new process.
+        # guarantee: D50p
+        assert end.value.steps_left == EXPECTED_STEPS_LEFT, end
         # guarantee: D53p
-        assert end == horsies.Completed(MeterOut(customer=CUSTOMER, usages=TOTAL_USAGES, cents=EXPECTED_TOTAL_CENTS)), (
-            f'{end}: {await describe_run(app, run)}'
-        )
+        assert end.value == MeterOut(
+            customer=CUSTOMER, usages=TOTAL_USAGES, cents=EXPECTED_TOTAL_CENTS, steps_left=EXPECTED_STEPS_LEFT
+        ), end
 
         # outcome_everywhere; the run keeps its id and reads version 2.
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
@@ -204,26 +234,26 @@ async def test_dur_05_a_meter_rolls_into_a_new_segment_on_version_2_through_a_ki
         assert inv.events_of(events, horsies.SignalNotConsumedAtEndEvent) == [], events
         await inv.check_origin(app, run, horsies.SentByCaller())
 
-        # The greedy run ignores its segment size: it is quarantined SEGMENT_FULL after its fifth step, then cancelled.
-        greedy = await when_range_open(lambda: app.start(prog.greedy, GreedyIn(name='greedy')))
-        assert isinstance(greedy, horsies.Started), greedy
-
-        async def quarantined() -> horsies.WorkflowRunQuarantined | None:
-            read = await app.state(greedy.run)
-            assert isinstance(read, horsies.Found), read
-            status = read.value.state
-            return status if isinstance(status, horsies.WorkflowRunQuarantined) else None
-
-        status = await wait_until(quarantined, bound=STEP_BOUND, what='the greedy run quarantined')
-        assert status.quarantine.reason is horsies.QuarantineReason.SEGMENT_FULL, status
-        recorded = [s for s in await inv.steps(app, greedy.run) if s.kind is horsies.StepKind.RECORDED_VALUE]
-        assert len(recorded) == GREEDY_SEGMENT_STEPS, recorded
-        cancelled = await app.cancel(greedy.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        # Two greedy runs ignore their segment size: each is quarantined SEGMENT_FULL after its fifth step. The operator
+        # cancels one and fails the other.
+        to_cancel = await segment_full_run(app, prog, 'to_cancel')
+        to_fail = await segment_full_run(app, prog, 'to_fail')
+        cancelled = await app.cancel(to_cancel, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
-        gone = await wait_for_end(app, greedy.run, bound=STEP_BOUND)
+        gone = await wait_for_end(app, to_cancel, bound=STEP_BOUND)
+        # guarantee: D51p
         assert isinstance(gone, horsies.NotCompleted) and isinstance(gone.reason, horsies.Cancelled), gone
-        await inv.check_workflow_end(app, greedy.run, horsies.RunEndKind.CANCELLED, gone)
-        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (greedy.run, gone)])
+        await inv.check_workflow_end(app, to_cancel, horsies.RunEndKind.CANCELLED, gone)
+        failed = await app.fail(to_fail, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        # guarantee: D51p
+        assert isinstance(failed, horsies.Applied), f'the operator cannot fail the SEGMENT_FULL run: {failed}'
+        failure = await wait_for_end(app, to_fail, bound=STEP_BOUND)
+        # guarantee: D51p
+        assert isinstance(failure, horsies.NotCompleted) and isinstance(failure.reason, horsies.SystemFailure), failure
+        await inv.check_workflow_not_completed(
+            app, to_fail, horsies.RunEndKind.FAILED, horsies.SystemFailure, horsies.WorkflowFailureCause.FAILED_BY_OPERATOR
+        )
+        await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end), (to_cancel, gone), (to_fail, failure)])
         await inv.check_no_stuck_run(app)
 
 

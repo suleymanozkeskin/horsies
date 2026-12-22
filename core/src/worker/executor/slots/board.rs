@@ -566,6 +566,23 @@ impl PoolBoard {
         }
     }
 
+    /// The child `pid` that slot `index` serves holds `runs` occupants now. A
+    /// slot that does not serve `pid` keeps its phase.
+    pub fn set_serving_runs(&self, index: usize, pid: ProcessId, runs: u32) {
+        let mut slots = self.lock();
+        match &mut slots.slots[index].phase {
+            SlotPhase::Serving {
+                pid: serving,
+                runs: held,
+            } if *serving == pid => *held = runs,
+            SlotPhase::Serving { .. }
+            | SlotPhase::Closing { .. }
+            | SlotPhase::Booting
+            | SlotPhase::Retiring
+            | SlotPhase::Down(_) => {}
+        }
+    }
+
     /// The child of slot `index` sent its ready frame: the slot serves it,
     /// its RSS is the last reading of the slot, and its baseline is noted
     /// for the memory guard (Python `_note_ready`). In the first generation

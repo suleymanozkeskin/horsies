@@ -105,7 +105,7 @@ export async function endedWithin(
  * the worker pid (which the worker appends to its own arguments) it serves as a task child; otherwise it serves as the
  * worker. `tasksSource` defines `implementations`; the script exports nothing.
  */
-export function workerScriptSource(tasksSource: string): string {
+export function workerScriptSource(tasksSource: string, otherSeats = ""): string {
   const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 
   return [
@@ -120,7 +120,7 @@ export function workerScriptSource(tasksSource: string): string {
     `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
-    `  worker: { name: "script-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
+    `  worker: { name: "script-worker", ${otherSeats}sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
     `});`,
     `if (created.kind !== "OK") { process.exit(2); }`,
     `const stopped = await created.value.serve();`,

@@ -124,7 +124,7 @@ mod tests;
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodyScope, BodyScopeSource, BodySpans,
-    NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex,
+    RunWorkflow,
 };
 pub use end_path::{EndPathEntry, EndPathRefused, EndPathStep};
 pub use ended_spans::{EndedAttempt, EndedSpanMaker, EndedSpanScope, HandlerSpanSource};

@@ -3,8 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use horsies::{CheckProblemCode, Client, LiveCheckAnswer, TaskRunStateCode, WaitAnswer};
-use horsies_e2e::harness::{Scenario, live_worker_id, producer};
+use horsies::{
+    CheckProblemCode, Client, LiveCheckAnswer, TaskRunOpenCode, TaskRunStateCode, TaskRunStatus,
+    WaitAnswer,
+};
+use horsies_e2e::harness::{
+    Scenario, WORKER_BOOT_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
+};
 use horsies_e2e::invariants;
 use horsies_e2e::ledger;
 use horsies_e2e::mix;
@@ -250,6 +255,19 @@ async fn scenario(mode: Mode) {
                 }
                 LiveCheckAnswer::LiveCheckPassed { .. } => panic!("{live:?}"),
             }
+            // The control runs show that the worker made claim passes while the isolated task waited.
+            let task_key = format!("{}-b-task", mode.name());
+            let Some(AnyRun::Task(task_run)) = runs.get(&task_key) else {
+                panic!("{task_key} is not a task run");
+            };
+            let state = app.state(task_run).await.expect("the waiting task state");
+            let attempts = invariants::attempts(&app, task_run).await;
+            // guarantee: L14
+            assert!(
+                matches!(&state.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Waiting)
+                    && attempts.is_empty(),
+                "{task_key}: {state:?} {attempts:?}"
+            );
             waiting = runs;
         }
     }
@@ -387,3 +405,47 @@ scenario_per_mode!(
         SharedThread => mod_05_shared_thread,
     ]
 );
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mod_05_a_worker_without_isolated_children_refuses_definitions_with_an_isolated_task() {
+    let mut scenario = Scenario::start(WORKER, "mod05refusal")
+        .await
+        .expect("the scenario starts");
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Topologies, Mode::Isolated),
+            "no-isolated-seat",
+            &[(TOPOLOGY_VARIABLE, "shared_only_every_mode")],
+        )
+        .expect("the worker starts");
+    let stopped = try_wait_until(
+        async || {
+            let alive = scenario
+                .workers
+                .get(worker)
+                .alive()
+                .expect("poll the worker");
+            (!alive).then_some(())
+        },
+        WORKER_BOOT_BOUND,
+    )
+    .await;
+    // A worker that did not stop is stopped here: it then exits with code 0.
+    let exit = scenario
+        .workers
+        .get(worker)
+        .terminate()
+        .expect("the exit of the worker");
+    let log = std::fs::read(scenario.workers.get(worker).log_path()).expect("read the worker log");
+    let log = String::from_utf8_lossy(&log);
+    // guarantee: L14
+    assert!(
+        stopped.is_some()
+            && exit != WorkerExit::Code(0)
+            && log.contains("WorkerHasNoSeatForTaskMode"),
+        "the worker did not refuse its definitions: stopped by itself {stopped:?}, {exit:?}: {}",
+        scenario.workers.get(worker).log_tail()
+    );
+    scenario.finish().expect("the scenario finishes clean");
+}

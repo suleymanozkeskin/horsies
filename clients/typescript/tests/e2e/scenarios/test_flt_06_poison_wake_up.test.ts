@@ -8,6 +8,7 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
+import { feedSince, watchFeed } from "./helpers_feed.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
@@ -39,6 +40,7 @@ describe("FLT-06 poison wake-up", () => {
 
         await harness.openApp(prog.definitions, url, async (app) => {
           const workerId = await helpersH.liveWorkerId(app, worker.pid);
+          const feedStart = await watchFeed(app, "flt06");
           const neighbour = await helpersH.startWorkflow(app, prog.neighbour, { label: NEIGHBOUR_LABEL });
 
           await mix.waitBodyStarts(url, "neighbour", NEIGHBOUR_LABEL, 1);
@@ -91,6 +93,24 @@ describe("FLT-06 poison wake-up", () => {
             assert.equal(wakeUp.exitValue, SIGKILL_NUMBER, JSON.stringify(wakeUp));
           }
 
+          const suspected = (await feedSince(app, "flt06", feedStart)).flatMap((event) => {
+            if (event.kind !== "CHILD_PROCESS_INCIDENT_EVENT" || "kind" in event.suspects) {
+              return [];
+            }
+
+            const runs = event.suspects.flatMap((group) => group.runs.map((run) => run.toText())).sort();
+
+            return [[event.worker.toText(), event.executionMode, event.exitValue, ...runs]];
+          });
+
+          // An incident is the death of a shared child process with two or more occupants and no certain culprit. Here that
+          // is the first crash on a shared seat, with the neighbour in the same child; after it the poison wake-up runs
+          // alone.
+          const both = [poison.id.toText(), neighbour.id.toText()].sort();
+          const expected = mode === "isolated" ? [] : [[workerId.toText(), mode.toUpperCase(), SIGKILL_NUMBER, ...both]];
+
+          // guarantee: E11p
+          assert.deepEqual(suspected, expected, `feed child process incidents: ${JSON.stringify(suspected)}`);
           const quarantines = invariants.eventsOf(poisonEvents, "WORKFLOW_RUN_QUARANTINED_EVENT");
 
           assert.equal(quarantines.length, 1, JSON.stringify(quarantines));
@@ -158,6 +178,12 @@ describe("FLT-06 poison wake-up", () => {
           const causes = await invariants.stateCauses(app, poison);
 
           assert.ok(causes.includes("ENDING_BY_OPERATOR_CANCEL"), JSON.stringify(causes));
+
+          // The cancel, the end of the run and the later records leave each record of the crashed wake-ups as it was read.
+          const finalWakeUps = invariants.eventsOf(await invariants.history(app, poison), "WAKE_UP_ENDED_EVENT");
+
+          // guarantee: D58p
+          assert.deepEqual(finalWakeUps.slice(0, wakeUps.length), wakeUps, "wake-up records after the run end");
 
           // effects_once, bodies_bounded: the poison step applied nothing and started once per crashed wake-up; the
           // neighbour applied its inline effect and its queued step once each.

@@ -191,6 +191,18 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         assert active_run['version'] == state.value.workflow_version, active_run
         assert active_run['workflow_name'] == state.value.workflow_name, active_run
         assert active_run['deadline'] is not None, active_run
+        with psycopg.connect(url, autocommit=True) as connection:
+            times = connection.execute(
+                'SELECT deadline, due_at FROM horsies.horsies_workflow_runs WHERE id = %s', (uuid_of(run),)
+            ).fetchone()
+        assert times is not None, run
+        shown = active_run['deadline']
+        assert isinstance(shown, str), active_run
+        # guarantee: E02p
+        assert datetime.fromisoformat(shown.replace('Z', '+00:00')) == times[0], (shown, times)
+        # The deadline counts from the time at which the first wake-up may run.
+        # guarantee: E02p
+        assert times[0] - times[1] == obs.WORKFLOW_DEADLINE, times
         assert set(json_list(active_run['allowed_commands'])) == {command.value for command in state.value.allowed_commands}, active_run
 
         sent = await app.signal(run, obs.Go(label=label), match_key=label)

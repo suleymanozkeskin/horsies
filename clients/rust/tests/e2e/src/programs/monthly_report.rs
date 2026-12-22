@@ -41,6 +41,12 @@ pub struct Month {
     pub month: String,
 }
 
+/// The input that build `ReportBadInput` declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntMonth {
+    pub month: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionIn {
     pub month: String,
@@ -222,6 +228,47 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct MonthlyReportIntInput;
+
+            #[horsies::workflow]
+            impl Graph for MonthlyReportIntInput {
+                const NAME: &'static str = GRAPH_NAME;
+                const VERSION: u16 = 1;
+                type Input = IntMonth;
+                type Output = Report;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new($execution, WORKFLOW_DEADLINE, IntMonth { month: 202_611 })
+                        .signal(APPROVE)
+                }
+
+                fn build(g: &mut GraphBuilder, value: IntMonth) -> GraphEnd<Report> {
+                    let month = value.month.to_string();
+                    let approval = g.signal_wait(
+                        "approval",
+                        APPROVE.arrival_matching(&month),
+                        APPROVAL_WINDOW,
+                    );
+                    let parts = vec![g.task_after(
+                        "section_1",
+                        Section::call(SectionIn {
+                            month: month.clone(),
+                            number: 1,
+                        }),
+                        AllOf::new().completed(&approval),
+                    )];
+                    let done = g.task_after(
+                        "assemble",
+                        Assemble::call(AssembleIn {
+                            month,
+                            sections: values_of(&parts),
+                        }),
+                        AllOf::new().all_completed(&parts),
+                    );
+                    g.end(&done, AllOf::new().completed(&done))
+                }
+            }
+
             pub fn definitions(build: Build) -> Definitions {
                 match build {
                     Build::ReportThreeSections => Definitions::new()
@@ -235,6 +282,11 @@ macro_rules! async_program {
                         .task::<PingTask>()
                         .graph::<MonthlyReportFour>(),
                     Build::ReportNoReport => Definitions::new().task::<PingTask>(),
+                    Build::ReportBadInput => Definitions::new()
+                        .task::<Section>()
+                        .task::<Assemble>()
+                        .task::<PingTask>()
+                        .graph::<MonthlyReportIntInput>(),
                     other => panic!("VER-04 has no monthly report build {other:?}"),
                 }
             }

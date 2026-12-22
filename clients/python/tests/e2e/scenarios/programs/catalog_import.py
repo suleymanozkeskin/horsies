@@ -25,7 +25,7 @@ from typing import Any, Final
 
 import horsies
 from tests.e2e.scenarios.helpers_e import effect_core, sync_task
-from tests.e2e.scenarios.programs.common import Mode, mixed_worker, worker_app
+from tests.e2e.scenarios.programs.common import BODY_TIMEOUT, Mode, mixed_worker, worker_app
 from tests import environment
 
 BUILD_VARIABLE: Final = 'HORSIES_E2E_CMP05_BUILD'
@@ -37,9 +37,15 @@ BUGGY_SHARD_COUNT: Final = 3
 BUGGY_SKU_PREFIX: Final = 'X'
 WORKFLOW_DEADLINE: Final = timedelta(minutes=15)
 SEATS_PER_SHARED_PROCESS: Final = 8
-ISOLATED_PROCESSES: Final = 4
+ISOLATED_PROCESSES: Final = 6
 CATALOG_ID: Final = 'c1'
 REBUILD_ID: Final = 'r1'
+
+
+@horsies.signal('cmp05_frontier_signal', buffer_limit=2)
+@dataclass(frozen=True)
+class FrontierSignal(horsies.Signal):
+    label: str
 
 
 @dataclass(frozen=True)
@@ -130,6 +136,10 @@ class Program:
     rebuild_index: horsies.DurableFunction[Rebuild, Rebuilt, Any]
     normalize_item: horsies.DurableFunction[Item, Normalized, Any]
     shard_index: horsies.Graph[ShardIn, Sharded]
+    explode_index: horsies.Graph[ShardIn, Sharded]
+    frontier: horsies.DurableFunction[Item, Normalized, Any]
+    frontier_kid: horsies.DurableFunction[Item, Normalized, Any]
+    frontier_step: horsies.Task[Item, Normalized, Any]
     normalize_step: horsies.Task[Item, Normalized, Any]
     shard_task: horsies.Task[ShardTaskIn, ShardPart, Any]
     collect_task: horsies.Task[CollectIn, Sharded, Any]
@@ -171,6 +181,56 @@ def program(mode: Mode) -> Program:
             case horsies.NotCompleted() as failure:
                 return failure
 
+    @horsies.task('cmp05_frontier_step', execution=execution, timeout=BODY_TIMEOUT)
+    async def frontier_step(attempt: horsies.AsyncAttempt, value: Item) -> horsies.TaskResult[Normalized]:
+        from tests.e2e.scenarios import ledger
+        from tests.e2e.scenarios.programs.common import facts_of
+
+        await ledger.record_start_async('frontier_step', value.sku, facts_of(attempt))
+        closed = await ledger.wait_gate_or_stop_async(
+            f'frontier_step:{value.sku}',
+            lambda: isinstance(attempt.stop_request(), horsies.StopRequested),
+        )
+        if isinstance(closed, ledger.GateStopped):
+            return horsies.Ok(Normalized(sku=value.sku, text='stopped'))
+        if isinstance(closed, ledger.GateTimedOut):
+            raise RuntimeError(f'frontier_step {value.sku}: gate {closed.gate} never opened')
+        await ledger.apply_effect_async('frontier_step', value.sku, facts_of(attempt))
+        return horsies.Ok(Normalized(sku=value.sku, text=normalized_text(value.sku)))
+
+    @horsies.durable_function(
+        'cmp05_frontier_kid', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(FrontierSignal,)
+    )
+    async def frontier_kid(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[Normalized]:
+        match await ctx.wait_first(FrontierSignal.arrival(match_key=f'kid:{value.sku}'), until=timedelta(minutes=10)):
+            case horsies.First(horsies.SignalReceived()):
+                return horsies.Ok(Normalized(sku=value.sku, text='kid-done'))
+            case horsies.TimeReached():
+                raise RuntimeError(f'frontier_kid {value.sku}: no signal')
+
+    @horsies.durable_function(
+        'cmp05_frontier', version=1, execution=execution, deadline=WORKFLOW_DEADLINE, signals=(FrontierSignal,)
+    )
+    async def frontier(ctx: horsies.AsyncWorkflowContext, value: Item) -> horsies.WorkflowResult[Normalized]:
+        await ctx.start_step(frontier_step, value)
+        await ctx.start_child(frontier_kid, value, when_parent_ends=horsies.ChildAtParentEnd.CANCEL)
+        await ctx.wait_first(FrontierSignal.arrival(match_key=value.sku), until=timedelta(minutes=10))
+        raise RuntimeError(f'frontier {value.sku}: escaping exception')
+
+    @horsies.graph(
+        'cmp05_explode_index', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
+        check_inputs=(ShardIn(label='check', count=2),),
+    )
+    def explode_index(g: horsies.GraphBuilder, value: ShardIn) -> horsies.GraphEnd[Sharded]:
+        if BUG_IN_THIS_PROCESS and value.count == 4:
+            raise KeyError('explode_index: the bug of build 1')
+        shards = [g.task(f'shard_{n}', shard_task, ShardTaskIn(label=value.label, number=n)) for n in range(value.count)]
+        collect = g.task(
+            'collect', collect_task, CollectIn(label=value.label, parts=horsies.values_of(shards)),
+            waits_for=horsies.AllOf(*shards),
+        )
+        return g.end(output=collect, completes_when=horsies.AllOf(collect))
+
     @horsies.graph(
         'cmp05_shard_index', version=1, execution=execution, deadline=WORKFLOW_DEADLINE,
         check_inputs=(ShardIn(label='check', count=2),),
@@ -193,13 +253,14 @@ def program(mode: Mode) -> Program:
     def import_catalog(g: horsies.GraphBuilder, value: Catalog) -> horsies.GraphEnd[Report]:
         items = [g.child(f'n_{sku}', normalize_item, Item(sku=sku)) for sku in value.skus]
         shards = g.child('shards', shard_index, ShardIn(label='import', count=value.shards))
+        explode = g.child('explode', explode_index, ShardIn(label='explode', count=4))
         report = g.task(
             'report', report_task,
             ReportIn(
                 catalog_id=value.catalog_id, items=horsies.values_of(items),  # pyright: ignore[reportArgumentType]  # SAFETY: the placeholder of `values_of`, `outcomes_of` or `outcome()` stands for the values that the core binds before the task runs; the input record declares the type of those values, which the checker cannot relate to the placeholder
                 sharded=shards.value(),
             ),
-            waits_for=horsies.AllOf(*items, shards),
+            waits_for=horsies.AllOf(*items, shards, explode),
         )
         return g.end(output=report, completes_when=horsies.AllOf(report))
 
@@ -217,12 +278,13 @@ def program(mode: Mode) -> Program:
                 return failure
 
     definitions = horsies.Definitions(
-        tasks=(normalize_step, shard_task, collect_task, report_task),
-        workflows=(import_catalog, rebuild_index, normalize_item, shard_index),
+        tasks=(normalize_step, shard_task, collect_task, report_task, frontier_step),
+        workflows=(import_catalog, rebuild_index, normalize_item, shard_index, explode_index, frontier, frontier_kid),
     )
     return Program(
         mode=mode, definitions=definitions, import_catalog=import_catalog, rebuild_index=rebuild_index,
-        normalize_item=normalize_item, shard_index=shard_index, normalize_step=normalize_step, shard_task=shard_task,
+        normalize_item=normalize_item, shard_index=shard_index, explode_index=explode_index, frontier=frontier,
+        frontier_kid=frontier_kid, frontier_step=frontier_step, normalize_step=normalize_step, shard_task=shard_task,
         collect_task=collect_task, report_task=report_task,
     )
 

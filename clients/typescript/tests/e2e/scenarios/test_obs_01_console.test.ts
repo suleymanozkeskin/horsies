@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "bun:test";
+import { Client } from "pg";
 
 import * as H from "../../../horsies/src/index.ts";
 import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
@@ -14,6 +15,8 @@ import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 import * as helpersH from "./helpers_h.ts";
 import { unknownTaskRunRef, unknownWorkflowRunRef } from "./helpers_unknown_runs.ts";
 import * as harness from "./harness.ts";
+import { feedSince, watchFeed } from "./helpers_feed.ts";
+import { databaseTime } from "./helpers_g.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import { NOTICES_VARIABLE, eventTypeName } from "./programs/console.ts";
@@ -30,6 +33,7 @@ import {
   type PackItemIn,
   type Shipment,
 } from "./programs/fulfilment.ts";
+import { MoveGo, program as versionRefusalProgram } from "./programs/version_refusal.ts";
 
 const PLAN = uniform("shared_async");
 const END_BOUND = H.Duration.seconds(90);
@@ -388,6 +392,100 @@ function oneStartAndOneEndPerRun(events: readonly H.EventAtPosition<H.FeedEvent>
   return new Set(starts.keys());
 }
 
+/** Each event carries the database time at which it happened: inside the two clock reads around the program, and no run
+ * ends before it starts. */
+function checkEventTimes(events: readonly H.EventAtPosition<H.FeedEvent>[], earliest: Date, latest: Date): void {
+  const started = new Map<string, Date>();
+
+  for (const item of events) {
+    const event = item.event;
+
+    // guarantee: O1
+    assert.ok(earliest <= item.at && item.at <= latest, `${event.kind} at ${item.at.toISOString()}, outside ${earliest.toISOString()} to ${latest.toISOString()}`);
+
+    if (event.kind === "TASK_RUN_SENT_EVENT" || event.kind === "WORKFLOW_RUN_STARTED_EVENT") {
+      started.set(event.run.toText(), item.at);
+    }
+
+    if (event.kind === "TASK_RUN_ENDED_EVENT" || event.kind === "WORKFLOW_RUN_ENDED_EVENT") {
+      const startedAt = helpersH.must(started.get(event.run.toText()), `no start of ${event.run.toText()}`);
+
+      // guarantee: O1
+      assert.ok(startedAt <= item.at, `${event.run.toText()} ended at ${item.at.toISOString()}, before its start at ${startedAt.toISOString()}`);
+    }
+  }
+}
+
+/** How many events each run has among the events of one kind. */
+function eventsPerRun<K extends "SIGNAL_ACCEPTED_EVENT" | "SIGNAL_CONSUMED_EVENT" | "WAKE_UP_ENDED_EVENT">(
+  events: readonly H.EventAtPosition<H.FeedEvent>[],
+  kind: K,
+): Map<string, number> {
+  const counted = new Map<string, number>();
+
+  for (const item of events) {
+    const event = item.event;
+
+    if (event.kind === kind && "run" in event) {
+      counted.set(event.run.toText(), (counted.get(event.run.toText()) ?? 0) + 1);
+    }
+  }
+
+  return counted;
+}
+
+/** The UUID of a workflow run id in its text form, as the database columns hold it. */
+function uuidOfRun(text: string): string {
+  const addon = getAddon();
+  const parsed = unwrapSync("parseWorkflowRunId", () => addon.parseWorkflowRunId(text));
+
+  return helpersH.must(parsed.value ?? undefined, `no UUID in ${text}`);
+}
+
+/** The task runs of the sent events, in feed order. */
+function sentRuns(events: readonly H.EventAtPosition<H.FeedEvent>[]): string[] {
+  return events.flatMap((item) => (item.event.kind === "TASK_RUN_SENT_EVENT" ? [item.event.run.toText()] : []));
+}
+
+/** Read window by window after `after` until a window holds the sent event of `run`. Gives the events up to that event,
+ * and the position of that event. */
+async function readToSentEvent(
+  app: H.Horsies,
+  name: string,
+  after: H.FeedPosition,
+  run: H.TaskRunId,
+): Promise<{ readonly seen: H.EventAtPosition<H.FeedEvent>[]; readonly position: H.FeedPosition }> {
+  const seen: H.EventAtPosition<H.FeedEvent>[] = [];
+  const deadline = (await databaseTime(app)).getTime() + harness.durationMs(END_BOUND);
+  let position = after;
+
+  while ((await databaseTime(app)).getTime() < deadline) {
+    const window = await app.feed.read(name, { after: position, maxWait: FEED_WAIT });
+
+    if (window.kind === "FEED_EMPTY") {
+      continue;
+    }
+
+    assert.equal(window.kind, "FEED_WINDOW", JSON.stringify(window));
+
+    if (window.kind !== "FEED_WINDOW") {
+      throw new Error(JSON.stringify(window));
+    }
+
+    for (const item of window.events) {
+      seen.push(item);
+
+      if (item.event.kind === "TASK_RUN_SENT_EVENT" && invariants.isSameId(item.event.run, run)) {
+        return { seen, position: item.position };
+      }
+    }
+
+    position = window.lastPosition;
+  }
+
+  assert.fail(`no sent event of ${run.toText()} within the bound: ${JSON.stringify(seen.map((item) => item.event.kind))}`);
+}
+
 function noticeCounts(noticesPath: string): Map<string, number> {
   const counted = new Map<string, number>();
 
@@ -436,10 +534,31 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
         starts.set(name, registered.position);
       }
 
+      const beforeStart = await databaseTime(app);
       const root = await helpersH.startWorkflow(app, prog.fulfilBatch, BATCH);
       const orders = await orderRuns(app, prog, root);
 
       await signalOrder(app, helpersH.must(orders.get("o2"), "missing o2"), "o2");
+      // Every pack body stands at the gate, so each pack task run that started is live until the gate opens.
+      await helpersH.waitBodyKeys(url, "pack", ["o2:d", "o2:e"]);
+      const livePacks: H.RunSummary[][] = [];
+
+      for (const filter of [H.RunFilter.liveTaskRuns(), H.RunFilter.liveTaskRuns({ task: prog.packItem })]) {
+        const found = await app.ops.listRuns(filter, { pageSize: invariants.PAGE_SIZE });
+
+        assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+        if (found.kind !== "FOUND") {
+          throw new Error(JSON.stringify(found));
+        }
+
+        livePacks.push([...found.value.items]);
+      }
+
+      const other = await app.ops.listRuns(H.RunFilter.liveTaskRuns({ task: "cmp01_seal_box" }), { pageSize: invariants.PAGE_SIZE });
+
+      // guarantee: E01p
+      assert.ok(other.kind === "FOUND" && other.value.items.length === 0, `live task run list: ${JSON.stringify(other)}`);
       await ledger.openGate(url, PACK_GATE);
       await helpersH.waitUntil(
         async () => ((await waitOpen(app, helpersH.must(orders.get("o1"), "missing o1"))) ? true : undefined),
@@ -451,6 +570,16 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       assert.deepEqual(end, { kind: "COMPLETED", value: expectedReport(BATCH) }, JSON.stringify(end));
       await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
       const packs = await packTaskRuns(app, prog, orders);
+      const afterEnd = await databaseTime(app);
+      const packIds = new Set([...packs.values()].map((run) => run.id.toText()));
+
+      for (const listedLive of livePacks) {
+        const live = new Set(listedLive.map((row) => row.run.toText()));
+        const gated = ["o2:d", "o2:e"].map((key) => helpersH.must(packs.get(key), `missing pack ${key}`).id.toText());
+
+        // guarantee: E01p
+        assert.ok(gated.every((id) => live.has(id)) && [...live].every((id) => packIds.has(id)), `live task run list: ${JSON.stringify([...live])}`);
+      }
 
       // The feed: a reader that takes pages of seven events, stops after a saved position, and resumes from the saved
       // text reads the same events at the same positions as a reader that reads the whole feed at once.
@@ -471,6 +600,8 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       positionsDense(whole);
       const runsInFeed = oneStartAndOneEndPerRun(whole);
+
+      checkEventTimes(whole, beforeStart, afterEnd);
 
       assert.equal(runsInFeed.size, 7 + 17, `${String(runsInFeed.size)} runs in the feed`);
 
@@ -503,6 +634,49 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       }
 
       assert.equal(eventsWithoutPayload, whole.length);
+      const priceRun = helpersH.must(await invariants.stepRunId(app, root, "price", prog.priceBatch), "the price node made no run");
+
+      const superseded = whole.flatMap((item) =>
+        item.event.kind === "ATTEMPT_SUPERSEDED_EVENT" ? [[item.event.run.toText(), item.event.attempt]] : []
+      );
+
+      // The price body fails its first attempt by construction and succeeds on the second.
+      // guarantee: E11p
+      assert.deepEqual(superseded, [[priceRun.toText(), 1]], `feed superseded attempts: ${JSON.stringify(superseded)}`);
+      const approved = new Map(["o1", "o2"].map((orderId) => [helpersH.must(orders.get(orderId), `missing ${orderId}`).id.toText(), 1]));
+      const accepted = eventsPerRun(whole, "SIGNAL_ACCEPTED_EVENT");
+      const consumed = eventsPerRun(whole, "SIGNAL_CONSUMED_EVENT");
+
+      // The test sends one approval to o1 and one to o2, and none to o3.
+      // guarantee: E11p
+      assert.deepEqual(accepted, approved, `feed accepted signals: ${JSON.stringify([...accepted])}`);
+      // guarantee: E11p
+      assert.deepEqual(consumed, approved, `feed consumed signals: ${JSON.stringify([...consumed])}`);
+      assert.deepEqual(whole.filter((item) => item.event.kind === "SIGNAL_NOT_CONSUMED_AT_END_EVENT"), []);
+      const wakeUpRows = new Map<string, number>();
+      const connection = new Client({ connectionString: url });
+
+      await connection.connect();
+
+      try {
+        const counted = await connection.query<{ readonly run: string; readonly count: string }>(
+          "SELECT workflow_run_id::text AS run, count(*) AS count FROM horsies.horsies_workflow_run_wake_ups GROUP BY workflow_run_id",
+        );
+
+        for (const row of counted.rows) {
+          wakeUpRows.set(row.run, Number(row.count));
+        }
+      } finally {
+        await connection.end();
+      }
+
+      const wakeUpEvents = new Map(
+        [...eventsPerRun(whole, "WAKE_UP_ENDED_EVENT")].map(([text, count]) => [uuidOfRun(text), count]),
+      );
+
+      // The wake-up table is not the feed: each wake-up of each run has its event.
+      // guarantee: E11p
+      assert.deepEqual(wakeUpEvents, wakeUpRows, `feed ended wake-ups: ${JSON.stringify([[...wakeUpEvents], [...wakeUpRows]])}`);
       const positions = whole.map((item) => item.position.toText());
 
       assert.equal(new Set(positions).size, positions.length, "two feed events share one position");
@@ -548,6 +722,7 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       // Two more runs that the caller makes: a task that fails with its declared error, and an order that fails
       // PACK_FAILED. Both are top-level runs; the failed runs of the batch are children and steps.
+      const betweenTheGroups = await databaseTime(app);
       const sent = await app.send(prog.packItem, { orderId: "t1", item: "z", damaged: true } satisfies PackItemIn);
 
       assert.equal(sent.kind, "SENT", JSON.stringify(sent));
@@ -600,6 +775,38 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
       ];
 
       const damaged = helpersH.must(packs.get("o3:g"), "missing damaged pack o3:g");
+
+      const endedTaskRuns = new Set(
+        whole.flatMap((item) => (item.event.kind === "TASK_RUN_ENDED_EVENT" ? [item.event.run.toText()] : [])),
+      );
+
+      for (const workflowRun of [root, ...orders.values(), ...packGraphs.values()]) {
+        const recorded = new Set(
+          whole.flatMap((item) =>
+            item.event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(item.event.run, workflowRun.id) &&
+              invariants.GRAPH_STEP_END_STATES.has(item.event.state)
+              ? [item.event.step]
+              : []
+          ),
+        );
+
+        const steps = (await invariants.steps(app, workflowRun))
+          .filter((step) => step.state !== "PENDING" && step.state !== "READY" && step.state !== "STARTED");
+
+        // The end of a task step that made a task run is the end of that run. Each other step has its step event.
+        const taskRuns = new Map(steps.flatMap((step) =>
+          step.kind === "TASK" && step.state === "ENDED" && step.run.kind === "RUN"
+            ? [[step.number, step.run.run.toText()] as const]
+            : []
+        ));
+
+        const otherSteps = new Set(steps.map((step) => step.number).filter((number) => !taskRuns.has(number)));
+
+        // guarantee: E11p
+        assert.deepEqual([...taskRuns.values()].filter((run) => !endedTaskRuns.has(run)), [], `feed task run ends: ${workflowRun.id.toText()}`);
+        // guarantee: E11p
+        assert.deepEqual(recorded, otherSteps, `feed recorded steps: ${workflowRun.id.toText()}: ${JSON.stringify([[...recorded], [...otherSteps]])}`);
+      }
 
       const listed = async (filter: H.RunFilter, pageSize: number = invariants.PAGE_SIZE): Promise<H.RunSummary[]> => {
         const rows: H.RunSummary[] = [];
@@ -715,6 +922,20 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
 
       assert.deepEqual(stepsOfO1.map((row) => row.name), ["cmp01_reserve_stock", "cmp01_ship_order"], JSON.stringify(stepsOfO1));
       assert.deepEqual(await listed(H.RunFilter.rerunsOf(root)), []);
+      // `before` cuts at a database time between the batch and the two runs that the caller made after it.
+      const older = (await listed(H.RunFilter.workflowRuns({ before: betweenTheGroups }))).map(workflowIdOf);
+      const batchIds = workflowIds.filter((id) => !invariants.isSameId(id, topOrder.id) && !invariants.isSameId(id, topGraph.id));
+
+      // guarantee: E01p
+      assert.ok(helpersH.sameIdSet(older, batchIds), `run list before a time: ${JSON.stringify(older.map((id) => id.toText()))}`);
+      // guarantee: E01p
+      assert.deepEqual(await listed(H.RunFilter.notCompletedTaskRuns({ before: betweenTheGroups })), [], "run list before a time");
+      const later = await databaseTime(app);
+
+      // guarantee: E01p
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.workflowRuns({ before: later }))).map(workflowIdOf), workflowIds), "run list before a time");
+      // guarantee: E01p
+      assert.ok(helpersH.sameIdSet((await listed(H.RunFilter.notCompletedTaskRuns({ before: later }))).map(taskIdOf), [topTask.id]), "run list before a time");
 
       // Ids that no run has: every read answers RunNotFound, never a retry.
       const absentGraph = unknownWorkflowRunRef();
@@ -772,3 +993,192 @@ test("obs_01_a_console_reads_the_feed_across_a_stop_the_notices_the_filters_and_
     });
   });
 }, 360_000);
+
+test("obs_01_a_reader_never_skips_an_event_that_commits_after_a_later_one", async () => {
+  await harness.withScenario("obs01_commit_order", async ({ url, workers }) => {
+    const prog = program(PLAN);
+    const noticesPath = path.join(workers.logFolder, "notices.txt");
+
+    writeFileSync(noticesPath, "", "utf8");
+    workers.start("console:shared_async", { name: "w1", env: { [NOTICES_VARIABLE]: noticesPath } });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await harness.waitForWorkers(app, 1);
+
+      // A send in a caller transaction does not open a partition range. This run opens it.
+      const warmSent = await harness.whenRangeOpen(async () =>
+        app.send(prog.packItem, { orderId: "f0", item: "w", damaged: false })
+      );
+
+      assert.equal(warmSent.kind, "SENT", JSON.stringify(warmSent));
+
+      if (warmSent.kind !== "SENT") {
+        throw new Error(JSON.stringify(warmSent));
+      }
+
+      const warm = warmSent.run;
+      const registered = await app.feed.register("order", { start: "NOW", maxLag: READER_LAG });
+
+      assert.equal(registered.kind, "READER_REGISTERED", JSON.stringify(registered));
+
+      if (registered.kind !== "READER_REGISTERED") {
+        throw new Error(JSON.stringify(registered));
+      }
+
+      const start = registered.position;
+      const connection = new Client({ connectionString: url });
+
+      await connection.connect();
+
+      const inside = await (async () => {
+        try {
+          return await app.inTransaction(connection, async (tx) => {
+            // The scenario database ends a session that idles in a transaction (pg.ts); this one does so on purpose.
+            await connection.query("SET LOCAL idle_in_transaction_session_timeout = '0'");
+            // The first send writes its feed row in this transaction, which stays open.
+            const first = await tx.send(prog.packItem, { orderId: "f1", item: "a", damaged: false });
+
+            assert.equal(first.kind, "SENT_ON_COMMIT", JSON.stringify(first));
+
+            if (first.kind !== "SENT_ON_COMMIT") {
+              throw new Error(JSON.stringify(first));
+            }
+
+            const pending = await connection.query<{ readonly count: string }>(
+              "SELECT count(*) AS count FROM horsies.horsies_feed_pending WHERE xact_id = pg_current_xact_id()::text::bigint",
+            );
+
+            // The precondition: the open transaction has written its feed row.
+            assert.ok(Number(pending.rows[0]?.count) >= 1, JSON.stringify(pending.rows));
+
+            // The second send writes its row later and commits at once.
+            const second = await harness.whenRangeOpen(async () =>
+              await app.send(prog.packItem, { orderId: "f2", item: "b", damaged: false })
+            );
+
+            assert.equal(second.kind, "SENT", JSON.stringify(second));
+
+            if (second.kind !== "SENT") {
+              throw new Error(JSON.stringify(second));
+            }
+
+            const read = await readToSentEvent(app, "order", start, second.run.id);
+
+            // guarantee: O2
+            assert.ok(!sentRuns(read.seen).includes(first.run.id.toText()), "the reader saw a send that was not committed");
+
+            return { first: first.run, second: second.run, afterSecond: read.position };
+          });
+        } finally {
+          await connection.end();
+        }
+      })();
+
+      assert.equal(inside.kind, "COMMITTED", JSON.stringify(inside));
+
+      if (inside.kind !== "COMMITTED") {
+        throw new Error(JSON.stringify(inside));
+      }
+
+      const { first, second, afterSecond } = inside.value;
+      // The transaction is committed. The reader goes on from its position after the second send.
+      const later = await readToSentEvent(app, "order", afterSecond, first.id);
+
+      // guarantee: O2
+      assert.ok(sentRuns(later.seen).includes(first.id.toText()), "the reader never got the send that committed after its position");
+      const whole = await readAll(app, "order", start);
+      const order = sentRuns(whole).filter((run) => run === first.id.toText() || run === second.id.toText());
+
+      // guarantee: O2
+      assert.deepEqual(order, [second.id.toText(), first.id.toText()], `feed order of the two sends: ${JSON.stringify(order)}`);
+      await ledger.openGate(url, PACK_GATE);
+
+      for (const run of [warm, first, second]) {
+        const end = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+        assert.equal(end.kind, "COMPLETED", JSON.stringify(end));
+      }
+
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 360_000);
+
+test("obs_01_the_feed_holds_a_refused_version_move", async () => {
+  await harness.withScenario("obs01_refused_move", async ({ url, workers }) => {
+    const prog = versionRefusalProgram();
+    const worker = workers.start("version_refusal:shared_async", { name: "w1" });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const feedStart = await watchFeed(app, "refused_move");
+      const run = await helpersH.startWorkflow(app, prog.versionOne, { label: "m1" });
+
+      await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "the run waiting for its signal" });
+      const moved = await app.moveToVersion(run, { version: 2, reason: "a version with another first step" });
+
+      assert.equal(moved.kind, "VERSION_MOVE_RECORDED", JSON.stringify(moved));
+      const sent = await app.signal(run, MoveGo, { label: "m1" }, { matchKey: "m1" });
+
+      assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+      const end = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+      assert.deepEqual(end, { kind: "COMPLETED", value: { label: "m1" } }, JSON.stringify(end));
+
+      const fed = await feedSince(app, "refused_move", feedStart);
+      const applied = fed.flatMap((event) => (event.kind === "COMMAND_APPLIED_EVENT" ? [event.run.toText()] : []));
+
+      // The move is a command that changes no state: it has its own event.
+      // guarantee: E11p
+      assert.deepEqual(applied, [run.id.toText()], `feed applied commands: ${JSON.stringify(applied)}`);
+
+      const refused = fed.flatMap((event) =>
+        event.kind === "VERSION_MOVE_REFUSED_EVENT" ? [[event.run.toText(), event.version]] : []
+      );
+
+      // guarantee: E11p
+      assert.deepEqual(refused, [[run.id.toText(), 2]], `feed refused version moves: ${JSON.stringify(refused)}`);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 180_000);
+
+test("obs_01_the_feed_holds_the_end_of_a_skipped_task_node", async () => {
+  await harness.withScenario("obs01_skipped_node", async ({ url, workers }) => {
+    const prog = program(PLAN);
+    const notices = path.join(workers.logFolder, "notices.txt");
+
+    writeFileSync(notices, "");
+    const worker = workers.start("console:shared_async", { name: "w1", env: { [NOTICES_VARIABLE]: notices } });
+
+    await harness.openApp(prog.definitions, url, async (app) => {
+      await helpersH.liveWorkerId(app, worker.pid);
+      const feedStart = await watchFeed(app, "skipped_node");
+
+      await ledger.openGate(url, PACK_GATE);
+      // The damaged item fails its node, so the node that seals the box never runs.
+      const run = await helpersH.startWorkflow(app, prog.packOrder, { orderId: "s1", items: ["a", "b"], damagedItem: "b" });
+      const end = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+      assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+
+      const skipped = (await invariants.steps(app, run))
+        .filter((step) => step.state === "SKIPPED")
+        .map((step) => step.number);
+
+      assert.equal(skipped.length, 1, JSON.stringify(skipped));
+      const fed = await feedSince(app, "skipped_node", feedStart);
+
+      const recorded = fed.flatMap((event) =>
+        event.kind === "STEP_RECORDED_EVENT" && invariants.isSameId(event.run, run.id)
+          ? [[event.step, event.state]]
+          : []
+      );
+
+      // A skipped node made no task run, so only a step event can tell its end.
+      // guarantee: E11p
+      assert.deepEqual(recorded, [[skipped[0], "SKIPPED"]], `feed end of the skipped node: ${JSON.stringify(recorded)}`);
+      await invariants.checkNoStuckRun(app);
+    });
+  });
+}, 120_000);

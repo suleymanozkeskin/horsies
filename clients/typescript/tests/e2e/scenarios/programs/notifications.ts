@@ -7,13 +7,19 @@
 // `slow_hook` holds the one place of a RunLimit(1, REFUSE) and stands at the gate `hook` (retry on loss codes), so the
 // end hook of a second order is refused.
 //
+// `order_flow` also starts the step `pack` (step end hook `notify_pack`); its body stands at a gate until a stop
+// request when `holdPack` is set. Graph `late_graph` has one node with a first-attempt deadline on the queue
+// `hok01_late`, and graph `boom_graph` has one node whose body raises; each node has a node end hook.
+//
 // Every hook body records the facts of its input in the ledger: the subject run, the subject's input and the end
 // (its kind, and the type of its outcome), so the scenario can compare them with the run it started.
 
 import {
   AllOf,
   Duration,
+  Deadline,
   EndHook,
+  Queue,
   Retry,
   RunLimit,
   defineDurableFunction,
@@ -51,6 +57,8 @@ import {
 } from "./common.ts";
 
 export const HOOK_GATE = "hook";
+export const PACK_GATE = "hok01_pack_gate";
+export const LATE_QUEUE = Queue("hok01_late", { priority: 50 });
 export const RELEASE_WINDOW = Duration.minutes(5);
 
 /** The bound of the Release wait: far above the scenario's run time, so only a signal or a cancel ends the wait. */
@@ -73,6 +81,8 @@ export interface Dispatched {
 
 export interface OrderIn {
   readonly orderId: string;
+  /** The body of `pack` stands at its gate until the run asks it to stop. */
+  readonly holdPack: boolean;
 }
 
 export interface ChargeIn {
@@ -90,6 +100,8 @@ export interface Receipt {
 export interface AuditIn {
   readonly orderId: string;
   readonly endKind: string;
+  readonly outcomeTag: string;
+  readonly cause: string;
 }
 
 export interface Audited {
@@ -131,6 +143,14 @@ export function outcomeTag(outcome: unknown): string {
       return "cancelled";
     }
 
+    if (value.reason?.kind === "DEADLINE_PASSED") {
+      return "deadline_passed";
+    }
+
+    if (value.reason?.kind === "SYSTEM_FAILURE") {
+      return String(value.reason.code);
+    }
+
     return "not_completed";
   }
 
@@ -139,6 +159,13 @@ export function outcomeTag(outcome: unknown): string {
   }
 
   return String(value.kind);
+}
+
+/** The cause code of a non-completed end, or `outcomeTag` for other ends. */
+export function outcomeCause(outcome: unknown): string {
+  const value = outcome as { readonly kind?: string; readonly reason?: { readonly code?: string } };
+
+  return value.kind === "NOT_COMPLETED" && value.reason?.code !== undefined ? value.reason.code : outcomeTag(outcome);
 }
 
 export function hookKey(run: WorkflowRunId, orderId: string, endKind: string, tag: string): string {
@@ -150,6 +177,13 @@ export interface Program {
   readonly mode: Mode;
   readonly definitions: DefinitionsType;
   readonly shipment: GraphDefinition<ShipIn, Dispatched>;
+  readonly lateGraph: GraphDefinition<ShipIn, Labelled>;
+  readonly boomGraph: GraphDefinition<ShipIn, Labelled>;
+  readonly packTask: TaskDefinition<OrderIn, Charged, never>;
+  readonly lateLabelTask: TaskDefinition<ShipIn, Labelled, never>;
+  readonly notifyPack: TaskDefinition<StepEndHookInput<OrderIn, Charged, never>, HookDone, never>;
+  readonly notifyLate: TaskDefinition<StepEndHookInput<ShipIn, Labelled, never>, HookDone, never>;
+  readonly notifyBoom: TaskDefinition<StepEndHookInput<ShipIn, Labelled, never>, HookDone, never>;
   readonly orderFlow: DurableFunctionDefinition<OrderIn, Receipt, never>;
   readonly auditTrail: DurableFunctionDefinition<RunEndHookInput<OrderIn, Receipt, never>, Audited, never>;
   readonly labelTask: TaskDefinition<ShipIn, Labelled, ReturnType<typeof LabelRefused>>;
@@ -175,7 +209,7 @@ export function program(mode: Mode): Program {
   const shipInSchema = h.object({ orderId: h.string(), labelFails: h.bool() });
   const labelledSchema = h.object({ orderId: h.string() });
   const dispatchedSchema = h.object({ orderId: h.string() });
-  const orderInSchema = h.object({ orderId: h.string() });
+  const orderInSchema = h.object({ orderId: h.string(), holdPack: h.bool() });
   const chargeInSchema = h.object({ orderId: h.string() });
   const chargedSchema = h.object({ orderId: h.string() });
   const receiptSchema = h.object({ orderId: h.string() });
@@ -212,6 +246,109 @@ export function program(mode: Mode): Program {
     retry: Retry.none(),
     retention: RETENTION,
   });
+
+  const packTask = defineTask({
+    name: "hok01_pack",
+    input: orderInSchema,
+    output: chargedSchema,
+    execution,
+    timeout: GATED_BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const lateLabelTask = defineTask({
+    name: "hok01_late_label",
+    input: shipInSchema,
+    output: labelledSchema,
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+    queue: LATE_QUEUE,
+  });
+
+  const boomLabelTask = defineTask({
+    name: "hok01_boom_label",
+    input: shipInSchema,
+    output: labelledSchema,
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const stepHook = <I, O>(name: string, subject: TaskDefinition<I, O, never>) =>
+    defineTask({
+      name,
+      input: h.stepEndHookInput(subject),
+      output: hookDoneSchema,
+      execution,
+      timeout: BODY_TIMEOUT,
+      retry: Retry.none(),
+      retention: RETENTION,
+    });
+
+  const notifyPack = stepHook("hok01_notify_pack", packTask);
+  const notifyLate = stepHook("hok01_notify_late", lateLabelTask);
+  const notifyBoom = stepHook("hok01_notify_boom", boomLabelTask);
+
+  const packBody = implement(packTask, async (attempt: Attempt, value) => {
+    const facts = factsOf(attempt);
+
+    await ledger.recordStart("pack", value.orderId, facts);
+
+    if (value.holdPack) {
+      const closed = await ledger.waitGateOrStop(
+        `${PACK_GATE}:${value.orderId}`,
+        () => attempt.stopRequest().kind === "STOP_REQUESTED",
+      );
+
+      if (closed !== undefined) {
+        const request = attempt.stopRequest();
+
+        if (closed.kind !== "GATE_TIMED_OUT" && request.kind === "STOP_REQUESTED") {
+          return request;
+        }
+
+        throw new Error(`pack ${value.orderId}: the gate was never opened`);
+      }
+    }
+
+    await ledger.applyEffect("pack", value.orderId, facts);
+
+    return ok({ orderId: value.orderId });
+  });
+
+  const lateLabelBody = implement(lateLabelTask, async (attempt: Attempt, value) => {
+    await ledger.recordStart("late_label", value.orderId, factsOf(attempt));
+
+    return ok({ orderId: value.orderId });
+  });
+
+  const boomLabelBody = implement(boomLabelTask, async (attempt: Attempt, value) => {
+    await ledger.recordStart("boom_label", value.orderId, factsOf(attempt));
+
+    throw new Error("boom_label always fails");
+  });
+
+  const stepHookBody = <I extends { readonly orderId: string }, O>(
+    definition: TaskDefinition<StepEndHookInput<I, O, never>, HookDone, never>,
+    effect: string,
+    hook: string,
+  ) =>
+    implement(definition, async (attempt: Attempt, value) => {
+      const facts = factsOf(attempt);
+
+      await ledger.recordStart(effect, value.input.orderId, facts);
+      await ledger.applyEffect(effect, `${value.input.orderId}|${value.endKind}|${outcomeTag(value.end)}`, facts);
+
+      return ok({ hook });
+    });
+
+  const notifyPackBody = stepHookBody(notifyPack, "pack_hook", "pack");
+  const notifyLateBody = stepHookBody(notifyLate, "late_hook", "late");
+  const notifyBoomBody = stepHookBody(notifyBoom, "boom_hook", "boom");
 
   const notifyGraphEnd = defineTask({
     name: "hok01_notify_graph_end",
@@ -256,7 +393,7 @@ export function program(mode: Mode): Program {
 
   const auditStep = defineTask({
     name: "hok01_audit_step",
-    input: h.object({ orderId: h.string(), endKind: h.string() }),
+    input: h.object({ orderId: h.string(), endKind: h.string(), outcomeTag: h.string(), cause: h.string() }),
     output: auditedSchema,
     execution,
     timeout: BODY_TIMEOUT,
@@ -357,7 +494,7 @@ export function program(mode: Mode): Program {
     const facts = factsOf(attempt);
 
     await ledger.recordStart("audit", value.orderId, facts);
-    await ledger.applyEffect("audit", `${value.orderId}:${value.endKind}`, facts);
+    await ledger.applyEffect("audit", `${value.orderId}:${value.endKind}:${value.outcomeTag}:${value.cause}`, facts);
 
     return ok({ orderId: value.orderId });
   });
@@ -373,7 +510,13 @@ export function program(mode: Mode): Program {
   });
 
   const auditTrailBody = implement(auditTrail, async (ctx, value) => {
-    const audit: AuditIn = { orderId: value.input.orderId, endKind: value.endKind };
+    const audit: AuditIn = {
+      orderId: value.input.orderId,
+      endKind: value.endKind,
+      outcomeTag: outcomeTag(value.end),
+      cause: outcomeCause(value.end),
+    };
+
     const done = await ctx.runStep(auditStep, audit);
 
     if (done.kind === "COMPLETED") {
@@ -397,6 +540,7 @@ export function program(mode: Mode): Program {
     retention: RETENTION,
     signals: [Release],
     endHooks: [EndHook.workflow(auditTrail), EndHook.task(slowHook)],
+    waitsOn: [chargeTask, packTask],
   });
 
   const orderFlowBody = implement(orderFlow, async (ctx, value) => {
@@ -413,6 +557,8 @@ export function program(mode: Mode): Program {
     if (charged.kind !== "COMPLETED") {
       throw new Error(`order_flow: charge ended ${JSON.stringify(charged)}`);
     }
+
+    await ctx.startStep(packTask, value, { endHooks: [EndHook.task(notifyPack)] });
 
     const released = await ctx.waitFirst([Release.arrival({ matchKey: value.orderId })], {
       until: RELEASE_WINDOW,
@@ -453,6 +599,47 @@ export function program(mode: Mode): Program {
     },
   });
 
+  const lateGraph = defineGraph({
+    name: "hok01_late_graph",
+    version: 1,
+    input: shipInSchema,
+    output: labelledSchema,
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const lateGraphBody = implement(lateGraph, {
+    checkInputs: [{ orderId: "check", labelFails: false }],
+    build(g, value) {
+      const late = g.task("late_label", lateLabelTask, value, {
+        deadline: Deadline.firstAttempt({ startBy: Duration.seconds(1) }),
+        endHooks: [EndHook.task(notifyLate)],
+      });
+
+      return g.end({ output: late, completesWhen: AllOf([late]) });
+    },
+  });
+
+  const boomGraph = defineGraph({
+    name: "hok01_boom_graph",
+    version: 1,
+    input: shipInSchema,
+    output: labelledSchema,
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: RETENTION,
+  });
+
+  const boomGraphBody = implement(boomGraph, {
+    checkInputs: [{ orderId: "check", labelFails: false }],
+    build(g, value) {
+      const boom = g.task("boom_label", boomLabelTask, value, { endHooks: [EndHook.task(notifyBoom)] });
+
+      return g.end({ output: boom, completesWhen: AllOf([boom]) });
+    },
+  });
+
   const definitions = scenarioDefinitions({
     tasks: [
       labelTaskBody,
@@ -463,14 +650,27 @@ export function program(mode: Mode): Program {
       notifyChargeBody,
       slowHookBody,
       auditStepBody,
+      packBody,
+      lateLabelBody,
+      boomLabelBody,
+      notifyPackBody,
+      notifyLateBody,
+      notifyBoomBody,
     ],
-    workflows: [shipmentBody, orderFlowBody, auditTrailBody],
+    workflows: [shipmentBody, lateGraphBody, boomGraphBody, orderFlowBody, auditTrailBody],
   });
 
   const result: Program = {
     mode,
     definitions,
     shipment,
+    lateGraph,
+    boomGraph,
+    packTask,
+    lateLabelTask,
+    notifyPack,
+    notifyLate,
+    notifyBoom,
     orderFlow,
     auditTrail,
     labelTask,
