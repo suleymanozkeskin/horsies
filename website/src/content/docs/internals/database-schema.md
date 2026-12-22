@@ -69,12 +69,13 @@ A restored copy of a database has the installation id of the original. `horsies 
 
 ## Rules of the Schema
 
-- Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert names every other value, including the trace identity columns.
+- Two columns have a default: `horsies_run_limits.scope` (`1`) and `horsies_workflow_run_steps.recorded_at` (`now()`). No other column has one. Every insert of the engine names every other value, including the trace identity columns, and names `recorded_at` too.
 - A closed set is a `smallint` code with a CHECK of its codes. The codes are contiguous, except `ended_how` of `horsies_task_run_ends`.
 - A foreign key exists only between registry tables. Live tables and fact tables hold references by construction, so the hot paths pay for no foreign key check.
 - Columns are ordered from the widest alignment to the narrowest. A column that a later build added follows the columns before it, so a row can have padding.
 - Each function binds `search_path` to `horsies, pg_temp`. A function that the planner inlines names its objects with the schema.
 - Every statement reads time through `horsies_now()` and `horsies_clock_timestamp()`.
+- The run-locked time: an operation that takes the lock of a workflow run reads its time with `horsies_clock_timestamp()` after it holds the lock, once, and writes it in every row. The times of one run follow the order in which its writers held the lock.
 - A partial index predicate never names `state`. It names a column that a CHECK constraint fills in the indexed states only.
 
 ## Stored Values
@@ -755,7 +756,7 @@ Fillfactor: 80. CHECK constraints: 14.
 | `parked_at` | `timestamp with time zone` | yes | states 4, 6 and 7: when the entry left the claim index |
 | `claim_generation` | `bigint` | yes | claimed and begun: the fence, from horsies_claim_generation |
 | `limit_wait_seq` | `bigint` | yes | state 6 only: the arrival number of the entry's waiter row |
-| `begun_at` | `timestamp with time zone` | yes | begun and stop requested: greatest(horsies_now, claimed_at) of the begin |
+| `begun_at` | `timestamp with time zone` | yes | begun and stop requested: greatest(the time of the begin, claimed_at); the time is horsies_now, and for a workflow step the run-locked time |
 | `stop_requested_at` | `timestamp with time zone` | yes | state 5 only: when the stop request reached the begun attempt, greatest(horsies_clock_timestamp, begun_at) |
 | `deadline` | `timestamp with time zone` | yes | the task run deadline (good_until); NULL from the begin of attempt 1 of a deadline before the first attempt (scope 1), and on its retry entries |
 | `route_id` | `integer` | no | the placement: a worker claims a route only into seats of its mode |
@@ -986,7 +987,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `workflow_run_id` | `uuid` | no |  |
-| `quarantined_at` | `timestamp with time zone` | no | horsies_now() of the quarantining transaction: the order of the quarantine list, which a list call compares with its time bound |
+| `quarantined_at` | `timestamp with time zone` | no | the run-locked time of the quarantine: the order of the quarantine list, which a list call compares with its time bound |
 | `quarantine_event_seq` | `bigint` | no | the quarantine id that the per-run unblock names |
 | `workflow_version_id` | `integer` | no |  |
 | `quarantine_reason` | `smallint` | no |  |
@@ -1243,7 +1244,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 34.
 | `end_window_ends_at` | `timestamp with time zone` | yes | with an end request: the end of its end window (never shortened); a timer in states 1, 2, 3 and 6; kept after the end. durable function runs only; the request itself is the signal row of the reserved name (who, when, why in its payload) and its operator command row (kind 11, with the reason) |
 | `pause_event_seq` | `bigint` | yes | states 2 and 6: the seq of the event that paused the run (an operator pause or the parent's pause), so the read of the pause facts is one primary-key probe |
 | `quarantine_event_seq` | `bigint` | yes | states 3, 5 and 6: the seq of the typed "quarantined" event of the current quarantine (horsies_workflow_run_event_seq never repeats a value): the identity that a compare-and-swap unblock names. No index predicate names it |
-| `quarantined_at` | `timestamp with time zone` | yes | states 3, 5 and 6: horsies_now() of the transaction that wrote the current quarantine: the order of the quarantine list |
+| `quarantined_at` | `timestamp with time zone` | yes | states 3, 5 and 6: the run-locked time of the current quarantine: the order of the quarantine list |
 | `ended_xact_id` | `bigint` | yes | pg_current_xact_id of the transaction that wrote the end: the end order of NotCompletedWorkflowRuns |
 | `wake_up_generation` | `bigint` | yes | the claim generation of the last wake-up that began (the workflow run fence) |
 | `wake_up_began_at` | `timestamp with time zone` | yes | set exactly while a wake-up runs |
@@ -1319,9 +1320,9 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 29.
 | `due_at` | `timestamp with time zone` | yes | kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until |
 | `started_at` | `timestamp with time zone` | yes |  |
 | `ended_at` | `timestamp with time zone` | yes |  |
-| `recorded_at` | `timestamp with time zone` | no | when the step row was first written: the time of the transaction that recorded the step (the default, so no writer names it; an update never changes it) |
+| `recorded_at` | `timestamp with time zone` | no | when the step row was first written: the run-locked time of the operation that recorded the step. Every insert of the engine names it; an update never changes it |
 | `inline_attempt_claimed_at` | `timestamp with time zone` | yes | the claim time of the wake-up entry of the wake-up that began it |
-| `inline_attempt_began_at` | `timestamp with time zone` | yes | greatest(horsies_now, the claim time) in the begin of the attempt |
+| `inline_attempt_began_at` | `timestamp with time zone` | yes | greatest(the run-locked time, the claim time) of the begin |
 | `inline_attempt_claim_generation` | `bigint` | yes | the wake-up generation that began it |
 | `step_seq` | `integer` | no | 1-based step number (graph: node index + 1; durable: call order) |
 | `span_id` | `bigint` | no | the span id of this step or wait span, nonzero |
@@ -1452,7 +1453,7 @@ Partitioned by LIST (retention_class_id). CHECK constraints: 4.
 |---|---|---|---|
 | `workflow_run_id` | `uuid` | no |  |
 | `seq` | `bigint` | no | from horsies_workflow_run_event_seq (CACHE 1) |
-| `at` | `timestamp with time zone` | no |  |
+| `at` | `timestamp with time zone` | no | the run-locked time of the operation that wrote the event; the event of a signal that left the buffer is at least 1 microsecond after its arrival |
 | `step_seq` | `integer` | yes |  |
 | `kind` | `smallint` | no | 1 state change, 2 quarantined, 3 step change of a step with no task run, 4 signal not consumed at the end, 5 inbox item dropped as a duplicate, 6 released child step, 7 operator command that changed no state, 8 version move refused, 9 version moved, 10 end hook not started, 11 signal consumed |
 | `code` | `smallint` | yes | a state, reason or command code, by kind |

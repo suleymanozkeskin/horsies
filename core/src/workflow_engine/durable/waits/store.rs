@@ -357,10 +357,10 @@ pub(super) async fn insert_open_wait_step_in_tx(
     let sql = format!(
         "INSERT INTO horsies.{} ( \
              workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
-             started_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
+             started_at, recorded_at, due_at, signal_name_ids, signal_match_key_digests, wait_member_step_seqs, \
              change_target_ids, change_fact_kinds, change_value_name_ids, remaining_members, \
              static_input, wake_up_span_id \
-         ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, horsies.horsies_active_wake_up_span_id($1, $3))",
+         ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, 3::smallint, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, horsies.horsies_active_wake_up_span_id($1, $3))",
         leaves.steps_leaf
     );
     query_unnamed_in(
@@ -524,6 +524,7 @@ async fn record_wait_ended_in(
         durable_step_kind(write.kind),
         write.step_seq,
         DurableStepState::Succeeded,
+        write.ended_at,
         deadline,
     )
     .await

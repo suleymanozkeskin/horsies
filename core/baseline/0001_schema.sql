@@ -21,6 +21,11 @@
 --   horsies_clock_timestamp(). In production these are SQL wrappers over now()
 --   and clock_timestamp() that the planner inlines with zero plan overhead.
 --   Test databases may replace their bodies with an offset clock table.
+--   The run-locked time: an operation that takes a workflow run lock reads its
+--   time with horsies_clock_timestamp() after it holds the lock, once, and
+--   writes it in every row. The times of one run then follow the order in which
+--   its writers held the lock. horsies_now() is the start of the transaction,
+--   before its wait for the lock.
 --
 -- Stored user values:
 --   Every user value column stores encoded bytes with a one-byte codec header.
@@ -803,7 +808,8 @@ CREATE TABLE horsies_attempt_queue (
     parked_at timestamptz NULL,           -- states 4, 6 and 7: when the entry left the claim index
     claim_generation bigint NULL,         -- claimed and begun: the fence, from horsies_claim_generation
     limit_wait_seq bigint NULL,           -- state 6 only: the arrival number of the entry's waiter row
-    begun_at timestamptz NULL,            -- begun and stop requested: greatest(horsies_now, claimed_at) of the begin
+    begun_at timestamptz NULL,            -- begun and stop requested: greatest(the time of the begin, claimed_at); the
+                                          -- time is horsies_now, and for a workflow step the run-locked time
     stop_requested_at timestamptz NULL,   -- state 5 only: when the stop request reached the begun attempt,
                                           -- greatest(horsies_clock_timestamp, begun_at)
     deadline timestamptz NULL,            -- the task run deadline (good_until); NULL from the begin of attempt 1 of a
@@ -1062,8 +1068,8 @@ CREATE TABLE horsies_workflow_run_wait_answers (
 -- buffers per page; the partial index of on the partitioned workflow runs sorted every matching run).
 CREATE TABLE horsies_workflow_run_quarantines (
     workflow_run_id uuid NOT NULL,
-    quarantined_at timestamptz NOT NULL,  -- horsies_now() of the quarantining transaction: the order of the
-                                          -- quarantine list, which a list call compares with its time bound
+    quarantined_at timestamptz NOT NULL,  -- the run-locked time of the quarantine: the order of the quarantine
+                                          -- list, which a list call compares with its time bound
     quarantine_event_seq bigint NOT NULL, -- the quarantine id that the per-run unblock names
     workflow_version_id integer NOT NULL,
     quarantine_reason smallint NOT NULL,
@@ -1409,9 +1415,9 @@ CREATE INDEX horsies_task_runs_reruns ON horsies_task_runs (rerun_of_task_run_id
 -- this row is also that attempt's record (claimed_at, claims, began_at, worker, generation). For an inline step
 -- (invocation 2) and a database step (invocation 3) these are the facts of the wake-up that ran the attempt: its
 -- worker, the claim generation and the claim time of its wake-up entry, the begin of the attempt, claims 1. The row
--- is the "ended" event. Times: every writer writes ended_at = greatest(horsies_now, began_at), and the begin wrote
--- began_at = greatest(horsies_now, claimed_at), so a backward step of the database clock cannot break the time
--- CHECKs.
+-- is the "ended" event. Times: every writer writes ended_at = greatest(the time of the write, began_at), and the begin
+-- wrote began_at = greatest(the time of the begin, claimed_at), so a backward step of the database clock cannot break
+-- the time CHECKs. The time is horsies_now, and for a workflow step the run-locked time.
 CREATE TABLE horsies_task_run_ends (
     task_run_id uuid NOT NULL,
     xact_id bigint NOT NULL,              -- pg_current_xact_id of the writing transaction: the end order of the run
@@ -1562,7 +1568,7 @@ CREATE TABLE horsies_task_run_published_values (
 ) PARTITION BY LIST (retention_class_id);
 
 -- One superseded attempt: an attempt that began and was followed by a retry, so a later attempt replaced it. The
--- final attempt is on the task run end. Times: ended_at = greatest(horsies_now, began_at); retry_due_at = ended_at +
+-- final attempt is on the task run end. Times: ended_at as on the task run end; retry_due_at = ended_at +
 -- greatest(the backoff, the error's retry_after), computed in SQL.
 CREATE TABLE horsies_task_run_superseded_attempts (
     task_run_id uuid NOT NULL,
@@ -1679,8 +1685,8 @@ CREATE TABLE horsies_workflow_runs (
                                           -- current quarantine (horsies_workflow_run_event_seq never repeats a
                                           -- value): the identity that a compare-and-swap unblock names. No index
                                           -- predicate names it
-    quarantined_at timestamptz NULL,      -- states 3, 5 and 6: horsies_now() of the transaction that wrote the
-                                          -- current quarantine: the order of the quarantine list
+    quarantined_at timestamptz NULL,      -- states 3, 5 and 6: the run-locked time of the current quarantine: the
+                                          -- order of the quarantine list
     ended_xact_id bigint NULL,            -- pg_current_xact_id of the transaction that wrote the end: the end order
                                           -- of NotCompletedWorkflowRuns
     wake_up_generation bigint NULL,       -- the claim generation of the last wake-up that began (the workflow run
@@ -1975,15 +1981,15 @@ CREATE TABLE horsies_workflow_run_steps (
     due_at timestamptz NULL,              -- kinds 5, 6, 13, 14: the sleep end, the wait deadline or the wait's until
     started_at timestamptz NULL,
     ended_at timestamptz NULL,
-    recorded_at timestamptz NOT NULL DEFAULT now(), -- when the step row was first written: the time of the transaction
-                                          -- that recorded the step (the default, so no writer names it; an update
-                                          -- never changes it)
+    recorded_at timestamptz NOT NULL DEFAULT now(), -- when the step row was first written: the run-locked time of the
+                                          -- operation that recorded the step. Every insert of the engine names it;
+                                          -- an update never changes it
     -- The live facts of an inline attempt (kind 2, state 3, an attempt in flight), as a queue entry holds those of a
     -- queued attempt. Written by the begin of the attempt (a synchronous transaction just before its body; for
     -- attempt 1 the frontier record), cleared by the transaction that writes the attempt's row. A wake-up that finds
     -- them with an older generation records the lost attempt with them (ended_by 2).
     inline_attempt_claimed_at timestamptz NULL,  -- the claim time of the wake-up entry of the wake-up that began it
-    inline_attempt_began_at timestamptz NULL,    -- greatest(horsies_now, the claim time) in the begin of the attempt
+    inline_attempt_began_at timestamptz NULL,    -- greatest(the run-locked time, the claim time) of the begin
     inline_attempt_claim_generation bigint NULL, -- the wake-up generation that began it
     step_seq integer NOT NULL,            -- 1-based step number (graph: node index + 1; durable: call order)
     span_id bigint NOT NULL, -- the span id of this step or wait span
@@ -2280,7 +2286,7 @@ CREATE TABLE horsies_workflow_run_published_values (
 -- transaction; by the release statement of its worker (written only after the wake-up ended, the exit of its child
 -- process was seen, or the seat occupant lease bound of that process passed); by the same release statement in the
 -- reaper after a worker death; or by the begin of the next wake-up, which reports a defect when no release recorded
--- the wake-up (then ended_how 15 and ended_at = greatest(horsies_now, began_at) of that begin). ended_how and the
+-- the wake-up (then ended_how 15 and ended_at = greatest(the run-locked time, began_at) of that begin). ended_how and the
 -- crash count: a crash counts only with a certain culprit (8, 9, 13, 14: blamed). A death of a reused child process
 -- that held only this wake-up is not a certain culprit (16): the next wake-up runs alone in a fresh child process,
 -- and only a crash there counts (the fresh-process confirmation). A time limit is blamed only on a seat alone and
@@ -2370,7 +2376,8 @@ CREATE TABLE horsies_workflow_run_wake_ups (
 CREATE TABLE horsies_workflow_run_events (
     workflow_run_id uuid NOT NULL,
     seq bigint NOT NULL,                  -- from horsies_workflow_run_event_seq (CACHE 1)
-    at timestamptz NOT NULL,
+    at timestamptz NOT NULL,              -- the run-locked time of the operation that wrote the event; the event of a
+                                          -- signal that left the buffer is at least 1 microsecond after its arrival
     step_seq integer NULL,
     kind smallint NOT NULL,               -- lists the kinds
     code smallint NULL,                   -- a state, reason or command code, by kind

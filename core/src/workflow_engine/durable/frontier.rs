@@ -602,7 +602,7 @@ static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
     "UPDATE horsies.horsies_attempt_queue \
      SET state = 5::smallint, \
          stop_cause = $3, \
-         stop_requested_at = $2 \
+         stop_requested_at = greatest($2, begun_at) \
      WHERE task_run_id = ANY($1::uuid[]) \
        AND state = 3",
     &[
@@ -643,7 +643,7 @@ static UNPARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
 
 static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
     "durable_frontier_call_enter_workflow_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8) AS status",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, $6, $7, $8, $9) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
@@ -653,6 +653,7 @@ static CALL_ENTER_WORKFLOW_ENDING: TypedStatement = TypedStatement::new(
         ParameterType::Bytea,
         ParameterType::Text,
         ParameterType::Bytea,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -1797,11 +1798,11 @@ impl DurableContext {
             let ins_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, task_run_id, input_digest, \
-                     started_at, step_seq, segment, span_id, wake_up_span_id, \
+                     started_at, recorded_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
+                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
                      1::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2481,11 +2482,11 @@ impl DurableContext {
             let ins_step_sql = format!(
                 "INSERT INTO horsies.{} ( \
                      workflow_run_id, child_workflow_run_id, input_digest, \
-                     started_at, step_seq, segment, span_id, wake_up_span_id, \
+                     started_at, recorded_at, step_seq, segment, span_id, wake_up_span_id, \
                      kind, state, retention_class_id, static_input, hook_target_ids \
                  ) VALUES ( \
                      $1, $2, $3, \
-                     $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
+                     $4, $4, $5, $6, horsies.horsies_step_span_id($1, $5), horsies.horsies_active_wake_up_span_id($1, $7), \
                      4::smallint, 3::smallint, $7, $8, $9 \
                  )",
                 self.leaves.steps_leaf
@@ -2544,6 +2545,7 @@ impl DurableContext {
                 DurableStepKind::ChildWorkflow,
                 step_seq,
                 DurableStepState::Started,
+                db_now,
                 deadline,
             )
             .await?;
@@ -2708,10 +2710,10 @@ impl DurableContext {
                 let rank = run.next_ended_rank;
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
-                         workflow_run_id, input_digest, due_at, started_at, ended_at, \
+                         workflow_run_id, input_digest, due_at, started_at, ended_at, recorded_at, \
                          step_seq, ended_rank, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                      ) VALUES ( \
-                         $1, $2, $3, $4, $4, \
+                         $1, $2, $3, $4, $4, $4, \
                          $5, $6, $7, horsies.horsies_step_span_id($1, $5), 5::smallint, 4::smallint, $8, horsies.horsies_active_wake_up_span_id($1, $8) \
                      )",
                     self.leaves.steps_leaf
@@ -2767,6 +2769,7 @@ impl DurableContext {
                     DurableStepKind::Sleep,
                     step_seq,
                     DurableStepState::Succeeded,
+                    db_now,
                     deadline,
                 )
                 .await?;
@@ -2796,10 +2799,10 @@ impl DurableContext {
 
             let ins_sql = format!(
                 "INSERT INTO horsies.{} ( \
-                     workflow_run_id, input_digest, due_at, started_at, \
+                     workflow_run_id, input_digest, due_at, started_at, recorded_at, \
                      step_seq, segment, span_id, kind, state, retention_class_id, wake_up_span_id \
                  ) VALUES ( \
-                     $1, $2, $3, $4, \
+                     $1, $2, $3, $4, $4, \
                      $5, $6, horsies.horsies_step_span_id($1, $5), 5::smallint, 3::smallint, $7, horsies.horsies_active_wake_up_span_id($1, $7) \
                  )",
                 self.leaves.steps_leaf
@@ -2868,6 +2871,7 @@ impl DurableContext {
                 DurableStepKind::Sleep,
                 step_seq,
                 DurableStepState::Started,
+                db_now,
                 deadline,
             )
             .await?;
@@ -3120,6 +3124,7 @@ impl DurableContext {
                         DurableStepKind::Sleep,
                         sseq,
                         DurableStepState::Cancelled,
+                        db_now,
                         deadline,
                     )
                     .await?;
@@ -3208,7 +3213,7 @@ impl DurableContext {
                         self.log,
                         Some(self.codec.as_ref()),
                         &cancel_items,
-                        EndBatchOptions::default(),
+                        EndBatchOptions::of_run_locked_at(db_now),
                         deadline,
                     )
                     .await
@@ -3317,10 +3322,10 @@ impl DurableContext {
                 run.next_ended_rank += 1;
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
-                         workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
+                         workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
-                         $1, $2, $2, $3, $4, $5, \
+                         $1, $2, $2, $2, $3, $4, $5, \
                          0, horsies.horsies_step_span_id($1, $3), 15::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
@@ -3356,6 +3361,7 @@ impl DurableContext {
                     DurableStepKind::StopSteps,
                     step_seq,
                     DurableStepState::Succeeded,
+                    db_now,
                     deadline,
                 )
                 .await?;
@@ -3415,10 +3421,10 @@ impl DurableContext {
                 run.open_steps += 1;
                 let ins_sql = format!(
                     "INSERT INTO horsies.{} ( \
-                         workflow_run_id, started_at, step_seq, segment, \
+                         workflow_run_id, started_at, recorded_at, step_seq, segment, \
                          remaining_members, span_id, kind, state, retention_class_id, wait_member_step_seqs, wake_up_span_id \
                      ) VALUES ( \
-                         $1, $2, $3, $4, \
+                         $1, $2, $2, $3, $4, \
                          $5, horsies.horsies_step_span_id($1, $3), 15::smallint, 3::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                      )",
                     self.leaves.steps_leaf
@@ -3454,6 +3460,7 @@ impl DurableContext {
                     DurableStepKind::StopSteps,
                     step_seq,
                     DurableStepState::Started,
+                    db_now,
                     deadline,
                 )
                 .await?;
@@ -4579,14 +4586,15 @@ impl DurableContext {
     // --- internal context helpers ---
 
     /// Writes the step change event of the step `step_seq` of kind `kind` that
-    /// this call's transaction `tx` wrote in the state `state_after`. A step
-    /// whose task run carries its state writes none.
+    /// this call's transaction `tx` wrote in the state `state_after` at the
+    /// time `at`. A step whose task run carries its state writes none.
     pub(super) async fn record_step_change_in(
         &self,
         tx: &mut Transaction<'_>,
         kind: DurableStepKind,
         step_seq: i32,
         state_after: DurableStepState,
+        at: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         record_durable_step_change_in(
@@ -4600,6 +4608,7 @@ impl DurableContext {
             kind,
             step_seq,
             state_after,
+            at,
             deadline,
         )
         .await
@@ -4802,11 +4811,11 @@ impl DurableContext {
         let ins_step_sql = format!(
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
-                 started_at, ended_at, step_seq, ended_rank, segment, \
+                 started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                  span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
              ) VALUES ( \
                  $1, $2, $3, $4, \
-                 $5, $5, $6, $7, $8, \
+                 $5, $5, $5, $6, $7, $8, \
                  horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
              )",
             self.leaves.steps_leaf
@@ -4896,7 +4905,7 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        self.record_step_change_in(tx, kind, step_seq, DurableStepState::Failed, deadline)
+        self.record_step_change_in(tx, kind, step_seq, DurableStepState::Failed, now, deadline)
             .await?;
         Ok(())
     }
@@ -4943,10 +4952,10 @@ impl DurableContext {
                 Ok(stored_bytes) => {
                     let ins_step_sql = format!(
                         "INSERT INTO horsies.{} ( \
-                             workflow_run_id, started_at, ended_at, step_seq, ended_rank, segment, \
+                             workflow_run_id, started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
                              span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
                          ) VALUES ( \
-                             $1, $2, $2, $3, $4, $5, \
+                             $1, $2, $2, $2, $3, $4, $5, \
                              horsies.horsies_step_span_id($1, $3), 9::smallint, 4::smallint, $6, $7, horsies.horsies_active_wake_up_span_id($1, $6) \
                          )",
                         self.leaves.steps_leaf
@@ -5031,6 +5040,7 @@ impl DurableContext {
                         DurableStepKind::RecordedValue,
                         step_seq,
                         DurableStepState::Succeeded,
+                        db_now,
                         deadline,
                     )
                     .await?;
@@ -5417,6 +5427,7 @@ where
         phase1_steps_recorded,
         step_hooks: _,
         open_with_work: _,
+        reconciled_at: _,
     } = match phase1 {
         Phase1Result::Ready(out) => *out,
         Phase1Result::LostClaim => {
@@ -6348,6 +6359,7 @@ async fn settle_durable_terminal_return(
                     .value(&payload)
                     .value(&None::<String>)
                     .value(&None::<Vec<u8>>)
+                    .value(&None::<DateTime<Utc>>)
                     .finish(),
                 deadline,
             )
@@ -6675,6 +6687,7 @@ async fn drive_ending_drain(
                             step.kind,
                             step.step_seq,
                             DurableStepState::Cancelled,
+                            db_now,
                             deadline,
                         )
                         .await?;
@@ -6755,6 +6768,7 @@ async fn drive_ending_drain(
                                         DurableStepKind::ChildWorkflow,
                                         step.step_seq,
                                         DurableStepState::Released,
+                                        db_now,
                                         deadline,
                                     )
                                     .await?;
@@ -6901,7 +6915,7 @@ async fn drive_ending_drain(
                         log,
                         Some(codec),
                         &cancel_items,
-                        EndBatchOptions::default(),
+                        EndBatchOptions::of_run_locked_at(db_now),
                         deadline,
                     )
                     .await

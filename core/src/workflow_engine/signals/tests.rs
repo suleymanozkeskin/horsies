@@ -368,7 +368,7 @@ async fn a_graph_signal_wait_is_delivered_a_sent_signal_and_a_graph_run_refuses_
     );
 }
 
-fn end_command(h: &GraphTestHarness, run: Uuid, window: Duration) -> EndRequestCommand {
+pub(super) fn end_command(h: &GraphTestHarness, run: Uuid, window: Duration) -> EndRequestCommand {
     EndRequestCommand {
         target: at(h, run),
         window,

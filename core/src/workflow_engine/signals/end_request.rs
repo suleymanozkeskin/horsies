@@ -40,6 +40,7 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::engine_clock::read_run_locked_clock_in;
 use crate::workflow_engine::signals::apply::{
     apply_signal_locked_in_tx, wait_for_replication, SignalApplyOutcome,
 };
@@ -641,10 +642,11 @@ async fn write_end_window(
         }
     })?;
     let window_micros = window.num_microseconds().unwrap_or(i64::MAX);
+    let requested_at = read_run_locked_clock_in(tx, log, deadline).await?;
     let sql = format!(
-        "UPDATE horsies.{} SET end_window_ends_at = horsies.horsies_now() + $3 * interval '1 microsecond' \
+        "UPDATE horsies.{} SET end_window_ends_at = $3::timestamptz + $4 * interval '1 microsecond' \
          WHERE id = $1 AND retention_class_id = $2 AND state = 1 AND end_window_ends_at IS NULL \
-         RETURNING horsies.horsies_now() AS requested_at, end_window_ends_at",
+         RETURNING end_window_ends_at",
         leaves.run
     );
     let rows = query_unnamed_in(
@@ -655,11 +657,13 @@ async fn write_end_window(
         &[
             ParameterType::Uuid,
             ParameterType::Int2,
+            ParameterType::Timestamptz,
             ParameterType::Int8,
         ],
         &[
             &command.target.workflow_run_id,
             &command.target.retention_class_id,
+            &requested_at,
             &window_micros,
         ],
         deadline,
@@ -680,7 +684,7 @@ async fn write_end_window(
             })
     };
     Ok(EndRequested {
-        requested_at: column_of("requested_at").map_err(BrokerError::from)?,
+        requested_at,
         window_ends_at: column_of("end_window_ends_at").map_err(BrokerError::from)?,
         command_id: command.command_id,
         reason: command.operator_reason.clone(),

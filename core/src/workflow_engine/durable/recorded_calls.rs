@@ -449,7 +449,7 @@ impl DurableContext {
         let meta = DurableStepMetadata::for_target(write.target_text.clone());
         self.insert_recorded_step_row(tx, write, state, rank, &meta, deadline)
             .await?;
-        self.record_step_change_in(tx, write.kind, write.step_seq, state, deadline)
+        self.record_step_change_in(tx, write.kind, write.step_seq, state, write.now, deadline)
             .await?;
         self.insert_recorded_outcome_in_tx(
             tx,
@@ -485,9 +485,9 @@ impl DurableContext {
         let step_sql = format!(
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, step_seq, retention_class_id, span_id, kind, state, segment, input_digest, \
-                 target_workflow_run_id, started_at, ended_at, ended_rank, static_input, task_run_id, \
+                 target_workflow_run_id, started_at, ended_at, recorded_at, ended_rank, static_input, task_run_id, \
                  wake_up_span_id \
-             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, horsies.horsies_active_wake_up_span_id($1, $3))",
+             ) VALUES ($1, $2, $3, horsies.horsies_step_span_id($1, $2), $4, $5, $6, $7, $8, $9, $9, $9, $10, $11, $12, horsies.horsies_active_wake_up_span_id($1, $3))",
             self.leaves.steps_leaf
         );
         query_unnamed_in(

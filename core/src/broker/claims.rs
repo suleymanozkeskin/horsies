@@ -188,6 +188,8 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// Parks a claimed step attempt whose workflow run is stopped. The begin holds
+/// `S(R)` of the run, so the time is read under the lock.
 static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_park_claimed_attempt",
     "WITH prev AS ( \
@@ -202,7 +204,7 @@ static PARK_CLAIMED_ATTEMPT: TypedStatement = TypedStatement::new(
      parked AS ( \
          UPDATE horsies.horsies_attempt_queue q \
          SET state = 4, \
-             parked_at = horsies.horsies_now(), \
+             parked_at = horsies.horsies_clock_timestamp(), \
              worker_id = NULL, \
              claim_generation = NULL, \
              claimed_at = NULL, \
@@ -2399,13 +2401,14 @@ const BEGIN_UPDATE_STEPS_STATEMENT: &str = "claims_begin_update_batch_steps";
 
 /// The batch update of the step attempts of one workflow run leaf: as
 /// [`BEGIN_UPDATE_BATCH`], and only for an owning workflow run in state 1
-/// (active). The state is read in the update, under the `S(R)` locks that the
-/// transaction holds.
+/// (active). The state and the begin time are read in the update, under the
+/// `S(R)` locks that the transaction holds: a begin that waited for a resume
+/// begins after it.
 fn begin_update_steps_sql(workflow_runs_leaf: &str) -> String {
     format!(
         "UPDATE horsies.horsies_attempt_queue e \
          SET state = 3, \
-             begun_at = greatest(horsies.horsies_now(), e.claimed_at), \
+             begun_at = greatest(horsies.horsies_clock_timestamp(), e.claimed_at), \
              deadline = CASE WHEN b.clear_deadline THEN NULL ELSE e.deadline END \
          FROM unnest($1::uuid[], $2::bigint[], $3::boolean[]) \
               AS b(task_run_id, claim_generation, clear_deadline) \

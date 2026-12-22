@@ -47,6 +47,9 @@ pub(super) struct Phase1Output {
     /// hooks; the hooks of those that phase 1 ended start before its commit.
     pub(super) step_hooks: StepHookPlan,
     pub(super) open_with_work: BTreeSet<i32>,
+    /// The time that phase 1 read under the run lock: the time of every row of
+    /// its transaction, the started hooks too.
+    pub(super) reconciled_at: DateTime<Utc>,
 }
 
 /// The facts that phase 1 reads and does not change.
@@ -112,10 +115,9 @@ pub(super) async fn start_phase1_step_hooks_in(
     if ended.is_empty() {
         return Ok(());
     }
-    let (now, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let _reports = out
         .step_hooks
-        .start_for_ended_in(tx, log, &ended, now, deadline)
+        .start_for_ended_in(tx, log, &ended, out.reconciled_at, deadline)
         .await?;
     Ok(())
 }
@@ -138,7 +140,7 @@ pub(super) async fn phase1_reconcile_in_tx(
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
-    let defect = recover_lost_inline_steps(tx, input, &mut loaded.state).await?;
+    let defect = recover_lost_inline_steps(tx, input, cx.db_now, &mut loaded.state).await?;
     if defect.is_some() {
         return finish_phase1(tx, &cx, *loaded, defect).await;
     }
@@ -287,11 +289,13 @@ async fn read_version_meta_of(
     }))
 }
 
-/// Recovers the stale inline step attempts (`ended_by = 2`). Gives the
-/// generation of a wake-up whose end was not recorded, when one is found.
+/// Recovers the stale inline step attempts (`ended_by = 2`), ended at
+/// `db_now`. Gives the generation of a wake-up whose end was not recorded, when
+/// one is found.
 async fn recover_lost_inline_steps(
     tx: &mut Transaction<'_>,
     input: &Phase1Input<'_>,
+    db_now: DateTime<Utc>,
     state: &mut Phase1State,
 ) -> Result<Option<QuarantineDetail>, BrokerError> {
     let Phase1Input {
@@ -306,6 +310,7 @@ async fn recover_lost_inline_steps(
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
         current_claim_generation: begun.claim_generation,
+        recovered_at: db_now,
         leaves: LostInlineLeaves {
             run: &leaves.run_leaf,
             steps: &leaves.steps_leaf,
@@ -380,6 +385,7 @@ async fn finish_phase1(
         phase1_steps_recorded: state.phase1_steps_recorded,
         step_hooks,
         open_with_work,
+        reconciled_at: cx.db_now,
     })))
 }
 
@@ -981,6 +987,7 @@ async fn end_step_from_inbox(
         state.steps[idx].kind,
         sseq,
         new_state,
+        cx.db_now,
         cx.deadline,
     )
     .await?;
@@ -1289,6 +1296,7 @@ async fn enter_ending_by_command(
                 .value(&None::<Vec<u8>>)
                 .value(&None::<String>)
                 .value(&None::<Vec<u8>>)
+                .value(&cx.db_now)
                 .finish(),
             cx.deadline,
         )
@@ -1386,6 +1394,7 @@ async fn enter_ending_at_end_window(
             .value(&None::<Vec<u8>>)
             .value(&None::<String>)
             .value(&None::<Vec<u8>>)
+            .value(&cx.db_now)
             .finish(),
         cx.deadline,
     )
@@ -1508,6 +1517,7 @@ async fn complete_due_sleep(
         DurableStepKind::Sleep,
         wseq,
         DurableStepState::Succeeded,
+        cx.db_now,
         cx.deadline,
     )
     .await?;
@@ -1627,6 +1637,7 @@ async fn complete_stop_steps(
         DurableStepKind::StopSteps,
         wseq,
         DurableStepState::Succeeded,
+        cx.db_now,
         cx.deadline,
     )
     .await?;

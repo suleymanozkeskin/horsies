@@ -6,7 +6,7 @@
 //! lock and lock X(R) (`horsies_quarantine_workflow_run`):
 //! - the run row facts: the stopped state, the reason, the detail, the
 //!   quarantine id (the seq of the typed "quarantined" event) and the
-//!   quarantine time (`horsies_now()` of the transaction: the order key of the
+//!   quarantine time (read under the run's lock: the order key of the
 //!   quarantine list);
 //! - the typed event (kind 2, code the reason, data the event form of the
 //!   detail) and its feed row;
@@ -247,8 +247,8 @@ pub struct QuarantineRequest<'a> {
     pub steps_recorded: i32,
 }
 
-/// The current quarantine of a run: its id and its time (`horsies_now()` of
-/// the transaction that wrote it).
+/// The current quarantine of a run: its id and its time (read under the run's
+/// lock by the transaction that wrote it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurrentQuarantine {
     pub state: QuarantinedState,
