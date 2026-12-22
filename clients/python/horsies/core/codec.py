@@ -524,6 +524,24 @@ def _undeclared_members(declared: Sequence[str], present: Mapping[str, object]) 
     return [name for name in present if name not in declared]
 
 
+# SAFETY: `value` is a user value of any type; the function reads members of a dataclass instance and of a pydantic model instance only.
+def undeclared_member(value: object) -> str | None:
+    """The first member of a record that the type of the record does not name, or `None`: an attribute set after
+    construction, or an extra member of a model that allows them. The wire form holds the named members only, so a write of
+    the record would drop it."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        names = [f.name for f in dataclasses.fields(value)]
+        # SAFETY: an instance `__dict__` maps member names (text) to values.
+        extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
+        return extra[0] if extra else None
+    if _is_pydantic_model_instance(value):
+        # SAFETY: `model_extra` of a pydantic model instance maps the names of its extra members (text) to their values, or is `None` when the model keeps none.
+        extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
+        extra = [*extra_members, *_undeclared_members([*type(value).model_fields, *extra_members], vars(value))]
+        return extra[0] if extra else None
+    return None
+
+
 # SAFETY: `value` is a user value of any type: the function checks its type with `isinstance` and returns `Err(TypeCannotCrossWire)` for a type that has no wire form.
 def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[EncodeFailure]:
     if isinstance(value, (TaskRunId, WorkflowRunId, QuarantineId, WorkerId, FeedPosition, ChangeToken, PageCursor)):
@@ -574,23 +592,15 @@ def _convert_compound_to_json(value: object, *, depth: int) -> Ok[object] | Err[
     if isinstance(value, NotCompleted):
         # SAFETY: `isinstance(value, NotCompleted)` above; its reason type is checked inside `_not_completed_to_json`.
         return _not_completed_to_json(cast('NotCompleted[RunEndReason]', value).reason, depth=depth + 1)
+    undeclared = undeclared_member(value)
+    if undeclared is not None:
+        return Err(MemberNotInType(undeclared))
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        names = [f.name for f in dataclasses.fields(value)]
-        # SAFETY: an instance `__dict__` maps member names (text) to values.
-        extra = _undeclared_members(names, cast('Mapping[str, object]', getattr(value, '__dict__', {})))
-        if extra:
-            return Err(MemberNotInType(extra[0]))
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that `dataclasses.fields` returned
-        return _native_fields({name: getattr(value, name) for name in names}, depth=depth)
+        return _native_fields({f.name: getattr(value, f.name) for f in dataclasses.fields(value)}, depth=depth)
     if _is_pydantic_model_instance(value):
-        fields_dict = type(value).model_fields
-        # SAFETY: `model_extra` of a pydantic model instance maps the names of its extra members (text) to their values, or is `None` when the model keeps none.
-        extra_members = cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}
-        extra = [*extra_members, *_undeclared_members([*fields_dict, *extra_members], vars(value))]
-        if extra:
-            return Err(MemberNotInType(extra[0]))
         # kein-slop: ignore[no-dynamic-getattr] -- each field is read by the name that the model declares in `model_fields`
-        return _native_fields({name: getattr(value, name) for name in fields_dict}, depth=depth)
+        return _native_fields({name: getattr(value, name) for name in type(value).model_fields}, depth=depth)
     return Err(TypeCannotCrossWire(type(value).__name__))
 
 

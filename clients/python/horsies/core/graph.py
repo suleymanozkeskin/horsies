@@ -24,7 +24,9 @@ from horsies.core.codec import (
     NodeBindingPlaceholder,
     encode_value,
     to_json_native,
+    undeclared_member,
 )
+from horsies.core.codec_failures import MemberNotInType
 
 if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
@@ -279,6 +281,11 @@ class GraphBuildState:
         keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
         key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
 
+        undeclared = undeclared_member(input_val)
+        if undeclared is not None:
+            raise HorsiesDefect(
+                'GraphBuilder', f'the input of a node cannot be encoded: {MemberNotInType(undeclared).message}'
+            )
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
