@@ -10,7 +10,7 @@ use horsies_core::client::{
     AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
     ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
     OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
     RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
@@ -20,7 +20,7 @@ use horsies_core::manifest::core_database_url;
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use serde::Deserialize;
 
-use crate::child::exit::child_process_exit;
+use crate::process_core::worker_end::self_stop_exit;
 
 #[derive(Debug, Deserialize)]
 pub struct ClientConfigDto {
@@ -183,9 +183,6 @@ fn convert_client_config(
         true => SendsAndStarts::Allowed,
         false => SendsAndStarts::TurnedOff,
     };
-    // JavaScript parent processes use standard exit; child processes override
-    // via `ChildApp::exit` (`child_process_exit()`).
-    let _ = child_process_exit;
     Ok(ClientConfigData {
         database,
         app_databases,
@@ -194,7 +191,7 @@ fn convert_client_config(
         telemetry,
         codec,
         sends_and_starts,
-        process_exit: ProcessExit::Standard,
+        process_exit: self_stop_exit(),
         give_up_after: match dto.give_up_after_micros {
             Some(micros) => horsies_core::client::GiveUpAfter::from_micros(micros),
             None => horsies_core::client::GiveUpAfter::default(),
@@ -398,6 +395,8 @@ fn convert_telemetry_settings(dto: TelemetryDto) -> Result<TelemetrySettings, St
 
 #[cfg(test)]
 mod tests {
+    use horsies_core::client::{ExitDrain, ProcessExit};
+
     use super::*;
 
     #[test]
@@ -427,6 +426,11 @@ mod tests {
             parsed.give_up_after,
             horsies_core::client::GiveUpAfter::default()
         );
+        // A worker that stops itself writes its log, then ends its process.
+        assert!(matches!(
+            parsed.process_exit,
+            ProcessExit::Immediate(ExitDrain::WithHost(_))
+        ));
     }
 
     #[test]

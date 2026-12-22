@@ -5,8 +5,12 @@ import path from "node:path";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
 
-/** The node flags that run code that is not a file: a child cannot start the same code again. */
-const NODE_FLAGS_OF_INLINE_ENTRY: readonly string[] = ["-e", "--eval", "-p", "--print", "-i", "--interactive"];
+/** The flags of a runtime that run code that is not a file: a child cannot start the same code again. By the launcher
+ * flag of the runtime: Node (`--import`) and Bun (`--preload`), where `-i` installs missing packages. */
+const FLAGS_OF_INLINE_ENTRY: Readonly<Record<ProcessCommand["launcher"]["flag"], readonly string[]>> = {
+  "--import": ["-e", "--eval", "-p", "--print", "-i", "--interactive"],
+  "--preload": ["-e", "--eval", "-p", "--print"],
+};
 
 /** The extensions that the runtime tries when the entry path names no file. */
 const ENTRY_EXTENSIONS: readonly string[] = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"];
@@ -71,7 +75,8 @@ function notRerunnable(cause: NotRerunnableCause, detail: string): WorkerEntry {
  * entry; starts nothing.
  */
 export function workerEntryOf(command: ProcessCommand): WorkerEntry {
-  const inlineFlag = command.execArgv.find((flag) => NODE_FLAGS_OF_INLINE_ENTRY.includes(flag.split("=")[0] ?? flag));
+  const inlineFlags = FLAGS_OF_INLINE_ENTRY[command.launcher.flag];
+  const inlineFlag = command.execArgv.find((flag) => inlineFlags.includes(flag.split("=")[0] ?? flag));
 
   if (inlineFlag !== undefined) {
     return notRerunnable("INLINE_CODE", `the process runs inline code (${inlineFlag}); a child has no script to run`);

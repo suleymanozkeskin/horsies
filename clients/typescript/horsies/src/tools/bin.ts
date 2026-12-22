@@ -4,6 +4,10 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
+import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
+import type { EndLimits } from "../engine/process_end.ts";
+import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault, ReportProblem } from "./check-exit.ts";
@@ -12,7 +16,7 @@ import type { Definitions, FeedEvent, Horsies, LogFormat, ValueCodec } from "../
 
 type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
-const NO_CHILD_PARTS: ChildPartsOfApp = {};
+const NO_CHILD_PARTS: ChildPartsOfApp = { noticeHandlers: undefined, valueCodec: undefined, childProcessStart: undefined, logs: undefined };
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
@@ -32,6 +36,26 @@ function childPartsOfApp(app: Horsies): ChildPartsOfApp {
     valueCodec: hidden._valueCodec,
     childProcessStart: hidden._childProcessStart,
     logs: hidden._logs,
+  };
+}
+
+/** How a command ended: its exit status, and how long its process may stay for what the module of the user left open. */
+interface CommandEnd {
+  readonly exitStatus: number;
+  readonly limits: EndLimits;
+}
+
+/** The end of the worker command after the worker of `app` stopped. `cleanupMayRun`: a signal stopped it, and the module
+ * listens to the signals that stop a worker. */
+function endOfStoppedWorker(app: Horsies, cleanupMayRun: boolean): CommandEnd {
+  // SAFETY: `Horsies.create` defines this member, not enumerable, on every app it returns. It is absent when the
+  // configuration names no limit.
+  const { _shutdownWaitLimit: named } = app as Horsies & { readonly _shutdownWaitLimit?: Duration | undefined };
+  const limit = named ?? Duration.seconds(CLIENT_DEFAULTS.worker.shutdownWaitLimitSeconds);
+
+  return {
+    exitStatus: 0,
+    limits: limitsOfWorker(limit.microseconds / MICROS_PER_MILLISECOND, cleanupMayRun),
   };
 }
 
@@ -125,6 +149,9 @@ function writeReport(report: RenderedCheckReport): number {
 /** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
 const MODULE_IMPORT_FAILED_EXIT_STATUS = 6;
 
+/** The exit status of a child that cannot serve, when its failure was reported before. */
+const CHILD_NOT_SERVED_EXIT_STATUS = 1;
+
 /** The exit statuses of `WorkerExitCode`, by its names. */
 const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
 const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
@@ -215,7 +242,8 @@ async function runLiveCheck(
   }
 }
 
-async function run(): Promise<number> {
+/** Runs the command of the arguments. Gives its exit status; the worker command gives its whole end after a stop. */
+async function run(): Promise<number | CommandEnd> {
   const args = process.argv.slice(2);
   const command = args[0];
 
@@ -263,31 +291,46 @@ async function run(): Promise<number> {
       return 2;
     }
 
-    const mod = await importUserModule(modulePath);
+    const { reportRefusedAtBoot, reportThrownAtBoot } = await import("../engine/child_boot_failure.ts");
+    const child = { socketFd: childMode.socketFd, workerPid: childMode.workerPid };
+    let mod: Record<string, unknown>;
+
+    try {
+      mod = await importUserModule(modulePath);
+    } catch (error) {
+      return reportThrownAtBoot(child, error instanceof Error ? error : String(error)) ?? CHILD_NOT_SERVED_EXIT_STATUS;
+    }
+
     const definitions = findExport<Definitions>(mod, ["definitions", "default"]);
     const appEntry = findExportWithName<Horsies>(mod, ["app", "default"]);
     const app = appEntry?.value;
     const childParts = app === undefined ? NO_CHILD_PARTS : childPartsOfApp(app);
 
     if (definitions === undefined) {
-      process.stderr.write(`horsies child process: no 'definitions' export found in ${modulePath}\n`);
-
-      return 2;
+      return reportRefusedAtBoot(child, "MissingExport", `no 'definitions' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
 
     if (appEntry === undefined) {
-      process.stderr.write(`horsies child process: no 'app' export found in ${modulePath}\n`);
-
-      return 2;
+      return reportRefusedAtBoot(child, "MissingExport", `no 'app' export found in ${modulePath}`) ?? CHILD_NOT_SERVED_EXIT_STATUS;
     }
 
-    return await serveChildProcess({
-      socketFd: childMode.socketFd,
-      workerPid: childMode.workerPid,
-      definitions,
-      ...childParts,
-      seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: appEntry.name },
-    });
+    try {
+      return await serveChildProcess({
+        ...child,
+        definitions,
+        ...childParts,
+        seatTarget: { kind: "MODULE_APP", modulePath: path.resolve(modulePath), appName: appEntry.name },
+      });
+    } catch (error) {
+      const exitStatus = reportThrownAtBoot(child, error instanceof Error ? error : String(error));
+
+      // Once the child host runs, there is nothing to report at boot: the error is a defect of the running child.
+      if (exitStatus === undefined) {
+        throw error;
+      }
+
+      return exitStatus;
+    }
   }
 
   const parsed = parseCommandArguments(args.slice(1), command === "check" ? ["--live"] : []);
@@ -366,6 +409,7 @@ async function run(): Promise<number> {
       return 2;
     }
 
+    const listenedBefore = moduleListensToStopSignals();
     const result = await app.serve();
 
     switch (result.kind) {
@@ -374,7 +418,7 @@ async function run(): Promise<number> {
 
         return workerExitStatusOf(result.error);
       case "OK":
-        return 0;
+        return endOfStoppedWorker(app, result.value.cause === "STOP_SIGNAL" && (listenedBefore || moduleListensToStopSignals()));
       default:
         return result satisfies never;
     }
@@ -385,11 +429,18 @@ async function run(): Promise<number> {
   return exits.usageInvalid;
 }
 
+/** The limits of this process when `run` gives an exit status only. A child has the arguments of the worker command. */
+const LIMITS_OF_COMMAND = process.argv[2] === "check" ? LIMITS_OF_CHECK : LIMITS_WITHOUT_STOP;
+
 run()
-  .then((code) => {
-    process.exitCode = code;
+  .then((ended) => {
+    if (typeof ended === "number") {
+      endProcess(ended, LIMITS_OF_COMMAND);
+    } else {
+      endProcess(ended.exitStatus, ended.limits);
+    }
   })
   .catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    endProcess(1, LIMITS_OF_COMMAND);
   });

@@ -48,6 +48,19 @@ describe("workerEntryOf", () => {
     });
   }
 
+  test("the auto-install flag of bun (-i) is no inline code: the child runs it again", () => {
+    const launcher = { flag: "--preload", file: "/launcher.ts" } as const;
+    const entry = workerEntryOf(command({ launcher, execPath: "/usr/bin/bun", execArgv: ["-i"], argv: ["/usr/bin/bun", THIS_FILE] }));
+
+    assert.deepEqual(entry, { kind: "RERUNNABLE", program: "/usr/bin/bun", args: ["-i", "--preload", "/launcher.ts", THIS_FILE, "--horsies-child"] });
+  });
+
+  test("the interactive flag of node (-i) is refused as INLINE_CODE", () => {
+    const entry = workerEntryOf(command({ execArgv: ["-i"] }));
+
+    assert.equal(entry.kind === "NOT_RERUNNABLE" ? entry.cause : entry.kind, "INLINE_CODE");
+  });
+
   test("the launcher of a worker that is itself a child is not put in twice", () => {
     const entry = workerEntryOf(command({ execArgv: ["--import", "file:///launcher.ts", "--max-old-space-size=321"] }));
 

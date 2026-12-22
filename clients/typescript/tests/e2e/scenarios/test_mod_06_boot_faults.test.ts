@@ -163,6 +163,13 @@ async function sendFaultPair(
   return { pair, worker };
 }
 
+/** The log lines of the failed boots of slot 0 whose cause can clear: each names the cause and the counted attempts. */
+function slotDownLines(worker: harness.WorkerProcess): string[] {
+  return workerLines(worker)
+    .map(logMessage)
+    .filter((line) => line.startsWith("Slot 0 is down:"));
+}
+
 describe("MOD-06 boot faults", () => {
   for (const mode of MODES) {
     test(`mod_06_boot_faults_cost_no_attempt_and_a_worker_whose_children_cannot_boot_stops_before_any_claim [${mode}]`, async () => {
@@ -213,14 +220,13 @@ describe("MOD-06 boot faults", () => {
             assert.ok(started.worker.alive(), `loop1: the worker stopped: ${workerLines(started.worker).join("\n")}`);
             assert.equal(readFileSync(budget, "ascii"), "0", "loop1: the loop did not fail");
 
-            const failed = workerLines(started.worker)
-              .map(logMessage)
-              .filter((line) => line.startsWith("Child boot attempt"));
+            const failed = slotDownLines(started.worker);
 
             assert.equal(failed.length, 1, JSON.stringify(failed));
+            const line = helpersH.must(failed[0], "loop1: missing boot failure line");
+
             assert.ok(
-              helpersH.must(failed[0], "loop1: missing boot failure line")
-                .startsWith(`Child boot attempt 1/${String(CHILD_BOOT_ATTEMPTS)} failed on slot 0`),
+              line.includes("EMFILE") && line.includes(`counted attempts: 1/${String(CHILD_BOOT_ATTEMPTS)}`),
               JSON.stringify(failed),
             );
             await helpersJ.drainWorker(started.worker);
@@ -248,16 +254,14 @@ describe("MOD-06 boot faults", () => {
             const refusal = `horsies worker refused [CHILD_BOOT_ATTEMPTS_EXHAUSTED]: ${String(CHILD_BOOT_ATTEMPTS)} child boot attempts failed`;
 
             assert.ok(lines.some((line) => line.startsWith(refusal)), lines.join("\n"));
-            const boots = lines.filter((line) => line.startsWith("Child boot attempt"));
+            const boots = slotDownLines(started.worker);
 
             assert.deepEqual(
-              boots.map((line) => line.split(" failed")[0]),
-              Array.from(
-                { length: CHILD_BOOT_ATTEMPTS },
-                (_, index) => `Child boot attempt ${String(index + 1)}/${String(CHILD_BOOT_ATTEMPTS)}`,
-              ),
+              boots.map((line) => line.split("counted attempts: ")[1]?.split("/")[0]),
+              Array.from({ length: CHILD_BOOT_ATTEMPTS }, (_, index) => String(index + 1)),
               JSON.stringify(boots),
             );
+            assert.ok(boots.every((line) => line.includes("EMFILE")), JSON.stringify(boots));
             assert.equal(
               readFileSync(budget, "ascii"),
               String(EVERY_BOOT_FAILS - CHILD_BOOT_ATTEMPTS),
@@ -336,12 +340,7 @@ describe("MOD-06 boot faults", () => {
   }
 
   for (const mode of MODES) {
-    // Python strict xfail, kept failing in TypeScript for the same limitation: a child whose module import throws
-    // EMFILE ends before it is ready with exit code 1, and the worker reports only `the child ended before it was
-    // ready: child died: exit code 1`; the boot failure line does not name EMFILE or the task event loop (open item:
-    // Python item 7 of items-open-after-train5.md; the lines seen are "Child boot attempt N/3 failed on slot 0: the child
-    // ended before it was ready: child died: exit code 1"; fails 5 of 5 runs).
-    test.failing(`mod_06_a_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause [${mode}]`, async () => {
+    test(`mod_06_a_child_that_cannot_create_its_loop_reports_the_loop_as_the_cause [${mode}]`, async () => {
       await harness.withScenario(`mod06_loop_cause_${mode}`, async ({ workers }) => {
         const locator = `boot_faults:${mode}`;
         const budget = path.join(workers.logFolder, "budget");
@@ -353,9 +352,7 @@ describe("MOD-06 boot faults", () => {
 
         await waitForExit(worker);
 
-        const boots = workerLines(worker)
-          .map(logMessage)
-          .filter((line) => line.startsWith("Child boot attempt"));
+        const boots = slotDownLines(worker);
 
         assert.equal(boots.length, CHILD_BOOT_ATTEMPTS, JSON.stringify(boots));
         const causes = ["EMFILE", "event loop for async tasks"];

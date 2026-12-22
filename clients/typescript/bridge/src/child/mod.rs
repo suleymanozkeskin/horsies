@@ -1,6 +1,8 @@
-//! Child process host entry (`childMode`, `serveChild`), exit backstop,
-//! event-loop watchdog marks, and memory-limit exit.
+//! Child process host entry (`childMode`, `serveChild`), the report of a boot
+//! that failed before the host, exit backstop, event-loop watchdog marks, and
+//! memory-limit exit.
 
+pub mod boot_failure;
 pub mod exit;
 pub mod loop_watch;
 pub mod memory_limit;
@@ -26,6 +28,7 @@ use crate::call::callback::JsCallback;
 use crate::call::guard::sync_call;
 use crate::call::operation::resolve;
 use crate::call::thrown::{Envelope, NativeThrown};
+use crate::child::boot_failure::note_host_started;
 use crate::child::exit::{child_process_exit, hold_socket, spawn_host_thread, FlushBound};
 use crate::child::loop_watch::make_host_loop;
 use crate::logging::bridge::{child_log_setup, started_log};
@@ -122,7 +125,7 @@ pub fn serve_child<'env>(
                 "notice_handler_names provided without noticeHandlerCallback".to_owned()
             })?;
             let cb = Arc::new(
-                JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer, 256>::register(cb_fn)
+                JsCallback::<NativeNoticeInvocation, NativeNoticeAnswer>::register(cb_fn)
                     .map_err(|e| format!("failed to register notice callback: {e}"))?,
             );
             for name in notice_handler_names {
@@ -197,7 +200,10 @@ pub fn serve_child<'env>(
         flush_bound,
         socket_hold,
     ) {
-        Ok(_handle) => Ok(promise),
+        Ok(_handle) => {
+            note_host_started();
+            Ok(promise)
+        }
         Err(err) => Err(napi::Error::new(
             napi::Status::GenericFailure,
             format!("failed to spawn horsies-child-host thread: {err}"),

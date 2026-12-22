@@ -25,16 +25,17 @@ export const DEFAULT_TASKS_SOURCE = [
 
 /**
  * The source of a module for `horsies worker`: `tasksSource` defines `implementations`; the module exports `definitions`
- * and `app` (a worker of one shared async process, its database from HORSIES_CLI_DB_URL).
+ * and `app` (a worker of one shared async process, its database from HORSIES_CLI_DB_URL). `workerOptions`: more options
+ * of the worker, as source text.
  */
-export function workerModuleSource(tasksSource: string): string {
+export function workerModuleSource(tasksSource: string, workerOptions: string = ""): string {
   return [
     `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
     tasksSource,
     `export const definitions = Definitions({ tasks: implementations });`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
-    `  worker: { name: "cli-signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,
+    `  worker: { name: "cli-signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10), ${workerOptions} },`,
     `});`,
     `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
     `export const app = created.value;`,
