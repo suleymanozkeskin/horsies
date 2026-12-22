@@ -136,7 +136,7 @@ async fn scenario(mode: Mode) {
             // The serving client installs the core's log subscriber: a worker writes its boot lines to stderr.
             // guarantee: RR4
             assert!(
-                worker_log.contains("worker child processes ready:"),
+                worker_log.contains("worker boot:"),
                 "{key}: the worker wrote no core log line: {worker_log}"
             );
             match exit {
