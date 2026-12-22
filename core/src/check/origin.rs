@@ -56,7 +56,7 @@ impl CheckProblemCode {
     /// The kind of place that a problem of this code points to. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 154 codes of the closed catalog"
+        reason = "one arm for each of the 155 codes of the closed catalog"
     )]
     pub const fn location_kind(self) -> LocationKind {
         use CheckProblemCode as C;
@@ -169,6 +169,7 @@ impl CheckProblemCode {
             | C::GraphCheckInputDoesNotEncode
             | C::DeclaredErrorIsFinal
             | C::CancelGraceOnBlockingSharedTask
+            | C::OnStopRequestOnSharedTask
             | C::TimeZoneUnknown
             | C::CronExpressionMalformed
             | C::DurationNotWholeSeconds
@@ -222,7 +223,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 154 codes of the closed catalog"
+        reason = "one arm for each of the 155 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -379,6 +380,7 @@ impl CheckProblemCode {
             CheckProblemCode::RecordUnionMembersOverlap => CheckOrigin::Client,
             CheckProblemCode::UnionMembersShareJsonForm => CheckOrigin::Client,
             CheckProblemCode::WaitTargetsNotDeclared => CheckOrigin::Client,
+            CheckProblemCode::OnStopRequestOnSharedTask => CheckOrigin::CoreStatic,
             CheckProblemCode::NameTextInvalid => CheckOrigin::CoreStatic,
         }
     }

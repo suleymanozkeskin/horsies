@@ -3077,6 +3077,32 @@ impl Task for IsolatedLeaveToBodyTask {
     }
 }
 
+struct SharedLeaveToBodyTask;
+#[horsies::task]
+impl Task for SharedLeaveToBodyTask {
+    const NAME: &'static str = "shared_leave_to_body_task";
+    type Input = ();
+    type Output = ();
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, Duration::from_secs(30))
+            .on_stop_request(OnStopRequest::LeaveToBody)
+    }
+    async fn run(_attempt: Attempt, _input: ()) -> Result<(), AttemptStop<NoError>> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_shared_task_that_names_a_stop_request_choice_is_refused() {
+    let err = horsies::check(&Definitions::new().task::<SharedLeaveToBodyTask>())
+        .expect_err("only an isolated task has the choice");
+    assert!(
+        has_code(&err, CheckProblemCode::OnStopRequestOnSharedTask),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
     let defs = Definitions::new()

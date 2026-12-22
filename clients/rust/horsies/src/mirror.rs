@@ -2061,6 +2061,9 @@ pub(crate) fn check_problem_code_to_core(
             horsies_core::check::CheckProblemCode::WaitTargetsNotDeclared
         }
         CheckProblemCode::NameTextInvalid => horsies_core::check::CheckProblemCode::NameTextInvalid,
+        CheckProblemCode::OnStopRequestOnSharedTask => {
+            horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask
+        }
     }
 }
 
@@ -2460,6 +2463,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::NameTextInvalid => {
             Some(CheckProblemCode::NameTextInvalid)
+        }
+        horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask => {
+            Some(CheckProblemCode::OnStopRequestOnSharedTask)
         }
     }
 }

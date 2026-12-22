@@ -148,7 +148,7 @@ impl Task for RenderReport {
   Put blocking work in a `BlockingTask`.
 - Shared thread: a blocking body cannot be cancelled in place. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`OnStopRequest::KillAfterGrace`, the default),
-  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`.
+  or it is left to the body (`OnStopRequest::LeaveToBody`): the body checks `attempt.stop_request()`. A shared task takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `AttemptLostWithSharedChildProcess` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `IsolatedProcesses` group.
   With the default `Retry::none()` the run ends failed.

@@ -195,8 +195,8 @@ describe("check answers for a number that the blueprint cannot hold", () => {
     });
 
   it("a node deadline below zero has the code of a node deadline of zero", () => {
-    assert.deepEqual(deadlineCodes(Duration.seconds(0)), ["VALUE_OUT_OF_BOUND"]);
-    assert.deepEqual(deadlineCodes(Duration.seconds(-5)), ["VALUE_OUT_OF_BOUND"]);
+    assert.deepEqual(deadlineCodes(Duration.seconds(0)), ["DURATION_NOT_ABOVE_ZERO"]);
+    assert.deepEqual(deadlineCodes(Duration.seconds(-5)), ["DURATION_NOT_ABOVE_ZERO"]);
   });
 
   it("the deadline of a node hook below zero has the code of a deadline of zero", () => {

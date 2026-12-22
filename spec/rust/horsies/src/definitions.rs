@@ -796,7 +796,8 @@ impl<D: Task> TaskSpec<D> {
     pub fn cancel_grace(self, grace: Duration) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
-    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
+    /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
@@ -834,6 +835,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     pub fn cancel_grace(self, grace: Duration) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
+    /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }

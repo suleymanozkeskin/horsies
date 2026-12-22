@@ -83,6 +83,17 @@ def test_a_shared_task_with_a_def_body_and_a_cancel_grace_is_refused_because_a_t
     assert 'thread seat, which cannot be cancelled' in problem.detail, problem.detail
 
 
+@pytest.mark.parametrize('choice', list(horsies.OnStopRequest))
+def test_a_shared_task_that_names_a_stop_request_choice_is_refused(choice: horsies.OnStopRequest) -> None:
+    for name, make in (('pu_async_stop', _async_task), ('pu_def_stop', _blocking_task)):
+        created = _create(make(name, on_stop_request=choice))
+        assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
+        (problem,) = created.error.problems
+        assert problem.code is horsies.CheckProblemCode.ON_STOP_REQUEST_ON_SHARED_TASK
+        assert problem.subject.text == f'task {name}'
+    assert isinstance(_create(_async_task('pu_iso_stop', execution=horsies.Execution.ISOLATED, on_stop_request=choice)), horsies.Ok)
+
+
 @pytest.mark.parametrize('execution', [horsies.Execution.SHARED, horsies.Execution.ISOLATED])
 def test_a_task_with_no_timeout_is_a_type_error_that_names_the_argument(execution: horsies.Execution) -> None:
     with pytest.raises(TypeError, match="missing 1 required keyword-only argument: 'timeout'"):

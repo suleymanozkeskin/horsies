@@ -1898,6 +1898,40 @@ rule_case!(
     }
 );
 
+/// The graph of one task node whose first attempt starts within `duration`.
+fn set_node_deadline(f: &mut Fixture, duration: Duration) {
+    let mut only = GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]);
+    if let crate::workflow_engine::graph_runtime::GraphNodeKind::Task(spec) = &mut only.kind {
+        spec.deadline = Some(crate::core::history::enqueue::TaskSendDeadline::AfterDue {
+            duration,
+            scope: crate::core::task::DeadlineScope::BeforeFirstAttempt,
+        });
+    }
+    set_blueprint(
+        f,
+        bp(
+            vec![only],
+            GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        ),
+    );
+}
+
+rule_case!(
+    a_node_deadline_of_zero_is_duration_not_above_zero,
+    DurationNotAboveZero,
+    |f| {
+        set_node_deadline(&mut f, Duration::ZERO);
+    }
+);
+
+rule_case!(
+    a_node_deadline_past_the_time_range_is_value_out_of_bound,
+    ValueOutOfBound,
+    |f| {
+        set_node_deadline(&mut f, Duration::MAX);
+    }
+);
+
 rule_case!(
     an_end_hook_of_a_node_on_an_unlisted_task_is_definition_referenced_not_listed,
     DefinitionReferencedNotListed,
@@ -2957,6 +2991,43 @@ fn an_isolated_task_left_to_its_body_stores_no_cancel_grace() {
         stored_grace_of(DeclaredOnStopRequest::KillAfterGrace),
         DeclaredMicroseconds::Set(1_000_000)
     );
+}
+
+/// Only an isolated task has the choice of its stop request: a shared task that
+/// names one of the two is a problem, and a task that names none is not.
+#[test]
+fn a_stop_request_choice_on_a_shared_task_is_a_problem() {
+    use crate::check::declared::DeclaredOnStopRequest;
+    let problems_of = |mode: ExecutionMode, on_stop: DeclaredOnStopRequest| {
+        let mut fixture = Fixture::clean();
+        fixture.defs.tasks[0] = task("t.a", mode);
+        fixture.declared_edits.push(Box::new(move |declared| {
+            if let DeclaredTaskPlacement::Queued {
+                on_stop_request, ..
+            } = &mut declared.tasks[0].placement
+            {
+                *on_stop_request = on_stop;
+            }
+        }));
+        codes_of(fixture)
+    };
+    let choices = [
+        DeclaredOnStopRequest::KillAfterGrace,
+        DeclaredOnStopRequest::LeaveToBody,
+    ];
+    for mode in [ExecutionMode::SharedAsync, ExecutionMode::SharedThread] {
+        for choice in choices {
+            assert_eq!(
+                problems_of(mode, choice),
+                vec![CheckProblemCode::OnStopRequestOnSharedTask],
+                "{mode:?} {choice:?}"
+            );
+        }
+        assert_eq!(problems_of(mode, DeclaredOnStopRequest::NotSet), Vec::new());
+    }
+    for choice in choices {
+        assert_eq!(problems_of(ExecutionMode::Isolated, choice), Vec::new());
+    }
 }
 
 /// A durable function whose segment limit is outside its bound is one

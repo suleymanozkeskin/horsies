@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all 142 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all 143 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
@@ -151,6 +151,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
         code: NOT_BUILT + '; a schedule pattern that the core cannot read (the palette schedules are daily patterns in UTC)'
         for code in ('CRON_EXPRESSION_MALFORMED', 'DURATION_NOT_WHOLE_SECONDS', 'TIME_ZONE_UNKNOWN')
     },
+    'ON_STOP_REQUEST_ON_SHARED_TASK': NOT_BUILT + '; a shared task that names `on_stop_request` (the types refuse it, the core gives the code)',
     'NEW_SEGMENT_OF_ANOTHER_WORKFLOW': GRAMMAR_HAS_NONE + '`new_segment` (a later grammar extension adds it)',
     'RECORD_FUNCTION_CALLS_HORSIES': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',
     'RECORD_FUNCTION_DOES_IO': GRAMMAR_HAS_NONE + 'a recorded value (`record`; a later grammar extension adds it)',

@@ -686,4 +686,7 @@ pub enum CheckProblemCode {
         remedy = "Change the name to the allowed form; the detail states the rule that it breaks."
     )]
     NameTextInvalid,
+    /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
+    #[code_catalog(remedy = "Remove `on_stop_request`, or run the task isolated.")]
+    OnStopRequestOnSharedTask,
 }

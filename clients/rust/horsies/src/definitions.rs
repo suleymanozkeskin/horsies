@@ -1356,7 +1356,8 @@ impl<D: Task> TaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
-    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
+    /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
         self.draft.on_stop_request_set = true;
@@ -1408,6 +1409,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
+    /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
         self.draft.on_stop_request_set = true;

@@ -94,7 +94,7 @@ List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`.
 
 The timeout is the second argument of `TaskSpec::new` or `BlockingTaskSpec::new`: 1 s to 49.7 days. The worker profile must have a seat group for each mode that its tasks use (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
 
-`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. At its timeout an isolated task gets no stop request: the worker kills its child process at once, with both settings. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+`TaskSpec::cancel_grace(Duration)` sets how long the run has after a stop request. The default is 5 s. A shared async body has the grace to stop before the child drops it. An isolated task with `OnStopRequest::KillAfterGrace` (the default) is killed after the grace; with `OnStopRequest::LeaveToBody` the body reads `attempt.stop_request()` and stops itself. At its timeout an isolated task gets no stop request: the worker kills its child process at once, with both settings. A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A task with `Execution::Shared` takes no `on_stop_request`: `check` refuses it (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
 ```rust
 use std::time::Duration;
