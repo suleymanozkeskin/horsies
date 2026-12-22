@@ -518,17 +518,10 @@ impl DurableContext {
         };
         let recorded = match record {
             TaskCancelRecord::Record(recorded) => recorded,
-            TaskCancelRecord::RowGone => {
-                let gone = TaskRunTarget::NotKnown(target_id);
-                match locate_task_target_in(&mut tx, self.log, gone, deadline).await? {
-                    LocatedTaskTarget::NotFoundAnywhere(reason) => {
-                        RecordedTaskRunCancel::Absent(reason.into())
-                    }
-                    LocatedTaskTarget::Located(_) => {
-                        RecordedTaskRunCancel::Absent(WorkflowAbsenceReason::RunNotFound)
-                    }
-                }
-            }
+            TaskCancelRecord::RowGone => RecordedTaskRunCancel::Absent(
+                self.absence_of_a_gone_run_in(&mut tx, target_id, deadline)
+                    .await?,
+            ),
             TaskCancelRecord::Defer(cause) => {
                 roll_back(tx, deadline).await?;
                 return Err(DurableBodyError::CallDeferred { step_seq, cause });
@@ -546,6 +539,23 @@ impl DurableContext {
         };
         self.finish_recorded_call(tx, write, deadline).await?;
         Ok(recorded)
+    }
+
+    /// Why the task run `target_id` is absent, whose row went away between its look
+    /// and its change.
+    ///
+    /// Errors: a failed statement.
+    async fn absence_of_a_gone_run_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        target_id: Uuid,
+        deadline: WorkDeadline,
+    ) -> Result<WorkflowAbsenceReason, DurableBodyError> {
+        let gone = TaskRunTarget::NotKnown(target_id);
+        match locate_task_target_in(tx, self.log, gone, deadline).await? {
+            LocatedTaskTarget::NotFoundAnywhere(reason) => Ok(reason.into()),
+            LocatedTaskTarget::Located(_) => Ok(WorkflowAbsenceReason::RunNotFound),
+        }
     }
 
     /// The cancel of the task run at `at` as the command of the step `step_seq`.

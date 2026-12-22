@@ -210,7 +210,7 @@ async fn cancel_step_in(
            AND state = $7",
         steps_leaf = begun.steps_leaf,
     );
-    let _changed = execute_unnamed_in(
+    execute_unnamed_in(
         tx,
         log,
         "durable_inline_run_stop_cancel_step",
@@ -254,7 +254,7 @@ async fn close_step_of_run_in(
          WHERE id = $1 AND retention_class_id = $2",
         run_leaf = begun.run_leaf,
     );
-    let _changed = execute_unnamed_in(
+    execute_unnamed_in(
         tx,
         log,
         "durable_inline_run_stop_close_step",
