@@ -50,7 +50,7 @@ rule_files:
 | `HorsiesOldestWaitingTaskTooOld` | The oldest due `WAITING` task of a queue and execution class waits more than 300 s | 5m | warning |
 | `HorsiesTaskFailureRatioHigh` | More than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
 | `HorsiesNoLiveWorker` | The fleet collector reports no live worker | 5m | critical |
-| `HorsiesUnservedClass` | A queue and execution class has `WAITING` tasks or due wake-ups, and no live worker serves it | 5m | critical |
+| `HorsiesUnservedClass` | A queue and execution class has a due `WAITING` task or a due wake-up, and no live worker can claim it | 5m | critical |
 | `HorsiesEventsDropped` | A worker dropped notices in the last 10 minutes | none | warning |
 | `HorsiesTelemetryDown` | Live workers have their metrics endpoint down | 5m | warning |
 | `HorsiesFleetQueryFailed` | The last run of a query of the fleet metrics failed or passed its time limit | 5m | warning |

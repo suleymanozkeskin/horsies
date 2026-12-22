@@ -4,8 +4,8 @@
 //! The read executes as a single autocommit statement on [`CorePool`], so it
 //! observes one consistent database snapshot and one `horsies_now()`. Its
 //! stream part probes the claim index of the attempts or of the wake-ups once
-//! for each route, so its cost follows the number of routes and not the number
-//! of waiting entries.
+//! for each priority of a route, as a claim does, so its cost follows the number
+//! of routes and not the number of waiting entries.
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
@@ -49,6 +49,7 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
            ON w.worker_id = s.worker_id \
           AND w.dead_at IS NULL \
           AND w.stopped_at IS NULL \
+          AND w.drain_requested_at IS NULL \
          WHERE s.snapshot_at >= horsies.horsies_now() - make_interval(secs => $1::double precision) \
          ORDER BY s.snapshot_at DESC \
          LIMIT $2 \
@@ -81,19 +82,31 @@ pub(crate) static CLASS_COVERAGE_STMT: TypedStatement = TypedStatement::new(
          FROM horsies.horsies_claim_routes r \
          WHERE r.kind = 1 \
            AND EXISTS ( \
-               SELECT 1 FROM horsies.horsies_attempt_queue e \
-               WHERE e.route_id = r.route_id \
-                 AND e.claimed_at IS NULL \
-                 AND e.parked_at IS NULL) \
+               SELECT 1 FROM horsies.horsies_route_priorities p \
+               CROSS JOIN LATERAL ( \
+                   SELECT 1 FROM horsies.horsies_attempt_queue e \
+                   WHERE e.route_id = p.route_id \
+                     AND e.priority = p.priority \
+                     AND e.claimed_at IS NULL \
+                     AND e.parked_at IS NULL \
+                     AND e.due_at <= horsies.horsies_now() \
+                   LIMIT 1) due \
+               WHERE p.route_id = r.route_id) \
          UNION \
          SELECT r.queue_id, r.execution_mode \
          FROM horsies.horsies_claim_routes r \
          WHERE r.kind = 2 \
            AND EXISTS ( \
-               SELECT 1 FROM horsies.horsies_wake_up_queue e \
-               WHERE e.route_id = r.route_id \
-                 AND e.claimed_at IS NULL \
-                 AND e.parked_at IS NULL) \
+               SELECT 1 FROM horsies.horsies_route_priorities p \
+               CROSS JOIN LATERAL ( \
+                   SELECT 1 FROM horsies.horsies_wake_up_queue e \
+                   WHERE e.route_id = p.route_id \
+                     AND e.priority = p.priority \
+                     AND e.claimed_at IS NULL \
+                     AND e.parked_at IS NULL \
+                     AND e.due_at <= horsies.horsies_now() \
+                   LIMIT 1) due \
+               WHERE p.route_id = r.route_id) \
      ), \
      streams AS ( \
          SELECT q.name AS queue_name, w.execution_mode \

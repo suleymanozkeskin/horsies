@@ -49,7 +49,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
-| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Work waits on a queue and an execution mode that no live worker serves. |
+| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |

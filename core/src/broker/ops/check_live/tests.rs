@@ -1089,6 +1089,30 @@ async fn check_live_a_waiting_wake_up_on_a_route_that_no_live_worker_serves() {
     harness.teardown().await;
 }
 
+/// A run that sleeps keeps its entry in the wake-up queue until its time. No
+/// worker can claim it before, so the entry is no waiting work of its route.
+#[tokio::test]
+async fn check_live_a_run_that_sleeps_needs_no_worker_that_serves_its_route() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+
+    let due = unserved_routes_of(&harness).await;
+    let moved = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            &[],
+        )
+        .await
+        .expect("the run sleeps for a day");
+    let asleep = unserved_routes_of(&harness).await;
+
+    assert_eq!(moved, 1);
+    assert_eq!(due, [("default".to_owned(), ExecutionMode::SharedAsync)]);
+    assert!(asleep.is_empty(), "{asleep:?}");
+    harness.teardown().await;
+}
+
 #[tokio::test]
 async fn check_live_lock_table_small_for_batches() {
     let harness = GraphTestHarness::default_harness().await;

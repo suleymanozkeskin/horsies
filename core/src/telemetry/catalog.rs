@@ -1088,7 +1088,7 @@ static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.",
+    help: "Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1145,7 +1145,7 @@ static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.",
+    help: "1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1193,7 +1193,7 @@ static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.",
+    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.",
     labels: &[QUERY],
 };
 

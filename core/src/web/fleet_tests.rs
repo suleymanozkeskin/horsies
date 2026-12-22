@@ -8,6 +8,7 @@ use crate::telemetry::fleet::FleetReading;
 use crate::telemetry::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
 async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String, String) {
@@ -829,6 +830,53 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
         ),
         "{text}"
     );
+}
+
+/// The waiting wake-ups and the unserved gauge of one read, for the class of the
+/// workflow `wf.main`.
+async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, String) {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+
+    let reading = read_fleet(&harness.pool).await;
+    let (_class, waiting) = answered(&reading.wake_up_backlog)
+        .waiting
+        .iter()
+        .find(|(class, _)| {
+            class.queue == "default" && class.execution == ExecutionMode::SharedAsync
+        })
+        .expect("the class has a wake-up route");
+    let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    let unserved: String = text
+        .lines()
+        .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
+        .collect();
+    (*waiting, unserved)
+}
+
+/// A run that sleeps keeps its entry in the wake-up queue until its time. The
+/// entry waits for no worker: it is not counted, and it makes no class unserved.
+#[tokio::test]
+async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+
+    let due = wake_ups_of_the_class(&harness).await;
+    let moved = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            &[],
+        )
+        .await
+        .expect("the run sleeps for a day");
+    let asleep = wake_ups_of_the_class(&harness).await;
+
+    assert_eq!(moved, 1);
+    let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 1";
+    assert_eq!(due, (WaitingCount::Exactly(1), series.to_owned()));
+    assert_eq!(asleep, (WaitingCount::Exactly(0), String::new()));
+    harness.teardown().await;
 }
 
 #[tokio::test]

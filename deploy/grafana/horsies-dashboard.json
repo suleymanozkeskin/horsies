@@ -91,7 +91,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Queues and execution classes with WAITING tasks and no live worker that serves them (horsies_fleet_unserved_classes).",
+      "description": "Queues and execution classes with a due WAITING task or a due wake-up that no live worker can claim (horsies_fleet_unserved_classes).",
       "fieldConfig": {
         "defaults": {
           "color": {

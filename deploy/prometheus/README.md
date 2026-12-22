@@ -28,7 +28,7 @@ scrape_configs:
 | `HorsiesOldestWaitingTaskTooOld` | the oldest due WAITING task of a queue and execution class waits more than 300 s | 5m | warning |
 | `HorsiesTaskFailureRatioHigh` | more than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
 | `HorsiesNoLiveWorker` | the fleet collector counts no live worker: every state of `horsies_fleet_workers` is 0 | 5m | critical |
-| `HorsiesUnservedClass` | a queue and execution class has WAITING tasks or due wake-ups, and no live worker serves it | 5m | critical |
+| `HorsiesUnservedClass` | a queue and execution class has a due WAITING task or a due wake-up, and no live worker can claim it | 5m | critical |
 | `HorsiesEventsDropped` | a worker dropped notices in the last 10 minutes | none | warning |
 | `HorsiesTelemetryDown` | live workers have their metrics endpoint down | 5m | warning |
 | `HorsiesFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |

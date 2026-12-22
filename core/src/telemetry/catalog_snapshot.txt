@@ -393,7 +393,7 @@ horsies.workflow.wake_ups.waiting
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.
+  help: Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflow.wake_ups.oldest_waiting.age
@@ -436,7 +436,7 @@ horsies.fleet.unserved_classes
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.
+  help: 1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflows
@@ -473,5 +473,5 @@ horsies.fleet.query.failed
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
+  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
   label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"

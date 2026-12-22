@@ -8,7 +8,7 @@
 //! - One read ([`read_fleet`]) runs each of the six database queries of
 //!   [`FleetQuery`] once, with its own time limit, and times it. The seventh
 //!   value, `class_coverage`, is no query: the render derives it from
-//!   `queue_tasks`, `wake_up_backlog` and `workers`. A query that fails or
+//!   `oldest_waiting`, `wake_up_backlog` and `workers`. A query that fails or
 //!   passes its limit fails alone: its gauges are not set,
 //!   `horsies.fleet.query.failed{query}` is 1, and the other queries answer.
 //! - An answered `workers` query writes a series for every worker state and
@@ -33,10 +33,13 @@
 )]
 
 use crate::core::task::ExecutionMode;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::broker::class_coverage::{
+    stream_coverage, ExecutionClassBudgets, LiveWorker, StreamCoverageState,
+};
 use crate::broker::core_rows::{
     checkout_batch, column, non_negative_age_seconds, query_on, RowDecodeError, StatementLog,
 };
@@ -59,8 +62,7 @@ use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
     RegistryRefused, SeriesKey,
 };
-use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::worker_state::TelemetryState;
+use crate::worker::worker_state::{ChildState, TelemetryState};
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -102,7 +104,8 @@ pub struct QueueTasksRead {
     pub other: Vec<(ClassKey, LiveTaskStatus, u64)>,
 }
 
-/// The wake-ups that wait, by class.
+/// The due wake-ups that wait, by class: their count, and the age of the oldest
+/// one of each class that has one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WakeUpBacklogRead {
     pub waiting: Vec<(ClassKey, WaitingCount)>,
@@ -264,15 +267,22 @@ pub(crate) static READ_OLDEST_WAITING_TASK: TypedStatement = TypedStatement::new
     &[],
 );
 
+/// The due waiting wake-ups of each class: one probe of the claim index per
+/// route priority, each count stopped at the limit plus one. A run that sleeps
+/// has an entry that no worker can claim yet; it is not counted. Each wake-up
+/// route has a priority from its registration, so a class with no due wake-up
+/// answers 0.
 static READ_WAITING_WAKE_UPS: TypedStatement = TypedStatement::new(
     "fleet_read_waiting_wake_ups",
     "SELECT q.name AS queue, r.execution_mode AS mode, sum(c.n)::int8 AS counted \
      FROM horsies.horsies_claim_routes r \
      JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
+     JOIN horsies.horsies_route_priorities p ON p.route_id = r.route_id \
      CROSS JOIN LATERAL ( \
          SELECT count(*)::int8 AS n FROM ( \
              SELECT 1 FROM horsies.horsies_wake_up_queue w \
-             WHERE w.route_id = r.route_id AND w.claimed_at IS NULL AND w.parked_at IS NULL \
+             WHERE w.route_id = p.route_id AND w.priority = p.priority \
+               AND w.claimed_at IS NULL AND w.parked_at IS NULL AND w.due_at <= clock_timestamp() \
              LIMIT $1) x) c \
      WHERE r.kind = 2 GROUP BY 1, 2",
     &[ParameterType::Int8],
@@ -748,7 +758,7 @@ fn record_queries(handles: &FleetHandles, reading: &FleetReading, errors: &Fleet
             .query_failed
             .set((query,), if answered { 0.0 } else { 1.0 });
     }
-    let coverage_inputs = reading.queue_tasks.answered().is_some()
+    let coverage_inputs = reading.oldest_waiting.answered().is_some()
         && reading.wake_up_backlog.answered().is_some()
         && reading.workers.answered().is_some();
     let _coverage = handles.query_failed.set(
@@ -929,7 +939,8 @@ struct WorkerTotals {
     telemetry_down: f64,
     seats: [u64; 3],
     in_use: [u64; 3],
-    served: Vec<ClassKey>,
+    /// The workers that claim work: each live one with no drain request.
+    claiming: Vec<LiveWorker>,
 }
 
 impl WorkerTotals {
@@ -970,16 +981,35 @@ impl WorkerTotals {
                 );
             }
         }
-        let [isolated, shared_async, shared_thread] = per_class.map(|count| usize::from(count > 0));
-        let plan = ClaimPlan::for_children(isolated, shared_async, shared_thread);
-        for queue in &facts.snapshot.queues {
-            for execution in plan.served_classes() {
-                self.served.push(ClassKey {
-                    queue: queue.clone(),
-                    execution,
-                });
+        match state {
+            FleetWorkerState::Serving | FleetWorkerState::Degraded => {
+                self.claiming.push(claiming_worker_of(facts));
             }
+            FleetWorkerState::Draining => {}
         }
+    }
+}
+
+/// The worker of `facts` as the class coverage judges it. Pure.
+fn claiming_worker_of(facts: &crate::broker::ops::worker_facts::WorkerFacts) -> LiveWorker {
+    let snapshot = &facts.snapshot;
+    let serving_modes: Vec<ExecutionMode> = snapshot
+        .child_processes
+        .iter()
+        .filter(|child| child.state == ChildState::Serving)
+        .map(|child| child.mode)
+        .collect();
+    LiveWorker {
+        worker_id: facts.worker_id.to_string(),
+        snapshot_at: snapshot.snapshot_at,
+        queues: snapshot.queues.iter().cloned().collect(),
+        budgets: ExecutionClassBudgets::from_seat_counts(
+            u64::from(snapshot.seats.isolated),
+            u64::from(snapshot.seats.shared_async),
+            u64::from(snapshot.seats.shared_thread),
+            u64::from(snapshot.seats.down),
+            &serving_modes,
+        ),
     }
 }
 
@@ -1011,35 +1041,33 @@ fn record_workers(handles: &FleetHandles, registry: &Registry, reading: &FleetRe
             .seats_in_use
             .set((execution,), totals.in_use[index] as f64);
     }
-    record_unserved(handles, registry, reading, &totals.served);
+    record_unserved(handles, registry, reading, &totals.claiming);
 }
 
-/// 1 for each class with waiting tasks or due wake-ups and no live worker
-/// that serves it.
+/// 1 for each class with a due waiting task or a due wake-up that no worker of
+/// `claiming` can take, 0 for each other class with one: the class has an oldest
+/// due entry in the reading.
 fn record_unserved(
     handles: &FleetHandles,
     registry: &Registry,
     reading: &FleetReading,
-    served: &[ClassKey],
+    claiming: &[LiveWorker],
 ) {
     let (Some(tasks), Some(wake_ups)) = (
-        reading.queue_tasks.answered(),
+        reading.oldest_waiting.answered(),
         reading.wake_up_backlog.answered(),
     ) else {
         return;
     };
-    let mut waiting: Vec<&ClassKey> = Vec::new();
-    for (class, count) in tasks.waiting.iter().chain(&wake_ups.waiting) {
-        let has_waiting = match count {
-            WaitingCount::Exactly(waiting) => *waiting > 0,
-            WaitingCount::PastLimit => true,
+    let due_tasks = tasks.iter().map(|oldest| &oldest.class);
+    let due_wake_ups = wake_ups.oldest.iter().map(|(class, _age)| class);
+    let due: BTreeSet<&ClassKey> = due_tasks.chain(due_wake_ups).collect();
+    let unserved_entries = due.into_iter().map(|class| {
+        let unserved = match stream_coverage(&class.queue, class.execution, claiming) {
+            Ok(StreamCoverageState::Served { .. }) => 0,
+            Ok(StreamCoverageState::NoCapacity { .. } | StreamCoverageState::Unserved) => 1,
+            Err(refused) => panic!("the seats of at most 10,000 workers fit in 64 bits: {refused}"),
         };
-        if has_waiting && !waiting.contains(&class) {
-            waiting.push(class);
-        }
-    }
-    let unserved_entries = waiting.into_iter().map(|class| {
-        let unserved = u64::from(!served.contains(class));
         ((queue_label(registry, class), class.execution), unserved)
     });
     for ((label, execution), total) in combined_series(unserved_entries, u64::saturating_add) {
@@ -1088,6 +1116,14 @@ mod tests {
         ClassKey {
             queue: queue.to_owned(),
             execution,
+        }
+    }
+
+    /// The oldest due task of a class, which became due `seconds` ago.
+    fn due_for(seconds: u64, queue: &str, execution: ExecutionMode) -> ClassAge {
+        ClassAge {
+            class: class(queue, execution),
+            age: Duration::from_secs(seconds),
         }
     }
 
@@ -1146,10 +1182,10 @@ mod tests {
                     2,
                 )],
             }),
-            oldest_waiting: answered(vec![ClassAge {
-                class: class("default", ExecutionMode::Isolated),
-                age: Duration::from_secs(90),
-            }]),
+            oldest_waiting: answered(vec![
+                due_for(90, "default", ExecutionMode::Isolated),
+                due_for(5, "reports", ExecutionMode::Isolated),
+            ]),
             wake_up_backlog: answered(WakeUpBacklogRead::default()),
             workers: answered(WorkerFactsRead {
                 workers: vec![
@@ -1275,7 +1311,7 @@ mod tests {
     }
 
     #[test]
-    fn a_class_with_waiting_tasks_and_no_worker_that_serves_it_is_unserved() {
+    fn a_class_with_due_tasks_and_no_worker_that_serves_it_is_unserved() {
         let text = text_of(&reading());
 
         assert!(text.contains(
@@ -1292,11 +1328,11 @@ mod tests {
     fn a_shared_class_is_served_by_a_worker_with_isolated_children_only() {
         let mut sample = reading();
         sample.wake_up_backlog = answered(WakeUpBacklogRead {
-            waiting: vec![(
+            waiting: Vec::new(),
+            oldest: vec![(
                 class("default", ExecutionMode::SharedAsync),
-                WaitingCount::Exactly(1),
+                Duration::from_secs(1),
             )],
-            ..WakeUpBacklogRead::default()
         });
 
         let text = text_of(&sample);
@@ -1307,6 +1343,58 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    /// The value of the unserved gauge of `default` and `ISOLATED`, when that
+    /// class has a due task and `workers` are the workers of the fleet.
+    fn unserved_with(workers: Vec<WorkerFacts>) -> Option<u8> {
+        let mut sample = reading();
+        sample.workers = answered(WorkerFactsRead {
+            workers: workers.into_iter().map(WorkerEntry::Reported).collect(),
+        });
+        let text = text_of(&sample);
+        let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"ISOLATED\"} ";
+        [0, 1]
+            .into_iter()
+            .find(|value| text.contains(&format!("{series}{value}\n")))
+    }
+
+    /// Only a worker that can claim a class serves it. A worker with every seat
+    /// down and a worker with a drain request cannot, although they are live and
+    /// declare seats of the class.
+    #[test]
+    fn a_worker_with_no_seat_in_service_or_a_drain_request_serves_no_class() {
+        let live = |seats_down| worker(WorkerStateOfRow::Live, seats_down, &["default"]);
+        let draining = worker(
+            WorkerStateOfRow::DrainRequested {
+                requested_at: Utc::now(),
+            },
+            0,
+            &["default"],
+        );
+
+        assert_eq!(unserved_with(vec![live(1)]), Some(0), "one of two seats");
+        assert_eq!(unserved_with(vec![live(2)]), Some(1), "every seat is down");
+        assert_eq!(unserved_with(vec![draining.clone()]), Some(1));
+        assert_eq!(unserved_with(vec![draining, live(0)]), Some(0));
+    }
+
+    /// Work that is not due needs no worker yet: a delayed send waits, and it
+    /// makes no class unserved.
+    #[test]
+    fn a_class_with_no_due_work_has_no_unserved_series() {
+        let mut sample = reading();
+        sample.oldest_waiting = answered(Vec::new());
+        sample.workers = answered(WorkerFactsRead {
+            workers: Vec::new(),
+        });
+
+        let text = text_of(&sample);
+
+        assert!(text.contains(
+            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 7\n"
+        ));
+        assert!(!text.contains("horsies_fleet_unserved_classes{"), "{text}");
     }
 
     #[test]
