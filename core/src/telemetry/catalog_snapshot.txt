@@ -277,6 +277,13 @@ horsies.workflow.quarantines
   recorder: worker
   help: Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
   label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM"
+horsies.workflow.hooks.started
+  prometheus: horsies_workflow_hooks_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
+  label family (horsies.run.family): "task" "workflow"
 horsies.workflow.hooks.not_started
   prometheus: horsies_workflow_hooks_not_started_total
   kind: counter
@@ -284,6 +291,13 @@ horsies.workflow.hooks.not_started
   recorder: worker
   help: End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
   label cause (horsies.workflow.hook.cause): "DEPTH_LIMIT_REACHED" "RUN_LIMIT_FULL" "TARGET_IS_NOT_A_QUEUED_TASK"
+horsies.workflow.signals
+  prometheus: horsies_workflow_signals_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.
+  label outcome (horsies.workflow.signal.outcome): "CONSUMED" "NOT_CONSUMED_AT_END"
 horsies.retention.pinned.ranges
   prometheus: horsies_retention_pinned_ranges
   kind: gauge
@@ -309,7 +323,7 @@ horsies.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.end_path.retries" "horsies.end_path.held_bytes" "horsies.end_path.held_ends" "horsies.end_path.held_ends.refused" "horsies.end_path.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.beats.failed" "horsies.worker.listener.events" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.runs.ended" "horsies.workflow.quarantines" "horsies.workflow.hooks.not_started" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.workflow.started" "horsies.workflow.start.duration" "horsies.queue.tasks" "horsies.queue.waiting.more_than" "horsies.queue.oldest_waiting.age" "horsies.workflow.wake_ups.waiting" "horsies.workflow.wake_ups.oldest_waiting.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.fleet.query.duration" "horsies.fleet.query.errors" "horsies.fleet.query.failed"
+  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.end_path.retries" "horsies.end_path.held_bytes" "horsies.end_path.held_ends" "horsies.end_path.held_ends.refused" "horsies.end_path.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.beats.failed" "horsies.worker.listener.events" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.runs.ended" "horsies.workflow.quarantines" "horsies.workflow.hooks.started" "horsies.workflow.hooks.not_started" "horsies.workflow.signals" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.workflow.started" "horsies.workflow.start.duration" "horsies.queue.tasks" "horsies.queue.waiting.more_than" "horsies.queue.oldest_waiting.age" "horsies.workflow.wake_ups.waiting" "horsies.workflow.wake_ups.oldest_waiting.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.workflow.open_waits" "horsies.schedule.last_run.age" "horsies.fleet.query.duration" "horsies.fleet.query.errors" "horsies.fleet.query.failed"
 horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter
@@ -446,6 +460,13 @@ horsies.workflows
   recorder: fleet collector
   help: Workflow runs that have not ended, by state.
   label status (horsies.status): "ACTIVE" "PAUSED" "QUARANTINED" "QUARANTINED_WHILE_PAUSED" "ENDING" "QUARANTINED_WHILE_ENDING"
+horsies.workflow.open_waits
+  prometheus: horsies_workflow_open_waits
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.
+  label kind (horsies.workflow.wait.kind): "SLEEP" "SIGNAL_WAIT" "WAIT_FOR_FIRST" "WAIT_FOR_ALL" "STOP_STEPS"
 horsies.schedule.last_run.age
   prometheus: horsies_schedule_last_run_age_seconds
   kind: gauge
@@ -460,18 +481,18 @@ horsies.fleet.query.duration
   recorder: fleet collector
   help: Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
   buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
 horsies.fleet.query.errors
   prometheus: horsies_fleet_query_errors_total
   kind: counter
   unit: 1
   recorder: fleet collector
   help: Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
 horsies.fleet.query.failed
   prometheus: horsies_fleet_query_failed
   kind: gauge
   unit: 1
   recorder: fleet collector
   help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"

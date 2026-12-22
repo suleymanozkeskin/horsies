@@ -58,8 +58,8 @@ pub use exit::{ExitMeaning, ReapedExit};
 pub use exit_watch::POLLED_EXIT_INTERVAL;
 pub use reception::{Reception, ReceptionState};
 pub use relay::{
-    admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
-    AttemptRoute, RunFenceFacts, WorkerAttemptCalls,
+    admit_run, attempt_of_frame, Admission, Admissions, AdmittedRun, AttemptCallFuture,
+    AttemptCalls, AttemptRoute, RunFenceFacts, WorkerAttemptCalls,
 };
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;

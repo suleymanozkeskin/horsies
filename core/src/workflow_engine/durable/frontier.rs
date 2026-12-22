@@ -156,6 +156,7 @@ use crate::workflow_engine::wake_up::{
     WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
+mod changed_input;
 pub(crate) mod dry_replay;
 mod phase1;
 use phase1::{
@@ -1380,7 +1381,7 @@ impl DurableContext {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -2034,7 +2035,7 @@ impl DurableContext {
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -3814,7 +3815,7 @@ impl DurableContext {
             name: name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, plain_value).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state == DurableStepState::Failed {
                     return Ok(DurablePublishOutcome::ValueTooLarge {
@@ -4012,7 +4013,8 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 let decoded = self
                     .cursor
@@ -4248,7 +4250,8 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 let decoded = self
                     .cursor
@@ -4569,15 +4572,38 @@ impl DurableContext {
         .await
     }
 
+    /// The decision of the journal for a call that stores no input.
     pub(super) async fn advance_cursor(
         &mut self,
         op: &DurableReplayOp,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_call(op, None).await
+    }
+
+    /// The decision of the journal for a call that stores `live_input`. When
+    /// the record has another input, the difference names the fields that
+    /// changed.
+    pub(super) async fn advance_with_input(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: &[u8],
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_call(op, Some(live_input)).await
+    }
+
+    async fn advance_call(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: Option<&[u8]>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.write_staged_segment_refusals().await?;
         if self.pending_record.is_some() {
             return Err(crate::host::CallWhileAnotherRuns.body_error());
         }
-        let advanced = self.cursor.advance(op);
+        let advanced = match (self.cursor.advance(op), live_input) {
+            (Err(mismatch), Some(live)) => Err(self.with_changed_fields(mismatch, live).await),
+            (advanced, _) => advanced,
+        };
         if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }

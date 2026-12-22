@@ -1181,6 +1181,7 @@ pub async fn run_graph_wake_up(
                 drop(conn);
                 tracing::error!(
                     workflow_run_id = %begun.workflow_run_id,
+                    wake_up_generation = begun.claim_generation,
                     workflow = %version_meta.workflow_name,
                     version = version_meta.version,
                     field_path = refused.field_path(),

@@ -231,10 +231,7 @@ try {
   if (sent.kind !== "SENT") throw new Error(`send: ${sent.kind}`);
   const viewer = { authorization: `Bearer ${process.env["MONITOR_VIEW_TOKEN"] ?? ""}` };
   const operator = { authorization: `Bearer ${process.env["MONITOR_OPERATOR_TOKEN"] ?? ""}` };
-  // The web API names a run by its UUID. Read it from the list of the newest run of the task.
-  const listed = await fetch(`${base}/api/tasks?task_name=build_report&size=1`, { headers: viewer });
-  const page = (await listed.json()) as { entries: { task_run_id: string }[] };
-  const cancel = `${base}/api/tasks/${page.entries[0]?.task_run_id ?? ""}/cancel`;
+  const cancel = `${base}/api/tasks/${sent.run.id.toText()}/cancel`;
   const body = JSON.stringify({ reason: "stopped in the web UI", scope: "STOP_IF_RUNNING" });
   const action = { "x-horsies-intent": "action", "content-type": "application/json" };
 
@@ -276,7 +273,7 @@ operator, cancel: 200 {"command_id":"01a28987-ab52-7000-b571-cede2ea91c6e","outc
 run: NOT_COMPLETED
 ```
 
-- The web API names a run by its UUID, not by the text id of the client. Read the UUID from `GET /api/tasks`, as the probe does.
+- The web API names a run by the text of its id: `run.id.toText()`. It takes the UUID too. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.
 - A command takes a JSON body. The task cancel takes `reason` and `scope` (`STOP_IF_RUNNING` or `ONLY_IF_NOT_RUNNING`). The answer has the `outcome` of the command: `APPLIED` here.
 - `GET /api/meta` reports `actions` and `can_act` for the handler.
 
@@ -286,7 +283,7 @@ run: NOT_COMPLETED
 |-------|-------|
 | `GET /` and every other path that is not an API route | The page (a single-page app). |
 | `GET /api/meta`, `/metrics` | View. `/api/meta` reports whether actions are on. `/metrics` holds the fleet metrics. |
-| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/health`, `/api/runs`, `/api/events` | View. |
+| `GET /api/tasks`, `/api/tasks/{id}`, `/api/workflows`, `/api/workflows/{id}`, `/api/quarantines`, `/api/run-limits`, `/api/run-limits/{name}/runs`, `/api/schedules`, `/api/queues`, `/api/workers`, `/api/workers/{id}/history`, `/api/health`, `/api/runs`, `/api/events` | View. |
 | `POST /api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{name}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | Act, with the intent header. |
 
 The handler reports `base_path` `/` in `GET /api/meta`: serve it at the root of its origin.

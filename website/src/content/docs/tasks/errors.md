@@ -127,8 +127,8 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | Code | Meaning |
 |------|---------|
 | `WORKFLOW_CODE_RAISED` | The durable body or the graph builder raised an exception. |
-| `JOURNAL_MISMATCH` | A replay met a call that differs from the record: another kind, name or order. |
-| `STEP_INPUT_CHANGED` | A replay met a step whose input differs from the recorded input. |
+| `JOURNAL_MISMATCH` | A replay met a call that differs from the record: another kind, name or order. The detail has both calls. |
+| `STEP_INPUT_CHANGED` | A replay met a step whose input differs from the recorded input. The detail names the changed fields. |
 | `WAKE_UP_CRASH_LIMIT_REACHED` | The wake-ups of the run crashed `wake_up_crash_limit` times. |
 | `STEP_NOT_IN_DEFINITIONS` | The run has a step whose task is not in the definitions of the worker. |
 | `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |

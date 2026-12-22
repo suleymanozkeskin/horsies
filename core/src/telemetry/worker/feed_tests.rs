@@ -11,16 +11,19 @@ use super::feed_points::{
 use super::recovery_points::purge_rows_of;
 use super::WorkerTelemetry;
 use crate::broker::registries::RetentionFamily;
-use crate::catalog::{QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowRunState};
+use crate::catalog::{
+    QuarantineReason, RunEndKind, WorkflowEventKind, WorkflowOrigin, WorkflowRunState,
+};
 use crate::core::history::identity::uuid7::mint_task_id_at;
 use crate::core::history::purge::{
     PinnedRange, PinnedRangeAdmission, PurgeEnd, PurgePassReport, PurgedCounts, RangePurgeOutcome,
     RangePurged, SealOutcome,
 };
+use crate::core::task::TaskRunOrigin;
 use crate::feed::health::PendingGroups;
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::catalog::MetricId;
-use crate::telemetry::labels::{ReaperAction, RunFamily};
+use crate::telemetry::labels::{ReaperAction, RunFamily, SignalOutcome};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
@@ -361,7 +364,13 @@ fn the_head_of_each_event_gives_the_ends_the_quarantines_and_the_hooks_that_star
             6,
         ),
         workflow_event(WorkflowEventKind::VersionMoved, 0, 0, 8),
-        head(FeedEventKind::TaskRunSent, 0, 0, 0, 11),
+        head(
+            FeedEventKind::TaskRunSent,
+            TaskRunOrigin::Send.to_db_code(),
+            0,
+            0,
+            11,
+        ),
     ];
 
     let counts = FeedHeaderCounts::of(&rows);
@@ -392,13 +401,62 @@ fn a_head_with_a_code_outside_its_closed_set_is_unrecognised_and_counts_no_typed
         head(FeedEventKind::TaskRunEnded, 99, 0, 0, 2),
         workflow_event(WorkflowEventKind::Quarantined, 999, 0, 1),
         head(FeedEventKind::WorkflowRunEvent, 999, 0, 0, 1),
+        head(FeedEventKind::TaskRunSent, 99, 0, 0, 1),
+        head(FeedEventKind::WorkflowRunStarted, 99, 0, 0, 1),
     ];
 
     let counts = FeedHeaderCounts::of(&rows);
 
     assert!(counts.run_ends.is_empty());
     assert!(counts.quarantines.is_empty());
-    assert_eq!(counts.unrecognised.len(), 3);
+    assert!(counts.hooks_started.is_empty());
+    assert_eq!(counts.unrecognised.len(), 5);
+}
+
+/// The origin of a sent or started run says whether an end hook started it.
+#[test]
+fn only_a_run_that_an_end_hook_started_counts_as_a_started_hook() {
+    let mut rows: Vec<FeedHeadRow> = TaskRunOrigin::ALL
+        .iter()
+        .map(|origin| head(FeedEventKind::TaskRunSent, origin.to_db_code(), 0, 0, 3))
+        .collect();
+    rows.extend(WorkflowOrigin::ALL.iter().map(|origin| {
+        head(
+            FeedEventKind::WorkflowRunStarted,
+            origin.to_db_code(),
+            0,
+            0,
+            5,
+        )
+    }));
+
+    let counts = FeedHeaderCounts::of(&rows);
+
+    assert_eq!(
+        counts.hooks_started,
+        vec![(RunFamily::Task, 6), (RunFamily::Workflow, 5)],
+        "a step hook and a run hook on a task, and one hook on a workflow"
+    );
+    assert!(counts.unrecognised.is_empty());
+}
+
+/// Every accepted signal has one of two events: a wait took it, or the run
+/// ended first.
+#[test]
+fn a_signal_counts_as_consumed_or_as_not_consumed_at_the_end() {
+    let counts = FeedHeaderCounts::of(&[
+        workflow_event(WorkflowEventKind::SignalConsumed, 0, 0, 7),
+        workflow_event(WorkflowEventKind::UnconsumedSignalAtEnd, 0, 0, 2),
+        head(FeedEventKind::SignalReceived, 1, 0, 0, 9),
+    ]);
+
+    assert_eq!(
+        counts.signals,
+        vec![
+            (SignalOutcome::Consumed, 7),
+            (SignalOutcome::NotConsumedAtEnd, 2)
+        ]
+    );
 }
 
 #[test]
@@ -424,6 +482,14 @@ fn a_moved_pass_counts_the_typed_facts_of_its_heads() {
             0,
             1,
         ),
+        head(
+            FeedEventKind::TaskRunSent,
+            TaskRunOrigin::RunHook.to_db_code(),
+            0,
+            0,
+            4,
+        ),
+        workflow_event(WorkflowEventKind::UnconsumedSignalAtEnd, 0, 0, 5),
     ]);
 
     watched.telemetry.feed_moved(4, &counts);
@@ -439,5 +505,13 @@ fn a_moved_pass_counts_the_typed_facts_of_its_heads() {
     assert_eq!(
         counters(&watched, MetricId::WorkflowHooksNotStarted),
         vec![(vec!["DEPTH_LIMIT_REACHED".to_owned()], 1)]
+    );
+    assert_eq!(
+        counters(&watched, MetricId::WorkflowHooksStarted),
+        vec![(vec!["task".to_owned()], 4)]
+    );
+    assert_eq!(
+        counters(&watched, MetricId::WorkflowSignals),
+        vec![(vec!["NOT_CONSUMED_AT_END".to_owned()], 5)]
     );
 }

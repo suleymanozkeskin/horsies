@@ -1,7 +1,11 @@
-//! Scenario OBS-01 JSON logs: JSON log lines of a live worker name the task run and the worker in the API text form.
+//! Scenario OBS-01 JSON logs: JSON log lines of a live worker name the task run, its step, the wake-up and the worker.
 
-use horsies::{CommandOutcome, RunId, StartOutcome, StepFacts, StepKind, StepRun, TaskRunId};
+use horsies::{
+    CommandOutcome, RunId, StartOutcome, StepFacts, StepKind, StepRun, TaskRunId, WakeUpEndCode,
+    WorkflowRunEvent,
+};
 use horsies_core::text_forms::TaskRunIdText;
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{
     Scenario, WORKER_STOP_BOUND, WorkerExit, live_worker_id, producer, try_wait_until,
     when_range_open,
@@ -9,6 +13,7 @@ use horsies_e2e::harness::{
 use horsies_e2e::helpers::wait_for_end;
 use horsies_e2e::invariants;
 use horsies_e2e::liveness::STEP_BOUND;
+use horsies_e2e::obs_ver_helpers::wait_quarantined;
 use horsies_e2e::programs::observed_logs::{self as program, LogIn, LogOut};
 use horsies_e2e::selection::{Build, Mode, Program, Selection};
 
@@ -45,6 +50,16 @@ fn message_of(line: &serde_json::Map<String, serde_json::Value>) -> String {
         .and_then(|item| item.as_str())
         .unwrap_or("")
         .to_owned()
+}
+
+fn text_of(line: &serde_json::Map<String, serde_json::Value>, field: &str) -> Option<String> {
+    line.get(field)
+        .and_then(|item| item.as_str())
+        .map(str::to_owned)
+}
+
+fn number_of(line: &serde_json::Map<String, serde_json::Value>, field: &str) -> Option<u64> {
+    line.get(field).and_then(|item| item.as_u64())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -184,6 +199,20 @@ async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_
         timeout_lines[0]
     );
     // guarantee: E13p
+    assert_eq!(
+        text_of(timeout_lines[0], "workflow_run_id"),
+        Some(run.id().to_string()),
+        "{:?}",
+        timeout_lines[0]
+    );
+    // guarantee: E13p
+    assert_eq!(
+        number_of(timeout_lines[0], "step_seq"),
+        Some(u64::from(task_steps[0].number())),
+        "{:?}",
+        timeout_lines[0]
+    );
+    // guarantee: E13p
     assert!(
         !worker_lines.is_empty(),
         "{:?}",
@@ -216,6 +245,84 @@ async fn obs_01_json_log_lines_name_the_task_run_and_the_worker_in_the_api_text_
         Vec::<u32>::new(),
         "w1 left child processes"
     );
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation() {
+    let mut scenario = Scenario::start(WORKER, "obs01_wake_up_log")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection {
+        program: Program::ObservedLogs,
+        mode: Mode::Isolated,
+        build: Build::Standard,
+    };
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let log_path = scenario.workers.get(worker).log_path().to_path_buf();
+    let app = producer(program::held_definitions(), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, worker_pid).await;
+    let run = start_run(&app, || {
+        program::held_call(LogIn {
+            label: LABEL.to_owned(),
+        })
+    })
+    .await;
+    let quarantine = wait_quarantined(
+        &app,
+        &run,
+        "the run whose wake-up did not stop to be quarantined",
+    )
+    .await;
+
+    let wake_ups: Vec<(u64, WakeUpEndCode)> = invariants::history(&app, &run)
+        .await
+        .into_iter()
+        .filter_map(|row| match row.event {
+            WorkflowRunEvent::WakeUpEnded {
+                generation,
+                ended_how,
+                ..
+            } => Some((generation, ended_how)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(wake_ups.len(), 1, "{quarantine:?}: {wake_ups:?}");
+    let (generation, ended_how) = wake_ups[0];
+    assert_eq!(ended_how, WakeUpEndCode::StuckChildKilled);
+
+    let text = std::fs::read_to_string(&log_path)
+        .unwrap_or_else(|cause| panic!("read the log {}: {cause}", log_path.display()));
+    let lines = json_lines(&text);
+    let run_lines = lines_with(&lines, "workflow_run_id", &run.id().to_string());
+    let stuck_lines: Vec<_> = run_lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            // The child reports the body that does not stop. A body that blocks the one thread of its child keeps the
+            // child from reporting: then the worker's own bound ends the wake-up.
+            let message = message_of(line);
+            message.contains("did not stop within its cancel grace")
+                || message.contains("the wake-up is stuck")
+        })
+        .collect();
+    // guarantee: E13p
+    assert_eq!(stuck_lines.len(), 1, "{run_lines:?}");
+    // guarantee: E13p
+    assert_eq!(
+        number_of(stuck_lines[0], "wake_up_generation"),
+        Some(generation),
+        "{:?}",
+        stuck_lines[0]
+    );
+    assert_eq!(number_of(stuck_lines[0], "step_seq"), None);
+    assert_eq!(text_of(stuck_lines[0], "task_run_id"), None);
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

@@ -944,6 +944,7 @@ fn recorded_error_data(
         Err(refused) => {
             tracing::warn!(
                 workflow_run_id = %req.workflow_run_id,
+                wake_up_generation = req.claim_generation,
                 step_seq = req.step_seq,
                 "the error data of an inline step is not stored: {refused}"
             );
@@ -1041,6 +1042,7 @@ async fn write_attempt_end(
         match time.wait_for_next_write(wait).await {
             NextEndWrite::Now => tracing::warn!(
                 workflow_run_id = %begun.req.workflow_run_id,
+                wake_up_generation = begun.req.claim_generation,
                 step_seq = begun.req.step_seq,
                 attempt = begun.attempt,
                 "the end of an inline step attempt was not written, and is written again: {failed}"

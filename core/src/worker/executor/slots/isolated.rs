@@ -1093,6 +1093,7 @@ async fn run_one(
             worker_id: frame.worker_id,
             attempt: frame.attempt,
             tree_root: frame.codec_root(),
+            step: log.step,
         },
     );
     answer.child_took_it(channel.pid());
@@ -1158,6 +1159,7 @@ fn hold_in_the_beats(
         Err(RegistryClosed) => {
             tracing::error!(
                 task_run_id = %key.task_run_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 pid = channel.pid().get(),
                 "the runner heartbeats failed closed; the task is not sent",
             );
@@ -1269,6 +1271,7 @@ async fn end_at_send_failure(
         SendFailure::Encode(error) => {
             tracing::error!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 error = %error,
                 "the run frame could not be encoded: {error}",
             );
@@ -1277,7 +1280,15 @@ async fn end_at_send_failure(
             AfterRun::Defect(SlotDefect::frame_not_encoded(&error))
         }
         failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
-            tracing::warn!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), failure = %failure, "the run frame could not be sent");
+            tracing::warn!(
+                task_run_id = %task_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                failure = %failure,
+                "the run frame could not be sent",
+            );
             let lost = lost_after_kill(channel).await;
             let end = EndAtLoss::WithChild {
                 trigger: LossTrigger::SocketNotRead,
@@ -1332,6 +1343,7 @@ async fn answer_first(
         {
             tracing::debug!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 left = returned.left.count().get(),
                 "the body returned with work left on its loop; the deadline no longer applies",
             );
@@ -1345,7 +1357,15 @@ async fn answer_first(
             end_after_return(shared, channel, task_id, log, leftover, held, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
-            tracing::error!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
+            tracing::error!(
+                task_run_id = %task_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                frame = ?other,
+                "an isolated child sent a frame out of turn",
+            );
             drop(held);
             let lost = channel.discard_violating_child().await;
             child_gone_at_loss(channel, lost, answer)
@@ -1493,11 +1513,13 @@ fn log_stop(stop: &StopPhase, pid: ProcessId) {
         | StopCause::WorkflowStopSteps
         | StopCause::RunCancel => tracing::info!(
             task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+            workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
             pid = pid.get(), cancel_stop = ?cancel_stop, cause = ?cause,
             "a stop was requested for the task; sending cancel_run to its child",
         ),
         StopCause::ClaimLost => tracing::warn!(
             task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+            workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
             pid = pid.get(),
             claim_lost_stop = ?IsolatedClaimLostStop::of(*cancel_stop),
             "the claim of the task is lost; sending the stop to its child",
@@ -1539,6 +1561,7 @@ async fn end_after_stop(
         Err(SendFailure::Encode(error)) => {
             tracing::error!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 error = %error,
                 "the cancel frame could not be encoded: {error}",
             );
@@ -1551,6 +1574,7 @@ async fn end_after_stop(
         Err(failure @ (SendFailure::Write(_) | SendFailure::TimedOut)) => {
             tracing::warn!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 failure = %failure,
                 "the cancel frame could not be sent; killing the child",
             );
@@ -1635,7 +1659,15 @@ async fn end_after_stop(
             end_after_return(shared, channel, task_id, log, leftover, held, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
-            tracing::error!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn after a stop");
+            tracing::error!(
+                task_run_id = %task_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                frame = ?other,
+                "an isolated child sent a frame out of turn after a stop",
+            );
             drop(held);
             let lost = channel.discard_violating_child().await;
             let end = stopped_run_at_loss(cause, LossTrigger::OfCause, LostClaimEnd::ChildKilled);
@@ -1657,6 +1689,7 @@ async fn end_after_stop(
         FirstAnswer::Wait(FrameWait::Expired) => {
             tracing::warn!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 bound = ?bound, cause = ?cause,
                 "a stopped task did not end by its deadline or its stop grace; killing its child",
             );
@@ -1759,6 +1792,8 @@ async fn end_at_reported_failure(
     tracing::error!(
         task_run_id = %answer.occupant.task_id,
         attempt = log.attempt.get(),
+        workflow_run_id = log.step.run_field(),
+        step_seq = log.step.seq_field(),
         trace_id = log.trace_id.log_field(),
         pid = channel.pid().get(),
         detail = detail.as_str(),
@@ -1825,6 +1860,7 @@ async fn end_after_return(
         {
             tracing::warn!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
                 alive = stuck.still.count().get(),
                 "the work a task left did not stop; killing its child",
             );
@@ -1859,7 +1895,15 @@ async fn end_after_return(
             }
         }
         FirstAnswer::Wait(FrameWait::Frame(other)) => {
-            tracing::error!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), frame = ?other, "an isolated child sent a frame out of turn");
+            tracing::error!(
+                task_run_id = %task_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                frame = ?other,
+                "an isolated child sent a frame out of turn",
+            );
             drop(held);
             let lost = channel.discard_violating_child().await;
             answer.end_at_loss(channel, lost, EndAtLoss::Own(returned_end));

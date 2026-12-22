@@ -56,11 +56,3 @@ pub enum TaskPublishedValueRead {
     Found(TaskPublishedValue),
     NotPublishedYet,
 }
-
-/// All published values read for a task run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskPublishedValuesRead {
-    pub task_run_id: Uuid,
-    pub retention_class_id: i16,
-    pub values: Vec<TaskPublishedValue>,
-}

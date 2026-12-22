@@ -615,7 +615,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         out.dropped_claims,
         vec![DroppedClaim {
             task_run_id: id,
-            attempt: 1,
+            log: AttemptLog::FIRST_UNTRACED,
             cause: DroppedClaimCause::SourceStateConflict
         }]
     );
@@ -627,7 +627,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         out.dropped_claims,
         vec![DroppedClaim {
             task_run_id: id,
-            attempt: 1,
+            log: AttemptLog::FIRST_UNTRACED,
             cause: DroppedClaimCause::TaskAbsent
         }]
     );

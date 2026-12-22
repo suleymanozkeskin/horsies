@@ -383,7 +383,8 @@ pub enum StopReportFrame {
 }
 
 impl StopReportFrame {
-    fn run(&self) -> RunRef {
+    /// The run that the report is about.
+    pub fn run(&self) -> RunRef {
         match self {
             Self::SecondCancel(run) => *run,
             Self::RunStuck(frame) => frame.run,

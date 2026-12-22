@@ -95,7 +95,7 @@ use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::db::WakeSubscription;
 use crate::telemetry::labels::{ClaimPassResult, ListenerEvent};
 use crate::telemetry::worker::{QueueWaitFacts, WorkerTelemetry};
-use crate::worker::cancel_router::LiveWakeUps;
+use crate::worker::cancel_router::{LiveWakeUps, WakeUpFenceKey};
 use crate::worker::children::{attempt_end, WorkerChildren};
 use crate::worker::claim_pass::{BeginRoom, ClaimPassEnd, ClaimedAheadAttempt, UnbegunClaim};
 use crate::worker::config::{CLAIM_POLL_INTERVAL, DOORBELLS_TAKEN_PER_WAKE};
@@ -824,9 +824,13 @@ async fn begin_claimed_ahead(serving: &Serving, stop: &CancellationToken) -> usi
     );
     let released = taken.to_release.len();
     for attempt in taken.to_release {
+        let log = attempt.read.log();
         tracing::warn!(
             task_run_id = %attempt.read.claimed.task_run_id,
-            attempt = i64::from(attempt.read.claimed.attempt),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             execution_mode = %attempt.read.claimed.execution_mode,
             "a claimed attempt could not begin within the hold bound; the worker releases its claim"
         );
@@ -1107,7 +1111,8 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
             .coordinator
             .release_unbegun_claim(run, class, generation)
             .await;
-        count_release(&release, run, NotRunCause::PoolStopping, released);
+        let key = WakeUpFenceKey::new(run, generation);
+        count_release(&release, key, NotRunCause::PoolStopping, released);
         forget_settled(&release, run);
     });
 }
@@ -1233,9 +1238,13 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
             let attempt = dispatchable.attempt;
             let _task = serving.attempts.spawn(async move {
                 if let Err(error) = coordinator.settle_input_not_text(&attempt).await {
+                    let log = attempt.log();
                     tracing::error!(
                         task_run_id = %attempt.task_run_id,
-                        attempt = i64::from(attempt.attempt),
+                        attempt = log.attempt.get(),
+                        workflow_run_id = log.step.run_field(),
+                        step_seq = log.step.seq_field(),
+                        trace_id = log.trace_id.log_field(),
                         %error,
                         "the end of an attempt whose input is not text was not written: {error}"
                     );
@@ -1365,10 +1374,13 @@ pub(super) fn offer_killed_span(
         return;
     };
     let Some(error_code) = BuiltInCode::from_str_code(error_code) else {
+        let log = task.log();
         tracing::error!(
             task_run_id = %task.task_id,
-            attempt = task.retry.attempt().get(),
-            trace_id = task.trace_id.log_field(),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             "the code {error_code} of an attempt that the worker ended is no built-in code; its \
              span is not sent"
         );
@@ -1422,6 +1434,7 @@ fn offer_decided_span(
 /// Logs a settlement that left the row to recovery or wrote nothing that
 /// the attempt owed.
 pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
+    let log = task.log();
     match settlement {
         Settlement::Written(_) | Settlement::NotHeld | Settlement::RecordedByCancel => {}
         Settlement::LeftToRecovery
@@ -1430,8 +1443,10 @@ pub(super) fn log_settlement(task: &ClaimedTask, settlement: Settlement) {
         | Settlement::HeldEndsAtBound
         | Settlement::WriteFailed => tracing::warn!(
             task_run_id = %task.task_id,
-            attempt = task.retry.attempt().get(),
-            trace_id = task.trace_id.log_field(),
+            attempt = log.attempt.get(),
+            workflow_run_id = log.step.run_field(),
+            step_seq = log.step.seq_field(),
+            trace_id = log.trace_id.log_field(),
             settlement = ?settlement,
             "the end of the attempt was not written; its row waits for recovery"
         ),

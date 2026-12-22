@@ -1,4 +1,5 @@
-//! The serialized form of the times and durations of the web views.
+//! The serialized form of the times, the durations and the run ids of the web
+//! views.
 //!
 //! - An instant is pydantic's JSON text of an aware UTC `datetime`, which
 //!   the Python monitoring web app wrote (`2026-11-17T13:59:14.500000Z`).
@@ -47,6 +48,22 @@ pub(crate) fn optional_workflow_run<S: Serializer>(
             serializer.serialize_some(&workflow_run_text(*id).map_err(serde::ser::Error::custom)?)
         }
         None => serializer.serialize_none(),
+    }
+}
+
+/// A run id that serializes to its API text form, by the kind of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunIdView {
+    Task(Uuid),
+    Workflow(Uuid),
+}
+
+impl Serialize for RunIdView {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Task(id) => task_run(id, serializer),
+            Self::Workflow(id) => workflow_run(id, serializer),
+        }
     }
 }
 

@@ -1044,10 +1044,13 @@ impl WorkerChildren {
         let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
             Ok(route) => route,
             Err(unserved) => {
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "{unserved}; the attempt goes back to the queue"
                 );
                 return Submitted::NotDispatched(NotRunCause::NoChildOfItsKind);
