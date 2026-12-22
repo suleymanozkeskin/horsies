@@ -968,6 +968,7 @@ InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.command_request_end]
 from = "command"
+add_DeployError = ["d_store_value", "d_version"]
 add_InvalidCall = ["i_duration"]
 
 [profile.command_move_version]

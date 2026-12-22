@@ -1752,6 +1752,24 @@ mod outcome_kind_tests {
 }
 
 #[cfg(test)]
+mod end_request_code_tests {
+    use crate::code_sets::{CommandRequestEndDeploy, ReasonCode};
+
+    /// An end request stores a payload, so the value codec, the stored value limit and the cluster settings can refuse
+    /// it: each code is a reason of `NotApplied`, and no defect.
+    #[test]
+    fn an_end_request_answers_each_refusal_of_its_stored_payload() {
+        for code in [
+            ReasonCode::ValueCodecRefused,
+            ReasonCode::ValueOverRegisteredLimit,
+            ReasonCode::ClusterSettingsNotRegistered,
+        ] {
+            assert!(CommandRequestEndDeploy::try_from(code).is_ok(), "{code:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod replay_found_problems_tests {
     use super::*;
 
