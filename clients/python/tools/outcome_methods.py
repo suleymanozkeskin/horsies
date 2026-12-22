@@ -4,7 +4,7 @@ from __future__ import annotations
 
 EXTRA_FIELDS_OF_A_LOST_WRITE: tuple[str, ...] = (
     '_text: str | None = field(default=None, repr=False, compare=False)',
-    '_decoder: Callable[[object, bool], Any] | None = field(default=None, repr=False, compare=False)',
+    '_decoder: Callable[[object], Any] | None = field(default=None, repr=False, compare=False)',
 )
 
 TO_TEXT = """\
@@ -134,7 +134,7 @@ def ignore(outcome: AnyOutcome | Error) -> None:
     """The one deliberate discard of an outcome: it counts as looked at, so a failure there does not end the body.
     `_ = <horsies call>` is not a discard: horsies cannot see it, and `horsies check` names the line
     (`OUTCOME_DISCARDED_WITHOUT_IGNORE`)."""
-    record_looked_at(outcome)''',
+    discard_outcome(outcome)''',
 }
 
 
