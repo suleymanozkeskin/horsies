@@ -323,7 +323,7 @@ async fn attempt_turn(runtime: &TestRuntime) -> Result<StepWork, StepError> {
         worker: &state.worker,
         code: &code,
         shared: &runtime.shared,
-        attempt_app: runtime.app.attempt_app(),
+        app_facts: runtime.app.attempt_app_facts(),
     };
     stepper.attempt_turn().await
 }

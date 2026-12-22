@@ -44,7 +44,6 @@ use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
-use crate::workflow_engine::durable::inline_step::InlineStepConfig;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
     DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
@@ -137,7 +136,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 13] = [
+const DURABLE_FLOWS: [&str; 14] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
@@ -1346,42 +1345,12 @@ async fn blocking_tasks_and_database_steps_run_their_own_bodies_and_take_stand_i
     runtime.close().await.expect("close");
 }
 
-/// A durable function that runs the echo task as an inline step and completes
-/// with the output of the step.
-fn inline_echo_flow() -> Arc<dyn DurableBody> {
-    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
-        Box::pin(async move {
-            let reply = handle
-                .dispatch_wire(ContextCall::RunInlineStep(InlineStepCall {
-                    task_name: ECHO.to_owned(),
-                    plain_input: b"1".to_vec(),
-                    config: InlineStepConfig::default(),
-                    end_hooks: Vec::new(),
-                }))
-                .await;
-            match reply {
-                ContextReply::Answer(ContextAnswer::StepOutcome(
-                    DurableStepOutcome::Succeeded(output),
-                )) => Ok(DurableBodyResult::Completed(output)),
-                other @ (ContextReply::Answer(_)
-                | ContextReply::Suspended
-                | ContextReply::Stopped
-                | ContextReply::Failed(_)
-                | ContextReply::Defect(_)) => {
-                    panic!("the inline step did not succeed: {other:?}")
-                }
-            }
-        })
-    })
-}
-
 /// A stand-in replaces the body of its task on every path: also where a
 /// workflow runs the task as an inline step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_stand_in_of_a_task_runs_where_a_workflow_runs_the_task_inline() {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    runtime.deploy(code_of(TASK_FLOW, inline_echo_flow()));
     let views = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = Arc::clone(&views);
     runtime
@@ -1397,7 +1366,7 @@ async fn the_stand_in_of_a_task_runs_where_a_workflow_runs_the_task_inline() {
             }),
         )
         .expect("the echo task is declared");
-    let run = start_flow(&runtime, TASK_FLOW).await;
+    let run = start_flow(&runtime, INLINE_FLOW).await;
     idle(&runtime).await;
     assert_eq!(
         workflow_state(&database, run).await,
