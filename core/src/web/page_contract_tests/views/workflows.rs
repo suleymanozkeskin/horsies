@@ -324,6 +324,7 @@ fn failed_run() -> WorkflowRunView {
         limit_place: LimitPlace::PlaceReleased,
         failed_steps: 1,
         pause_reason: Some(PauseReason::Operator),
+        segment: Some(3),
         intended_end: Some(WorkflowRunState::Failed),
         ending_task_policy: Some(EndingTaskPolicy::WaitingOrClaimedOnly),
         pending_version_id: Some(9),
@@ -343,6 +344,7 @@ fn quarantined_durable_detail() -> WorkflowDetailView {
     WorkflowDetailView {
         run: quarantined_durable_run(),
         steps: durable_steps(),
+        steps_truncated: false,
         graph: None,
         open_waits: vec![open_wait(
             5,
@@ -363,6 +365,7 @@ fn waiting_graph_detail() -> WorkflowDetailView {
     WorkflowDetailView {
         run: waiting_graph_run(),
         steps: graph_steps(),
+        steps_truncated: false,
         graph: Some(graph_nodes()),
         open_waits: vec![open_wait(
             1,
@@ -379,19 +382,19 @@ fn waiting_graph_detail() -> WorkflowDetailView {
     }
 }
 
-/// The steps of the failed run: a wait that a signal ended, and a task that
-/// failed.
+/// The steps of the third segment of the failed run: a wait that a signal
+/// ended, and a task that failed. The ended segments have 40 steps.
 fn failed_steps() -> Vec<StepView> {
     vec![
         ended_step(
-            1,
+            41,
             WorkflowStepKind::WaitForFirst,
             WorkflowStepState::Succeeded,
         ),
         StepView {
             task_run_id: Some(run_id(2)),
             error_code: Some("CLAIM_REJECTED".to_owned()),
-            ..ended_step(2, WorkflowStepKind::QueuedTask, WorkflowStepState::Failed)
+            ..ended_step(42, WorkflowStepKind::QueuedTask, WorkflowStepState::Failed)
         },
     ]
 }
@@ -400,10 +403,11 @@ fn failed_detail() -> WorkflowDetailView {
     WorkflowDetailView {
         run: failed_run(),
         steps: failed_steps(),
+        steps_truncated: true,
         graph: None,
         open_waits: Vec::new(),
         signals: vec![
-            received_signal("receipt", 20, 1),
+            received_signal("receipt", 20, 41),
             waiting_signal("note", 70),
         ],
         signals_truncated: true,

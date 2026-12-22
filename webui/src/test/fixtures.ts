@@ -208,6 +208,7 @@ export const workflowDetail: WorkflowDetail = {
       error_code: null,
     },
   ],
+  steps_truncated: false,
   graph: null,
   open_waits: [],
   signals: [],

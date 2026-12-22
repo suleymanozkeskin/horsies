@@ -61,7 +61,7 @@ describe('the signals of a run', () => {
   });
 
   it('says which step took a signal, and that it came from the buffer', () => {
-    expect(signalWords(taken!, false)).toMatch(/^receipt, arrived .*: taken by step 1$/);
+    expect(signalWords(taken!, false)).toMatch(/^receipt, arrived .*: taken by step 41$/);
     const late: Signal = { ...waiting!, consumed_by_step_seq: 7 };
     expect(signalWords(late, false)).toMatch(/: taken from the buffer by step 7$/);
     expect(signalWords(waiting!, true)).toMatch(/: never taken$/);

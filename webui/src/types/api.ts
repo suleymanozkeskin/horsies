@@ -369,7 +369,10 @@ export interface EndHook {
 
 export interface WorkflowDetail {
   run: WorkflowRun;
+  /** The nodes of a graph, or the steps of the current segment of a durable function. */
   steps: Step[];
+  /** Ended segments of the run have older steps, which the list does not hold. */
+  steps_truncated: boolean;
   graph: GraphNode[] | null;
   open_waits: OpenWait[];
   /** The newest signals, in the order of their arrival. */

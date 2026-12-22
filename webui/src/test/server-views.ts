@@ -653,6 +653,7 @@ export const quarantinedDurableRun = {
       "error_code": null
     }
   ],
+  "steps_truncated": false,
   "graph": null,
   "open_waits": [
     {
@@ -900,6 +901,7 @@ export const waitingGraphRun = {
       "error_code": null
     }
   ],
+  "steps_truncated": false,
   "graph": [
     {
       "step_seq": 1,
@@ -1000,7 +1002,7 @@ export const failedRun = {
     "end_kind": "FAILED",
     "limit_place": "PLACE_RELEASED",
     "build_stage": null,
-    "segment": 1,
+    "segment": 3,
     "open_steps": 0,
     "failed_steps": 1,
     "pause_reason": "OPERATOR",
@@ -1044,34 +1046,35 @@ export const failedRun = {
   },
   "steps": [
     {
-      "step_seq": 1,
+      "step_seq": 41,
       "node_id": null,
       "kind": "WAIT_FOR_FIRST",
       "state": "SUCCEEDED",
       "task_run_id": null,
       "child_workflow_run_id": null,
       "due_at": null,
-      "started_at": "2026-12-23T04:26:41Z",
-      "ended_at": "2026-12-23T04:26:42Z",
-      "recorded_at": "2026-12-23T04:26:41Z",
+      "started_at": "2026-12-23T04:27:21Z",
+      "ended_at": "2026-12-23T04:27:22Z",
+      "recorded_at": "2026-12-23T04:27:21Z",
       "remaining_dependencies": null,
       "error_code": null
     },
     {
-      "step_seq": 2,
+      "step_seq": 42,
       "node_id": null,
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
       "child_workflow_run_id": null,
       "due_at": null,
-      "started_at": "2026-12-23T04:26:42Z",
-      "ended_at": "2026-12-23T04:26:43Z",
-      "recorded_at": "2026-12-23T04:26:42Z",
+      "started_at": "2026-12-23T04:27:22Z",
+      "ended_at": "2026-12-23T04:27:23Z",
+      "recorded_at": "2026-12-23T04:27:22Z",
       "remaining_dependencies": null,
       "error_code": "CLAIM_REJECTED"
     }
   ],
+  "steps_truncated": true,
   "graph": null,
   "open_waits": [],
   "signals": [
@@ -1079,7 +1082,7 @@ export const failedRun = {
       "name": "receipt",
       "arrived_at": "2026-12-23T04:27:00Z",
       "delivery": "DELIVERED",
-      "consumed_by_step_seq": 1
+      "consumed_by_step_seq": 41
     },
     {
       "name": "note",
