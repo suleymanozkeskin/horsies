@@ -48,7 +48,7 @@ scrape_configs:
 
 - Scrape one web process per database. Two web processes give two copies of each fleet series. See [Fleet Collector](/horsies/observability/fleet-collector/).
 - The fleet route needs the access that the guard of your site gives. Give the scraper the token, or scrape from inside the network that the guard trusts.
-- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Some of their comments name a `--metrics-listen` flag. No client has that flag. Use `localhost:<port>` as the worker target.
+- `deploy/prometheus/README.md` and `deploy/otel-collector/README.md` hold the scrape jobs for the files of the repository. Use `localhost:<port>` as the worker target. In a Kubernetes pod, run the Collector as a sidecar or a container of the worker pod and scrape `localhost:<port>`.
 
 ## Alert Rules
 
