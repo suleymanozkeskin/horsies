@@ -23,8 +23,8 @@ NEVER = "The target is gone for good, or the run ended. A second try never helps
 AFTER_DEPLOYMENT_CHANGE = "The same call can work after a deployment change (registration, grant, schema, setting, build)."
 LATER = "Nothing was written. The same call later can work with no other change."
 AFTER_TARGET_STATE_CHANGE = "Nothing was written. The state of the target refuses the call now."
-ONLY_AS_REPEAT = "The write may have happened and the call had no key. Only a repeat with the same run id is safe."
-SAME_CALL_AGAIN = "The write may have happened and the call had a key (a key, a dedup key, a schedule name, a command). The same call again is safe."
+ONLY_AS_REPEAT = "The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal and a rerun, only app.repeat(maybe) is safe: it keeps the run id. app.repeat takes no other Maybe. A command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied (the call row states it in `called_again`). A signal_or_start with no dedup key cannot be repaired: the same call again can deliver the signal twice."
+SAME_CALL_AGAIN = "The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again is safe."
 RECONCILE_BY_IDS = "No call can tell whether the first call committed. Reconcile by the run ids."
 AFTER_CALLER_TRANSACTION_RESTART = "The caller transaction can only roll back. Run the whole transaction again."
 
@@ -52,7 +52,7 @@ CheckProblemCode = [
   { add = "OUTCOME_DISCARDED_WITHOUT_IGNORE", source = "Python horsies check scans for `_ = <horsies call>`; clients = python" },
   { add = "DECLARED_ERROR_IS_FINAL", source = "typing test C3, a declared error class must not be final (the run-time copy subclasses it); clients = python" },
   { add = "RETRY_ON_UNHANDLED_MAYBE_OUTCOME", source = "a retry policy that names UNHANDLED_MAYBE_OUTCOME is refused at create, because the forgotten Maybe may be the Maybe of an unkeyed call, and a retry could write twice; clients = python, typescript, rust" },
-  { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it; clients = python, rust" },
+  { add = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", source = "a thread seat cannot be cancelled, so a cancel grace on a blocking shared task is a mistake; the core rule owns it, as the core reads the execution mode and the grace of each task; every client gives it (in TypeScript the type of a SHARED_THREAD task refuses a cancel grace first; an untyped definition reaches the rule)" },
   { add = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE", source = "the worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it; reachable from `create` in every client" },
   { add = "TIME_ZONE_UNKNOWN", source = "the time zone of a schedule is not an IANA time zone name in its exact form; a new cause has its own code, apart from VALUE_OUT_OF_BOUND" },
   { add = "CRON_EXPRESSION_MALFORMED", source = "a cron expression with a wrong number of fields, an empty term, or a term that is no number, range or step; a number outside its range stays VALUE_OUT_OF_BOUND" },

@@ -33,6 +33,9 @@ PREFIX = {
     "schedule_pattern": "SchedulePattern", "work_node": "node", "graph_child_node": "node",
 }
 ANSWER_FACTS = {"happened", "other", "held", "answer", "ok"}
+# The language of each cell: a call with `languages` in the model has a form only in the cells of those languages.
+CELL_LANGUAGE = {"py": "python", "rs": "rust", "ts": "typescript"}
+NO_FORM = "no form in this language"
 
 
 def camel(name: str) -> str:
@@ -129,9 +132,13 @@ def render() -> tuple[str, list[str]]:
             removed += 1
             cells = [f"removed: {form['removed']}"] * 3
         elif calls:
-            cells = ["; ".join(call_form(c, model, lang) for c in calls) for lang in ("py", "rs", "ts")]
+            cells = [
+                "; ".join(call_form(c, model, lang) for c in calls if CELL_LANGUAGE[lang] in c.languages)
+                for lang in ("py", "rs", "ts")
+            ]
             if form is not None:
-                cells = [f"{form[lang]}; {cell}" for lang, cell in zip(("py", "rs", "ts"), cells)]
+                cells = ["; ".join(part for part in (form[lang], cell) if part) for lang, cell in zip(("py", "rs", "ts"), cells)]
+            cells = [cell or NO_FORM for cell in cells]
         elif form is not None:
             cells = [form["py"], form["rs"], form["ts"]]
             if "note" in form:

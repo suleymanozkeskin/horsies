@@ -418,9 +418,10 @@ impl Ops {
     pub fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
         unimplemented!("API design crate")
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         unimplemented!("API design crate")
     }
@@ -440,7 +441,7 @@ impl Client {
     pub fn close(self) {
         unimplemented!("API design crate")
     }
-    /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
+    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         unimplemented!("API design crate")

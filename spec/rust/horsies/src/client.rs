@@ -421,8 +421,8 @@ impl Config {
     pub fn new(database: Database) -> Config {
         unimplemented!("API design crate")
     }
-    /// A write repeats a lost reply and retries a passing fault for at most this long (above 0), always with the same
-    /// run id. No call: 5 seconds.
+    /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
+    /// Zero is one try, with no repeat. No call: 5 seconds.
     pub fn give_up_after(self, bound: Duration) -> Config {
         unimplemented!("API design crate")
     }
@@ -754,7 +754,9 @@ impl std::fmt::Display for CheckPassed {
 }
 
 /// The checks of `horsies check`, from code, with no worker and no database. A Rust registry is code, so this runs
-/// as a test of the app (`definitions_pass_the_check`).
+/// as a test of the app (`definitions_pass_the_check`). A test build unwinds whatever the profile sets, so a test
+/// never reports `PANIC_STRATEGY_IS_ABORT` or `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`: `Client::create` and the
+/// `check` command of the program's own binary read the panic strategy of that binary.
 pub fn check(definitions: &Definitions) -> Result<CheckPassed, InvalidConfig> {
     unimplemented!("API design crate")
 }
@@ -1285,9 +1287,10 @@ impl Ops {
     pub async fn replay_test(&self, max_runs: u32) -> Result<ReplayAnswer, ReplayTestReason> {
         unimplemented!("API design crate")
     }
-    /// Calls `handler` in this worker process for each event that this worker writes (local telemetry; use `feed` for
-    /// durable reads). At most 32 handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler
-    /// is a defect (a panic with `HorsiesDefect`).
+    /// Calls `handler` in the handler child process of this worker (a child that the worker starts from this same
+    /// binary) for each event that this worker writes (local telemetry; use `feed` for durable reads). At most 32
+    /// handlers; a call with no `Worker`, after `serve()` started, or past the 32nd handler is a defect (a panic with
+    /// `HorsiesDefect`).
     pub fn on_notice(&self, handler: impl Fn(&FeedEvent) + Send + Sync + 'static) {
         unimplemented!("API design crate")
     }
@@ -1325,7 +1328,7 @@ impl Client {
     pub async fn close(self) {
         unimplemented!("API design crate")
     }
-    /// The same client with another `give_up_after` bound (above 0) for its calls. It shares the connections.
+    /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         unimplemented!("API design crate")
