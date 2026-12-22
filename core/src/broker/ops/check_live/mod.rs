@@ -302,6 +302,7 @@ pub enum LiveFinding {
     StoredOutcomeTypeChanged {
         owner: StoredValueOwner,
         run_id: uuid::Uuid,
+        reader: StoredValueReader,
         detail: CheckText,
     },
     /// The stored input of a code schedule does not fit the type of this
@@ -314,6 +315,16 @@ pub enum LiveFinding {
         version: i16,
         workflow_run_id: uuid::Uuid,
     },
+}
+
+/// Whether a run still needs a stored outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredValueReader {
+    /// An open run reads the outcome again: the run of the step, or the parent
+    /// of the workflow run.
+    OpenRun,
+    /// Every run that reads the outcome has ended. Only a caller can read it.
+    NoOpenRun,
 }
 
 /// Why a task is referenced by a version.

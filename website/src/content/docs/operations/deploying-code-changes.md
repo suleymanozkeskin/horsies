@@ -38,7 +38,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `REFERENCED_TASK_REMOVED` | PROBLEM | A workflow version with open runs waits on or hooks a task that this build does not declare. |
 | `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS` | PROBLEM | `<k> runs wait to be built; this build has no builder`. |
 | `BUILDER_WITH_PENDING_CHILD_CHANGED` | PROBLEM | A run has a pending child and another graph shape. |
-| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome of an open run does not fit the type that this build declares. |
+| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM or FINDING | A stored outcome does not fit the type that this build declares. It is a problem when an open run reads the outcome again: the run of the step, or the parent of the workflow run. It is a finding when each run that reads it has ended: only a read of the old result fails. |
 | `VERSION_DEFINITION_CONFLICT` | PROBLEM | The database holds the version with other settings, end hooks, steps or observed runs than this build declares, or it holds the workflow in the other form (a field is named). No worker of this build can start. |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |

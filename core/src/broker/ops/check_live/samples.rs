@@ -215,10 +215,13 @@ static PENDING_CHILD_RUNS_PAGE: TypedStatement = TypedStatement::new(
 /// The results of ended task runs, with the facts of
 /// [`crate::core::value_codec::value_tree_root`], the one rule of the codec
 /// root: the statement reads the facts, and Rust applies the rule.
+/// `open_run_reads_it` says whether a run that has not ended can read the value
+/// again: no run reads the result of a task run that ended.
 static TASK_RESULTS: TypedStatement = TypedStatement::new(
     "check_live_task_results",
     "SELECT k.place, e.task_run_id AS run_id, e.result AS stored, \
-            w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id \
+            w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id, \
+            false AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_task_run_ends e \
@@ -231,12 +234,16 @@ static TASK_RESULTS: TypedStatement = TypedStatement::new(
     KEY_PARAMETERS,
 );
 
-/// The results of ended workflow runs, in the columns of [`TASK_RESULTS`].
+/// The results of ended workflow runs, in the columns of [`TASK_RESULTS`]. An
+/// open parent run reads the result of its child.
 static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
     "check_live_workflow_results",
     "SELECT k.place, r.id AS run_id, r.result_or_error AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
-            NULL::uuid AS rerun_root_task_run_id \
+            NULL::uuid AS rerun_root_task_run_id, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs p \
+                    WHERE p.id = r.parent_workflow_run_id AND p.ended_at IS NULL) \
+              AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_workflow_runs r \
@@ -247,12 +254,13 @@ static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
 );
 
 /// The outcomes of steps, in the columns of [`TASK_RESULTS`]. The run is the
-/// workflow run of the step.
+/// workflow run of the step: while it is open, it reads the outcome again.
 static STEP_OUTCOMES: TypedStatement = TypedStatement::new(
     "check_live_step_outcomes",
     "SELECT k.place, r.id AS run_id, o.envelope AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
-            NULL::uuid AS rerun_root_task_run_id \
+            NULL::uuid AS rerun_root_task_run_id, \
+            r.ended_at IS NULL AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_workflow_run_step_outcomes o \

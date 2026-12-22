@@ -22,7 +22,7 @@ use super::samples::{
     batches, read_batch, scan, short_samples, SampleIds, SampledTable, ScanBounds,
     PENDING_CHILD_RUNS,
 };
-use super::{bound, LiveCheckInputs, LiveFinding, ShortSample};
+use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
@@ -381,6 +381,7 @@ async fn outcome_findings(
 /// outcome of a step.
 struct StoredOutput {
     run_id: Uuid,
+    reader: StoredValueReader,
     stored: Vec<u8>,
     context: CodecContext,
 }
@@ -393,8 +394,13 @@ impl StoredOutput {
         let owner_root: Option<Uuid> = column(row, statement, "owner_root_workflow_run_id")?;
         let chain_root: Option<Uuid> = column(row, statement, "rerun_root_task_run_id")?;
         let codec_root = value_tree_root(owner_root, chain_root, run_id);
+        let reader = match column(row, statement, "open_run_reads_it")? {
+            true => StoredValueReader::OpenRun,
+            false => StoredValueReader::NoOpenRun,
+        };
         Ok(Self {
             run_id,
+            reader,
             stored: column(row, statement, "stored")?,
             context: CodecContext::new(CodecRole::Output, codec_root),
         })
@@ -414,6 +420,7 @@ fn mismatch_finding(
     Some(LiveFinding::StoredOutcomeTypeChanged {
         owner: sample.owner.clone(),
         run_id: value.run_id,
+        reader: value.reader,
         detail: mismatch.detail,
     })
 }
