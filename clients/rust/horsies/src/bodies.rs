@@ -18,10 +18,10 @@ use horsies_core::host::{
     AppCodec, AsyncTaskFn, BlockingTaskFn, ChildHookFailure, ChildStartHook, CodePlace,
     DatabaseStepBody, DatabaseStepBodyError, DatabaseStepFuture, DatabaseStepTx, DurableBody,
     DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableContextHandle, EndPathEntry,
-    EndPathRefused, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd,
-    NamedChildStartHook, QuarantineDetail, RawTaskResult, RegisteredTask, ResultBlocks,
-    ReturnedFailedOutcome, StoredValueTypeCheck, TaskError, TaskMetadata, TypeMismatch,
-    UnreadableRecord, enter_end_path, in_end_path,
+    EndPathRefused, GraphBuildContext, GraphBuildFuture, GraphBuilder, HostBodyEnd, HostWork,
+    HostWorkRefused, NamedChildStartHook, QuarantineDetail, RawTaskResult, RegisteredTask,
+    ResultBlocks, ReturnedFailedOutcome, RunHandleRefused, StoredValueTypeCheck, TaskError,
+    TaskMetadata, TypeMismatch, UnreadableRecord, current_run, enter_end_path, in_end_path,
 };
 use horsies_core::refusal::BoundedText;
 use horsies_core::values::{
@@ -789,6 +789,28 @@ impl<D: DurableFunction> DurableBody for AsyncDurableBodyOf<D> {
     }
 }
 
+/// The name of a blocking durable body in the reports of the work of its wake-up.
+const BLOCKING_DURABLE_BODY: &str = "blocking durable body";
+
+/// Makes the blocking durable body that starts now work of its wake-up. The engine can drop the future of the body and
+/// not its thread, so the wake-up holds its seat until the body returned. `None` outside a wake-up (a dry replay).
+///
+/// Errors: the wake-up takes no work, and the body must not start.
+fn hold_blocking_durable_body() -> Result<Option<HostWork>, HostWorkRefused> {
+    match current_run() {
+        Ok(wake_up) => wake_up.register_host_work(BLOCKING_DURABLE_BODY).map(Some),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
+    }
+}
+
+/// The end of a blocking durable body whose thread gave none, for the cause `cause`: the run quarantines with it. Pure.
+fn blocking_body_without_end(cause: &str) -> DurableBodyError {
+    DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+        CodePlace::DurableFunctionBody,
+        &format!("the blocking durable body {cause}"),
+    ))
+}
+
 struct BlockingDurableBodyOf<D> {
     specs: Arc<CallSpecs>,
     codec: Arc<dyn CoreValueCodec>,
@@ -813,7 +835,17 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                 SuspendMode::BlockingUnwind,
             ));
             let end_run_slot = ctx.end_run_cancelled_slot();
+            let held = match hold_blocking_durable_body() {
+                Ok(held) => held,
+                Err(refused) => {
+                    return Err(blocking_body_without_end(&format!(
+                        "did not start: {refused}"
+                    )));
+                }
+            };
             let joined = tokio::task::spawn_blocking(move || {
+                // Ends with the body, also when the body suspends or panics.
+                let _held = held;
                 panics::catch_defect(|| durable_result_of(D::run(ctx, input), &end_run_slot))
             })
             .await;
@@ -825,12 +857,9 @@ impl<D: BlockingDurableFunction> DurableBody for BlockingDurableBodyOf<D> {
                         Some(defect) => settle_body_defect(&handle, defect).await,
                         None => std::panic::resume_unwind(payload),
                     },
-                    Err(cancelled) => {
-                        Err(DurableBodyError::Quarantine(QuarantineDetail::code_raised(
-                            CodePlace::DurableFunctionBody,
-                            &format!("the blocking durable body did not finish: {cancelled}"),
-                        )))
-                    }
+                    Err(cancelled) => Err(blocking_body_without_end(&format!(
+                        "did not finish: {cancelled}"
+                    ))),
                 },
             }
         })
