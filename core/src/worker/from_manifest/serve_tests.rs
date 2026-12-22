@@ -70,6 +70,7 @@ use crate::worker::executor::slots::scripted::{
 };
 use crate::worker::executor::slots::{ChildOfRun, PoolStopReport};
 use crate::worker::executor::supervisor::{ChildCommand, SpawnerStopReport};
+use crate::worker::served_app::ServedApp;
 use crate::worker::worker::EndsAtStop;
 use crate::workflow_engine::lifecycle::CommandIssuer;
 
@@ -514,10 +515,12 @@ fn the_scheduler_of_the_manifest_is_planned_with_its_check_interval() {
     };
     let url = "postgresql://horsies@127.0.0.1:1/horsies";
     let mut document = worker_document_on(url, &command);
-    let plan = super::boot::plan_of(&parsed(&document), &definitions()).expect("a plan");
+    let plan = super::boot::plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient)
+        .expect("a plan");
     assert_eq!(plan.scheduler, super::services::SchedulerPlan::NoScheduler);
     document["scheduler"] = json!({"kind": "RUN_SCHEDULER", "check_interval_seconds": 7});
-    let plan = super::boot::plan_of(&parsed(&document), &definitions()).expect("a plan");
+    let plan = super::boot::plan_of(&parsed(&document), &definitions(), &ServedApp::NoClient)
+        .expect("a plan");
     let super::services::SchedulerPlan::RunScheduler(config) = plan.scheduler else {
         panic!("the manifest runs the scheduler");
     };
