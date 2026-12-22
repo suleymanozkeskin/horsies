@@ -391,8 +391,9 @@ static PENDING: LazyLock<Mutex<HashMap<u64, WaitingCall>>> =
 
 static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 
-/// JavaScript functions that ran when their Rust waiter dropped the call. A
-/// closed child that still holds only such bodies is stopped at once.
+/// JavaScript functions that ran when their Rust waiter dropped the call, for
+/// example a start hook past its bound. A child that ends while such a
+/// function can still run does not wait for its event loop.
 static ABANDONED_CALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 /// The calls that were dropped after the JavaScript thread took them and
@@ -656,7 +657,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_dropped_call_that_was_taken_counts_as_an_abandoned_body() {
+    fn only_a_dropped_call_that_was_taken_counts_as_abandoned() {
         assert_child_passed("call::callback::tests::abandoned_count_child");
     }
 

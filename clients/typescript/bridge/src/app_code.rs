@@ -39,9 +39,10 @@ use uuid::Uuid;
 
 use crate::attempt::CoreAttempt;
 use crate::call::callback::{CallbackWait, JsCallback};
+use crate::child::loop_watch::LoopOccupant;
 use crate::declared_number::{code_key_version, WideNumber};
 use crate::durable_context::{workflow_origin_json, CoreDurableContext, CoreStepTx, StepTxMsg};
-use crate::run_work::{BodyCall, BodyWork};
+use crate::run_work::body_answer;
 use crate::value_codec::{
     JsStoredValueTypeCheck, JsStoredValueTypeChecker, JsValueCodec, NativeCodecArg,
     NativeTypeCheckArg,
@@ -112,13 +113,22 @@ pub enum ValueTypeOwnerDto {
     },
 }
 
+/// The place of a body in its process: whose code it is on the event loop, and the token of its work
+/// (`run_work::body_answer`), under which the package registers the timers that the body leaves.
+#[napi(object, object_from_js = false)]
+pub struct NativeBodyPlace {
+    pub occupant: LoopOccupant,
+    /// None for a body that is no work of a run or of a wake-up: a body on a thread seat, and the stand-in of a queued
+    /// task.
+    pub run_work_token: Option<BigInt>,
+}
+
 /// Argument passed to JS for a task body or stand-in invocation (Rust -> JS only).
 pub struct NativeTaskInvocation {
     pub task_name: String,
     pub attempt: CoreAttempt,
     pub input: Uint8Array,
-    /// The token of the work of this run, when the body runs in a run.
-    pub run_work_token: Option<BigInt>,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeTaskInvocation {
@@ -130,7 +140,7 @@ impl ToNapiValue for NativeTaskInvocation {
         obj.set("taskName", val.task_name)?;
         obj.set("attempt", val.attempt)?;
         obj.set("input", val.input)?;
-        obj.set("runWorkToken", val.run_work_token)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -140,6 +150,7 @@ pub struct NativeDbStepInvocation {
     pub task_name: String,
     pub tx: CoreStepTx,
     pub input: Uint8Array,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeDbStepInvocation {
@@ -151,6 +162,7 @@ impl ToNapiValue for NativeDbStepInvocation {
         obj.set("taskName", val.task_name)?;
         obj.set("tx", val.tx)?;
         obj.set("input", val.input)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -179,6 +191,7 @@ pub struct NativeDurableInvocation {
     pub workflow_name: String,
     pub version: i32,
     pub context: CoreDurableContext,
+    pub place: NativeBodyPlace,
 }
 
 impl ToNapiValue for NativeDurableInvocation {
@@ -190,6 +203,7 @@ impl ToNapiValue for NativeDurableInvocation {
         obj.set("workflowName", val.workflow_name)?;
         obj.set("version", val.version)?;
         obj.set("context", val.context)?;
+        obj.set("place", val.place)?;
         Ok(raw)
     }
 }
@@ -222,13 +236,14 @@ pub struct NativeDurableAnswer {
 }
 
 /// Argument passed to JS for a graph builder invocation.
-#[napi(object)]
+#[napi(object, object_from_js = false)]
 pub struct NativeGraphInvocation {
     pub workflow_name: String,
     pub version: i32,
     pub input: Uint8Array,
     pub origin_json: String,
     pub root_origin_json: String,
+    pub place: NativeBodyPlace,
 }
 
 /// Answer settled by JS for a graph builder invocation: a kind `BLUEPRINT` with the blueprint text, a kind `RAISED`
@@ -712,15 +727,20 @@ pub fn make_async_stand_in(
         Box::pin(async move {
             let input = view.input.clone();
             let attempt = CoreAttempt::from_test_view(&view, handle);
-            let inv = NativeTaskInvocation {
-                task_name: name,
+            let occupant = attempt.occupant();
+            let answer = body_answer(&cb, &name, |run_work_token| NativeTaskInvocation {
+                task_name: name.clone(),
                 attempt,
                 input: Uint8Array::new(input),
-                run_work_token: None,
-            };
-            match cb.call(inv, CallbackWait::NoBound).await {
+                place: NativeBodyPlace {
+                    occupant,
+                    run_work_token,
+                },
+            })
+            .await;
+            match answer {
                 Ok(ans) => decode_stand_in_answer(ans),
-                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure:?}")),
+                Err(failure) => stand_in_unhandled(&format!("stand-in failed: {failure}")),
             }
         })
     })
@@ -757,27 +777,23 @@ impl AsyncTaskFn for JsAsyncTask {
                 run_cancel_signal().ok(),
                 end_path_latch().ok(),
             );
-            let work = match BodyWork::of_current_run(&self.task_name) {
-                Ok(work) => work,
-                // The run ended before its body started: the core drops this future.
-                Err(refused) => {
-                    return task_unhandled(&format!("the task body did not start: {refused}"))
-                }
-            };
-            let inv = NativeTaskInvocation {
-                task_name: self.task_name.clone(),
-                attempt,
-                input: Uint8Array::new(input),
-                run_work_token: work.as_ref().map(BodyWork::token),
-            };
+            let occupant = attempt.occupant();
             // The body reads a stop through its attempt; the core drops this future after the cancel grace.
-            let answer = match self.dispatcher.start_call(inv) {
-                Ok(call) => BodyCall::new(call, work).await,
-                Err(failure) => Err(failure),
-            };
+            let answer = body_answer(&self.dispatcher, &self.task_name, |run_work_token| {
+                NativeTaskInvocation {
+                    task_name: self.task_name.clone(),
+                    attempt,
+                    input: Uint8Array::new(input),
+                    place: NativeBodyPlace {
+                        occupant,
+                        run_work_token,
+                    },
+                }
+            })
+            .await;
             match answer {
                 Ok(ans) => decode_raw_task_answer(ans),
-                Err(failure) => task_unhandled(&format!("task callback failed: {failure:?}")),
+                Err(failure) => task_unhandled(&failure.to_string()),
             }
         })
     }
@@ -804,11 +820,15 @@ impl BlockingTaskFn for JsBlockingTask {
             run_cancel_signal().ok(),
             end_path_latch().ok(),
         );
+        let occupant = attempt.occupant();
         let inv = NativeTaskInvocation {
             task_name: self.task_name.clone(),
             attempt,
             input: Uint8Array::new(args.to_vec()),
-            run_work_token: None,
+            place: NativeBodyPlace {
+                occupant,
+                run_work_token: None,
+            },
         };
         match self.dispatcher.call_sync(inv) {
             Ok(ans) => decode_raw_task_answer(ans),
@@ -845,12 +865,18 @@ fn run_js_db_step<'a, 'tx>(
 ) -> DatabaseStepFuture<'a> {
     Box::pin(async move {
         let (step_tx, mut stmt_rx) = CoreStepTx::pair();
-        let inv = NativeDbStepInvocation {
-            task_name,
-            tx: step_tx,
-            input: Uint8Array::new(plain_input),
-        };
-        let mut host_fut = Box::pin(dispatcher.call(inv, CallbackWait::NoBound));
+        let occupant = code_of_wake_up(tx.workflow_run_id());
+        let mut host_fut = Box::pin(body_answer(&dispatcher, &task_name, |run_work_token| {
+            NativeDbStepInvocation {
+                task_name: task_name.clone(),
+                tx: step_tx,
+                input: Uint8Array::new(plain_input),
+                place: NativeBodyPlace {
+                    occupant,
+                    run_work_token,
+                },
+            }
+        }));
         let raw_outcome = loop {
             tokio::select! {
                 biased;
@@ -871,11 +897,16 @@ fn run_js_db_step<'a, 'tx>(
         };
         match raw_outcome {
             Ok(ans) => decode_db_step_answer(ans),
-            Err(failure) => Err(DatabaseStepBodyError::Unhandled(format!(
-                "database step callback failed: {failure:?}"
-            ))),
+            Err(failure) => Err(DatabaseStepBodyError::Unhandled(failure.to_string())),
         }
     })
+}
+
+/// The occupant of the event loop for code that runs inside a wake-up of the workflow run `workflow_run_id`. Pure.
+fn code_of_wake_up(workflow_run_id: Uuid) -> LoopOccupant {
+    LoopOccupant::WakeUp {
+        workflow_run_id: workflow_run_id.to_string(),
+    }
 }
 
 struct JsDurableBody {
@@ -890,17 +921,23 @@ impl DurableBody for JsDurableBody {
         let version = i32::from(self.version);
         let dispatcher = Arc::clone(&self.dispatcher);
         Box::pin(async move {
-            let ctx = CoreDurableContext::new(context.clone());
-            let inv = NativeDurableInvocation {
-                workflow_name,
-                version,
-                context: ctx,
-            };
-            let end = match dispatcher.call(inv, CallbackWait::NoBound).await {
+            let answer = body_answer(&dispatcher, &workflow_name, |run_work_token| {
+                NativeDurableInvocation {
+                    workflow_name: workflow_name.clone(),
+                    version,
+                    context: CoreDurableContext::new(context.clone()),
+                    place: NativeBodyPlace {
+                        occupant: code_of_wake_up(context.workflow_run_id()),
+                        run_work_token,
+                    },
+                }
+            })
+            .await;
+            let end = match answer {
                 Ok(ans) => decode_durable_answer(ans),
                 Err(failure) => HostBodyEnd::Raised {
                     error_type: BoundedText::new("Error"),
-                    message: BoundedText::new(&format!("durable callback failed: {failure:?}")),
+                    message: BoundedText::new(&failure.to_string()),
                 },
             };
             context.settle_body_end(end).await
@@ -930,22 +967,27 @@ impl GraphTextBuilder for JsGraphTextBuilder {
         let input = ctx.plain_input.clone();
         let origin_json = workflow_origin_json(&ctx.origin);
         let root_origin_json = workflow_origin_json(&ctx.root_origin);
+        let occupant = code_of_wake_up(ctx.workflow_run_id);
         let dispatcher = Arc::clone(&self.dispatcher);
         Box::pin(async move {
             let input = graph_plain_input(input)?;
-            let inv = NativeGraphInvocation {
-                workflow_name,
-                version,
-                input: Uint8Array::new(input),
-                origin_json,
-                root_origin_json,
-            };
-            match dispatcher.call(inv, CallbackWait::NoBound).await {
+            let answer = body_answer(&dispatcher, &workflow_name, |run_work_token| {
+                NativeGraphInvocation {
+                    workflow_name: workflow_name.clone(),
+                    version,
+                    input: Uint8Array::new(input),
+                    origin_json,
+                    root_origin_json,
+                    place: NativeBodyPlace {
+                        occupant,
+                        run_work_token,
+                    },
+                }
+            })
+            .await;
+            match answer {
                 Ok(answer) => decode_graph_answer(answer),
-                Err(failure) => Err(GraphBuildUserError::new(format!(
-                    "graph builder callback failed: {failure:?}"
-                ))
-                .into()),
+                Err(failure) => Err(GraphBuildUserError::new(failure.to_string()).into()),
             }
         })
     }

@@ -256,18 +256,32 @@ export interface NativeCallerAnswer {
   readonly message?: string | null;
 }
 
+/** Whose code a body is on the event loop of its process: a task run, or the wake-up of a workflow run (its durable body or
+ * its graph builder, or an inline step or a database step that runs inside it). The core names it when that code blocks the
+ * loop. */
+export type NativeLoopOccupant =
+  | { readonly kind: "taskRun"; readonly taskRunId: string }
+  | { readonly kind: "wakeUp"; readonly workflowRunId: string };
+
+/** The place of a body in its process. */
+export interface NativeBodyPlace {
+  readonly occupant: NativeLoopOccupant;
+  /** The token of the work of the run or the wake-up of this body; absent or null outside of one. */
+  readonly runWorkToken?: bigint | null | undefined;
+}
+
 export interface NativeTaskInvocation {
   readonly taskName: string;
   readonly attempt: NativeCoreAttempt;
   readonly input: Uint8Array;
-  /** The token of the host-held work of the run of this body; absent or null outside a run. */
-  readonly runWorkToken?: bigint | null | undefined;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeDbStepInvocation {
   readonly taskName: string;
   readonly tx: NativeCoreStepTx;
   readonly input: Uint8Array;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeTaskAnswer {
@@ -289,6 +303,7 @@ export interface NativeDurableInvocation {
   readonly workflowName: string;
   readonly version: number;
   readonly context: NativeCoreDurableContext;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeDurableAnswer {
@@ -320,6 +335,7 @@ export interface NativeGraphInvocation {
   readonly input: Uint8Array;
   readonly originJson: string;
   readonly rootOriginJson: string;
+  readonly place: NativeBodyPlace;
 }
 
 /** The answer of a graph builder: the blueprint text, the message of an error that the builder code threw, or a stored
@@ -683,6 +699,7 @@ export interface BridgeAddon {
   ): Promise<NativeEnvelope<number>>;
   loopTurned(): NativeEnvelope<undefined>;
   loopHold(taskId: string): NativeEnvelope<undefined>;
+  loopHoldWakeUp(workflowRunId: string): NativeEnvelope<undefined>;
   loopRelease(): NativeEnvelope<undefined>;
   setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
   hostWorkBound(): NativeEnvelope<number>;

@@ -1,17 +1,21 @@
-//! The work of a TypeScript async task body on its event loop: the body
-//! itself, and the timers that it leaves.
+//! The work of a TypeScript body on its event loop: the body itself, and the
+//! timers that it leaves.
 //!
-//! The core child host ends an async attempt only after the work of its run
-//! has ended: it waits, then asks the work to stop in cancel rounds, and
-//! reports what stays alive. Work on the JavaScript event loop is known to
-//! the core only when the host registers it as host-held work of the run
-//! (`RunHandle::register_host_work`). This module keeps that registration for
-//! TypeScript.
+//! The core child host gives a seat back only after the work on it has ended:
+//! it waits, then asks the work to stop in cancel rounds, and reports what
+//! stays alive. Work on the JavaScript event loop is known to the core only
+//! when the host registers it as host-held work
+//! (`RunHandle::register_host_work`). The body of a task and of an inline step
+//! is work of its run. A durable body, the body of a database step and a graph
+//! builder are work of their wake-up. This module keeps that registration for
+//! TypeScript, and "run" means the run or the wake-up here.
 //!
-//! - The body is one piece of the run from before its start to its settle
-//!   call ([`BodyWork`]). The core drops the Rust future of a body that it
-//!   stops, and JavaScript cannot stop a running function, so that future is
-//!   not the body: [`BodyCall`] decides what becomes of a body that runs on.
+//! - [`body_answer`] calls each of these bodies. The body is one piece of its
+//!   run from before its start to its settle call ([`BodyWork`]). The core
+//!   drops the Rust future of a body that it stops, and JavaScript cannot stop
+//!   a running function, so that future is not the body: a body that runs on
+//!   stays work of its run until it settles, or until the worker kills the
+//!   child process ([`BodyCall`]).
 //! - The JavaScript side (`horsies/src/engine/left_work.ts`) tracks the timers
 //!   that a body creates in its `AsyncLocalStorage` context. It calls
 //!   [`host_work_register`] when the run must wait for a timer and
@@ -28,23 +32,21 @@
 //!   a registration ([`HostWorkRegistration::RunEnding`]).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
-use horsies_core::host::{
-    current_run, run_cancel_signal, CancelCause, HostWork, HostWorkRefused, RunCancelSignal,
-    RunHandle, RunStopRequest, MAX_RUN_WORK,
-};
-use napi::bindgen_prelude::{BigInt, FnArgs, Function};
+use horsies_core::host::{current_run, HostWork, HostWorkRefused, RunHandle, MAX_RUN_WORK};
+use napi::bindgen_prelude::{BigInt, FnArgs, FromNapiValue, Function, ToNapiValue};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use napi_derive::napi;
 use tokio::sync::oneshot;
 
-use crate::call::callback::{AnswerWait, CallbackFailure, LeftCall};
+use crate::call::callback::{AnswerWait, CallbackFailure, JsCallback, LeftCall};
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::{bigint_of_u64, u64_of_bigint};
@@ -197,29 +199,24 @@ fn notify_stop(token: u64, piece_id: u64) {
     );
 }
 
-/// The async body that runs now, as work of its run: its piece of host-held
-/// work, and the session of its timers. The drop ends both, in the order
-/// "the session, then the piece": the body settled, or its run waits for it
-/// no longer.
-pub(crate) struct BodyWork {
+/// The body that runs now, as work of its run: its piece of host-held work,
+/// and the session of its timers. The drop ends both, in the order "the
+/// session, then the piece": the body settled, or its function never starts.
+struct BodyWork {
     session: Arc<RunWorkSession>,
-    cancel: RunCancelSignal,
     /// Held for its drop, which ends the piece.
     _piece: HostWork,
 }
 
 impl BodyWork {
     /// Enter the body of the current run into its work, named `name` in
-    /// reports, before JavaScript starts it. `None` outside an async run (a
-    /// stand-in of the test runtime, a blocking body).
+    /// reports, before JavaScript starts it. `None` outside a run and a
+    /// wake-up, as for the stand-in of a queued task of the test runtime.
     ///
     /// Errors: the refusal of the core; the body must not start then.
-    pub(crate) fn of_current_run(name: &str) -> Result<Option<Self>, HostWorkRefused> {
-        let (Ok(handle), Ok(cancel), Ok(runtime)) = (
-            current_run(),
-            run_cancel_signal(),
-            tokio::runtime::Handle::try_current(),
-        ) else {
+    fn of_current_run(name: &str) -> Result<Option<Self>, HostWorkRefused> {
+        let (Ok(handle), Ok(runtime)) = (current_run(), tokio::runtime::Handle::try_current())
+        else {
             return Ok(None);
         };
         let piece = handle.register_host_work(name)?;
@@ -238,30 +235,25 @@ impl BodyWork {
         debug_assert!(previous.is_none(), "a run token is unique");
         Ok(Some(Self {
             session,
-            cancel,
             _piece: piece,
         }))
     }
 
     /// The token that JavaScript uses for the timers of this run.
-    pub(crate) fn token(&self) -> BigInt {
+    fn token(&self) -> BigInt {
         bigint_of_u64(self.session.token)
     }
 
     /// The core dropped the future of this body, and the body runs on with the
-    /// open call `call`: keep the body in its run until it settles, or let its
-    /// run go on without it ([`left_body_after`]).
-    fn leave<Answer: Send + 'static>(self, call: AnswerWait<Answer>) {
-        match left_body_after(self.cancel.stop_request()) {
-            LeftBody::Abandoned => {}
-            LeftBody::Held => {
-                let runtime = self.session.runtime.clone();
-                let _detached = runtime.spawn(async move {
-                    let _answer_with_no_reader = call.await;
-                    drop(self);
-                });
-            }
-        }
+    /// open call `call`: it stays work of its run until it settles. Nothing
+    /// bounds this wait here: the core reports a body that does not end, and
+    /// the worker kills the child process.
+    fn hold_until_settled<Answer: Send + 'static>(self, call: AnswerWait<Answer>) {
+        let runtime = self.session.runtime.clone();
+        let _detached = runtime.spawn(async move {
+            let _answer_with_no_reader = call.await;
+            drop(self);
+        });
     }
 }
 
@@ -271,63 +263,66 @@ impl Drop for BodyWork {
     }
 }
 
-/// What becomes of a body that runs on after its attempt was stopped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LeftBody {
-    /// It stays work of its run until it settles, or until the worker kills
-    /// the child process.
-    Held,
-    /// Its run waits for it no longer.
-    Abandoned,
+/// Why the call of a JavaScript body gave no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NoBodyAnswer {
+    /// The run took no work: its body did not start.
+    NotStarted(HostWorkRefused),
+    /// The call into JavaScript failed.
+    CallFailed(CallbackFailure),
 }
 
-/// What becomes of a body that runs on after the stop `stop`. Pure.
-///
-/// A cancelled run starts no other attempt, and the work of a lost claim is
-/// with another claim already: a wait for the body changes nothing. After
-/// every other stop (the timeout of the attempt, the time limit of the
-/// wake-up) an attempt of the same work can follow, and it must not start
-/// beside this body.
-fn left_body_after(stop: RunStopRequest) -> LeftBody {
-    match stop {
-        RunStopRequest::Requested {
-            cause:
-                CancelCause::Operator
-                | CancelCause::WorkflowEnding
-                | CancelCause::WorkflowStopSteps
-                | CancelCause::RunCancel
-                | CancelCause::ClaimLost,
-            requested_at: _,
-        } => LeftBody::Abandoned,
-        RunStopRequest::Requested {
-            cause:
-                CancelCause::Deadline | CancelCause::WakeUpTimeLimit | CancelCause::WorkerDraining,
-            requested_at: _,
+impl fmt::Display for NoBodyAnswer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotStarted(refused) => write!(formatter, "the body did not start: {refused}"),
+            Self::CallFailed(failure) => {
+                write!(formatter, "the call of the body failed: {failure:?}")
+            }
         }
-        | RunStopRequest::NotRequested
-        | RunStopRequest::NotInARun => LeftBody::Held,
     }
 }
 
-/// The wait for the answer of one async body, with the work of its run
-/// (`None` outside a run).
+/// Call the JavaScript body `name` with what `invocation` makes of the token of
+/// its work, and wait for its answer. The body is work of the run or the
+/// wake-up whose code this future is.
+///
+/// The answer comes when the promise of the body settled. A drop of this future
+/// does not end a body that runs ([`BodyCall`]).
+///
+/// Errors: [`NoBodyAnswer`].
+pub(crate) async fn body_answer<Invocation, Answer>(
+    dispatcher: &JsCallback<Invocation, Answer>,
+    name: &str,
+    invocation: impl FnOnce(Option<BigInt>) -> Invocation,
+) -> Result<Answer, NoBodyAnswer>
+where
+    Invocation: ToNapiValue + 'static,
+    Answer: FromNapiValue + Send + 'static,
+{
+    let work = BodyWork::of_current_run(name).map_err(NoBodyAnswer::NotStarted)?;
+    let token = work.as_ref().map(BodyWork::token);
+    let call = dispatcher
+        .start_call(invocation(token))
+        .map_err(NoBodyAnswer::CallFailed)?;
+    BodyCall {
+        open: Some((call, work)),
+    }
+    .await
+    .map_err(NoBodyAnswer::CallFailed)
+}
+
+/// The wait for the answer of one body, with the work of its run (`None`
+/// outside a run).
 ///
 /// The work of the body ends before its answer is given: the core then sees
 /// only what the body left. The core drops this wait when it stops the body
 /// and the body does not settle in its grace. A body that JavaScript has not
 /// started (another body held the thread) then never starts; one that runs is
-/// left ([`BodyWork::leave`]).
-pub(crate) struct BodyCall<Answer: Send + 'static> {
+/// held ([`BodyWork::hold_until_settled`]).
+struct BodyCall<Answer: Send + 'static> {
     /// `None` after the answer.
     open: Option<(AnswerWait<Answer>, Option<BodyWork>)>,
-}
-
-impl<Answer: Send + 'static> BodyCall<Answer> {
-    pub(crate) fn new(call: AnswerWait<Answer>, work: Option<BodyWork>) -> Self {
-        Self {
-            open: Some((call, work)),
-        }
-    }
 }
 
 impl<Answer: Send + 'static> Future for BodyCall<Answer> {
@@ -350,7 +345,7 @@ impl<Answer: Send + 'static> Drop for BodyCall<Answer> {
             return;
         };
         match (call.end_unless_taken(), work) {
-            (LeftCall::Runs(call), Some(work)) => work.leave(call),
+            (LeftCall::Runs(call), Some(work)) => work.hold_until_settled(call),
             (LeftCall::Runs(_) | LeftCall::Ended, _) => {}
         }
     }
@@ -472,42 +467,5 @@ mod tests {
             envelope,
             Envelope::Thrown(NativeThrown::ClientDefect { .. })
         ));
-    }
-
-    fn stopped_by(cause: CancelCause) -> RunStopRequest {
-        RunStopRequest::Requested {
-            cause,
-            requested_at: chrono::Utc::now(),
-        }
-    }
-
-    #[test]
-    fn a_body_that_runs_on_after_its_time_passed_is_held() {
-        for stop in [
-            stopped_by(CancelCause::Deadline),
-            stopped_by(CancelCause::WakeUpTimeLimit),
-            stopped_by(CancelCause::WorkerDraining),
-            RunStopRequest::NotRequested,
-            RunStopRequest::NotInARun,
-        ] {
-            assert_eq!(left_body_after(stop), LeftBody::Held, "{stop:?}");
-        }
-    }
-
-    #[test]
-    fn a_body_that_runs_on_after_a_cancel_or_a_lost_claim_is_abandoned() {
-        for cause in [
-            CancelCause::Operator,
-            CancelCause::WorkflowEnding,
-            CancelCause::WorkflowStopSteps,
-            CancelCause::RunCancel,
-            CancelCause::ClaimLost,
-        ] {
-            assert_eq!(
-                left_body_after(stopped_by(cause)),
-                LeftBody::Abandoned,
-                "{cause:?}"
-            );
-        }
     }
 }

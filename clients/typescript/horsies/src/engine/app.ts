@@ -138,6 +138,7 @@ import type {
   NativeChildHookInvocation,
   NativeCodecAnswer,
   NativeCodecArg,
+  NativeBodyPlace,
   NativeCoreAttempt,
   NativeCoreClient,
   NativeDbStepInvocation,
@@ -1095,15 +1096,27 @@ export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promi
 // Host callbacks dispatcher
 // =============================================================================
 
-/** Build all native host callbacks wiring JS task/db-step/durable/graph/codec/type-check handlers. */
-/** Calls a task body with its run held by the host-loop marks when the process has a loop. Gives what `call` gives. */
-function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: boolean, call: () => T): T {
-  switch (loopMarks.kind) {
-    case "OFF":
-      return call();
-    case "ON":
-      return loopMarks.heldCall(taskRunId, sharedAsync, call);
-  }
+/** Calls a body in its place, and gives what the body gives. */
+export type BodyCaller = <T>(body: () => Promise<T>) => Promise<T>;
+
+/**
+ * The caller of a body at `place` on the event loop of this process:
+ * - the timers that the body leaves are work of its run or its wake-up;
+ * - in a process with a watched loop, the core names the occupant of `place` when the body blocks the loop.
+ *
+ * `sharedAsync`: the body is declared for a shared async seat.
+ */
+function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: LoopMarks, sharedAsync: boolean): BodyCaller {
+  return <T>(body: () => Promise<T>): Promise<T> => {
+    const call = (): Promise<T> => withLeftWork(runWorkToken, body);
+
+    switch (loopMarks.kind) {
+      case "OFF":
+        return call();
+      case "ON":
+        return loopMarks.heldCall(occupant, sharedAsync, call);
+    }
+  };
 }
 
 /** The task implementations of `definitions`, by task name. */
@@ -1125,7 +1138,7 @@ export function taskImplementationsOf(definitions: Definitions): Map<string, Tas
 }
 
 /** Run the body of task `impl` for `nativeAttempt` and the stored input `input`, and encode its answer for the bridge.
- * The body is called with the ledger and `loopMarks` of the thread that runs it.
+ * `callBody` calls the body on the thread that runs it.
  *
  * The return of the body fixes the end of the attempt, so the core learns of it before the encode: a timeout that passes
  * while the value is encoded does not end the attempt. When a stop came before the return, the core drops what the body
@@ -1136,10 +1149,9 @@ export async function runTaskBodyAttempt(options: {
   readonly valueCodec: ValueCodec | undefined;
   readonly nativeAttempt: NativeCoreAttempt;
   readonly input: Uint8Array;
-  readonly loopMarks: LoopMarks;
-  readonly runWorkToken?: bigint | null | undefined;
+  readonly callBody: BodyCaller;
 }): Promise<NativeTaskAnswer> {
-  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks, runWorkToken } = options;
+  const { impl, definitions, valueCodec, nativeAttempt, input, callBody } = options;
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
@@ -1153,13 +1165,7 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const sharedAsync = def._execution._mode === "SHARED_ASYNC";
-
-    const result = await whileRunning(taskRunId, () =>
-      heldBodyCall(loopMarks, taskRunId, sharedAsync, () =>
-        withLeftWork(runWorkToken, () => impl._body(attempt, decodedInput.value)),
-      ),
-    );
+    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1191,7 +1197,7 @@ function raisedFacts(thrown: unknown): { readonly errorType: string; readonly me
   return { errorType: facts.kind === "ERROR" ? facts.name : "Error", message: facts.message };
 }
 
-/** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
+/** The callbacks of the app code for the core. `loopMarks`: the marks of the host-loop watch (`ON` in a served
  * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
  * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
@@ -1265,8 +1271,7 @@ export function createHostCallbacks(
             valueCodec,
             nativeAttempt: inv.attempt,
             input: inv.input,
-            loopMarks,
-            runWorkToken: inv.runWorkToken,
+            callBody: bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC"),
           });
         })
       : null;
@@ -1294,7 +1299,9 @@ export function createHostCallbacks(
               return storedInputUnreadableAnswer(decodedInput.error);
             }
 
-            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => impl._body(tx, decodedInput.value));
+            // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
+            const callBody = bodyCallerAt(inv.place, loopMarks, false);
+            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -1331,6 +1338,7 @@ export function createHostCallbacks(
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
           const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
           const ledger = ctx.ledger;
+          const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
           return durableBodyAnswer(ledger, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
@@ -1340,7 +1348,7 @@ export function createHostCallbacks(
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
             }
 
-            const result = await body(ctx, decodedInput.value);
+            const result = await callBody(() => body(ctx, decodedInput.value));
 
             return encodeDurableResultToNativeAnswer(
               result,
@@ -1354,11 +1362,12 @@ export function createHostCallbacks(
 
   const graphBuilder =
     graphMap.size > 0
-      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>((inv) => {
+      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>(async (inv) => {
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = graphMap.get(key);
+          const graphBody = impl?._graphBody;
 
-          if (impl === undefined || impl._graphBody === undefined) {
+          if (impl === undefined || graphBody === undefined) {
             return { kind: "RAISED", message: `graph workflow ${key} is not registered` };
           }
 
@@ -1378,13 +1387,8 @@ export function createHostCallbacks(
 
             const origin = parseOriginJson(inv.originJson);
             const rootOrigin = parseOriginJson(inv.rootOriginJson);
-
-            const blueprintJson = buildGraphBlueprintJson(
-              impl._graphBody,
-              decodedInput.value,
-              origin,
-              rootOrigin,
-            );
+            const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
+            const blueprintJson = await callBody(async () => buildGraphBlueprintJson(graphBody, decodedInput.value, origin, rootOrigin));
 
             return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {

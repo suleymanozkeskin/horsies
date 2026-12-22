@@ -1,10 +1,13 @@
-// The work that an async task body leaves behind on its event loop.
+// The work that a body leaves behind on its event loop.
 //
-// An async attempt ends only when its body and every timer that it started have ended (the left work of the attempt).
-// The core child host owns that rule: it waits for the work of the run, then asks it to stop in cancel rounds, and
-// reports what stays alive. Work that runs on the host's event loop is known to the core only when the host registers
-// it as host-held work of the run (`RunHandle::register_host_work`). This module does that registration for the timers
-// of a body; the bridge does it for the body itself.
+// A seat is free only when the body on it and every timer that the body started have ended (the left work of the body).
+// The core child host owns that rule: it waits for the work, asks it to stop in cancel rounds, and reports what stays
+// alive. Work that runs on the host's event loop is known to the core only when the host registers it as host-held work
+// (`RunHandle::register_host_work`). This module does that registration for the timers of a body; the bridge does it for
+// the body itself.
+//
+// The left work of the body of a task or of an inline step belongs to its run. That of a durable body, of the body of a
+// database step and of a graph builder belongs to their wake-up. "Run" means the run or the wake-up here.
 //
 // - A run marks the JavaScript async context of its body (`AsyncLocalStorage`): every timer that the body creates, and
 //   every timer that such a timer's callback creates, runs in that context.
@@ -31,7 +34,7 @@
 // A timer that the core refuses as work is one of these:
 //
 // - The run is being stopped: the timer is cleared at once. This is so for the timers of a body that settles after its
-//   timeout and its cancel grace, so nothing of the body runs beside the next attempt.
+//   timeout and its cancel grace, so nothing of the body runs beside the next body of the same work.
 // - The run holds the most work that a run may hold: a timer that was created after the body's promise settled is
 //   cleared at once. One that was created while the body ran stays running untracked. A timer that the body awaits is
 //   therefore never cleared by the tracker.
@@ -510,10 +513,10 @@ function ensureInstalled(): void {
 }
 
 /**
- * Run one async task body in the context of the host-held work of its run. Timers created while the body runs are
- * kept locally and registered as host-held work when the body's promise settles; timers created after that settle
- * register at creation. `runToken` absent (a body outside a run, for example a seat worker thread) runs `body` with
- * no tracking.
+ * Run one body in the context of the host-held work of its run. Timers created while the body runs are kept locally and
+ * registered as host-held work when the body's promise settles; timers created after that settle register at creation.
+ * `runToken` absent (a body that is no work of a run or of a wake-up, for example the stand-in of a queued task) runs
+ * `body` with no tracking.
  */
 export async function withLeftWork<T>(
   runToken: bigint | null | undefined,

@@ -1,8 +1,8 @@
 // JavaScript cannot stop a running function. A shared async body that goes on after its timeout and its `cancelGrace`
 // stays work of its run: the next attempt starts only after that body settled, or after its child process ended. A body
-// that goes on after a cancel holds nothing, and a body that waited for a busy event loop never starts after its attempt
-// ended. A quiet neighbour keeps the child process of the body alive meanwhile. Real worker process, real Postgres, on
-// Bun and on Node.
+// that goes on after a cancel stays work of its run too, but the run itself ends at the cancel. A body that waited for a
+// busy event loop never starts after its attempt ended. A quiet neighbour keeps the child process of the body alive
+// meanwhile. Real worker process, real Postgres, on Bun and on Node.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -146,7 +146,7 @@ describe("a shared async body", () => {
       });
     }, TIMEOUT_MS);
 
-    test(`that goes on after a cancel holds nothing: its run ends cancelled while its neighbour runs [${runtime}]`, async () => {
+    test(`that goes on after a cancel delays neither the end of its run nor its neighbour [${runtime}]`, async () => {
       await served(runtime, runtimePath, async (program) => {
         const { app, file } = program;
         const neighbourEnd = await withNeighbour(program, 12_000);
