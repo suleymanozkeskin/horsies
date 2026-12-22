@@ -1695,6 +1695,18 @@ async fn commit_stage2_build_and_dispatch_in(
         .map(|step| step.step_seq)
         .collect();
 
+    // The start of a root step can be refused, and the step ends then: the limit keys of the
+    // hooks join the prelock.
+    let open_steps = steps_that_can_end(&steps);
+    let hook_owner = HookOwnerRun {
+        run: parent_run_of(begun, run_leaf).run,
+        root_workflow_run_id: run.root_workflow_run_id,
+        depth: run.depth,
+        wake_up_priority: version_meta.wake_up_priority,
+    };
+    let hook_lists = graph_step_hook_lists(&shape, &open_steps.all());
+    let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
+
     // 6. Pre-acquire limit key locks (1213354828) in ascending order for any limited root steps
     //    BEFORE touching any in-flight row!
     prelock_dispatch_limit_keys_in(
@@ -1704,7 +1716,7 @@ async fn commit_stage2_build_and_dispatch_in(
         &shape,
         &reg,
         &steps,
-        &[],
+        &step_hooks.limit_keys(),
         deadline,
     )
     .await?;
@@ -1766,6 +1778,11 @@ async fn commit_stage2_build_and_dispatch_in(
         deadline,
     ))
     .await?;
+
+    let ended = steps_ended_since(&open_steps, &steps);
+    let _hook_reports = step_hooks
+        .start_for_ended_in(tx, log, &ended, db_now, deadline)
+        .await?;
 
     Ok((post_action, child_cascades, emitted_notices))
 }
@@ -1902,7 +1919,7 @@ async fn execute_stage1_slice_in(
     }
 
     // The step hooks of the steps that this slice may end: their limit keys join the prelock.
-    let open_with_work = open_steps_with_work(&steps);
+    let open_steps = steps_that_can_end(&steps);
     let own_run = parent_run_of(begun, run_leaf).run;
     let hook_owner = HookOwnerRun {
         run: own_run,
@@ -1910,7 +1927,7 @@ async fn execute_stage1_slice_in(
         depth: run.depth,
         wake_up_priority: version_meta.wake_up_priority,
     };
-    let hook_lists = graph_step_hook_lists(&shape, &open_with_work);
+    let hook_lists = graph_step_hook_lists(&shape, &open_steps.all());
     let step_hooks = StepHookPlan::read_in(tx, log, hook_owner, hook_lists, deadline).await?;
     extra_limit_keys.extend(step_hooks.limit_keys());
 
@@ -2600,8 +2617,8 @@ async fn execute_stage1_slice_in(
     ))
     .await?;
 
-    // The hooks of each step with work that this slice ended start in this transaction.
-    let ended = steps_ended_since(&open_with_work, &steps);
+    // The hooks of each step that this slice ended start in this transaction.
+    let ended = steps_ended_since(&open_steps, &steps);
     let _hook_reports = step_hooks
         .start_for_ended_in(tx, log, &ended, db_now, deadline)
         .await?;
@@ -2638,25 +2655,51 @@ async fn unpark_step_tasks_in(
 
 /// The steps that are open with work: a task step or a child step in state 3
 /// (started).
-fn open_steps_with_work(steps: &BTreeMap<i32, StepRow>) -> BTreeSet<i32> {
-    steps
-        .values()
-        .filter(|step| matches!(step.kind, 1 | 4) && step.state == 3)
-        .map(|step| step.step_seq)
-        .collect()
+fn steps_that_can_end(steps: &BTreeMap<i32, StepRow>) -> OpenSteps {
+    let in_state = |state: fn(i16) -> bool| {
+        steps
+            .values()
+            .filter(|step| matches!(step.kind, 1 | 4) && state(step.state))
+            .map(|step| step.step_seq)
+            .collect()
+    };
+    OpenSteps {
+        started: in_state(|state| state == 3),
+        not_started: in_state(|state| matches!(state, 1 | 2)),
+    }
+}
+
+/// The task and child steps of a graph that a slice can end.
+struct OpenSteps {
+    started: BTreeSet<i32>,
+    /// Pending or ready: a start can be refused (a full run limit, a passed
+    /// deadline, a refused input), and the step ends then with no work.
+    not_started: BTreeSet<i32>,
+}
+
+impl OpenSteps {
+    fn all(&self) -> BTreeSet<i32> {
+        self.started.union(&self.not_started).copied().collect()
+    }
 }
 
 /// The steps of `open` whose state is now an end with work: succeeded (4),
 /// failed (5), cancelled (7) or released (8).
-fn steps_ended_since(open: &BTreeSet<i32>, steps: &BTreeMap<i32, StepRow>) -> Vec<i32> {
-    open.iter()
-        .copied()
-        .filter(|seq| {
-            steps
-                .get(seq)
-                .is_some_and(|step| matches!(step.state, 4 | 5 | 7 | 8))
-        })
-        .collect()
+///
+/// A step that had not started has an end only when its start was refused: it
+/// is failed (5). A step that is skipped, or that the end of its run cancels
+/// before it started, had no start to refuse.
+fn steps_ended_since(open: &OpenSteps, steps: &BTreeMap<i32, StepRow>) -> Vec<i32> {
+    let state_of = |seq: &i32| steps.get(seq).map(|step| step.state);
+    let started = open
+        .started
+        .iter()
+        .filter(|seq| matches!(state_of(seq), Some(4 | 5 | 7 | 8)));
+    let refused = open
+        .not_started
+        .iter()
+        .filter(|seq| state_of(seq) == Some(5));
+    started.chain(refused).copied().collect()
 }
 
 /// The blueprint with the newest registered version written into every child

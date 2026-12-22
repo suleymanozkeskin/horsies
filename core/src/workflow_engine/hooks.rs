@@ -60,6 +60,8 @@ pub mod read;
 pub mod reference;
 pub mod resolve;
 #[cfg(test)]
+mod refused_start_tests;
+#[cfg(test)]
 pub(crate) mod run_by_id_tests;
 pub(crate) mod run_end;
 pub(crate) mod start;

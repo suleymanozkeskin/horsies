@@ -411,6 +411,8 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
+`end_hooks` start a task or a workflow at each end of the node. A step or a node whose start is refused (a full run limit, a passed deadline, the nesting depth) ends as failed with no run, and its end hooks run too. A node that is skipped starts no hook.
+
 ## Joins
 
 A join is a rule over nodes. It is the value of `waits_for` and of `completes_when`.

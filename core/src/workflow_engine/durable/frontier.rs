@@ -109,7 +109,9 @@ use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, 
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
-use crate::workflow_engine::durable::step_hooks::{resolve_step_end_hooks, StepCall};
+use crate::workflow_engine::durable::step_hooks::{
+    read_declared_step_hook_plan_in, resolve_step_end_hooks, StepCall,
+};
 use crate::workflow_engine::durable::steps_between_attempts::{
     end_step_between_attempts_in, EndByWakeUp, StepBetweenAttempts,
 };
@@ -1482,6 +1484,8 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
             .await?;
+        // A refused start starts them, and the commit owes their notices then.
+        let starts_hooks = end_hooks != DeclaredEndHooks::NoHooks;
         let task_run_id = mint_step_task_run_id(
             self.root_workflow_run_id,
             self.wake_up.workflow_run_id(),
@@ -1641,10 +1645,10 @@ impl DurableContext {
                         ),
                     };
                     let recorded =
-                        self.fail_task_step_at_start_in(&mut tx, ended, meta, deadline);
+                        self.fail_task_step_at_start_in(&mut tx, ended, meta, &end_hooks, deadline);
                     // Boxed: the future of each task step does not grow by a rare end.
                     let (step_row, outcome_row) = Box::pin(recorded).await?;
-                    return Ok((step_row, Some(outcome_row), false));
+                    return Ok((step_row, Some(outcome_row), starts_hooks));
                 }
                 Err(NoTimeToBegin::LengthGivesNoLaterTime { due_at }) => {
                     return Err(DurableBodyError::InvalidCall(
@@ -1673,18 +1677,12 @@ impl DurableContext {
                     req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
-                let _ = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOCK_LIMIT_KEYS_EXCL_ASC
-                        .bind()
-                        .value(&LOCK_NS_LIMIT_KEY)
-                        .value(&vec![lim_id])
-                        .value(&vec![digest])
-                        .finish(),
-                    deadline,
-                )
-                .await?;
+                let hook_plan = self
+                    .refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
+                let mut limit_keys = vec![(lim_id, digest)];
+                limit_keys.extend(hook_plan.iter().flat_map(StepHookPlan::limit_keys));
+                lock_limit_key_pairs_in(&mut tx, self.log, &limit_keys, deadline).await?;
                 let arr_rows = query_in(
                     &mut tx,
                     self.log,
@@ -1741,9 +1739,13 @@ impl DurableContext {
                             &meta_bytes,
                             err_id,
                             &env,
+                            &end_hooks,
                             deadline,
                         )
                         .await?;
+                        let plan = hook_plan.as_ref();
+                        self.start_refusal_hooks_in(&mut tx, step_seq, plan, db_now, deadline)
+                            .await?;
                         return Ok((
                             RecordedStepRow {
                                 step_seq,
@@ -1772,7 +1774,7 @@ impl DurableContext {
                                 envelope: Some(env),
                                 signal_seq: None,
                             }),
-                            false,
+                            starts_hooks,
                         ));
                     }
                     other => {
@@ -2155,6 +2157,8 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
             .await?;
+        // A refused start starts them, and the commit owes their notices then.
+        let starts_hooks = end_hooks != DeclaredEndHooks::NoHooks;
         let meta =
             DurableStepMetadata::for_child(&req.workflow_name, req.version, req.when_parent_ends);
         let meta_bytes = meta.encode();
@@ -2185,6 +2189,9 @@ impl DurableContext {
 
             // Enforce max child depth <= WORKFLOW_TREE_DEPTH_MAXIMUM (32).
             if child_depth > WORKFLOW_TREE_DEPTH_MAXIMUM as i16 {
+                let hook_plan = self
+                    .locked_refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
                 let code = BuiltInCode::ChildDepthLimitReached.as_str();
                 let err_id =
                     lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
@@ -2206,6 +2213,15 @@ impl DurableContext {
                     &meta_bytes,
                     err_id,
                     &env,
+                    &end_hooks,
+                    deadline,
+                )
+                .await?;
+                self.start_refusal_hooks_in(
+                    &mut tx,
+                    step_seq,
+                    hook_plan.as_ref(),
+                    db_now,
                     deadline,
                 )
                 .await?;
@@ -2237,7 +2253,7 @@ impl DurableContext {
                         envelope: Some(env),
                         signal_seq: None,
                     }),
-                    false,
+                    starts_hooks,
                 ));
             }
 
@@ -2338,18 +2354,12 @@ impl DurableContext {
                     req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
-                let _ = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOCK_LIMIT_KEYS_EXCL_ASC
-                        .bind()
-                        .value(&LOCK_NS_LIMIT_KEY)
-                        .value(&vec![lim_id])
-                        .value(&vec![digest])
-                        .finish(),
-                    deadline,
-                )
-                .await?;
+                let hook_plan = self
+                    .refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
+                let mut limit_keys = vec![(lim_id, digest)];
+                limit_keys.extend(hook_plan.iter().flat_map(StepHookPlan::limit_keys));
+                lock_limit_key_pairs_in(&mut tx, self.log, &limit_keys, deadline).await?;
                 let arr_rows = query_in(
                     &mut tx,
                     self.log,
@@ -2407,9 +2417,13 @@ impl DurableContext {
                             &meta_bytes,
                             err_id,
                             &env,
+                            &end_hooks,
                             deadline,
                         )
                         .await?;
+                        let plan = hook_plan.as_ref();
+                        self.start_refusal_hooks_in(&mut tx, step_seq, plan, db_now, deadline)
+                            .await?;
                         return Ok((
                             RecordedStepRow {
                                 step_seq,
@@ -2438,7 +2452,7 @@ impl DurableContext {
                                 envelope: Some(env),
                                 signal_seq: None,
                             }),
-                            false,
+                            starts_hooks,
                         ));
                     }
                     other => {
@@ -4942,6 +4956,67 @@ impl DurableContext {
         }
     }
 
+    /// The plan of the end hooks `hooks` of the step `step_seq`, for a start
+    /// that the transaction can refuse; `None` for a step with no hook. Reads
+    /// only: the caller takes the limit key locks of the plan with its own, in
+    /// one ascending order, before its first in-flight write.
+    async fn refusal_hook_plan_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        hooks: &DeclaredEndHooks,
+        deadline: WorkDeadline,
+    ) -> Result<Option<StepHookPlan>, BrokerError> {
+        match hooks {
+            DeclaredEndHooks::NoHooks => Ok(None),
+            DeclaredEndHooks::Listed(_) => {
+                let run = self.wake_up.location();
+                let declared = (step_seq, hooks);
+                read_declared_step_hook_plan_in(tx, self.log, run, declared, deadline)
+                    .await
+                    .map(Some)
+            }
+        }
+    }
+
+    /// [`Self::refusal_hook_plan_in`] with the limit key locks of the plan, for
+    /// a transaction that holds no other limit key lock.
+    async fn locked_refusal_hook_plan_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        hooks: &DeclaredEndHooks,
+        deadline: WorkDeadline,
+    ) -> Result<Option<StepHookPlan>, BrokerError> {
+        let plan = self
+            .refusal_hook_plan_in(tx, step_seq, hooks, deadline)
+            .await?;
+        if let Some(plan) = &plan {
+            plan.lock_limit_keys_in(tx, self.log, deadline).await?;
+        }
+        Ok(plan)
+    }
+
+    /// Starts the end hooks of the step `step_seq`, which `tx` wrote as failed
+    /// at its start: they run for each end of the step.
+    async fn start_refusal_hooks_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        plan: Option<&StepHookPlan>,
+        now: DateTime<Utc>,
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        if let Some(plan) = plan {
+            let _reports = plan
+                .start_for_ended_in(tx, self.log, &[step_seq], now, deadline)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes a step that failed at its start, with the targets of its end
+    /// hooks. The caller starts the hooks ([`Self::start_refusal_hooks_in`]).
     #[allow(clippy::too_many_arguments)]
     async fn insert_failed_step_in_tx(
         &self,
@@ -4956,17 +5031,20 @@ impl DurableContext {
         meta_bytes: &[u8],
         error_code_id: i32,
         envelope: &[u8],
+        hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let ins_step_sql = format!(
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
-                 span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
+                 span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
+                 hook_target_ids \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
-                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
+                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
+                 horsies.horsies_active_wake_up_span_id($1, $10), $12 \
              )",
             self.leaves.steps_leaf
         );
@@ -4987,6 +5065,7 @@ impl DurableContext {
                 ParameterType::Int2,
                 ParameterType::Int2,
                 ParameterType::Bytea,
+                ParameterType::Int4Array,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -5000,6 +5079,7 @@ impl DurableContext {
                 &kind.to_db_code(),
                 &self.wake_up.retention_class_id(),
                 &meta_bytes,
+                &hooks.stored_ids(),
             ],
             deadline,
         )
@@ -5084,8 +5164,12 @@ impl DurableContext {
         tx: &mut Transaction<'_>,
         ended: TaskStepEndedAtStart,
         metadata: DurableStepMetadata,
+        hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
     ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), BrokerError> {
+        let hook_plan = self
+            .locked_refusal_hook_plan_in(tx, ended.step_seq, hooks, deadline)
+            .await?;
         let error_code_id =
             lookup_engine_error_code_id_in(tx, self.log, ended.code, deadline).await?;
         let envelope = encode_step_error_envelope(ended.code, Some(&ended.message), None);
@@ -5101,9 +5185,13 @@ impl DurableContext {
             &metadata.encode(),
             error_code_id,
             &envelope,
+            hooks,
             deadline,
         )
         .await?;
+        let ended_at = ended.ended_at;
+        self.start_refusal_hooks_in(tx, ended.step_seq, hook_plan.as_ref(), ended_at, deadline)
+            .await?;
         let step = RecordedStepRow {
             step_seq: ended.step_seq,
             kind: DurableStepKind::QueuedTask,
@@ -5332,6 +5420,7 @@ impl DurableContext {
                         &meta_bytes,
                         err_id,
                         &env,
+                        &DeclaredEndHooks::NoHooks,
                         deadline,
                     )
                     .await?;
