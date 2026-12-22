@@ -550,7 +550,7 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
 #[tokio::test]
 async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     use crate::catalog::DeployCode;
-    use crate::client::CallForm;
+    use crate::client::{CallForm, CallGiveUp};
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::sends::task_send::SendTask;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
@@ -586,7 +586,11 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         &RegisteredName::new("no_such_task".to_owned()).expect("a short name"),
     );
     let app_refused = client
-        .build::<SendTask>(missing_task.clone(), CallForm::Async)
+        .run_request::<SendTask>(
+            missing_task.clone(),
+            CallForm::Async,
+            CallGiveUp::AppDefault,
+        )
         .await
         .expect_err("the task is not registered");
     assert_eq!(

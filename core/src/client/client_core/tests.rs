@@ -26,7 +26,7 @@ use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
 use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
-use crate::operations::{sealed, CallCopy, CallOrigin, LostReplyRepair, OperationFuture};
+use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
@@ -1430,9 +1430,10 @@ async fn a_call_with_its_own_give_up_after_shorter_than_the_app_bound_gives_up_a
         client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(60_000_000));
     let begun = Instant::now();
     let refused = client
-        .run_within(
+        .run_waiting(
             ProbeWait,
             CallForm::Async,
+            ConnectWait::ForConnectBound,
             CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(400_000)),
         )
         .await
@@ -1451,9 +1452,10 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
     let client = client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(100_000));
     let begun = Instant::now();
     let refused = client
-        .run_within(
+        .run_waiting(
             ProbeWait,
             CallForm::Async,
+            ConnectWait::ForConnectBound,
             CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(1_500_000)),
         )
         .await

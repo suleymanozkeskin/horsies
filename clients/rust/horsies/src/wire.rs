@@ -3,7 +3,7 @@
 //!
 //! This module is the one place where the client fills the request types of the core (`Int`, `Text`, `UserJson`,
 //! the wire values). A change of how the core makes its scalars changes the helpers at the top of this file and
-//! nothing else. Every value is checked by the core in `ClientCore::build`, which reads the request back: a value
+//! nothing else. Every value is checked by the core in `ClientCore::run_request`, which reads the request back: a value
 //! outside its bound is an `InvalidCall`, never a panic.
 
 use std::any::Any;

@@ -16,6 +16,10 @@
 //! - makes the call again, as the first copy with the same run id, when a
 //!   repeat proves that the first call did not commit.
 //!
+//! The connect of the client and the build of the operation come before the
+//! first try, inside the same bound: a transient refusal of one of them runs
+//! both again ([`BeforeFirstTry`]).
+//!
 //! After the bound a call that no try can have written answers its last
 //! transient fault; a call that a try may have written answers
 //! `OutcomeUnknown` with its text for a later `app.repeat`. A call whose
@@ -49,8 +53,6 @@
 )]
 
 use std::borrow::Cow;
-use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
@@ -524,45 +526,59 @@ pub(crate) async fn dispatch_within_bound<O: CoreOperation>(
     .await
 }
 
-/// Connects the client for the call at `subject`, and retries a transient
-/// refusal of the connect inside the bound of the call: the refusal took no
-/// effect. `earlier` is the earlier call that the request of the call names.
-///
-/// Errors: the refusal of `connect` that a retry cannot change, or the
-/// transient refusal that the bound passed on, as [`beside_earlier_call`]
-/// answers it.
-pub(crate) async fn connect_within_bound<C, F>(
-    mut connect: C,
-    subject: &RefusalSubject,
-    earlier: &EarlierCall,
-    within: &CallBound<'_>,
-) -> Result<Arc<Connected>, Refusal>
-where
-    C: FnMut() -> F,
-    F: Future<Output = Result<Arc<Connected>, Refusal>>,
-{
-    let mut tries: u32 = 0;
-    loop {
-        let refusal = match connect().await {
-            Ok(connected) => return Ok(connected),
-            Err(refusal) => refusal,
-        };
-        tries = tries.saturating_add(1);
-        match (refusal.kind.retry(), within.time_left()) {
+/// The steps of a call before its first try: the connect of the client and the
+/// build of the operation. They write nothing, so a transient refusal of one of
+/// them took no effect, and the steps run again inside the bound of the call.
+pub(crate) struct BeforeFirstTry<'a> {
+    subject: &'a RefusalSubject,
+    earlier: &'a EarlierCall,
+    within: &'a CallBound<'a>,
+    refusals: u32,
+}
+
+impl<'a> BeforeFirstTry<'a> {
+    /// The steps of the call at `subject`, inside the bound `within`.
+    /// `earlier` is the earlier call that the request of the call names.
+    pub(crate) fn new(
+        subject: &'a RefusalSubject,
+        earlier: &'a EarlierCall,
+        within: &'a CallBound<'a>,
+    ) -> Self {
+        Self {
+            subject,
+            earlier,
+            within,
+            refusals: 0,
+        }
+    }
+
+    /// Waits the pause after the refusal `refusal` of a step. The steps run
+    /// again after it. The refusal is counted and logged.
+    ///
+    /// Errors: the answer of the call, as [`beside_earlier_call`] gives it: a
+    /// refusal that a later run of the steps cannot change, or a transient
+    /// refusal after the bound of the call passed.
+    pub(crate) async fn pause_after(&mut self, refusal: Refusal) -> Result<(), Refusal> {
+        self.refusals = self.refusals.saturating_add(1);
+        match (refusal.kind.retry(), self.within.time_left()) {
             (RetryCondition::Later, TimeLeft::Left(left)) => {
-                record_step(within.counts, RepairEvent::TransientRetried, subject, tries);
-                sleep(jittered_pause(tries - 1, left)).await;
+                self.record(RepairEvent::TransientRetried);
+                sleep(jittered_pause(self.refusals - 1, left)).await;
+                Ok(())
             }
             (RetryCondition::Later, TimeLeft::Passed) => {
-                let event = match earlier {
+                self.record(match self.earlier {
                     EarlierCall::NoneNamed => RepairEvent::GaveUpNothingWritten,
                     EarlierCall::LostItsReply(_) => RepairEvent::GaveUpOutcomeUnknown,
-                };
-                record_step(within.counts, event, subject, tries);
-                return Err(beside_earlier_call(refusal, earlier));
+                });
+                Err(beside_earlier_call(refusal, self.earlier))
             }
-            (_, _) => return Err(beside_earlier_call(refusal, earlier)),
+            (_, _) => Err(beside_earlier_call(refusal, self.earlier)),
         }
+    }
+
+    fn record(&self, event: RepairEvent) {
+        record_step(self.within.counts, event, self.subject, self.refusals);
     }
 }
 

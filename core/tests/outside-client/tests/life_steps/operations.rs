@@ -1,11 +1,11 @@
-//! The typed operations of the life: each is built from its request
-//! (`ClientCore::build`) and run by `ClientCore::run`.
+//! The typed operations of the life: each runs from its request
+//! (`ClientCore::run_request`).
 
 use std::future::Future;
 use std::time::Duration;
 
 use horsies_core::catalog::{InvalidCallCode, RunEndKind};
-use horsies_core::client::{CallForm, ClientCore};
+use horsies_core::client::{CallForm, CallGiveUp, ClientCore};
 use horsies_core::definitions::WorkflowForm;
 use horsies_core::operations::commands::queues::{
     PauseQueue, QueueClaiming, ReadQueueState, ResumeQueue,
@@ -37,6 +37,8 @@ use super::LifeFailure;
 
 /// Every call of the life awaits its answer.
 const ASYNC: CallForm = CallForm::Async;
+/// Every call of the life gives up at the bound of the app.
+const APP_BOUND: CallGiveUp = CallGiveUp::AppDefault;
 /// The input of the send and of the durable start.
 pub(super) const INPUT: &str = r#"{"n":1}"#;
 /// The longest wait of the life for the worker to install the schema and
@@ -112,11 +114,12 @@ pub(super) async fn send_echo(client: &ClientCore) -> Result<TaskRunId, LifeFail
             run: None,
         },
     };
-    let send = client
-        .build::<SendTask>(request, ASYNC)
+    match client
+        .run_request::<SendTask>(request, ASYNC, APP_BOUND)
         .await
-        .map_err(refused)?;
-    match client.run(send, ASYNC).await.map_err(refused)?.item {
+        .map_err(refused)?
+        .item
+    {
         SendItemOutcome::Sent { task_run_id, .. } => Ok(TaskRunId::new(task_run_id)),
         other @ SendItemOutcome::Replayed { .. } => {
             Err(LifeFailure::unexpected("the send", &other))
@@ -154,12 +157,8 @@ pub(super) async fn start(
             run: None,
         },
     };
-    let started = client
-        .build::<StartWorkflow>(request, ASYNC)
-        .await
-        .map_err(refused)?;
     match client
-        .run(started, ASYNC)
+        .run_request::<StartWorkflow>(request, ASYNC, APP_BOUND)
         .await
         .map_err(refused)?
         .answer
@@ -195,11 +194,11 @@ async fn wait_task_with_output(
         expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
         max_wait: MaxWait::new(END_WAIT)?,
     };
-    let wait = client
-        .build::<WaitTaskRun>(request, ASYNC)
+    match client
+        .run_request::<WaitTaskRun>(request, ASYNC, APP_BOUND)
         .await
-        .map_err(refused)?;
-    match client.run(wait, ASYNC).await.map_err(refused)? {
+        .map_err(refused)?
+    {
         TaskWaitAnswer::Ended(end) if end.outcome == RunEndKind::Completed => {
             let output = decoded("the task wait", end.result)?;
             match output.as_slice() == expected {
@@ -252,20 +251,14 @@ async fn database_step_caller_send_atomicity(client: &ClientCore) -> Result<(), 
     if committed {
         return Err(LifeFailure::unexpected("db_send rollback", &committed));
     }
-    let read_missing = client
-        .build::<ReadTaskState>(
-            ReadTaskState {
-                run: rolled_back_task,
-                expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
-            },
-            ASYNC,
-        )
+    let read_missing = ReadTaskState {
+        run: rolled_back_task,
+        expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
+    };
+    match client
+        .run_request::<ReadTaskState>(read_missing, ASYNC, APP_BOUND)
         .await
-        .map_err(|refusal| LifeFailure::Refused {
-            step: "read rolled-back task build",
-            refusal: Box::new(refusal),
-        })?;
-    match client.run(read_missing, ASYNC).await {
+    {
         Err(refusal)
             if matches!(
                 refusal.code(),
@@ -314,11 +307,11 @@ pub(super) async fn wait_completed(
         form: ExpectedForm::Any,
         max_wait: MaxWait::new(END_WAIT)?,
     };
-    let wait = client
-        .build::<WaitWorkflowRun>(request, ASYNC)
+    match client
+        .run_request::<WaitWorkflowRun>(request, ASYNC, APP_BOUND)
         .await
-        .map_err(refused)?;
-    match client.run(wait, ASYNC).await.map_err(refused)? {
+        .map_err(refused)?
+    {
         WorkflowWaitAnswer::Ended(state) => match state.end {
             Some(PublicWorkflowRunEnd::Completed { value, .. }) => {
                 decoded("a workflow wait", value)
@@ -345,17 +338,17 @@ async fn queue_commands(client: &ClientCore) -> Result<(), LifeFailure> {
         name: name(QUEUE)?,
         reason: reason("the outside client pauses its queue")?,
     };
-    let pause = client
-        .build::<PauseQueue>(pause, ASYNC)
+    let _applied = client
+        .run_request::<PauseQueue>(pause, ASYNC, APP_BOUND)
         .await
         .map_err(refused)?;
-    let _applied = client.run(pause, ASYNC).await.map_err(refused)?;
     let read = NameArgs { name: name(QUEUE)? };
-    let read = client
-        .build::<ReadQueueState>(read, ASYNC)
+    match client
+        .run_request::<ReadQueueState>(read, ASYNC, APP_BOUND)
         .await
-        .map_err(refused)?;
-    match client.run(read, ASYNC).await.map_err(refused)?.claiming {
+        .map_err(refused)?
+        .claiming
+    {
         QueueClaiming::Paused { .. } => {}
         other @ QueueClaiming::Claiming => {
             return Err(LifeFailure::unexpected("the queue state", &other))
@@ -365,11 +358,10 @@ async fn queue_commands(client: &ClientCore) -> Result<(), LifeFailure> {
         name: name(QUEUE)?,
         reason: reason("the outside client resumes its queue")?,
     };
-    let resume = client
-        .build::<ResumeQueue>(resume, ASYNC)
+    let _applied = client
+        .run_request::<ResumeQueue>(resume, ASYNC, APP_BOUND)
         .await
         .map_err(refused)?;
-    let _applied = client.run(resume, ASYNC).await.map_err(refused)?;
     Ok(())
 }
 
@@ -412,15 +404,8 @@ pub async fn served_operations(client: &ClientCore) -> Result<(), LifeFailure> {
         run: task_run,
         expected: ExpectedDefinition::Named(name(ECHO_TASK)?),
     };
-    let state = client.build::<ReadTaskState>(state, ASYNC).await;
     let state = client
-        .run(
-            state.map_err(|refusal| LifeFailure::Refused {
-                step: "the state read",
-                refusal: Box::new(refusal),
-            })?,
-            ASYNC,
-        )
+        .run_request::<ReadTaskState>(state, ASYNC, APP_BOUND)
         .await
         .map_err(|refusal| LifeFailure::Refused {
             step: "the state read",
