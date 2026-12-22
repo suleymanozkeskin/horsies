@@ -2,7 +2,7 @@
 
 Run from `clients/python`, with the variables of the test database set:
 
-    .venv/bin/python -m tests.e2e.statement_costs.measure <output folder> <workers beside the first> [operation ...]
+    .venv/bin/python -m tests.e2e.statement_costs.measure <output folder> <workers beside the first> <full|short> [operation ...]
 
 Each window has one operation with one number of units. The worker is idle at both edges. The idle window at the start
 gives the transactions that a worker makes with no work, per second.
@@ -33,7 +33,7 @@ from tests.e2e.statement_costs.counting_proxy import CountingProxy, SeenTransact
 WAL_WORK_SQL: Final = pathlib.Path(__file__).resolve().parents[5] / 'core/src/sql_tests/workflow_measures/wal_work.sql'
 QUIET_SECONDS: Final = 1.5
 """The quiet time of a measurement: a session reports its row counters at most once per second while it works."""
-END_BOUND: Final = timedelta(minutes=10)
+END_BOUND: Final = timedelta(seconds=90)
 READS: Final = 10
 STARTS_AT_ONCE: Final = 20
 BATCH_BOUND_SECONDS: Final = 60.0
@@ -57,6 +57,10 @@ class Sizes:
 
 FULL: Final = Sizes(units=(1, 11, 101), long_units=(1, 11, 101, 401), idle_seconds=20.0, quiet_seconds=QUIET_SECONDS)
 """The sizes of a measurement: large enough to show a cost that grows with the history of a run."""
+SHORT: Final = Sizes(units=(1, 11), long_units=(1, 11), idle_seconds=2.0, quiet_seconds=0.5)
+"""The sizes of the exact counts, and of a WAL measurement on a busy server, which keeps its WAL for some seconds."""
+# SAFETY: the keys are the words of the command line
+SIZES: Final[dict[str, Sizes]] = {'full': FULL, 'short': SHORT}
 
 ROWS_SQL: Final = """
     SELECT regexp_replace(relname::text, '_c[0-9]+_[0-9]+', ''), sum(n_tup_ins), sum(n_tup_upd), sum(n_tup_hot_upd),
@@ -513,4 +517,4 @@ async def main(out: pathlib.Path, others: int, wanted: set[str], sizes: Sizes = 
 
 
 if __name__ == '__main__':
-    asyncio.run(main(pathlib.Path(sys.argv[1]), int(sys.argv[2]), set(sys.argv[3:])))
+    asyncio.run(main(pathlib.Path(sys.argv[1]), int(sys.argv[2]), set(sys.argv[4:]), SIZES[sys.argv[3]]))

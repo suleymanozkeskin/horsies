@@ -24,11 +24,10 @@ from typing import Any, Final
 import pytest
 from _pytest.mark.structures import ParameterSet
 
-from tests.e2e.statement_costs.measure import Sizes, main
+from tests.e2e.statement_costs.measure import SHORT, main
 
 FEW: Final = 1
 MANY: Final = 11
-SIZES: Final = Sizes(units=(FEW, MANY), long_units=(FEW, MANY), idle_seconds=2.0, quiet_seconds=0.5)
 
 
 class Kind(Enum):
@@ -138,7 +137,7 @@ OPERATIONS: Final = frozenset(case.operation for case in CASES) | {'idle'}
 def reports(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
     """One live worker measures every operation once; the cases read its reports."""
     folder = tmp_path_factory.mktemp('statement-costs') / 'reports'
-    asyncio.run(main(folder, 0, set(OPERATIONS), SIZES))
+    asyncio.run(main(folder, 0, set(OPERATIONS), SHORT))
     yield folder
 
 
