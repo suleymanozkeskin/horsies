@@ -333,7 +333,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
-  A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`. `case _:` and `case other:` do not count.
+  A body looks at an outcome with a class pattern or `isinstance` that matches it, by a read of one of its fields (`outcome.reason`), by returning it, or with `horsies.ignore(outcome)`. `case _:` and `case other:` do not count, and neither does a text of the outcome (a log line) or a comparison.
   `horsies.ignore(outcome)` is the one deliberate discard. `_ = app.send(...)` is not: `horsies check` names the line (`OUTCOME_DISCARDED_WITHOUT_IGNORE`).
 
 ## Cancel, rerun, commands

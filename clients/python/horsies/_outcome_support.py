@@ -1,14 +1,17 @@
 """The "looked at" ledger of a body, and the metaclass of the failed outcomes.
 
 A body (a task attempt or a workflow wake-up) makes calls that give failed outcomes (`Not...`, `Maybe...`). The body
-must look at each one: a class pattern, an `isinstance`, or `ignore(...)`. The ledger lists the failed outcomes that a
-call gave while a body ran. `FailedOutcomeKind` is the metaclass of every failed outcome class: its `isinstance`
-check, which every class pattern of a `match` runs, marks the outcome as looked at.
+must look at each one: a class pattern, an `isinstance`, a read of one of its fields, or `ignore(...)`. The ledger lists
+the failed outcomes that a call gave while a body ran. `FailedOutcomeKind` is the metaclass of every failed outcome class:
+its `isinstance` check, which every class pattern of a `match` runs, marks the outcome as looked at, and so does each field
+of its instances. A text of the outcome, a comparison and a copy do not.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
+import inspect
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from collections.abc import Callable
@@ -83,6 +86,93 @@ def record_looked_at(outcome: object) -> None:
         ledger.mark_looked_at(outcome)
 
 
+def _without_marking[**Given, Answer](method: Callable[Given, Answer]) -> Callable[Given, Answer]:
+    """`method` of an outcome, whose reads of fields are no look of the body: a text, a comparison or a copy."""
+
+    @functools.wraps(method)
+    def call(*args: Given.args, **kwargs: Given.kwargs) -> Answer:
+        token = _ACTIVE_LEDGER.set(None)
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _ACTIVE_LEDGER.reset(token)
+
+    return call
+
+
+class _StoredField(Protocol):
+    """Where the public class keeps a field of its instances: a slot of the class (a member descriptor)."""
+
+    # SAFETY: a field of an outcome or of a declared error has any type; the descriptor passes it on.
+    def __get__(self, instance: object, owner: type | None = None, /) -> object: ...
+
+    # SAFETY: a field of an outcome or of a declared error has any type; the descriptor passes it on.
+    def __set__(self, instance: object, value: object, /) -> None: ...
+
+
+class _FieldOfTheInstanceDict:
+    """A field of a class with no slots: it stands in the `__dict__` of the instance."""
+
+    __slots__ = ('_name',)
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    # SAFETY: a field of a declared error has any type; the descriptor passes it on.
+    def __get__(self, instance: object, owner: type | None = None, /) -> object:
+        fields = vars(instance)
+        if self._name not in fields:
+            raise AttributeError(f'{type(instance).__name__!r} object has no attribute {self._name!r}')
+        return fields[self._name]
+
+    # SAFETY: a field of a declared error has any type; the descriptor passes it on.
+    def __set__(self, instance: object, value: object, /) -> None:
+        vars(instance).update({self._name: value})
+
+
+class _MarkingField:
+    """A field of the hidden subclass: a read marks the outcome as looked at. A body that asks for the good case first and
+    then uses the fields of the rest has handled the failure, and a type checker accepts it. A write is the one of the
+    constructor and of a restore: a user write meets the frozen `__setattr__` first."""
+
+    __slots__ = ('_stored',)
+
+    def __init__(self, stored: _StoredField) -> None:
+        self._stored = stored
+
+    # SAFETY: a field of an outcome or of a declared error has any type; the descriptor passes it on.
+    def __get__(self, instance: object, owner: type | None = None, /) -> object:
+        if instance is None:
+            return self
+        record_looked_at(instance)
+        return self._stored.__get__(instance, owner)
+
+    # SAFETY: a field of an outcome or of a declared error has any type; the descriptor passes it on.
+    def __set__(self, instance: object, value: object, /) -> None:
+        self._stored.__set__(instance, value)
+
+
+def _marking_fields(public_class: 'LookedAtKind') -> dict[str, _MarkingField]:
+    """One marking field for each field of the public class."""
+    # SAFETY: every class with a `LookedAtKind` metaclass is a dataclass (outcomes and declared errors are).
+    names = tuple(f.name for f in dataclasses.fields(typing_cast('Any', public_class)))
+    marking: dict[str, _MarkingField] = {}
+    for name in names:
+        kept = inspect.getattr_static(public_class, name, None)
+        marking[name] = _MarkingField(kept if inspect.ismemberdescriptor(kept) else _FieldOfTheInstanceDict(name))
+    return marking
+
+
+def _texts_without_marking(public_class: 'LookedAtKind') -> dict[str, Callable[..., str]]:
+    """The text methods of the public class, as methods that do not mark. A declared error can have its own ones."""
+    texts: dict[str, Callable[..., str]] = {'__repr__': _without_marking(public_class.__repr__)}
+    if public_class.__str__ is not object.__str__:
+        texts['__str__'] = _without_marking(public_class.__str__)
+    if public_class.__format__ is not object.__format__:
+        texts['__format__'] = _without_marking(public_class.__format__)
+    return texts
+
+
 class HiddenSubclassKeywords(TypedDict, total=False):
     """The class keywords of a hidden subclass: the error code of a declared error; none for a failed outcome."""
 
@@ -91,7 +181,7 @@ class HiddenSubclassKeywords(TypedDict, total=False):
 
 class LookedAtKind(type):
     """Metaclass of the classes whose instances a body must look at: the failed outcome classes and the declared
-    errors. `isinstance(value, Cls)` marks the value as looked at.
+    errors. `isinstance(value, Cls)` and a read of a field of the value mark it as looked at.
 
     Python answers `isinstance(x, Cls)` with `True` at once, without calling `__instancecheck__`, when `type(x)` is
     exactly `Cls`. So an instance is made of a hidden subclass of `Cls` that has the name and the fields of `Cls`
@@ -146,6 +236,8 @@ def _looked_at_subclass(cls: 'LookedAtKind') -> 'LookedAtKind':
             '__module__': cls.__module__,
             '__qualname__': cls.__qualname__,
             '_is_looked_at_subclass': True,
+            **_marking_fields(cls),
+            **_texts_without_marking(cls),
             **_value_methods_of_hidden_subclass(cls),
         },
         **cls.hidden_subclass_keywords(),
@@ -203,7 +295,11 @@ def _value_methods_of_hidden_subclass(public_class: 'LookedAtKind') -> _HiddenVa
         # kein-slop: ignore[no-dynamic-getattr] -- the names are the dataclass fields of the public class
         return (_restore_looked_at_instance, (public_class, tuple((name, getattr(self, name)) for name in field_names)))
 
-    return {'__eq__': equal, '__hash__': hashed, '__reduce__': reduced}
+    return {
+        '__eq__': _without_marking(equal),
+        '__hash__': _without_marking(hashed),
+        '__reduce__': _without_marking(reduced),
+    }
 
 
 # SAFETY: the value has any class; the function reads only `type(value).__mro__`.

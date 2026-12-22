@@ -272,6 +272,7 @@ A failed run carries `SystemFailure(code=...)`, or `FailedOutcomeReturned(cause=
 A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call gives an outcome value, as in a producer. The body must look at it:
 
 - A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
+- A look is a class pattern or an `isinstance` that matches the outcome, a read of one of its fields (`outcome.reason`, `maybe.run`, the data of a declared error), a return of it, or `ignore(outcome)`. So a body can ask for the good case first and use `end.reason` of the rest. `case _:` is no look, and neither is a log line, a text or a comparison of the outcome.
 - A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
 - `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `horsies check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
 

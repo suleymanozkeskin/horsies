@@ -90,6 +90,11 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
         'raises the `CancelledError` that `serve` got: asyncio needs it after the worker stopped.',
     ),
     Boundary(
+        '_outcome_support.py',
+        '_FieldOfTheInstanceDict.__get__',
+        'raises `AttributeError` for a field that the instance does not have, as Python does: `hasattr` and `getattr` need it.',
+    ),
+    Boundary(
         '_context_calls.py',
         'AsyncWorkflowContext.record',
         'a bare `raise` forwards the exception of the user function `compute` after the failure is recorded.',
