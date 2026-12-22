@@ -26,7 +26,6 @@ const TEST_TIMEOUT_MS = 120_000;
  */
 
 const HORSIES_INDEX_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/index.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 
 /** The sleep of the neighbour: long past the time the durable run needs once it finds a seat. */
 const NEIGHBOUR_MS = 20_000;
@@ -99,19 +98,8 @@ const defs = Definitions({
 
 const WORKER_SOURCE = `
 import { Definitions, Duration, Horsies, Queue, Retention, Retry, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
-import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
 
 ${DEFINITIONS_SOURCE}
-const rawArgs = process.argv.slice(2);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0]!, 10),
-    workerPid: Number.parseInt(rawArgs[1]!, 10),
-    definitions: defs,
-    noticeHandlers: new Map(),
-  });
-  process.exit(code);
-}
 
 const created = Horsies.create(defs, {
   database: { url: process.env["HORSIES_E2E_DB_URL"] ?? "" },

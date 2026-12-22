@@ -401,13 +401,6 @@ lost_text!(
     MaybeRerun<R>
 );
 
-impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
-    /// The text of the lost call, for a log line. The key makes the same call again the repair.
-    pub fn to_text(&self) -> String {
-        unimplemented!("API design crate")
-    }
-}
-
 /// A task run ref whose values stay encoded.
 pub type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /// A durable-function run ref whose values stay encoded.
@@ -416,13 +409,16 @@ pub type EncodedDurableRunRef = DurableRunRef<EncodedValue, EncodedValue, Encode
 pub type EncodedGraphRunRef = GraphRunRef<EncodedValue, EncodedValue>;
 
 /// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
-/// variant says which kind the run has.
+/// variant says which kind the run has. A field of an input or an output can have this type: the JSON form of a
+/// workflow run ref names its form.
 #[derive(Debug, Clone)]
 pub enum AnyRunRef {
     Task(EncodedTaskRunRef),
     DurableFunction(EncodedDurableRunRef),
     Graph(EncodedGraphRunRef),
 }
+impl serde::Serialize for AnyRunRef {}
+impl<'de> serde::Deserialize<'de> for AnyRunRef {}
 
 /// A stored lost call read back by [`parse_lost_call`], with its values encoded: one variant per repeatable write.
 #[derive(Debug, Clone)]
@@ -586,6 +582,8 @@ pub enum EncodedWorkflowRunRef {
     DurableFunction(EncodedDurableRunRef),
     Graph(EncodedGraphRunRef),
 }
+impl serde::Serialize for EncodedWorkflowRunRef {}
+impl<'de> serde::Deserialize<'de> for EncodedWorkflowRunRef {}
 
 impl EncodedWorkflowRunRef {
     /// The id of the run, whatever its form.
@@ -1355,7 +1353,6 @@ pub enum OutcomeKind {
     OutputRead,
     OutputDone,
     NoOutputYet,
-    RunEndedValueTooLarge,
     ReplayClean,
     ReplayFoundProblems,
     ReplayIncomplete,

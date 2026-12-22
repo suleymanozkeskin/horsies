@@ -291,10 +291,8 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
 
-      const read = parseLostCall(lost.toText());
-
-      assert.equal(read.kind, "ERR");
-      assert.equal(read.error.code, "TEXT_OF_ANOTHER_KIND");
+      // No call reads the text of it, so it has none.
+      assert.equal("toText" in lost, false);
     });
   });
 
@@ -359,6 +357,21 @@ describe("a lost call read back from its text", () => {
           assert.deepEqual(alreadyFacts(repaired), alreadyFacts(repaired).map(() => false), `${call}: ${JSON.stringify(repaired)}`);
         }
       }
+    });
+  });
+
+  test("a fault that never happened is a defect at the end of the runtime, and a fault that happened is none", async () => {
+    await assert.rejects(
+      withApp("fault_not_met", async (app, rt) => {
+        rt.crashAt("AFTER_QUARANTINE_COMMIT");
+        rt.loseNextReply("SIGNAL");
+        assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
+      }),
+      /HorsiesDefect.*crash point AFTER_QUARANTINE_COMMIT; no SIGNAL call lost its reply/u,
+    );
+    await withApp("fault_met", async (app, rt) => {
+      rt.loseNextReply("SEND");
+      assert.equal((await app.send(echo, { text: "a" })).kind, "SENT");
     });
   });
 

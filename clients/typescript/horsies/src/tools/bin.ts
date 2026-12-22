@@ -8,29 +8,30 @@ import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { HorsiesDefect } from "../defect.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
-import type { NativeCheckProblem } from "../engine/bridge.ts";
+import type { NativeCheckProblem, NativeCoreClient } from "../engine/bridge.ts";
 import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
 import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
 import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
-import { WORKER_CONFIG_MISSING_EXIT_STATUS, workerExitStatusOf } from "./worker-exit.ts";
+import { WORKER_CONFIG_MISSING_EXIT_STATUS, WORKER_DEFECT_EXIT_STATUS, workerExitStatusOf } from "./worker-exit.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
 import type { CheckExits, RenderedCheckReport, ReportDefault } from "./check-exit.ts";
 import type { DefinitionDefaults } from "../api/types.ts";
 import type { AppExport } from "./module-exports.ts";
 import type { FeedEvent, Horsies, LogFormat, ValueCodec } from "../engine/types.ts";
 
-type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
+type ChildPartsOfApp = Pick<Parameters<typeof serveChildProcess>[0], "client" | "noticeHandlers" | "valueCodec" | "childProcessStart" | "logs">;
 
 /**
  * What a child process takes from the app that its module exports: the notice handlers that the module registered
  * (the child delivers the notices to them), the value codec, the child start hook of the worker config, and the log format.
  */
 function childPartsOfApp(app: Horsies): ChildPartsOfApp {
-  // SAFETY: `Horsies.create` defines these four members, not enumerable, on every app it returns.
+  // SAFETY: `Horsies.create` defines these five members, not enumerable, on every app it returns.
   const hidden = app as unknown as {
+    readonly _client: NativeCoreClient;
     readonly _noticeHandlers: ReadonlyMap<string, (event: FeedEvent) => void>;
     readonly _valueCodec: ValueCodec | undefined;
     readonly _childProcessStart: (() => Promise<void>) | undefined;
@@ -38,6 +39,7 @@ function childPartsOfApp(app: Horsies): ChildPartsOfApp {
   };
 
   return {
+    client: hidden._client,
     noticeHandlers: hidden._noticeHandlers,
     valueCodec: hidden._valueCodec,
     childProcessStart: hidden._childProcessStart,
@@ -123,6 +125,11 @@ function writeReport(report: RenderedCheckReport): number {
   }
 
   return report.exitCode;
+}
+
+/** Writes a thrown value to standard error, with its stack when it has one. */
+function writeErrorText(error: unknown): void {
+  process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
 }
 
 /** The exit status of `horsies worker` when importing the module of the app raised (`MODULE_IMPORT_FAILED`). */
@@ -406,7 +413,15 @@ async function run(): Promise<number | CommandEnd> {
 
   const { app } = served;
   const listenedBefore = moduleListensToStopSignals();
-  const result = await app.serve();
+  let result: Awaited<ReturnType<typeof app.serve>>;
+
+  try {
+    result = await app.serve();
+  } catch (error) {
+    writeErrorText(error);
+
+    return WORKER_DEFECT_EXIT_STATUS;
+  }
 
   switch (result.kind) {
     case "ERR":
@@ -434,6 +449,6 @@ run()
     }
   })
   .catch((error: unknown) => {
-    process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+    writeErrorText(error);
     endProcess(1, LIMITS_OF_COMMAND);
   });

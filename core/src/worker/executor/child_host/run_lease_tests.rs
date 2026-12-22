@@ -605,6 +605,7 @@ fn child_host_probe(fast_return: bool) {
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Immediate(ExitDrain::OutputOnly),
             host_core: HostCoreWatch::NoHostCore,
+            served_app: crate::worker::served_app::ServedApp::NoClient,
         },
     };
     let args = ChildArgs {
@@ -650,6 +651,7 @@ fn probe_init() -> InitFrame {
         }),
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 

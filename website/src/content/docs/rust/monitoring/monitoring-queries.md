@@ -84,7 +84,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 ```
 
 - Filters: `RunFilter::task_runs()` (open task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`, `live_task_runs()` (claimed and running), `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
-- Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`. `.name("x")` matches every registered version of a definition; `.definition(..)` of a workflow matches one version.
+- Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`. `.name("x")` matches every registered version of a definition; `.definition(..)` of a workflow matches one version. A run is in a state or it ended: a filter with a state and an `end` is a defect (a panic).
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`. A bounded scan can give a short or empty page while `next_page` is set (`RunPage::scan_limit_reached`): keep paging.
 - Completed task runs are not in the list: read them from the event feed. Pass `.before(..)` from `app.ops().database_time().await` to pin a snapshot while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.

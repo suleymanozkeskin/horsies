@@ -321,7 +321,7 @@ def serve_child_blocking(
     code: dict[str, object],
     notice_handlers: list[tuple[str, Callable[[object], None]]],
     host_loop: CoreHostLoop,
-    log_format: Literal['TEXT', 'JSON'],
+    client: CoreClient,
     hostname: str | None = None,
 ) -> int: ...
 
@@ -388,6 +388,7 @@ class CoreTestRuntime:
     def crash_at(self, point: str) -> None: ...
     def lose_next_reply(self, call: str) -> None: ...
     def lose_reply_until_give_up(self, call: str) -> None: ...
+    def faults_not_met(self) -> str | None: ...
     def with_body(
         self,
         task_name: str,

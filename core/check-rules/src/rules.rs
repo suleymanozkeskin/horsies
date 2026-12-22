@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 36] = [
+pub const RULES: [Rule; 37] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -282,5 +282,12 @@ pub const RULES: [Rule; 36] = [
         Replace("name every step or child target directly at the call site, or declare the possible targets in waits_on"),
         NoFloorList,
         Clients::All,
+    ),
+    rule(
+        "ERROR_DATA_MEMBER_RESERVED",
+        "The data of a declared error has a member `kind`. The error is one flat object whose `kind` is its code, so the member would replace the code.",
+        Replace("rename the member: `kind` holds the code of the error"),
+        NoFloorList,
+        Clients::Only(&[Language::TypeScript]),
     ),
 ];

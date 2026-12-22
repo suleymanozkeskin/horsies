@@ -55,12 +55,12 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     )
 ```
 
-- `create` opens no connection. It reads no file but the source of the bodies. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`).
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
-- `Database(url=..., pool_size=5, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
+- `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
@@ -227,7 +227,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.lose_next_reply(CallName.SEND)` | Commit the next call and lose its reply. The library repairs it inside the call. |
-| `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. |
+| `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.with_body(task, stand_in)` | Replace a task body in this runtime with a stand-in function. |
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),

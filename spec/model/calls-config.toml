@@ -54,6 +54,17 @@ returns = "std::process::ExitCode: runs worker, check [--live], --help, --versio
 note = "Rust host entry: a Rust app compiles to its own binary and calls horsies::cli::run(client) from main; Python and TypeScript expose the same commands as package executables."
 
 [[call]]
+id = "cli.create_and_run"
+capability = ["CFG-6", "CHK-1", "CHK-2"]
+surfaces = ["cli"]
+name = "create_and_run"
+family = "value"
+languages = ["rust"]
+inputs = [{ name = "definitions", type = "Definitions" }, { name = "config", type = "Config" }]
+returns = "std::process::ExitCode: creates the client and runs the command as cli.run; a refused create is an answer of the command (check exits 2, worker exits 1)"
+note = "The commands of Python and TypeScript load the app themselves, so a refused app is an answer of the command there too."
+
+[[call]]
 id = "module.check"
 capability = ["CHK-1", "CHK-2", "GRA-10", "DEF-6", "DEF-21"]
 surfaces = ["module"]

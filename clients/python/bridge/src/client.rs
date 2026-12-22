@@ -367,8 +367,7 @@ impl CoreClient {
         })
     }
 
-    /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`. A worker child
-    /// passes it to `serve_child_blocking`.
+    /// The `Telemetry.logs` of the app: `"TEXT"` or `"JSON"`.
     fn log_format(&self) -> &'static str {
         match self.client.log_format() {
             LogFormat::Text => "TEXT",

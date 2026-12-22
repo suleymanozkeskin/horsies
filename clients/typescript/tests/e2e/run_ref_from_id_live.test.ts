@@ -16,17 +16,11 @@ import { RESUME_SIGNAL, SIGNAL_BY_ID_WORKFLOW, SIGNAL_WAIT_DEFINITIONS, STARTING
 const TIMEOUT_MS = 120_000;
 
 function workerScript(): string {
-  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
   const definitionsUrl = pathToFileURL(path.join(TS_ROOT, "tests/support/signal_wait_definitions.ts")).href;
 
   return [
     `import { Duration, Horsies } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
     `import { SIGNAL_WAIT_DEFINITIONS as definitions } from ${JSON.stringify(definitionsUrl)};`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  process.exit(await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions }));`,
-    `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
     `  worker: { name: "signal-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, workflows: { wakeUpCrashLimit: 3 }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,

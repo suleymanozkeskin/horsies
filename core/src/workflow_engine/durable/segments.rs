@@ -39,6 +39,7 @@ use crate::core::value_codec::{
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, StatementFailure, TypedStatement, WorkDeadline,
 };
+use crate::test_runtime::{crash_site, CrashPoint};
 use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
@@ -268,6 +269,7 @@ pub(crate) async fn commit_new_segment(
     match outcome {
         Ok(res @ SegmentTransitionOutcome::Advanced { .. }) => {
             tx.commit(deadline).await.map_err(BrokerError::from)?;
+            crash_site(CrashPoint::AfterSegmentCommit);
             if let Some(open_pools) = notice_pump {
                 NoticePump::poke(open_pools);
             }

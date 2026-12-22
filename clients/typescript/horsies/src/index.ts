@@ -681,7 +681,6 @@ export type {
   RunEndKind,
   RunEndReason,
   RunEnded,
-  RunEndedValueTooLarge,
   RunForKeyDeploy,
   RunForKeyFaults,
   RunForKeyInvalid,

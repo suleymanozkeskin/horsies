@@ -1,34 +1,33 @@
 ---
 title: CLI Reference
-summary: Run the worker and the static or live check from a Rust binary with horsies::cli::run(client), and read the commands, output and exit codes.
+summary: Run the worker and the static or live check from a Rust binary with horsies::cli::create_and_run(definitions, config), and read the commands, output and exit codes.
 related: [configuration/app-config, workers/worker-setup, tasks/defining-tasks]
 tags: [rust, cli, worker, check, live check, ExitCode]
 ---
 
 # CLI Reference
 
-The Rust client has no installed command-line tool. A Rust app is its own binary: its `main` builds the blocking
-client and hands it to `horsies::cli::run(client)`, which reads the process arguments and returns the
-`std::process::ExitCode` of the command.
+The Rust client has no installed command-line tool. A Rust app is its own binary: its `main` gives the definitions and
+the config to `horsies::cli::create_and_run(definitions, config)`. That call creates the blocking client, reads the
+process arguments and returns the `std::process::ExitCode` of the command.
 
 <!-- rust-check: skip partial -- uses the app definitions and config from the page text -->
 ```rust
 use std::process::ExitCode;
-use std::time::Duration;
 
 fn main() -> ExitCode {
-    let client = match horsies::blocking::Client::create(definitions(), config()) {
-        Ok(client) => client,
-        Err(_invalid) => return ExitCode::from(horsies::WorkerExitCode::ConfigInvalid.number()),
-    };
-    horsies::cli::run(client)
+    horsies::cli::create_and_run(definitions(), config())
 }
 ```
 
-`horsies::cli::run` closes the client before it returns. Call it from a plain `fn main`, not from an async runtime:
-the blocking client does not run on a runtime thread. The child processes of a worker start the same binary with the
-argument `--horsies-child`. `run` hands a process that starts in this child mode to the child host before it reads the
-command line, so a `cli::run` binary is a complete worker.
+Call it from a plain `fn main`, not from an async runtime: the blocking client does not run on a runtime thread. The
+client is closed before the call returns. The child processes of a worker start the same binary with the argument
+`--horsies-child`. A process that starts in this child mode goes to the child host before the command line is read, so
+this `main` is a complete worker.
+
+A program that needs the client before the command, for example to register a notice handler, creates the blocking
+client itself and calls `horsies::cli::run(client)`. Its `main` then prints a refused `Client::create` and chooses the
+exit code, also for `check`.
 
 ## Commands
 
@@ -61,8 +60,8 @@ the live check is the same as `app.ops().check_live().await`.
 | `check --live`: deployment refused the live check | 2 |
 | Wrong command line | 64 |
 
-`Client::create` refuses an invalid config before `run` starts. The `main` above returns `WorkerExitCode::ConfigInvalid`
-(exit 1) for it. `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
+When `Client::create` refuses the definitions or the config, `create_and_run` prints each problem on standard error:
+`check` exits 2, and `worker` exits 1 (`WorkerExitCode::ConfigInvalid`). `WorkerExitCode::number()` gives the number of each code, and `WorkerExitCode::of_serve_reason` maps a
 `ServeReason` to its code.
 
 A `worker` exits when it receives a stop signal or a drain request from `app.ops().drain_worker(..)`. Its result is the

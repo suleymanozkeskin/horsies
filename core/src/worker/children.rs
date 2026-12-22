@@ -79,6 +79,7 @@ use crate::worker::executor::supervisor::{
     ChildCommand, PreloadMode, PreloadPlan, SpawnerHandle, CHILD_KILL_WAIT,
 };
 use crate::worker::held_ends::HeldEndsCapacity;
+use crate::worker::served_app::ServedApp;
 use crate::worker::worker_state::{ChildDrainClock, ChildProcessFact, ChildState, ClassCounts};
 use crate::worker_manifest::WorkerEndedSpans;
 
@@ -126,6 +127,8 @@ pub struct ChildLaunch {
     /// The worker's setting for the spans of the attempts that it ends. A task
     /// child exports the span of each attempt that it ends to the endpoint.
     pub ended_spans: WorkerEndedSpans,
+    /// The app that the worker serves: each child compares it with its own.
+    pub served_app: ServedApp,
 }
 
 /// How the preload process of the children starts (Linux).
@@ -338,6 +341,7 @@ fn init_frame(launch: &ChildLaunch, child_kind: ChildKind, facts: &PoolFacts) ->
             WorkerWorkloadKind::WithWorkflows => launch.notice_forwarding,
         },
         ended_spans: launch.ended_spans.clone(),
+        served_app: launch.served_app.clone(),
     }
 }
 

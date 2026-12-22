@@ -242,6 +242,7 @@ import {
 import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
+import { readSourceFile } from "./source_text.ts";
 import {
   createFeed,
   createLimits,
@@ -762,7 +763,7 @@ export function problemsBeforeCore(definitions: Definitions): readonly [ConfigPr
   return first === undefined ? undefined : [first, ...rest];
 }
 
-/** Pure synchronous static check of `Definitions` with no I/O. */
+/** Synchronous static check of `Definitions`. It reads the source files that declare them, and no database. */
 export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig> {
   const refused = problemsBeforeCore(definitions);
 
@@ -770,7 +771,7 @@ export function check(definitions: Definitions): Ok<CheckPassed> | Err<InvalidCo
     return makeErr(invalidConfig(refused, "CHECK"), undefined, "check");
   }
 
-  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+  const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
 
   const outcome = unwrapSync("checkDefinitionsStatic", () =>
     getAddon().checkDefinitionsStatic(
@@ -5045,6 +5046,7 @@ export function createHorsiesApp(
 
           const code = await serveChildProcess({
             ...childState,
+            client,
             definitions,
             valueCodec: options.valueCodec,
             childProcessStart: options.childProcessStart,
@@ -5121,6 +5123,7 @@ export function createHorsiesApp(
   // Expose internal metadata non-enumerably for CLI / child host inspection if needed.
   Object.defineProperty(app, "_noticeHandlers", { value: noticeHandlers, enumerable: false });
   Object.defineProperty(app, "_definitions", { value: definitions, enumerable: false });
+  Object.defineProperty(app, "_client", { value: client, enumerable: false });
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
   Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });
@@ -5186,6 +5189,7 @@ export const Horsies: HorsiesApi = Object.freeze({
       cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
+      readSource: readSourceFile,
     });
 
     let codeManifestJson = serialized.codeManifestJson;

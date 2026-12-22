@@ -169,6 +169,7 @@ pub(super) fn start_of(manifest: WorkerManifest, stopped: &Arc<AtomicBool>) -> W
             stopped.store(true, Ordering::Release);
         })),
         app: AttemptApp::NoClient,
+        served_app: ServedApp::NoClient,
         loop_fault: LoopFault::default(),
     }
 }
@@ -833,6 +834,7 @@ fn the_capabilities_name_the_modes_of_the_children() {
     let plan = plan_of(
         &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
         &definitions(),
+        &ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     assert_eq!(capabilities_of(&plan.selected), vec![1]);
@@ -850,6 +852,7 @@ fn the_end_writes_of_the_worker_carry_the_registered_stored_value_limit() {
     let plan = plan_of(
         &worker_manifest_on("postgresql://horsies@127.0.0.1:1/horsies", &command),
         &registered,
+        &ServedApp::NoClient,
     )
     .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
     let options = end_batch_options_of(&plan);

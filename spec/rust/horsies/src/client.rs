@@ -39,7 +39,7 @@ use crate::runs::{
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
 /// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
 #[derive(Debug, Clone)]
 pub struct Database {
@@ -467,7 +467,7 @@ impl Config {
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
 // `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
 // Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
-// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (Python and
+// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, `ErrorDataMemberReserved`, nor `BodySourceNotAvailable` (Python and
 // TypeScript only:
 // a Rust body always carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1429,8 +1429,8 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
     pub async fn close(self) {
         unimplemented!("API design crate")
     }

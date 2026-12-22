@@ -1,4 +1,4 @@
-//! Scenario CLI-01: the program that the binary `e2e-cli` gives to `horsies::cli::run`.
+//! Scenario CLI-01: the program that the binary `e2e-cli` gives to `horsies::cli::create_and_run`.
 //!
 //! The variable [`WORKER_VARIABLE`] selects the worker ([`WorkerChoice`]). A worker starts each child process as the
 //! same binary with the same variables, so a child builds the same definitions as its worker.

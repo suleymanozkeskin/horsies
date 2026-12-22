@@ -261,6 +261,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see (see below). It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only): the attempt ends after it, and a cancel stops it. Do not use `tokio::spawn` for work that must not outlive the attempt. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`.
 A drain (`WorkerDraining`) releases the attempt with no failure and no retry.

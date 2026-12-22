@@ -164,6 +164,7 @@ fn handler_init(
         sends_and_starts,
         notice_forwarding: NoticeForwarding::NotForwarded,
         ended_spans,
+        served_app: launch.served_app.clone(),
     }
 }
 

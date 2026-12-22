@@ -463,8 +463,8 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
     pub fn close(self) {
         unimplemented!("API design crate")
     }

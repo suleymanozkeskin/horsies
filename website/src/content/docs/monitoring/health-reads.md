@@ -224,7 +224,7 @@ A `RunFilter` names the list. Each constructor is a static method.
 | `RunFilter.task_runs(task=None, state=None, before=None)` | With no `state`: the open task runs, then the task runs that ended not completed. With `state`: the open task runs in that state (`WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`). |
 | `RunFilter.not_completed_task_runs(task=None, before=None)` | Task runs that ended not completed (`FAILED`, `CANCELLED`, `DEADLINE_PASSED`), steps excluded. |
 | `RunFilter.live_task_runs(task=None)` | Claimed and running task runs, from a bounded scan of the open entries. |
-| `RunFilter.workflow_runs(workflow=None, state=None, end=None, before=None)` | Workflow runs of a graph or a durable function, by state or by end kind. |
+| `RunFilter.workflow_runs(workflow=None, state=None, before=None)` or `(workflow=None, end=None, before=None)` | Workflow runs of a graph or a durable function, by state or by end kind. `state` and `end` exclude each other. |
 | `RunFilter.not_completed_workflow_runs(workflow=None, before=None)` | Workflow runs that ended not completed, root runs and end hook runs. |
 | `RunFilter.quarantined(workflow=None, reasons=frozenset(), before=None)` | Workflow runs in quarantine, by reason. |
 | `RunFilter.children_of(run)` | The child runs of a workflow run, in step order. |

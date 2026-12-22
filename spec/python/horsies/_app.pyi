@@ -60,12 +60,12 @@ from ._runs import (
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
     30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
     logger."""
     def __init__(
-        self, *, url: str, pool_size: int = 5, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
+        self, *, url: str, pool_size: int = 15, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
         tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
     ) -> None: ...
 
@@ -765,11 +765,19 @@ class RunFilter:
     ) -> RunFilter:
         """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
         passed). With `state`: the open task runs in that state. Completed task runs are read from the feed."""
+    @overload
     @staticmethod
     def workflow_runs(
         *, workflow: AnyWorkflow | str | None = None, state: WorkflowRunStateCode | None = None,
-        end: RunEndKind | None = None, before: datetime | None = None,
-    ) -> RunFilter: ...
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other."""
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *, workflow: AnyWorkflow | str | None = None, end: RunEndKind | None = None, before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended with `end`, or every one."""
     @staticmethod
     def quarantined(
         *, workflow: AnyWorkflow | str | None = None, reasons: frozenset[QuarantineReason] = ...,
@@ -1165,8 +1173,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
-        the bodies (the settings are parsed).
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""

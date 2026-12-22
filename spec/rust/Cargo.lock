@@ -21,6 +21,7 @@ dependencies = [
  "chrono-tz",
  "horsies-derive",
  "serde",
+ "tokio",
  "tokio-postgres",
  "uuid",
 ]

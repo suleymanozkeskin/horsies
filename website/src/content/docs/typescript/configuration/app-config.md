@@ -147,14 +147,14 @@ if (created.kind === "ERR") {
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check runs with no I/O, and one answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
+The check reads the source files that declare the definitions, and no database. One answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 
 | Field | Meaning |
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
-| `poolSize` | The most pooled connections. The default is 5. |
+| `poolSize` | The most connections that the pool of the process opens: 1 or more. The default is 15. |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |

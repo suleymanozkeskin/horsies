@@ -8,16 +8,20 @@
 
 import { TARGET_METHODS, type TargetMethod } from "../check/body_rules.ts";
 import type { ContextTargetCall } from "../check/body_scan.ts";
+import { declarationReader, NOT_KNOWN, type Declaration, type ReadSource } from "../check/declared_names.ts";
+import type { SourceSite } from "./caller_site.ts";
 
 export interface WaitTargetDto {
   readonly kind: "TASK" | "WORKFLOW";
   readonly name: string;
 }
 
-/** A definition that a call site may name: its name and that name in the comparison form of `identifierForm`. */
+/** A definition that a call site may name: its name, that name in the comparison form of `identifierForm`, and the name
+ * that the source declares it with. */
 export interface TargetCandidate {
   readonly name: string;
   readonly identifierForm: string;
+  readonly declaration: Declaration;
 }
 
 export interface TargetCandidates {
@@ -51,12 +55,56 @@ function candidatesOf(kind: WaitTargetDto["kind"], candidates: TargetCandidates)
   }
 }
 
+/** A definition with the place of the call that made it. */
+interface PlacedDefinition {
+  readonly name: string;
+  readonly _site?: SourceSite | undefined;
+}
+
+/**
+ * The definitions that a call site may name. `readSource` gives the source files that declare them; absent: the scan
+ * compares the names of the definitions only. One place that makes two definitions is a factory: its variable names none
+ * of them. Effects: calls `readSource`, one time for each file.
+ */
+export function targetCandidates(
+  definitions: { readonly tasks: readonly PlacedDefinition[]; readonly workflows: readonly PlacedDefinition[] },
+  readSource: ReadSource | undefined,
+): TargetCandidates {
+  const declarationOf = readSource === undefined ? (): Declaration => NOT_KNOWN : declarationReader(readSource);
+  const placeOf = (site: SourceSite | undefined): string => JSON.stringify([site?.file, site?.line, site?.column]);
+  const madeAt = new Map<string, Set<PlacedDefinition>>();
+
+  for (const definition of [...definitions.tasks, ...definitions.workflows]) {
+    const place = placeOf(definition._site);
+    madeAt.set(place, (madeAt.get(place) ?? new Set()).add(definition));
+  }
+
+  const candidateOf = (definition: PlacedDefinition): TargetCandidate => ({
+    name: definition.name,
+    identifierForm: identifierForm(definition.name),
+    declaration: madeAt.get(placeOf(definition._site))?.size === 1 ? declarationOf(definition._site) : NOT_KNOWN,
+  });
+
+  return { tasks: definitions.tasks.map(candidateOf), workflows: definitions.workflows.map(candidateOf) };
+}
+
 function targetsOf(kind: WaitTargetDto["kind"], candidates: readonly TargetCandidate[]): WaitTargetDto[] {
   return candidates.map((candidate) => ({ kind, name: candidate.name }));
 }
 
-/** The definitions that the call names: the last name of its path is the name of the definition in its comparison form.
- * A name that the body sets names none, whatever its text is. Pure. */
+/** Whether the program holds the definition under the name `written`. A definition whose declaration is not known is
+ * compared by its own name: `sendEmail` names `send_email`. Pure. */
+function isHeldAs(candidate: TargetCandidate, written: string): boolean {
+  switch (candidate.declaration.kind) {
+    case "NAMED":
+      return candidate.declaration.name === written;
+    case "NOT_KNOWN":
+      return candidate.identifierForm === identifierForm(written);
+  }
+}
+
+/** The definitions that the call names: the program holds the definition under the last name of the path. A name that
+ * the body sets names none, whatever its text is. Pure. */
 export function matchCall(
   candidates: readonly TargetCandidate[],
   call: ContextTargetCall,
@@ -66,9 +114,9 @@ export function matchCall(
     case "SET_IN_BODY":
       return [];
     case "PATH": {
-      const named = identifierForm(call.target.path.slice(call.target.path.lastIndexOf(".") + 1));
+      const written = call.target.path.slice(call.target.path.lastIndexOf(".") + 1);
 
-      return candidates.filter((candidate) => candidate.identifierForm === named);
+      return candidates.filter((candidate) => isHeldAs(candidate, written));
     }
   }
 }
@@ -141,7 +189,7 @@ function unnamedTargetReason(call: ContextTargetCall, of: WaitTargetDto["kind"])
     case "SET_IN_BODY":
       return `the body calls ${call.method} with \`${target.path}\`, a name that the body sets itself, so the scan cannot tell which ${kind} it holds; name the ${kind} at the call or declare the possible targets in waitsOn`;
     case "PATH":
-      return `the body calls ${call.method} with \`${target.path}\`, and no listed ${kind} has that name; list the ${kind} in the definitions and give its variable the name of the ${kind}, or declare the possible targets in waitsOn`;
+      return `the body calls ${call.method} with \`${target.path}\`, and no listed ${kind} is declared under that name; list the ${kind} in the definitions and call it by the name of its declaration, or declare the possible targets in waitsOn`;
   }
 }
 

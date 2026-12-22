@@ -78,7 +78,7 @@ function buildApp(databaseUrl: string): Ok<Horsies> | Err<InvalidConfig> {
 }
 ```
 
-`Horsies.create` does no I/O. It gives `OK` with the app, or `ERR` with every problem at once.
+`Horsies.create` reads the source files that declare the definitions, and no database. It gives `OK` with the app, or `ERR` with every problem at once.
 Send and wait from any process that has the app:
 
 ```ts

@@ -430,13 +430,6 @@ lost_text!(
     MaybeRerun<R>
 );
 
-impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
-    /// The text of the lost call, for a log line. The key makes the same call again the repair.
-    pub fn to_text(&self) -> String {
-        self.reason.to_string()
-    }
-}
-
 /// A task run ref whose values stay encoded.
 pub type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /// A durable-function run ref whose values stay encoded.
@@ -733,7 +726,8 @@ pub enum EncodedWorkflowRunRef {
 }
 
 /// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
-/// variant says which kind the run has.
+/// variant says which kind the run has. A field of an input or an output can have this type: the JSON form of a
+/// workflow run ref names its form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnyRunRef {
     Task(EncodedTaskRunRef),
@@ -1594,7 +1588,6 @@ pub enum OutcomeKind {
     OutputRead,
     OutputDone,
     NoOutputYet,
-    RunEndedValueTooLarge,
     ReplayClean,
     ReplayFoundProblems,
     ReplayIncomplete,
@@ -1709,7 +1702,6 @@ impl OutcomeKind {
             Self::OutputRead => "OUTPUT_READ",
             Self::OutputDone => "OUTPUT_DONE",
             Self::NoOutputYet => "NO_OUTPUT_YET",
-            Self::RunEndedValueTooLarge => "RUN_ENDED_VALUE_TOO_LARGE",
             Self::ReplayClean => "REPLAY_CLEAN",
             Self::ReplayFoundProblems => "REPLAY_FOUND_PROBLEMS",
             Self::ReplayIncomplete => "REPLAY_INCOMPLETE",

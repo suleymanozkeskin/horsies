@@ -16,10 +16,11 @@
     clippy::unused_result_ok
 )]
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::crash::{run_with_plan, CrashPlan, CrashPoint};
 use super::engine::Worker;
+use super::faults_not_met::{note_not_met, FaultNotMet, FaultsNotMet};
 use crate::broker::registries::QueueDeclaration;
 use crate::client::{
     AnyAnswer, CrashOr, LostReplyArm, RecoveryFailure, RecoveryFuture, TestFaultHooks,
@@ -70,48 +71,124 @@ pub(crate) enum LostReplyReach {
     UntilGiveUp,
 }
 
+/// Whether an armed lost reply happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LostSoFar {
+    NoReply,
+    AtLeastOneReply,
+}
+
+/// The lost reply that a test armed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ArmedReply {
+    call: CallName,
+    reach: LostReplyReach,
+    lost: LostSoFar,
+}
+
+/// The armed lost reply, and the calls whose arm ended with no lost reply.
+#[derive(Default)]
+struct LostReplyArms {
+    armed: Option<ArmedReply>,
+    not_met: Vec<CallName>,
+}
+
+impl LostReplyArms {
+    /// Ends the arm `ended`; its call stands in `not_met` when it lost no reply.
+    fn note_end(&mut self, ended: ArmedReply) {
+        match ended.lost {
+            LostSoFar::AtLeastOneReply => {}
+            LostSoFar::NoReply => note_not_met(&mut self.not_met, ended.call),
+        }
+    }
+}
+
 /// The lost reply that a test armed: at most one call.
 #[derive(Default)]
 pub(crate) struct LostReplyTable {
-    armed: Mutex<Option<(CallName, LostReplyReach)>>,
+    arms: Mutex<LostReplyArms>,
 }
 
 impl LostReplyTable {
     /// Arms the lost reply of `call` for `reach`; an earlier armed call is
-    /// replaced.
+    /// replaced, and stands in [`LostReplyTable::not_met`] when it lost no
+    /// reply. The same arm again is one arm.
     pub(crate) fn arm(&self, call: CallName, reach: LostReplyReach) {
-        *self.armed.lock().unwrap_or_else(PoisonError::into_inner) = Some((call, reach));
+        let mut arms = self.lock();
+        let earlier = arms.armed.replace(ArmedReply {
+            call,
+            reach,
+            lost: LostSoFar::NoReply,
+        });
+        match earlier {
+            Some(earlier) if (earlier.call, earlier.reach) != (call, reach) => {
+                arms.note_end(earlier);
+            }
+            Some(_) | None => {}
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, LostReplyArms> {
+        self.arms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The armed call, if any.
     pub(crate) fn armed(&self) -> Option<CallName> {
-        self.armed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .map(|(call, _reach)| call)
+        self.lock().armed.map(|armed| armed.call)
+    }
+
+    /// The calls whose reply was armed to be lost and was not: the ones whose
+    /// arm ended, then the one that is still armed.
+    pub(crate) fn not_met(&self) -> Vec<CallName> {
+        let arms = self.lock();
+        let mut calls = arms.not_met.clone();
+        match arms.armed {
+            Some(ArmedReply {
+                call,
+                lost: LostSoFar::NoReply,
+                ..
+            }) => note_not_met(&mut calls, call),
+            Some(ArmedReply {
+                lost: LostSoFar::AtLeastOneReply,
+                ..
+            })
+            | None => {}
+        }
+        calls
     }
 
     /// Takes the arm of `call`: an arm for the next reply is disarmed, an arm
     /// until the call gives up stays.
     pub(crate) fn take(&self, call: CallName) -> LostReplyArm {
-        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
-        match *armed {
-            Some((armed_call, LostReplyReach::NextReply)) if armed_call == call => {
-                *armed = None;
+        let mut arms = self.lock();
+        let armed = match arms.armed {
+            Some(armed) if armed.call == call => armed,
+            Some(_) | None => return LostReplyArm::NotArmed,
+        };
+        match armed.reach {
+            LostReplyReach::NextReply => {
+                arms.armed = None;
                 LostReplyArm::ArmedForNextTry
             }
-            Some((armed_call, LostReplyReach::UntilGiveUp)) if armed_call == call => {
+            LostReplyReach::UntilGiveUp => {
+                arms.armed = Some(ArmedReply {
+                    lost: LostSoFar::AtLeastOneReply,
+                    ..armed
+                });
                 LostReplyArm::ArmedUntilGiveUp
             }
-            Some(_) | None => LostReplyArm::NotArmed,
         }
     }
 
     /// Disarms an arm of `call` that lasts until the call gives up.
     pub(crate) fn end_of_call(&self, call: CallName) {
-        let mut armed = self.armed.lock().unwrap_or_else(PoisonError::into_inner);
-        if matches!(*armed, Some((armed_call, LostReplyReach::UntilGiveUp)) if armed_call == call) {
-            *armed = None;
+        let mut arms = self.lock();
+        match arms.armed {
+            Some(ended) if (ended.call, ended.reach) == (call, LostReplyReach::UntilGiveUp) => {
+                arms.armed = None;
+                arms.note_end(ended);
+            }
+            Some(_) | None => {}
         }
     }
 }
@@ -125,6 +202,13 @@ pub(crate) struct RuntimeShared {
 }
 
 impl RuntimeShared {
+    /// The faults that the test armed and that did not happen so far.
+    pub(crate) fn faults_not_met(&self) -> Option<FaultsNotMet> {
+        let crashes = self.crash.not_met().into_iter().map(FaultNotMet::Crash);
+        let replies = self.lost_replies.not_met().into_iter();
+        FaultsNotMet::of(crashes.chain(replies.map(FaultNotMet::LostReply)).collect())
+    }
+
     /// Ends the old worker without a stop, boots a new one and runs the
     /// recovery of the dead one.
     ///
@@ -221,5 +305,57 @@ impl TestFaultHooks for AttemptFaults {
                 cause: "a call of an attempt does not crash the runtime".to_owned(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lost_reply_is_met_when_a_call_lost_one() {
+        let table = LostReplyTable::default();
+        table.arm(CallName::Send, LostReplyReach::NextReply);
+        assert_eq!(table.not_met(), [CallName::Send]);
+        assert_eq!(table.take(CallName::Start), LostReplyArm::NotArmed);
+        assert_eq!(table.take(CallName::Send), LostReplyArm::ArmedForNextTry);
+        assert!(table.not_met().is_empty());
+        table.arm(CallName::Start, LostReplyReach::UntilGiveUp);
+        assert_eq!(table.take(CallName::Start), LostReplyArm::ArmedUntilGiveUp);
+        assert!(table.not_met().is_empty());
+        table.end_of_call(CallName::Start);
+        assert_eq!(table.armed(), None);
+        assert!(table.not_met().is_empty());
+    }
+
+    #[test]
+    fn a_replaced_arm_and_an_arm_whose_call_ended_with_no_lost_reply_are_not_met() {
+        let table = LostReplyTable::default();
+        table.arm(CallName::Send, LostReplyReach::NextReply);
+        table.arm(CallName::Start, LostReplyReach::UntilGiveUp);
+        table.end_of_call(CallName::Start);
+        assert_eq!(table.not_met(), [CallName::Send, CallName::Start]);
+        table.arm(CallName::Signal, LostReplyReach::NextReply);
+        table.arm(CallName::Signal, LostReplyReach::NextReply);
+        assert_eq!(table.take(CallName::Signal), LostReplyArm::ArmedForNextTry);
+        assert_eq!(table.not_met(), [CallName::Send, CallName::Start]);
+    }
+
+    #[test]
+    fn the_text_names_each_fault_once() {
+        assert_eq!(FaultsNotMet::of(Vec::new()), None);
+        let faults = FaultsNotMet::of(vec![
+            FaultNotMet::Crash(CrashPoint::AfterClaimCommit),
+            FaultNotMet::LostReply(CallName::Send),
+        ])
+        .expect("two faults");
+        let text = faults.to_string();
+        assert!(
+            text.starts_with(
+                "the test armed a fault that never happened: no pass of the engine reached the \
+                 crash point AFTER_CLAIM_COMMIT; no SEND call lost its reply. "
+            ),
+            "{text}"
+        );
     }
 }

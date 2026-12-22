@@ -60,8 +60,8 @@ use crate::worker::probation::{
     WakeUpOccupantFacts,
 };
 use crate::worker::recovery::{
-    run_death_watch_pass, run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions,
-    ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
+    run_reaper_pass, ReaperPassContext, ReaperPassMemory, ReaperPassOptions, ReaperPassReport,
+    ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
     log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
@@ -1267,41 +1267,6 @@ impl WorkerCoordinator {
         self.held_ends.telemetry().reaper_pass(&report);
         self.keep_pass_memory(memory_snapshot);
 
-        report
-    }
-
-    /// Executes the death declaration and the reap of the dead workers'
-    /// entries only ([`run_death_watch_pass`]), with the pass memory of this
-    /// worker. The turn between two full turns that makes a worker death
-    /// visible within its death span, not within a multiple of the full
-    /// turn interval. Runs no further step once `stop` is cancelled. The pump
-    /// of the worker sends the notices that the steps owe after the turn.
-    pub async fn run_death_watch_turn(
-        &self,
-        now: StdInstant,
-        stop: &CancellationToken,
-    ) -> ReaperPassReport {
-        let mut memory_snapshot = self.pass_memory_snapshot();
-        let report = run_death_watch_pass(
-            ReaperPassContext {
-                main_pool: &self.main_pool,
-                session_pool: &self.session_pool,
-                log: self.log,
-                self_worker_id: Some(self.worker_id),
-                release_hook: &self.releaser,
-                relay_inputs: ReaperRelayInputs {
-                    codec: self.codec.as_deref(),
-                },
-                stop,
-            },
-            &mut memory_snapshot,
-            now,
-            &self.reaper_options,
-        )
-        .await;
-        self.poke_owed_notices();
-        self.held_ends.telemetry().reaper_pass(&report);
-        self.keep_pass_memory(memory_snapshot);
         report
     }
 

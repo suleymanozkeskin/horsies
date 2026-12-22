@@ -173,7 +173,9 @@ The test proves five behaviours in one run:
 | `loseReplyUntilGiveUp(call)` | The next call of that name commits and the reply of every try is lost until the bound of `giveUpAfter` passes. The app sees the `MAYBE_...` outcome with a `LostReply`. |
 | `loseWorker()` | The worker of this process dies with its claims. The next step recovers as a new worker would. |
 
-The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
+The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `AFTER_RECORDED_CALL_COMMIT` (a call of a durable body on another run), `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_SEGMENT_COMMIT` (a durable run moved to its next segment), `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
+
+A fault that you arm must happen. When a crash point was never reached, when no call lost its reply, or when a second armed fault of the same kind took the place of one that had not happened, the end of the runtime throws a `HorsiesDefect` that names the fault. Such a test would pass and prove nothing. Close the runtime with `await using`: when the test itself failed first, JavaScript then gives a `SuppressedError` with both errors. A `close()` in a `finally` block hides the error of the test.
 
 `loseNextReply` names a call such as `"SEND"`, `"START"` or `"SIGNAL"`. The calls `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose. Naming one is a defect.
 

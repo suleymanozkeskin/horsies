@@ -12,6 +12,10 @@ export const WORKER_CONFIG_MISSING_EXIT_STATUS = 2;
 const DEPLOYMENT_PROBLEM_EXIT_STATUS = 3;
 const DATABASE_UNREACHABLE_EXIT_STATUS = 4;
 
+/** A defect ended the worker: `serve` threw, for example because a service loop of the worker died. The settings were
+ * accepted, and a start of the worker again can repair it. 70 is `EX_SOFTWARE` of `sysexits.h`. */
+export const WORKER_DEFECT_EXIT_STATUS = 70;
+
 /** The exit status of `horsies worker` for the refusal of `serve`. Pure. */
 export function workerExitStatusOf(refusal: ServeFaults): number {
   switch (refusal.kind) {

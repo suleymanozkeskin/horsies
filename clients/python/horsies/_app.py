@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, LiteralString, Protocol, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
@@ -902,6 +902,22 @@ class RunFilter:
         )
         return RunFilter(wo.ListRunsReqFilterTaskRuns(target=_task_target(task), scope=scope, before=before))
 
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        state: WorkflowRunStateCode | None = None,
+        before: datetime | None = None,
+    ) -> RunFilter: ...
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *,
+        workflow: AnyWorkflow | str | None = None,
+        end: RunEndKind | None = None,
+        before: datetime | None = None,
+    ) -> RunFilter: ...
     @staticmethod
     def workflow_runs(
         *,
@@ -910,6 +926,8 @@ class RunFilter:
         end: RunEndKind | None = None,
         before: datetime | None = None,
     ) -> RunFilter:
+        if state is not None and end is not None:
+            raise HorsiesDefect('RunFilter.workflow_runs', 'the arguments state and end exclude each other: give one of the two')
         scope: wo.ListRunsReqFilterWorkflowRunsScope
         if end is not None:
             # SAFETY: the value of a `RunEndKind` is the text of the wire literal of the same name.

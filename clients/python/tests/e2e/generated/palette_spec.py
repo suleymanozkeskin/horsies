@@ -107,7 +107,8 @@ SIGNAL_BUFFER_LIMITS: Final[dict[SignalName, int]] = {'GenNote': 4, 'GenTight': 
 DURABLE_SIGNALS: Final[tuple[SignalName, ...]] = ('GenNote', 'GenTight', 'GenAsk')
 GRAPH_SIGNALS: Final[tuple[SignalName, ...]] = ('GenNote', 'GenTight')
 
-# The 14 crash points of the core, by their client text (core/src/test_runtime/crash.rs `wire_text`).
+# The crash points that a case can arm, by their client text (core/src/test_runtime/crash.rs `wire_text`). No case draws
+# `AFTER_RECORDED_CALL_COMMIT` and `AFTER_SEGMENT_COMMIT`: a new member of the list would change the case of each seed.
 CRASH_POINTS: Final[tuple[str, ...]] = (
     'AFTER_SEND_COMMIT',
     'AFTER_CLAIM_COMMIT',

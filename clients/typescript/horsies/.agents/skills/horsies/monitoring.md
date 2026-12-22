@@ -107,7 +107,7 @@ function runText(summary: RunSummary): string {
 }
 ```
 
-- Filters: `RunFilter.taskRuns({ task, state, end, before })` (open task runs), `workflowRuns({ workflow, state, end, before })`,
+- Filters: `RunFilter.taskRuns({ task, state, before })` (open task runs) or `taskRuns({ task, end, before })`, `workflowRuns({ workflow, state, before })` or `workflowRuns({ workflow, end, before })`,
   `quarantined({ workflow, reasons, before })`, `notCompletedTaskRuns({ task, before })`, `notCompletedWorkflowRuns({ workflow, before })`,
   `liveTaskRuns({ task })` (claimed and running), `childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)`.
 - A name string matches every registered version of a workflow. A definition matches one version.

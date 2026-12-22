@@ -54,7 +54,7 @@ pub fn build_worker() -> Worker {
 
 ## Pools and Timing
 
-- `Database::new(url)` sizes the general broker pool with `.pool_size(n)` (default 5). The other builder calls are `.acquire_timeout(duration)` (30 s), `.recycle_after(duration)` (30 minutes), `.tcp_user_timeout(duration)` (30 s), `.pooler_session_url(url)` and `.log_statements(bool)` (off). A worker opens the pool of its worker process for its own claims and ends; the task code in a child opens the send pool of its child kind.
+- `Database::new(url)` sets the most connections of the general broker pool with `.pool_size(n)` (default 15). The other builder calls are `.acquire_timeout(duration)` (30 s), `.recycle_after(duration)` (30 minutes), `.tcp_user_timeout(duration)` (30 s), `.pooler_session_url(url)` and `.log_statements(bool)` (off). A worker opens the pool of its worker process for its own claims and ends; the task code in a child opens the send pool of its child kind.
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s and `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `app.ops().drain_worker(&worker_id, reason).await` asks a running worker to finish its running work and claim nothing new. Running work finishes. An attempt is released with no failure and no retry only when its body ends with the `WorkerDraining` stop request.
 
@@ -99,9 +99,10 @@ async fn main() -> ExitCode {
 }
 ```
 
-- The Rust client has no installed command-line tool: the worker is your own binary and calls `app.serve().await`. A binary that wants the standard `worker` and `check` commands hands a blocking client to `horsies::cli::run(client)` in a plain `fn main`. See [CLI Reference](/horsies/rust/cli/).
+- The Rust client has no installed command-line tool: the worker is your own binary and calls `app.serve().await`. A binary that wants the standard `worker` and `check` commands calls `horsies::cli::create_and_run(definitions, config)` in a plain `fn main`. See [CLI Reference](/horsies/rust/cli/).
 - The first `SIGINT` or `SIGTERM` starts a stop: the worker drains its running work, and `serve` returns. From the first `serve` on, the two signals no longer end the process by themselves, also after `serve` returned. End `main` after `serve`, as above, or handle the signals in your own code.
 - A task body never runs in the worker process. The worker starts the same binary again as a child process, with child arguments. `Client::create` detects child mode. Build the client first in `main`, before work with side effects, in the worker and in every child.
 - A child whose `main` ends after `Client::create` and before `serve` or `horsies::cli::run` tells the worker why: the problems of a refused `Client::create`, the last panic, or that the program ended. The worker writes this cause in its log. After the last try, `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A child that ends by a signal, by `abort`, or before its first `Client::create` gives its exit status only.
+- A program serves one client. Each child runs the program again and compares its definitions with the ones of the worker. A child that serves other definitions takes no run, and the worker names the first definitions and fields that differ in the same `DeployError`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 - The shared [Worker Architecture](/horsies/workers/worker-architecture/), [Choosing an Execution Mode](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) pages describe how the worker claims, renews and recovers runs. The client settings are on [App Config](/horsies/rust/configuration/app-config/).

@@ -84,7 +84,7 @@ def run_text(summary: RunSummary) -> str:
             return f'workflow {name} v{version} {run.to_text()} {state}'
 ```
 
-- Filters: `RunFilter.task_runs(task=, state=, before=)` (open task runs), `workflow_runs(workflow=, state=, end=, before=)`,
+- Filters: `RunFilter.task_runs(task=, state=, before=)` (open task runs), `workflow_runs(workflow=, state=, before=)` or `workflow_runs(workflow=, end=, before=)`,
   `quarantined(workflow=, reasons=, before=)`, `not_completed_task_runs(...)`, `not_completed_workflow_runs(...)`,
   `live_task_runs(...)` (claimed and running), `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
 - A `str` name matches every registered version of a definition.
