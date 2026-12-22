@@ -7,6 +7,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Final
 
+import pytest
+
 REPOSITORY: Final[Path] = Path(__file__).resolve().parents[4]
 SCRIPT: Final[Path] = REPOSITORY / 'website' / 'scripts' / 'errors_reference.py'
 
@@ -31,3 +33,13 @@ def test_a_page_without_a_code_of_the_client_is_reported() -> None:
     page = page.replace(f'| `{first_code}` |', '| `NOT_A_CODE` |', 1)
     problems = module.check_structure(page)
     assert any('BuiltInCode' in line and first_code in line for line in problems)
+
+
+@pytest.mark.parametrize('catalog', ['TransientCode', 'DeployCode', 'InvalidCallCode', 'CheckProblemCode'])
+def test_a_page_with_another_number_of_codes_than_the_client_is_reported(catalog: str) -> None:
+    module = load_script()
+    page = module.PAGE.read_text()
+    number = len(getattr(module.r, catalog))
+    assert page.count(f'({number} codes') == 1
+    problems = module.check_structure(page.replace(f'({number} codes', f'({number + 1} codes'))
+    assert problems == [f'`{catalog}`: the page says {number + 1} codes, the client has {number}']
