@@ -17,6 +17,11 @@ export interface NativeCheckProblem {
   readonly severity: string;
   readonly subject: string;
   readonly detail: string;
+  readonly locationKind?: string | null | undefined;
+  readonly locationFile?: string | null | undefined;
+  readonly locationLine?: number | null | undefined;
+  readonly locationColumn?: number | null | undefined;
+  readonly locationCause?: string | null | undefined;
 }
 
 /** The name of a code schedule and the text of its pattern, as the core parses it. */
