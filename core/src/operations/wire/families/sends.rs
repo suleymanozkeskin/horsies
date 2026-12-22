@@ -350,7 +350,7 @@ fn separate_source(
     Ok(CallAnswerSource::App(Arc::new(SeparateOutbox {
         outbox: AppOutbox::of_declaration(declared.name().clone(), separate),
         declared: separate.clone(),
-        config: context.checked.config().connect().config().clone(),
+        config: context.checked().config().connect().config().clone(),
     })))
 }
 
