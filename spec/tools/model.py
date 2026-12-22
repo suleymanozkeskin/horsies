@@ -99,6 +99,7 @@ class FoundValue:
 class Model:
     retry: tuple[str, ...]
     catalogs: dict[str, tuple[str, ...]]
+    remedies: dict[str, str]
     catalog_changes: dict[str, list[dict[str, str]]]
     client_only: dict[str, dict[str, tuple[str, ...]]]
     families: dict[str, dict[str, Any]]
@@ -297,9 +298,11 @@ def load() -> Model:
                 source_file=file_name,
                 per_verb=bool(raw.get("per_verb", False)),
             ))
+    remedy_table = catalog.get("remedy", {}).get("CheckProblemCode", {})
     model = Model(
         retry=tuple(catalog["retry"]["members"]),
         catalogs=catalogs,
+        remedies=dict(remedy_table),
         catalog_changes=catalog["catalog_changes"],
         client_only={
             catalog_name: {code: tuple(clients) for code, clients in entries.items()}

@@ -5,6 +5,7 @@
    change ([catalog_changes]); any other difference is a problem.
 2. Checks that every code of TransientCode, DeployCode, InvalidCallCode, BuiltInCode, WorkflowFailureCause,
    CancelCause and DeadlineCause is in at least one family, and reports the codes that no call can give.
+   Compares the remedy text of each CheckProblemCode member with [remedy.CheckProblemCode].
 3. Writes model/generated/code-sets.toml (the exact set of each call per coded reason class) and
    python/horsies/_codes.pyi (one Literal alias per profile and class).
 
@@ -95,6 +96,52 @@ def core_enum(core: Path, name: str) -> tuple[str, ...] | None:
         return core_builtin_end_members(core)
     path = core / CORE_ENUMS[name]
     return enum_in_file(path, name)
+
+
+def _rust_text(text: str) -> str:
+    """The value of a Rust string literal, for the escapes that a remedy text uses."""
+    return re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t", "r": "\r"}.get(match.group(1), match.group(1)), text)
+
+
+def core_remedies(core: Path) -> dict[str, str] | None:
+    """The remedy text of each CheckProblemCode member, from `#[code_catalog(remedy = "...")]` in the core."""
+    path = core / CORE_ENUMS["CheckProblemCode"]
+    if not path.is_file():
+        return None
+    match = re.search(r"pub enum CheckProblemCode \{(.*?)\n\}", path.read_text(), re.S)
+    if match is None:
+        return None
+    out: dict[str, str] = {}
+    for remedy, variant in re.findall(
+        r'#\[code_catalog\(\s*remedy\s*=\s*"((?:[^"\\]|\\.)*)"\s*,?\s*\)\]\s*([A-Za-z0-9]+),',
+        match.group(1),
+    ):
+        out[re.sub(r"(?<!^)(?=[A-Z])", "_", variant).upper()] = _rust_text(remedy)
+    return out
+
+
+def compare_remedies(model: model_module.Model, core: Path) -> list[str]:
+    """Every difference between the core remedy texts and [remedy.CheckProblemCode]."""
+    problems: list[str] = []
+    core_table = core_remedies(core)
+    if core_table is None:
+        return [f"CheckProblemCode remedies: not found in the core at {core}"]
+    model_table = model.remedies
+    members = model.catalogs["CheckProblemCode"]
+    for code in members:
+        if code not in model_table:
+            problems.append(f"remedy CheckProblemCode: {code} is in the model catalog and has no [remedy.CheckProblemCode] text")
+        if code not in core_table:
+            problems.append(f"remedy CheckProblemCode: {code} is in the model catalog and the core has no remedy for it")
+        if code in model_table and code in core_table and model_table[code] != core_table[code]:
+            problems.append(f"remedy CheckProblemCode: {code} differs from the core remedy text")
+        if code in model_table and len(model_table[code].encode("utf-8")) > 240:
+            problems.append(f"remedy CheckProblemCode: {code} is above 240 bytes")
+    for code in sorted(set(model_table) - set(members)):
+        problems.append(f"remedy CheckProblemCode: {code} is in [remedy.CheckProblemCode], not in the catalog")
+    for code in sorted(set(core_table) - set(members)):
+        problems.append(f"remedy CheckProblemCode: {code} is in the core, not in the model catalog")
+    return problems
 
 
 def compare_core(model: model_module.Model, core: Path) -> tuple[list[str], list[str]]:
@@ -249,6 +296,7 @@ def main() -> int:
     problems = list(model.problems)
     planned, core_problems = compare_core(model, args.core)
     problems.extend(core_problems)
+    problems.extend(compare_remedies(model, args.core))
     coverage_problems, findings = coverage(model)
     problems.extend(coverage_problems)
     outputs = {

@@ -3,10 +3,12 @@
 use std::convert::Infallible;
 use std::marker::PhantomData;
 
-use crate::context::{ChildStepEndHookInput, SignalReceived, StepEndHookInput, WaitMember};
-use crate::definitions::{EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value};
-use crate::outcomes::NodeOutcome;
 use crate::code_sets::*;
+use crate::context::{ChildStepEndHookInput, SignalReceived, StepEndHookInput, WaitMember};
+use crate::definitions::{
+    EndHook, HorsiesError, PublishedValue, StartCall, TaskCall, TimeBound, Value,
+};
+use crate::outcomes::NodeOutcome;
 use crate::runs::{Origin, RunRef};
 use crate::sealed::Sealed;
 
@@ -402,7 +404,11 @@ impl GraphBuilder {
     /// The run completes with `output`'s value when `completes_when` holds; else it ends `EndJoinNotMet`. `output`
     /// may be any node: a work node or signal wait gives its value (`GraphEnd<T>`), and a sleep or join node, which
     /// has no value, gives `GraphEnd<()>` (the core refuses such an end rule).
-    pub fn end<N: Node>(&mut self, output: &N, completes_when: impl Into<Join>) -> GraphEnd<N::Output> {
+    pub fn end<N: Node>(
+        &mut self,
+        output: &N,
+        completes_when: impl Into<Join>,
+    ) -> GraphEnd<N::Output> {
         unimplemented!("API design crate")
     }
     /// What made this run.

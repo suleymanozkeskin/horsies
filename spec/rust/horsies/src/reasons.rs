@@ -12,7 +12,8 @@ use std::fmt;
 
 use crate::code_sets::*;
 use crate::runs::{
-    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp, WorkflowRunId,
+    EncodedValue, FeedPosition, QuarantineId, RunEndKind, RunStateCode, TaskRunId, Timestamp,
+    WorkflowRunId,
 };
 
 /// What must change before a second try of the same call can work. Each value has one meaning. A `match` on it has
@@ -266,7 +267,13 @@ pub enum InvalidCallCode {
     IdGenerationFailed,
 }
 
-code_text!(TransientCode, DeployCode, InvalidCallCode, CancelCause, DeadlineCause);
+code_text!(
+    TransientCode,
+    DeployCode,
+    InvalidCallCode,
+    CancelCause,
+    DeadlineCause
+);
 
 /// The call that a reason names, and the call whose next reply a test runtime loses. A refusal of `create` or
 /// `check` names `Create` or `Check`, never `Parse`.
@@ -409,7 +416,9 @@ pub trait Reason: fmt::Debug + fmt::Display {
 
 /// A closed set of codes of one coded reason class: a catalog (`TransientCode`) or the exact codes that one call can
 /// give (`SendTransient`). Each converts into its catalog and into [`ReasonCode`]. Sealed: only horsies defines one.
-pub trait CodeSet: Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed {
+pub trait CodeSet:
+    Copy + fmt::Debug + fmt::Display + Into<ReasonCode> + crate::sealed::Sealed
+{
     /// The catalog of the class (`TransientCode` for `SendTransient`).
     type Catalog;
     /// The code as a member of its catalog.
@@ -697,7 +706,13 @@ impl<C: CodeSet> Reason for CallerTransactionFailed<C> {
 
 impl<C: CodeSet> fmt::Display for CallerTransactionFailed<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}: {}", ReasonCode::CallerTransactionFailed, self.cause, self.detail)
+        write!(
+            f,
+            "{}: {}: {}",
+            ReasonCode::CallerTransactionFailed,
+            self.cause,
+            self.detail
+        )
     }
 }
 
@@ -869,10 +884,18 @@ pub struct SystemFailure<C = FailureCause> {
 }
 
 impl<C: CodeSet> Reason for SystemFailure<C> {
-    fn code(&self) -> ReasonCode { self.code.into() }
-    fn retry(&self) -> RetryCondition { RetryCondition::Never }
-    fn subject(&self) -> &ReasonSubject { &self.subject }
-    fn detail(&self) -> Option<&str> { self.detail.as_deref() }
+    fn code(&self) -> ReasonCode {
+        self.code.into()
+    }
+    fn retry(&self) -> RetryCondition {
+        RetryCondition::Never
+    }
+    fn subject(&self) -> &ReasonSubject {
+        &self.subject
+    }
+    fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
 }
 
 impl<C: CodeSet> fmt::Display for SystemFailure<C> {
@@ -947,6 +970,14 @@ macro_rules! end_reason_values {
 }
 
 end_reason_values!(
-    TaskRunEndReason, DurableRunEndReason, GraphRunEndReason, StepEndReason, DurableChildEndReason,
-    GraphChildEndReason, NodeEndReason, GraphNodeEndReason, ChildStepEndReason, GraphChildStepEndReason,
+    TaskRunEndReason,
+    DurableRunEndReason,
+    GraphRunEndReason,
+    StepEndReason,
+    DurableChildEndReason,
+    GraphChildEndReason,
+    NodeEndReason,
+    GraphNodeEndReason,
+    ChildStepEndReason,
+    GraphChildStepEndReason,
 );

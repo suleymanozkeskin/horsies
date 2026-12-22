@@ -10,9 +10,9 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use crate::code_sets::*;
 use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
 use crate::outcomes::StepError;
-use crate::code_sets::*;
 use crate::reasons::*;
 use crate::sealed::Sealed;
 
@@ -165,7 +165,9 @@ pub trait RunRef: Sealed + Clone + fmt::Debug {
 
 /// A workflow run ref: a durable-function run or a graph run. Signals, `pause`, `resume`, `unblock`, `fail`, the
 /// state waits and the step reads take both.
-pub trait WorkflowRef: RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState> {
+pub trait WorkflowRef:
+    RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+{
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
     type StepsReadReason: Reason;
     /// The reasons of `step`: a step number of a durable function, a node of a graph.
@@ -525,14 +527,20 @@ pub enum Origin {
     /// A caller outside every run sent or started it.
     SentByCaller,
     /// A schedule fired it.
-    ScheduledFire { schedule: String, fire_time: Timestamp },
+    ScheduledFire {
+        schedule: String,
+        fire_time: Timestamp,
+    },
     /// A run's code sent or started it: a workflow run (`step`: the step that made it, when it is a step), or a task
     /// run whose attempt sent or started it through `attempt.app()` (`step` is `None`).
     SentByRun { run: RunId, step: Option<u32> },
     /// A rerun of `source`.
     RerunOf { source: RunId },
     /// An end hook of `run` (`step`: the step whose end started it; `None`: the run's end).
-    EndHookOf { run: WorkflowRunId, step: Option<u32> },
+    EndHookOf {
+        run: WorkflowRunId,
+        step: Option<u32>,
+    },
 }
 
 /// Where a task run is in its life, with its facts. `state` holds the end once the run ended.
@@ -782,10 +790,22 @@ pub enum EndedBy {
 /// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
-    Completed { ended_at: Timestamp },
-    Failed { error: EncodedError, ended_at: Timestamp },
-    EndedByHorsies { code: BuiltInCode, ended_by: EndedBy, ended_at: Timestamp },
-    Cancelled { cause: CancelCause, ended_at: Timestamp },
+    Completed {
+        ended_at: Timestamp,
+    },
+    Failed {
+        error: EncodedError,
+        ended_at: Timestamp,
+    },
+    EndedByHorsies {
+        code: BuiltInCode,
+        ended_by: EndedBy,
+        ended_at: Timestamp,
+    },
+    Cancelled {
+        cause: CancelCause,
+        ended_at: Timestamp,
+    },
 }
 
 /// One attempt of a task run: open, released at a drain, or ended. An open or released attempt has no end and no exit
@@ -1305,7 +1325,11 @@ pub struct FireRefused {
 /// One entry of a schedule's fire history: the run that it made, or why it made none.
 #[derive(Debug, Clone)]
 pub enum Fire {
-    Fired { fire_time: Timestamp, run: RunId, skipped_before: u32 },
+    Fired {
+        fire_time: Timestamp,
+        run: RunId,
+        skipped_before: u32,
+    },
     Refused(FireRefused),
 }
 
@@ -1444,7 +1468,12 @@ pub struct WorkerFacts {
 #[derive(Debug, Clone)]
 pub enum WorkerEntry {
     Reported(WorkerFacts),
-    WithoutSnapshot { id: WorkerId, state: WorkerStateCode, started_at: Timestamp, last_beat_at: Timestamp },
+    WithoutSnapshot {
+        id: WorkerId,
+        state: WorkerStateCode,
+        started_at: Timestamp,
+        last_beat_at: Timestamp,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1589,9 +1618,21 @@ pub enum WorkflowRunEndCause {
 /// An event of a task run.
 #[derive(Debug, Clone)]
 pub enum TaskRunEvent {
-    Sent { run: TaskRunId, task_name: String, origin: Origin },
-    Ended { run: TaskRunId, end: RunEndKind, cause: Option<TaskRunEndCause> },
-    AttemptSuperseded { run: TaskRunId, attempt: u32, code: AttemptFailureCode },
+    Sent {
+        run: TaskRunId,
+        task_name: String,
+        origin: Origin,
+    },
+    Ended {
+        run: TaskRunId,
+        end: RunEndKind,
+        cause: Option<TaskRunEndCause>,
+    },
+    AttemptSuperseded {
+        run: TaskRunId,
+        attempt: u32,
+        code: AttemptFailureCode,
+    },
 }
 
 /// Why an end hook did not start a run.
@@ -1654,12 +1695,32 @@ pub enum WakeUpEndCode {
 /// An event of a workflow run (its history; the feed holds the same events).
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEvent {
-    Started { run: WorkflowRunId, workflow_name: String, workflow_version: u16, origin: Origin },
+    Started {
+        run: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: u16,
+        origin: Origin,
+    },
     /// `cause` is `None` when `end` is `RunEndKind::Completed`.
-    Ended { run: WorkflowRunId, end: RunEndKind, cause: Option<WorkflowRunEndCause> },
-    SignalAccepted { run: WorkflowRunId, signal: String, delivery: crate::outcomes::SignalDelivery },
-    SignalConsumed { run: WorkflowRunId, signal: String, step: u32 },
-    SignalNotConsumedAtEnd { run: WorkflowRunId, signal: String },
+    Ended {
+        run: WorkflowRunId,
+        end: RunEndKind,
+        cause: Option<WorkflowRunEndCause>,
+    },
+    SignalAccepted {
+        run: WorkflowRunId,
+        signal: String,
+        delivery: crate::outcomes::SignalDelivery,
+    },
+    SignalConsumed {
+        run: WorkflowRunId,
+        signal: String,
+        step: u32,
+    },
+    SignalNotConsumedAtEnd {
+        run: WorkflowRunId,
+        signal: String,
+    },
     WakeUpEnded {
         run: WorkflowRunId,
         began_at: Timestamp,
@@ -1671,21 +1732,63 @@ pub enum WorkflowRunEvent {
         generation: u64,
         worker: WorkerId,
     },
-    StateChanged { run: WorkflowRunId, state: WorkflowRunStateCode, cause: StateChangeCause },
+    StateChanged {
+        run: WorkflowRunId,
+        state: WorkflowRunStateCode,
+        cause: StateChangeCause,
+    },
     /// No `detail` (it can hold user exception text); read the run's [`Quarantine`] for it.
-    Quarantined { run: WorkflowRunId, quarantine_id: QuarantineId, reason: QuarantineReason, since: Timestamp },
+    Quarantined {
+        run: WorkflowRunId,
+        quarantine_id: QuarantineId,
+        reason: QuarantineReason,
+        since: Timestamp,
+    },
     /// A command that changed no state was applied to workflow run `run`. `issued_by` is `None` for an operator.
-    CommandApplied { run: WorkflowRunId, command: WorkflowCommand, reason: String, issued_by: Option<RunId> },
-    EndRequested { run: WorkflowRunId, window_ends_at: Timestamp, reason: String },
+    CommandApplied {
+        run: WorkflowRunId,
+        command: WorkflowCommand,
+        reason: String,
+        issued_by: Option<RunId>,
+    },
+    EndRequested {
+        run: WorkflowRunId,
+        window_ends_at: Timestamp,
+        reason: String,
+    },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
-    EndHookNotStarted { run: WorkflowRunId, step: Option<u32>, hook: u32, code: EndHookNotStartedCause },
+    EndHookNotStarted {
+        run: WorkflowRunId,
+        step: Option<u32>,
+        hook: u32,
+        code: EndHookNotStartedCause,
+    },
     /// A parent workflow ended and released a child started with `ChildAtParentEnd::KeepRunning`.
-    ChildStepReleased { run: WorkflowRunId, step: u32, child: WorkflowRunId },
-    StepRecorded { run: WorkflowRunId, step: u32, kind: StepKind, state: StepStateCode },
+    ChildStepReleased {
+        run: WorkflowRunId,
+        step: u32,
+        child: WorkflowRunId,
+    },
+    StepRecorded {
+        run: WorkflowRunId,
+        step: u32,
+        kind: StepKind,
+        state: StepStateCode,
+    },
     /// A duplicate inbox item (equal to a delivery already recorded) was dropped.
-    DuplicateInboxItemDropped { run: WorkflowRunId, item_kind: InboxItemKind },
-    VersionMoved { run: WorkflowRunId, version: u16 },
-    VersionMoveRefused { run: WorkflowRunId, version: u16, detail: String },
+    DuplicateInboxItemDropped {
+        run: WorkflowRunId,
+        item_kind: InboxItemKind,
+    },
+    VersionMoved {
+        run: WorkflowRunId,
+        version: u16,
+    },
+    VersionMoveRefused {
+        run: WorkflowRunId,
+        version: u16,
+        detail: String,
+    },
 }
 
 /// The suspects of a child process incident: the groups, or `DroppedByRetention` after the incident record window.
@@ -1711,7 +1814,10 @@ pub enum FeedEvent {
         suspect_count: u16,
         suspects: IncidentSuspects,
     },
-    ScheduleFireRefused { schedule: String, fire: FireRefused },
+    ScheduleFireRefused {
+        schedule: String,
+        fire: FireRefused,
+    },
 }
 
 /// An event with its own feed position and commit time. Pass `position` as `after` to resume at the next event.
@@ -1722,4 +1828,3 @@ pub struct EventAtPosition<E> {
     pub position: FeedPosition,
     pub at: Timestamp,
 }
-
