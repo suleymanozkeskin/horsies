@@ -84,7 +84,7 @@ impl Node {
 pub(super) fn graph_table(state: GraphState, event: GraphEvent) -> Row {
     let (node, stage, run) = match state {
         GraphState::Open { node, stage, run } => (node, stage, RunState::Open(run)),
-        GraphState::Ended { node, end } => (node, Stage::Built, RunState::Ended(end)),
+        GraphState::Ended { node: _, end } => return ended_graph(state, end, event),
     };
     let event = match event {
         GraphEvent::OfARun(event) => event,
@@ -105,6 +105,19 @@ pub(super) fn graph_table(state: GraphState, event: GraphEvent) -> Row {
     Gives {
         answer: answer_of_a_graph(gives.answer),
         next,
+    }
+}
+
+/// An ended graph run answers as an ended durable function run does. Only its turn
+/// says more: it names the end.
+fn ended_graph(state: GraphState, end: End, event: GraphEvent) -> Row {
+    let answer = match event {
+        GraphEvent::Turn | GraphEvent::OfARun(RunEvent::LateTurn) => RunAnswer::FoundItEnded,
+        GraphEvent::OfARun(event) => run_table(RunState::Ended(end), event).answer,
+    };
+    Gives {
+        answer,
+        next: state,
     }
 }
 
@@ -138,6 +151,7 @@ const fn answer_of_a_graph(answer: RunAnswer) -> RunAnswer {
         | RunAnswer::Begun
         | RunAnswer::AlreadyBegun
         | RunAnswer::LostClaim
+        | RunAnswer::FoundItEnded
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall

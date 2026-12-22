@@ -37,7 +37,7 @@ fn every_limited_run() -> Vec<LimitedRun> {
     for standing in standings {
         for place in PLACES {
             for holder in [Holder::HasThePlace, Holder::HasEnded] {
-                for deadline in [Deadline::NoDeadline, Deadline::Ahead, Deadline::Passed] {
+                for deadline in [Deadline::NotSet, Deadline::Ahead, Deadline::Passed] {
                     for parent_cancel in [ParentCancel::Nothing, ParentCancel::Waits] {
                         all.push(LimitedRun {
                             standing,
@@ -71,7 +71,7 @@ fn why_never(run: LimitedRun) -> Option<&'static str> {
     if goes_to_its_end && is_at_its_limit {
         return Some("a run that ends needs no place");
     }
-    if ending.is_some() && run.deadline != Deadline::NoDeadline {
+    if ending.is_some() && run.deadline != Deadline::NotSet {
         return Some("an ending has no deadline");
     }
     if run.parent_cancel == ParentCancel::Waits

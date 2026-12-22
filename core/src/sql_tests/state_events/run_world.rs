@@ -131,12 +131,19 @@ pub(super) enum WalkWorkflow {
 }
 
 impl WalkWorkflow {
-    const ALL: [Self; 4] = [
-        Self::Function,
-        Self::Graph(GraphOfTheWalk::SignalWait),
-        Self::Graph(GraphOfTheWalk::Sleep),
-        Self::Graph(GraphOfTheWalk::Task),
-    ];
+    /// The workflows of a walk. A walk with a run limit has the durable function
+    /// alone: a workflow with a limit names no other one of that limit as a step.
+    const fn all(limit: LimitOfTheWalk) -> &'static [Self] {
+        match limit {
+            LimitOfTheWalk::OnePlace => &[Self::Function],
+            LimitOfTheWalk::NoLimit => &[
+                Self::Function,
+                Self::Graph(GraphOfTheWalk::SignalWait),
+                Self::Graph(GraphOfTheWalk::Sleep),
+                Self::Graph(GraphOfTheWalk::Task),
+            ],
+        }
+    }
 
     const fn name(self) -> &'static str {
         match self {
@@ -191,16 +198,15 @@ impl RunWorld {
             LimitOfTheWalk::NoLimit => config,
             LimitOfTheWalk::OnePlace => config.with_run_limit(one_place_limit(RUN_LIMIT)),
         };
-        let config = WalkWorkflow::ALL
-            .into_iter()
-            .fold(config, |config, workflow| {
-                config.with_workflow(definition_of(workflow, limit))
-            });
+        let workflows = WalkWorkflow::all(limit);
+        let config = workflows.iter().fold(config, |config, workflow| {
+            config.with_workflow(definition_of(*workflow, limit))
+        });
         let mut h = GraphTestHarness::new(config).await;
-        for workflow in WalkWorkflow::ALL {
+        for workflow in workflows {
             match workflow {
                 WalkWorkflow::Function => {}
-                WalkWorkflow::Graph(graph) => register_graph(&mut h, workflow.name(), graph),
+                WalkWorkflow::Graph(graph) => register_graph(&mut h, workflow.name(), *graph),
             }
         }
         h.install_test_clock().await;

@@ -51,7 +51,7 @@ pub(super) enum Holder {
 /// The deadline of the run. A run in its ending has none: it ends already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Deadline {
-    NoDeadline,
+    NotSet,
     Ahead,
     Passed,
 }
@@ -143,10 +143,10 @@ pub(super) fn limit_starts() -> Vec<(LimitStart, LimitState)> {
         })
     };
     vec![
-        (LimitStart::Now, state(Place::InLine, Deadline::NoDeadline)),
+        (LimitStart::Now, state(Place::InLine, Deadline::NotSet)),
         (
             LimitStart::InAWhile,
-            state(Place::StartsLater, Deadline::NoDeadline),
+            state(Place::StartsLater, Deadline::NotSet),
         ),
         (
             LimitStart::NowWithADeadline,
@@ -277,7 +277,7 @@ impl LimitedRun {
         match standing {
             Standing::Ending(ending) => Self {
                 standing,
-                deadline: Deadline::NoDeadline,
+                deadline: Deadline::NotSet,
                 parent_cancel: match (self.parent_cancel, ending.running_steps) {
                     (ParentCancel::Waits, RunningSteps::Finish) => ParentCancel::Waits,
                     (ParentCancel::Waits, RunningSteps::Stop)
@@ -339,10 +339,10 @@ const fn deadline_pass(run: LimitedRun) -> Row {
             answer: LimitAnswer::PassTook(1),
             next: LimitState::Ended(End::Expired),
         },
-        (Place::InLine, Deadline::NoDeadline | Deadline::Ahead)
+        (Place::InLine, Deadline::NotSet | Deadline::Ahead)
         | (
             Place::StartsLater | Place::Arrives | Place::Due | Place::Claimed,
-            Deadline::NoDeadline | Deadline::Ahead | Deadline::Passed,
+            Deadline::NotSet | Deadline::Ahead | Deadline::Passed,
         ) => gives(LimitAnswer::PassTook(0), run),
     }
 }
@@ -354,7 +354,7 @@ const fn after_an_hour(run: LimitedRun) -> LimitedRun {
     };
     let deadline = match run.deadline {
         Deadline::Ahead | Deadline::Passed => Deadline::Passed,
-        Deadline::NoDeadline => Deadline::NoDeadline,
+        Deadline::NotSet => Deadline::NotSet,
     };
     LimitedRun {
         place,

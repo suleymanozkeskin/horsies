@@ -92,13 +92,11 @@ impl RunWorld {
                 open(row, Standing::QuarantinedWhilePaused, timer_of(row)?)
             }
             // The times stay in the row of an ending run, and end nothing any more.
-            WorkflowRunState::Ending => {
-                open(row, Standing::Ending(ending_of(row)?), Timer::NoTimer)
-            }
+            WorkflowRunState::Ending => open(row, Standing::Ending(ending_of(row)?), Timer::NotSet),
             WorkflowRunState::QuarantinedWhileEnding => open(
                 row,
                 Standing::QuarantinedWhileEnding(ending_of(row)?),
-                Timer::NoTimer,
+                Timer::NotSet,
             ),
         }
     }
@@ -248,7 +246,7 @@ fn timer_of(row: &Row) -> Result<Timer, String> {
     let deadline: Option<bool> = row.get("deadline_has_passed");
     let end_window: Option<bool> = row.get("end_window_has_closed");
     match (deadline, end_window) {
-        (None, None) => Ok(Timer::NoTimer),
+        (None, None) => Ok(Timer::NotSet),
         (Some(false), None) => Ok(Timer::Ahead(TimedEnd::Deadline)),
         (Some(true), None) => Ok(Timer::Passed(TimedEnd::Deadline)),
         (None, Some(false)) => Ok(Timer::Ahead(TimedEnd::EndWindow)),
@@ -281,7 +279,7 @@ fn entry_of(row: &Row) -> Result<Entry, String> {
     let due: Option<bool> = row.get("entry_is_due");
     let runs: bool = row.get("wake_up_runs");
     match (state, due, runs) {
-        (None, None, false) => Ok(Entry::NoEntry),
+        (None, None, false) => Ok(Entry::Absent),
         (Some(1), Some(true), false) => Ok(Entry::Due),
         (Some(1), Some(false), false) => Ok(Entry::Later),
         (Some(2), Some(_), false) => Ok(Entry::Claimed),

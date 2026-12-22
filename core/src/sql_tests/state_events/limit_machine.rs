@@ -285,7 +285,7 @@ const fn ending_policy(standing: Standing) -> Option<RunningSteps> {
 fn deadline_of(row: &Row, standing: Standing) -> Deadline {
     let passed: Option<bool> = row.get("deadline_has_passed");
     match (ending_policy(standing), passed) {
-        (Some(_), _) | (None, None) => Deadline::NoDeadline,
+        (Some(_), _) | (None, None) => Deadline::NotSet,
         (None, Some(false)) => Deadline::Ahead,
         (None, Some(true)) => Deadline::Passed,
     }
@@ -316,6 +316,7 @@ fn answer_of_the_run(answer: RunAnswer) -> LimitAnswer {
         | RunAnswer::Begun
         | RunAnswer::AlreadyBegun
         | RunAnswer::LostClaim
+        | RunAnswer::FoundItEnded
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall

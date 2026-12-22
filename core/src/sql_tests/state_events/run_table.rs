@@ -30,7 +30,8 @@ use super::walk::Gives;
 /// The entry of the run in `horsies_wake_up_queue`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Entry {
-    NoEntry,
+    /// The run has none.
+    Absent,
     /// State 1, and its due time has come.
     Due,
     /// State 1, and its due time has not come.
@@ -86,7 +87,8 @@ pub(super) enum TimedEnd {
 /// When the engine ends the run. A run in its ending has none: it ends already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Timer {
-    NoTimer,
+    /// No time ends the run.
+    NotSet,
     Ahead(TimedEnd),
     /// Its time has come. The next wake-up that begins ends the run.
     Passed(TimedEnd),
@@ -207,6 +209,8 @@ pub(super) enum RunAnswer {
     AlreadyBegun,
     // A fence that no longer holds, for the begin and for the turn.
     LostClaim,
+    /// The turn of a graph run that has ended names the end.
+    FoundItEnded,
     // The turn.
     Suspended,
     Yielded,
@@ -298,7 +302,7 @@ fn open_run(run: OpenRun, event: RunEvent) -> Row {
         RunEvent::Signal => given_signal(run),
         RunEvent::Claim => match run.entry {
             Entry::Due => gives(RunAnswer::Claimed, run.with_entry(Entry::Claimed)),
-            Entry::NoEntry | Entry::Later | Entry::Claimed | Entry::Begun => {
+            Entry::Absent | Entry::Later | Entry::Claimed | Entry::Begun => {
                 gives(RunAnswer::NothingDue, run)
             }
         },
@@ -308,18 +312,18 @@ fn open_run(run: OpenRun, event: RunEvent) -> Row {
                 run.at_its_timer().with_entry(Entry::Begun),
             ),
             Entry::Begun => gives(RunAnswer::AlreadyBegun, run),
-            Entry::NoEntry | Entry::Due | Entry::Later => gives(RunAnswer::LostClaim, run),
+            Entry::Absent | Entry::Due | Entry::Later => gives(RunAnswer::LostClaim, run),
         },
         RunEvent::LateBegin | RunEvent::LateTurn => gives(RunAnswer::LostClaim, run),
         RunEvent::Turn(does) => match run.entry {
             Entry::Begun => turn(run, does),
-            Entry::NoEntry | Entry::Due | Entry::Later | Entry::Claimed => {
+            Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed => {
                 gives(RunAnswer::LostClaim, run)
             }
         },
         RunEvent::TurnMeets(command, does) => match run.entry {
             Entry::Begun => turn_that_meets(run, command, does),
-            Entry::NoEntry | Entry::Due | Entry::Later | Entry::Claimed => {
+            Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed => {
                 gives(RunAnswer::LostClaim, run)
             }
         },
@@ -383,7 +387,7 @@ impl OpenRun {
                         RunningSteps::Finish | RunningSteps::Stop,
                     ) => Told::Nothing,
                 };
-                (Timer::NoTimer, told)
+                (Timer::NotSet, told)
             }
         };
         Self {
@@ -415,7 +419,7 @@ impl OpenRun {
     /// its timer wakes it.
     const fn sleeps(self) -> Self {
         let entry = match self.timer {
-            Timer::NoTimer => Entry::NoEntry,
+            Timer::NotSet => Entry::Absent,
             Timer::Ahead(_) => Entry::Later,
             Timer::Passed(_) => Entry::Due,
         };
@@ -426,7 +430,7 @@ impl OpenRun {
     /// come.
     const fn sleeps_until_its_time(self) -> Self {
         let entry = match self.timer {
-            Timer::NoTimer | Timer::Ahead(_) => Entry::Later,
+            Timer::NotSet | Timer::Ahead(_) => Entry::Later,
             Timer::Passed(_) => Entry::Due,
         };
         self.with_entry(entry)
@@ -436,7 +440,7 @@ impl OpenRun {
     /// to its ending, also when it is quarantined.
     const fn at_its_timer(self) -> Self {
         let to = match self.timer {
-            Timer::NoTimer | Timer::Ahead(_) => return self,
+            Timer::NotSet | Timer::Ahead(_) => return self,
             Timer::Passed(TimedEnd::Deadline) => EndsAs::Expired,
             Timer::Passed(TimedEnd::EndWindow) => EndsAs::Cancelled,
         };
@@ -477,7 +481,7 @@ impl OpenRun {
 
     const fn with_a_due_wake_up(self) -> Self {
         match self.entry {
-            Entry::NoEntry | Entry::Due | Entry::Later => self.with_entry(Entry::Due),
+            Entry::Absent | Entry::Due | Entry::Later => self.with_entry(Entry::Due),
             Entry::Claimed | Entry::Begun => self,
         }
     }
@@ -549,7 +553,7 @@ const fn told_to_cancel(run: OpenRun) -> OpenRun {
 fn end_requested(run: OpenRun) -> Row {
     match run.standing {
         Standing::Active => match run.timer {
-            Timer::NoTimer => gives(
+            Timer::NotSet => gives(
                 RunAnswer::EndRequestRecorded,
                 OpenRun {
                     timer: Timer::Ahead(TimedEnd::EndWindow),
@@ -621,15 +625,13 @@ fn turn(run: OpenRun, does: Does) -> Row {
                 }
             }
         }
-        (
-            Standing::Active,
-            Timer::NoTimer | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline),
-        ) => active_turn(run, does),
-        (
-            Standing::Paused,
-            Timer::NoTimer | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline),
-        ) => paused_turn(run),
-        (Standing::Ending(ending), Timer::NoTimer | Timer::Ahead(_) | Timer::Passed(_)) => {
+        (Standing::Active, Timer::NotSet | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline)) => {
+            active_turn(run, does)
+        }
+        (Standing::Paused, Timer::NotSet | Timer::Ahead(_) | Timer::Passed(TimedEnd::Deadline)) => {
+            paused_turn(run)
+        }
+        (Standing::Ending(ending), Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_)) => {
             drain(run, ending)
         }
         // The quarantine took the claim of its wake-up away.
@@ -637,7 +639,7 @@ fn turn(run: OpenRun, does: Does) -> Row {
             Standing::Quarantined
             | Standing::QuarantinedWhilePaused
             | Standing::QuarantinedWhileEnding(_),
-            Timer::NoTimer | Timer::Ahead(_) | Timer::Passed(_),
+            Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_),
         ) => gives(RunAnswer::LostClaim, run),
     }
 }
@@ -663,24 +665,10 @@ fn active_turn(run: OpenRun, does: Does) -> Row {
 /// The body of an active run goes on with its code.
 fn goes_on(run: OpenRun, does: Does) -> Row {
     match does {
-        Does::WaitForSignal => gives(
-            RunAnswer::Suspended,
-            run.with_body(Body::WaitsForSignal).sleeps_until_its_time(),
-        ),
-        Does::Sleep => gives(
-            RunAnswer::Suspended,
-            run.with_body(Body::WaitsForTime).sleeps_until_its_time(),
-        ),
-        Does::RunStep => gives(
-            RunAnswer::Suspended,
-            run.with_body(Body::WaitsForStep(StepAttempt::Queued))
-                .sleeps(),
-        ),
-        Does::RunFlakyInlineStep => gives(
-            RunAnswer::Suspended,
-            run.with_body(Body::WaitsForInlineRetry)
-                .sleeps_until_its_time(),
-        ),
+        Does::WaitForSignal => new_call(run, Body::WaitsForSignal),
+        Does::Sleep => new_call(run, Body::WaitsForTime),
+        Does::RunStep => new_call(run, Body::WaitsForStep(StepAttempt::Queued)),
+        Does::RunFlakyInlineStep => new_call(run, Body::WaitsForInlineRetry),
         Does::Yield => gives(RunAnswer::Yielded, run.with_entry(Entry::Due)),
         Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
         Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
@@ -690,6 +678,24 @@ fn goes_on(run: OpenRun, does: Does) -> Row {
             run.with_standing(Standing::Quarantined).sleeps(),
         ),
     }
+}
+
+/// The body makes a call that starts work, and the turn suspends with the body at
+/// `waits_at`. A run whose deadline has passed starts no work any more: the call
+/// records nothing, and the next wake-up ends the run.
+fn new_call(run: OpenRun, waits_at: Body) -> Row {
+    let next = match run.timer {
+        Timer::Passed(_) => run.with_entry(Entry::Due),
+        Timer::NotSet | Timer::Ahead(_) => match waits_at {
+            Body::GoesOn | Body::StartsLater | Body::WaitsForStep(_) => {
+                run.with_body(waits_at).sleeps()
+            }
+            Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
+                run.with_body(waits_at).sleeps_until_its_time()
+            }
+        },
+    };
+    gives(RunAnswer::Suspended, next)
 }
 
 /// A paused run runs none of its code (R34p, R35p): its wake-up parks the step
@@ -733,7 +739,7 @@ fn drain(run: OpenRun, ending: Ending) -> Row {
     let still_runs = |attempt| {
         gives(
             RunAnswer::Draining,
-            run.with_entry(Entry::NoEntry)
+            run.with_entry(Entry::Absent)
                 .with_body(Body::WaitsForStep(attempt)),
         )
     };
@@ -794,19 +800,17 @@ fn turn_that_meets(run: OpenRun, command: Command, does: Does) -> Row {
 }
 
 /// The first commit wins (R31p): the run ends cancelled, whatever its body does
-/// next. A turn that only gives its wake-up back leaves the end to the next one.
+/// next. The end of the body ends the run in this turn. A call that starts work
+/// records nothing and suspends the turn, and the next wake-up ends the run.
 fn cancelled_in_the_turn(run: OpenRun, ending: Ending, does: Does) -> Row {
     let wakes_again = run.with_entry(Entry::Due);
     match run.body {
         Body::GoesOn => match does {
             Does::Yield => gives(RunAnswer::Yielded, wakes_again),
-            Does::WaitForSignal
-            | Does::Sleep
-            | Does::RunStep
-            | Does::RunFlakyInlineStep
-            | Does::Return
-            | Does::ReturnError
-            | Does::Raise => drain(run, ending),
+            Does::WaitForSignal | Does::Sleep | Does::RunStep | Does::RunFlakyInlineStep => {
+                gives(RunAnswer::Suspended, wakes_again)
+            }
+            Does::Return | Does::ReturnError | Does::Raise => drain(run, ending),
         },
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
         Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
@@ -838,9 +842,9 @@ fn paused_in_the_turn(run: OpenRun, does: Does) -> Row {
             Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
         },
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
-        Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
-            gives(RunAnswer::Suspended, paused)
-        }
+        Body::WaitsForSignal | Body::WaitsForTime => gives(RunAnswer::Suspended, paused),
+        // The next attempt of the inline step is new work.
+        Body::WaitsForInlineRetry => gives(RunAnswer::PausedAtCall, paused),
         Body::WaitsForStep(attempt) => gives(
             RunAnswer::Suspended,
             paused.with_body(Body::WaitsForStep(unparked(attempt))),
@@ -861,7 +865,7 @@ enum CrashLimit {
 fn crash(run: OpenRun, limit: CrashLimit) -> Row {
     let waits_again = run.with_entry(Entry::Due);
     match (run.entry, limit) {
-        (Entry::NoEntry, CrashLimit::NotReached | CrashLimit::Reached) => {
+        (Entry::Absent, CrashLimit::NotReached | CrashLimit::Reached) => {
             gives(RunAnswer::NothingToRelease, run)
         }
         (Entry::Due | Entry::Later, CrashLimit::NotReached | CrashLimit::Reached) => {
@@ -905,7 +909,7 @@ const fn stopped_by_the_crash_limit(run: OpenRun) -> OpenRun {
 fn worker_lost(run: OpenRun) -> Row {
     let released = match run.entry {
         Entry::Claimed | Entry::Begun => run.with_entry(Entry::Due),
-        Entry::NoEntry | Entry::Due | Entry::Later => run,
+        Entry::Absent | Entry::Due | Entry::Later => run,
     };
     let next = match run.body {
         Body::WaitsForStep(StepAttempt::Running | StepAttempt::StopRequested) => {
@@ -1025,7 +1029,7 @@ fn step_fails(run: OpenRun) -> Row {
 /// that is still ahead.
 const fn after_an_hour(run: OpenRun) -> OpenRun {
     let entry = match (run.entry, run.body, run.timer) {
-        (Entry::Later, Body::WaitsForSignal, Timer::NoTimer) => Entry::Later,
+        (Entry::Later, Body::WaitsForSignal, Timer::NotSet) => Entry::Later,
         (
             Entry::Later,
             Body::GoesOn
@@ -1034,9 +1038,9 @@ const fn after_an_hour(run: OpenRun) -> OpenRun {
             | Body::WaitsForTime
             | Body::WaitsForInlineRetry
             | Body::WaitsForStep(_),
-            Timer::NoTimer | Timer::Ahead(_) | Timer::Passed(_),
+            Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_),
         ) => Entry::Due,
-        (entry @ (Entry::NoEntry | Entry::Due | Entry::Claimed | Entry::Begun), _, _) => entry,
+        (entry @ (Entry::Absent | Entry::Due | Entry::Claimed | Entry::Begun), _, _) => entry,
     };
     let body = match run.body {
         Body::StartsLater | Body::WaitsForTime | Body::WaitsForInlineRetry => Body::GoesOn,
@@ -1045,7 +1049,7 @@ const fn after_an_hour(run: OpenRun) -> OpenRun {
     };
     let timer = match run.timer {
         Timer::Ahead(end) => Timer::Passed(end),
-        timer @ (Timer::NoTimer | Timer::Passed(_)) => timer,
+        timer @ (Timer::NotSet | Timer::Passed(_)) => timer,
     };
     OpenRun {
         entry,

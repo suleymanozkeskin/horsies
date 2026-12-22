@@ -103,8 +103,8 @@ fn answer_of_wake_up(outcome: &GraphWakeUpOutcome) -> RunAnswer {
         GraphWakeUpOutcome::Yielded => RunAnswer::Yielded,
         GraphWakeUpOutcome::Quarantined { .. } => RunAnswer::TurnQuarantined,
         GraphWakeUpOutcome::LostClaim => RunAnswer::LostClaim,
-        other @ (GraphWakeUpOutcome::AlreadyEnded { .. }
-        | GraphWakeUpOutcome::WakeUpAbsent
+        GraphWakeUpOutcome::AlreadyEnded { .. } => RunAnswer::FoundItEnded,
+        other @ (GraphWakeUpOutcome::WakeUpAbsent
         | GraphWakeUpOutcome::RunEndedAtRelease
         | GraphWakeUpOutcome::RunAbsent) => panic!("the wake-up of the graph gives {other:?}"),
     }

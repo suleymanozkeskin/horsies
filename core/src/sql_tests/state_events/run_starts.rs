@@ -28,8 +28,8 @@ impl RunStart {
     /// The state of a run after this start.
     pub(super) const fn open_run(self) -> OpenRun {
         let (entry, body, timer) = match self {
-            Self::Now => (Entry::Due, Body::GoesOn, Timer::NoTimer),
-            Self::InAWhile => (Entry::Later, Body::StartsLater, Timer::NoTimer),
+            Self::Now => (Entry::Due, Body::GoesOn, Timer::NotSet),
+            Self::InAWhile => (Entry::Later, Body::StartsLater, Timer::NotSet),
             Self::NowWithADeadline => (Entry::Due, Body::GoesOn, Timer::Ahead(TimedEnd::Deadline)),
             Self::InAWhileWithADeadline => (
                 Entry::Later,

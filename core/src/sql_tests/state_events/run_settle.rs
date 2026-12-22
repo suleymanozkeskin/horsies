@@ -24,17 +24,17 @@ impl RunWorld {
             (Entry::Due, _) => RunEvent::Claim,
             (Entry::Claimed, _) => RunEvent::Begin,
             (Entry::Begun, _) => RunEvent::Turn(Does::Return),
-            (Entry::NoEntry | Entry::Later, _) if step_is_due => RunEvent::StepBegins,
-            (Entry::NoEntry | Entry::Later, _) if subject.step.runs() => RunEvent::StepEnds,
+            (Entry::Absent | Entry::Later, _) if step_is_due => RunEvent::StepBegins,
+            (Entry::Absent | Entry::Later, _) if subject.step.runs() => RunEvent::StepEnds,
             (
-                Entry::NoEntry | Entry::Later,
+                Entry::Absent | Entry::Later,
                 Standing::Active
                 | Standing::Paused
                 | Standing::Quarantined
                 | Standing::QuarantinedWhilePaused
                 | Standing::QuarantinedWhileEnding(_),
             ) => RunEvent::Command(Command::Cancel(RunningSteps::Stop)),
-            (Entry::NoEntry | Entry::Later, Standing::Ending(_)) => {
+            (Entry::Absent | Entry::Later, Standing::Ending(_)) => {
                 return Err(format!("the ending waits for nothing: {run:?}"));
             }
         };

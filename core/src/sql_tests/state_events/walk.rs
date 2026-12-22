@@ -2,9 +2,14 @@
 //!
 //! 1. [`reached`] follows the table from the states in which a subject starts. It
 //!    gives each state that the table reaches, with a shortest way to it. Pure.
-//! 2. [`walk`] takes a share of those states. For each pair it brings a new
-//!    subject to the state on its way, sends the event, and compares the
-//!    answer and the next state with the table.
+//! 2. [`walk`] takes a share of those states. For each pair it sends the event to a
+//!    subject in the state, and compares the answer and the next state with the
+//!    table.
+//!    - An event that changes the state gets a subject of its own, which goes the
+//!      way to the state first.
+//!    - The events that leave the state as it is (a refused command, a claim when
+//!      nothing is due) go to one subject, one after the other. So a refused event
+//!      that leaves a trace is a finding of a later pair, or of the settling.
 //! 3. The subject then settles ([`Machine::settle`]).
 //!
 //! When no pair gives a finding, the engine reaches no state that the table
@@ -160,64 +165,122 @@ impl WalkReport {
     }
 }
 
-/// Runs every pair of the states of `share`.
+/// A state of a walk, with a shortest way to it.
+struct Reached<'a, M: Machine> {
+    machine: &'a M,
+    state: M::State,
+    way: Way<M::Start, M::Event>,
+}
+
+/// What one subject did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ran {
+    /// The way did not lead to the state: no event was sent in it.
+    LostItsWay,
+    /// This many events were sent. The last one can have a finding.
+    Pairs(usize),
+}
+
+/// Runs every pair of the states of `share`. A state whose way breaks is one
+/// finding, and its pairs do not run.
 pub(super) async fn walk<M: Machine>(machine: &M, share: Share) -> WalkReport {
     let mut report = WalkReport::default();
     for (index, (state, way)) in ways(machine).into_iter().enumerate() {
-        if index % share.of != share.index {
-            continue;
-        }
-        for event in machine.events() {
-            report.pairs += 1;
-            let ran = AssertUnwindSafe(walk_pair(machine, state, &way, event))
-                .catch_unwind()
-                .await;
-            let wrong = match ran {
-                Ok(wrong) => wrong,
-                Err(panic) => vec![format!("panic: {}", text_of_panic(panic.as_ref()))],
+        if index % share.of == share.index {
+            let reached = Reached {
+                machine,
+                state,
+                way,
             };
-            if !wrong.is_empty() {
-                report.findings.push(format!(
-                    "{state:?} + {event:?}: {} (way: {:?} {:?})",
-                    wrong.join("; "),
-                    way.start,
-                    way.events
-                ));
-                machine.clear().await;
-            }
+            reached.run_every_pair(&mut report).await;
         }
     }
     report
 }
 
-/// Runs one pair on a new subject. Gives one text for each thing that is not
-/// as the table says.
-async fn walk_pair<M: Machine>(
-    machine: &M,
-    state: M::State,
-    way: &Way<M::Start, M::Event>,
-    event: M::Event,
-) -> Vec<String> {
-    let mut subject = machine.start(way.start).await;
-    for &step in &way.events {
-        let _answer = machine.send(&mut subject, step).await;
+impl<M: Machine> Reached<'_, M> {
+    async fn run_every_pair(&self, report: &mut WalkReport) {
+        let events = self.machine.events();
+        report.pairs += events.len();
+        let (staying, changing): (Vec<M::Event>, Vec<M::Event>) = events
+            .into_iter()
+            .partition(|&event| self.machine.table(self.state, event).next == self.state);
+        for event in changing {
+            match self.run(&[event], &mut report.findings).await {
+                Ran::LostItsWay => return,
+                Ran::Pairs(_) => {}
+            }
+        }
+        let mut open = staying.as_slice();
+        while !open.is_empty() {
+            match self.run(open, &mut report.findings).await {
+                Ran::LostItsWay => return,
+                Ran::Pairs(pairs) => open = &open[pairs..],
+            }
+        }
     }
-    let before = machine.state(&subject).await;
-    if before.as_ref() != Ok(&state) {
-        return vec![format!("the way leads to {before:?}")];
+
+    /// Sends `events` to one subject, up to the first one that breaks, and settles the
+    /// subject. A finding names the pair, what is wrong, and the way to it.
+    async fn run(&self, events: &[M::Event], findings: &mut Vec<String>) -> Ran {
+        let mut sent = 0;
+        let ran = AssertUnwindSafe(self.send_in_turn(events, &mut sent))
+            .catch_unwind()
+            .await;
+        let wrong = match ran {
+            Ok(wrong) => wrong,
+            Err(panic) => vec![format!("panic: {}", text_of_panic(panic.as_ref()))],
+        };
+        if !wrong.is_empty() {
+            let (before, event) = match sent {
+                0 => (&events[..0], "the way".to_owned()),
+                sent => (&events[..sent - 1], format!("{:?}", events[sent - 1])),
+            };
+            findings.push(format!(
+                "{:?} + {event}: {} (way: {:?} {:?}, then {before:?})",
+                self.state,
+                wrong.join("; "),
+                self.way.start,
+                self.way.events
+            ));
+            self.machine.clear().await;
+        }
+        match sent {
+            0 => Ran::LostItsWay,
+            sent => Ran::Pairs(sent),
+        }
     }
-    let wanted = machine.table(state, event);
-    let answer = machine.send(&mut subject, event).await;
-    let after = machine.state(&subject).await;
-    let mut wrong = Vec::new();
-    if answer != wanted.answer {
-        wrong.push(format!("answers {answer:?}, not {:?}", wanted.answer));
+
+    /// Brings a new subject to the state and sends `events` to it. `sent` counts them.
+    /// Gives one text for each thing that is not as the table says.
+    async fn send_in_turn(&self, events: &[M::Event], sent: &mut usize) -> Vec<String> {
+        let machine = self.machine;
+        let mut subject = machine.start(self.way.start).await;
+        for &step in &self.way.events {
+            let _answer = machine.send(&mut subject, step).await;
+        }
+        let before = machine.state(&subject).await;
+        if before.as_ref() != Ok(&self.state) {
+            return vec![format!("the way leads to {before:?}")];
+        }
+        for &event in events {
+            *sent += 1;
+            let wanted = machine.table(self.state, event);
+            let answer = machine.send(&mut subject, event).await;
+            let after = machine.state(&subject).await;
+            let mut wrong = Vec::new();
+            if answer != wanted.answer {
+                wrong.push(format!("answers {answer:?}, not {:?}", wanted.answer));
+            }
+            if after.as_ref() != Ok(&wanted.next) {
+                wrong.push(format!("goes to {after:?}, not {:?}", wanted.next));
+            }
+            if !wrong.is_empty() {
+                return wrong;
+            }
+        }
+        machine.settle(subject).await
     }
-    if after.as_ref() != Ok(&wanted.next) {
-        wrong.push(format!("goes to {after:?}, not {:?}", wanted.next));
-    }
-    wrong.extend(machine.settle(subject).await);
-    wrong
 }
 
 /// The text of a panic of a production function.
