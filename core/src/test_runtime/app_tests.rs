@@ -973,25 +973,33 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
         })
         .collect();
     let task = |id: Uuid| RunId::Task(TaskRunId::new(id));
-    let root = RootOrigin::Known(AttemptOrigin::SentByCaller);
+    let rerun_of_first = AttemptOrigin::RerunOf {
+        source: task(first),
+    };
+    let rerun_of_second = AttemptOrigin::RerunOf {
+        source: task(second),
+    };
+    // A rerun starts a new tree, so each rerun is the root of its own tree.
+    let its_own_root = |origin: &AttemptOrigin| RootOrigin::Known(origin.clone());
     assert_eq!(
         origins,
         vec![
-            (first, AttemptOrigin::SentByCaller, root.clone(), first),
+            (
+                first,
+                AttemptOrigin::SentByCaller,
+                its_own_root(&AttemptOrigin::SentByCaller),
+                first
+            ),
             (
                 second,
-                AttemptOrigin::RerunOf {
-                    source: task(first)
-                },
-                root.clone(),
+                rerun_of_first.clone(),
+                its_own_root(&rerun_of_first),
                 first
             ),
             (
                 third,
-                AttemptOrigin::RerunOf {
-                    source: task(second)
-                },
-                root,
+                rerun_of_second.clone(),
+                its_own_root(&rerun_of_second),
                 first
             ),
         ]

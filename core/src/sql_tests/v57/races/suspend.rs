@@ -451,7 +451,11 @@ async fn sleep_graph_fixture() -> GraphTestHarness {
             ],
             end: GraphEndRule::all_of(
                 Some(4),
-                vec![GraphEdge::succeeded(1), GraphEdge::succeeded(4)],
+                vec![
+                    GraphEdge::succeeded(1),
+                    GraphEdge::succeeded(2),
+                    GraphEdge::succeeded(4),
+                ],
             ),
         })
     });
@@ -464,7 +468,11 @@ async fn sleep_graph_at_its_first_end(
     h: &GraphTestHarness,
 ) -> (Uuid, BegunWakeUp, RunningTestAttempt) {
     let run = h.start_graph(SLEEP_GRAPH, 1, b"{}").await;
-    let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    let (_, built) = h.pump_one_wake_up(None).await.expect("the build wake-up");
+    assert!(
+        matches!(built, GraphWakeUpOutcome::ReArmed { .. }),
+        "the graph is built and its sleep is open: {built:?}"
+    );
     let one = h.claim_and_begin_one_task().await.expect("one task runs");
     let other = h.claim_and_begin_one_task().await.expect("both tasks run");
     let (first, second) = match one.ctx.task_name == "t.a" {

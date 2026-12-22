@@ -1,7 +1,13 @@
 //! Live PostgreSQL 18.2 test harness driving the 0.9.0 graph wake-up engine
 //! strictly through production broker, claim, terminalization, and read APIs.
+//!
+//! The harness gives its calls as boxed futures. A debug build keeps a slot for
+//! each future in the frame of the function that awaits it, so a long test over
+//! unboxed calls would fill the stack of its thread.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -835,7 +841,16 @@ impl GraphTestHarness {
         out
     }
 
-    pub(crate) async fn start_graph(
+    pub(crate) fn start_graph<'a>(
+        &'a self,
+        workflow_name: &'a str,
+        version: i16,
+        plain_input: &'a [u8],
+    ) -> Pin<Box<impl Future<Output = Uuid> + 'a>> {
+        Box::pin(self.start_graph_unboxed(workflow_name, version, plain_input))
+    }
+
+    async fn start_graph_unboxed(
         &self,
         workflow_name: &str,
         version: i16,
@@ -845,7 +860,17 @@ impl GraphTestHarness {
             .await
     }
 
-    pub(crate) async fn start_graph_with_codec(
+    pub(crate) fn start_graph_with_codec<'a>(
+        &'a self,
+        workflow_name: &'a str,
+        version: i16,
+        plain_input: &'a [u8],
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = Uuid> + 'a>> {
+        Box::pin(self.start_graph_with_codec_unboxed(workflow_name, version, plain_input, codec))
+    }
+
+    async fn start_graph_with_codec_unboxed(
         &self,
         workflow_name: &str,
         version: i16,
@@ -882,7 +907,14 @@ impl GraphTestHarness {
     }
 
     /// Claims, begins, and executes at most one pending graph wake-up.
-    pub(crate) async fn pump_one_wake_up(
+    pub(crate) fn pump_one_wake_up<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = Option<(Uuid, GraphWakeUpOutcome)>> + 'a>> {
+        Box::pin(self.pump_one_wake_up_unboxed(codec))
+    }
+
+    async fn pump_one_wake_up_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
     ) -> Option<(Uuid, GraphWakeUpOutcome)> {
@@ -891,7 +923,14 @@ impl GraphTestHarness {
 
     /// Claims and begins the next due wake-up of a run of `workflow` (any of
     /// its versions); panics when none is due or the begin runs no wake-up.
-    pub(crate) async fn begin_next_wake_up_of(&self, workflow: &str) -> BegunWakeUp {
+    pub(crate) fn begin_next_wake_up_of<'a>(
+        &'a self,
+        workflow: &'a str,
+    ) -> Pin<Box<impl Future<Output = BegunWakeUp> + 'a>> {
+        Box::pin(self.begin_next_wake_up_of_unboxed(workflow))
+    }
+
+    async fn begin_next_wake_up_of_unboxed(&self, workflow: &str) -> BegunWakeUp {
         let versions: Vec<i32> = self
             .ids
             .workflow_versions
@@ -987,7 +1026,14 @@ impl GraphTestHarness {
 
     /// Claims the one due wake-up and begins it under `crash_limit`; `None`
     /// when no wake-up is due.
-    pub(crate) async fn claim_and_begin_wake_up(
+    pub(crate) fn claim_and_begin_wake_up<'a>(
+        &'a self,
+        crash_limit: Option<i16>,
+    ) -> Pin<Box<impl Future<Output = Option<BeginWakeUpOutcome>> + 'a>> {
+        Box::pin(self.claim_and_begin_wake_up_unboxed(crash_limit))
+    }
+
+    async fn claim_and_begin_wake_up_unboxed(
         &self,
         crash_limit: Option<i16>,
     ) -> Option<BeginWakeUpOutcome> {
@@ -1017,7 +1063,15 @@ impl GraphTestHarness {
     }
 
     /// As [`Self::pump_one_wake_up`], with the begin under `crash_limit`.
-    pub(crate) async fn pump_one_wake_up_under(
+    pub(crate) fn pump_one_wake_up_under<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+        crash_limit: Option<i16>,
+    ) -> Pin<Box<impl Future<Output = Option<(Uuid, GraphWakeUpOutcome)>> + 'a>> {
+        Box::pin(self.pump_one_wake_up_under_unboxed(codec, crash_limit))
+    }
+
+    async fn pump_one_wake_up_under_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
         crash_limit: Option<i16>,
@@ -1064,7 +1118,13 @@ impl GraphTestHarness {
     }
 
     /// Claims and begins one task attempt without finishing it yet.
-    pub(crate) async fn claim_and_begin_one_task(&self) -> Option<RunningTestAttempt> {
+    pub(crate) fn claim_and_begin_one_task<'a>(
+        &'a self,
+    ) -> Pin<Box<impl Future<Output = Option<RunningTestAttempt>> + 'a>> {
+        Box::pin(self.claim_and_begin_one_task_unboxed())
+    }
+
+    async fn claim_and_begin_one_task_unboxed(&self) -> Option<RunningTestAttempt> {
         let req = ClaimAttemptsRequest {
             worker_id: self.ids.worker_id,
             routes: self.all_attempt_routes(),
@@ -1120,7 +1180,16 @@ impl GraphTestHarness {
     }
 
     /// Finishes an already-begun running attempt through `end_task_run_batch`.
-    pub(crate) async fn finish_running_attempt(
+    pub(crate) fn finish_running_attempt<'a>(
+        &'a self,
+        running: &'a RunningTestAttempt,
+        outcome: TaskHandlerOutcome,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+        Box::pin(self.finish_running_attempt_unboxed(running, outcome, codec))
+    }
+
+    async fn finish_running_attempt_unboxed(
         &self,
         running: &RunningTestAttempt,
         outcome: TaskHandlerOutcome,
@@ -1178,7 +1247,15 @@ impl GraphTestHarness {
     }
 
     /// Alternates wake-ups and task executions until neither has work ready.
-    pub(crate) async fn drive_until_quiescent(
+    pub(crate) fn drive_until_quiescent<'a>(
+        &'a self,
+        codec: Option<&'a dyn ValueCodec>,
+        max_iterations: usize,
+    ) -> Pin<Box<impl Future<Output = DriveReport> + 'a>> {
+        Box::pin(self.drive_until_quiescent_unboxed(codec, max_iterations))
+    }
+
+    async fn drive_until_quiescent_unboxed(
         &self,
         codec: Option<&dyn ValueCodec>,
         max_iterations: usize,
@@ -1224,7 +1301,15 @@ impl GraphTestHarness {
         report
     }
 
-    pub(crate) async fn read_run(
+    pub(crate) fn read_run<'a>(
+        &'a self,
+        run_id: Uuid,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = WorkflowRunDetail> + 'a>> {
+        Box::pin(self.read_run_unboxed(run_id, codec))
+    }
+
+    async fn read_run_unboxed(
         &self,
         run_id: Uuid,
         codec: Option<&dyn ValueCodec>,
@@ -1244,7 +1329,16 @@ impl GraphTestHarness {
         }
     }
 
-    pub(crate) async fn read_step(
+    pub(crate) fn read_step<'a>(
+        &'a self,
+        run_id: Uuid,
+        selector: &'a StepSelector,
+        codec: Option<&'a dyn ValueCodec>,
+    ) -> Pin<Box<impl Future<Output = WorkflowStepReadOutcome> + 'a>> {
+        Box::pin(self.read_step_unboxed(run_id, selector, codec))
+    }
+
+    async fn read_step_unboxed(
         &self,
         run_id: Uuid,
         selector: &StepSelector,
@@ -1289,7 +1383,14 @@ impl GraphTestHarness {
         .expect("read_graph_shape")
     }
 
-    pub(crate) async fn read_events(&self, run_id: Uuid) -> Vec<WorkflowRunEventRecord> {
+    pub(crate) fn read_events<'a>(
+        &'a self,
+        run_id: Uuid,
+    ) -> Pin<Box<impl Future<Output = Vec<WorkflowRunEventRecord>> + 'a>> {
+        Box::pin(self.read_events_unboxed(run_id))
+    }
+
+    async fn read_events_unboxed(&self, run_id: Uuid) -> Vec<WorkflowRunEventRecord> {
         match read_workflow_run_events(
             &self.pool,
             StatementLog::Off,
@@ -1306,7 +1407,15 @@ impl GraphTestHarness {
 
     /// Runs one operator command on a run of the workflow class, with a fresh
     /// command id.
-    pub(crate) async fn command(
+    pub(crate) fn command<'a>(
+        &'a self,
+        run_id: Uuid,
+        action: WorkflowRunCommandAction,
+    ) -> Pin<Box<impl Future<Output = Result<CommandAnswer, CommandError>> + 'a>> {
+        Box::pin(self.command_unboxed(run_id, action))
+    }
+
+    async fn command_unboxed(
         &self,
         run_id: Uuid,
         action: WorkflowRunCommandAction,
@@ -1334,8 +1443,16 @@ impl GraphTestHarness {
     }
 
     /// Runs one operator command that must apply.
-    pub(crate) async fn command_applies(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
-        match Box::pin(self.command(run_id, action)).await {
+    pub(crate) fn command_applies<'a>(
+        &'a self,
+        run_id: Uuid,
+        action: WorkflowRunCommandAction,
+    ) -> Pin<Box<impl Future<Output = ()> + 'a>> {
+        Box::pin(self.command_applies_unboxed(run_id, action))
+    }
+
+    async fn command_applies_unboxed(&self, run_id: Uuid, action: WorkflowRunCommandAction) {
+        match self.command(run_id, action).await {
             Ok(CommandAnswer::Applied { .. }) => {}
             other => panic!("command {action:?} on run {run_id}: expected Applied, got {other:?}"),
         }

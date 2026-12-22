@@ -4373,10 +4373,7 @@ enum BatchEnd {
 /// before the deadline. A batch that passes its deadline commits nothing, and
 /// the next one would start at the same fire time again.
 fn has_time_for_one_more(deadline: WorkDeadline) -> bool {
-    match deadline.left() {
-        Some(left) => left >= deadline.bound() / 2,
-        None => false,
-    }
+    deadline.half_is_left()
 }
 
 /// Fire up to `max_batch` due slots (clamped to `1..=MAX_SCHEDULE_FIRE_BATCH`)

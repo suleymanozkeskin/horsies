@@ -21,7 +21,10 @@
 //!   for its begin ([`HeldClaims::renewal_set`]), at an interval below the
 //!   claim lease ([`crate::broker::claims::renew_attempt_leases`]). It renews
 //!   no claim that waits longer than `max_claim_renew_age`, so a claim that
-//!   never begins is left to its lease and the lease expiry pass;
+//!   never begins is left to its lease and the lease expiry pass. It does not
+//!   end the hold of a claim that another worker took back: the attempt waits
+//!   for a seat, so its run cannot begin here before one is free. The begin
+//!   comes first then, the database refuses it, and the hold ends with it;
 //! - the recovery turn ends the begun entries of the unsettled claims
 //!   ([`crate::worker::worker::WorkerCoordinator::end_unsettled_attempts`]).
 

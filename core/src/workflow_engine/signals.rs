@@ -41,6 +41,8 @@ pub(crate) mod target_run;
 mod tests;
 #[cfg(test)]
 mod wait_order_tests;
+#[cfg(test)]
+mod wait_rule_tests;
 
 use std::sync::Arc;
 

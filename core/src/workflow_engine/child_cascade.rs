@@ -173,13 +173,15 @@ static READ_WAITING_CANCEL: TypedStatement = TypedStatement::new(
 
 static ENTER_ENDING: TypedStatement = TypedStatement::new(
     "child_cascade_enter_ending",
-    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5) AS status",
+    "SELECT horsies.horsies_enter_workflow_ending($1, $2, $3, $4, $5, \
+         p_run_locked_at => $6) AS status",
     &[
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Int2,
         ParameterType::Int2,
+        ParameterType::Timestamptz,
     ],
 );
 
@@ -1016,6 +1018,7 @@ pub(crate) async fn enter_ending_by_waiting_cancel_in(
             | WorkflowRunState::Expired,
         ) => return Ok(()),
     }
+    let (now, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let intended_end = WorkflowRunState::Cancelled.to_db_code();
     let task_policy = policy.to_db_code();
     let cause = WorkflowStateChangeCause::EndingByParentCancel.to_db_code();
@@ -1026,6 +1029,7 @@ pub(crate) async fn enter_ending_by_waiting_cancel_in(
         .value(&intended_end)
         .value(&task_policy)
         .value(&cause)
+        .value(&now)
         .finish();
     let rows = query_in(tx, log, &enter, deadline).await?;
     EnterEndingAnswer::of_rows(rows, &ENTER_ENDING, run_id)?.require(
@@ -1033,7 +1037,6 @@ pub(crate) async fn enter_ending_by_waiting_cancel_in(
         ENTER_ENDING.name(),
         run_id,
     )?;
-    let (now, _limit) = read_clock_and_stored_value_limit_in(tx, log, deadline).await?;
     let leaf = (leaves.run.as_str(), run.retention_class_id);
     wake_runs_in(tx, log, leaf, &[run_id], now, deadline).await
 }

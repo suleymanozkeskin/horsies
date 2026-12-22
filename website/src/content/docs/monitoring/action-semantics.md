@@ -71,6 +71,7 @@ A refusal has one status and one closed code. Two causes never share a code.
 | 409 | `REQUEST_RECORD_LOST_TO_RETENTION` | The record of the `command_id` is deleted, so the first outcome cannot be known. |
 | 409 | `DATABASE_SCHEMA_OBJECT_MISSING`, `DATABASE_SCHEMA_NOT_OWN_CHAIN`, `DATABASE_SCHEMA_NEWER_THAN_CLIENT`, `DATABASE_SCHEMA_OLDER_THAN_CLIENT`, `SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS`, `DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT` | The schema of the database does not fit this build. |
 | 500 | `READ_FAILED` | A failure of the database that stays. |
+| 500 | `UNEXPECTED_REFUSAL` | The command was refused for a cause that has no code here. A command with no `command_id` gets it when the clock of the web host is behind the command records that retention deleted. |
 | 413 | `REQUEST_BODY_TOO_LARGE` | The body is over 1 MiB. |
 | 503 | `DATABASE_UNAVAILABLE` | A transient database cause. The same request may succeed later. |
 | 503 | `RETENTION_LEAF_MISSING` | The storage for the time of the request does not exist yet. |
