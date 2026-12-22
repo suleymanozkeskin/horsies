@@ -95,6 +95,19 @@ def _invalid_parse(code_text: str, field: str, call: CallName, detail: str) -> E
     )
 
 
+def _field_of_fire_times_code(code_text: str) -> str:
+    """The argument of `SchedulePattern.fire_times` that a refusal of the core with the code `code_text` is for."""
+    match code_text:
+        case InvalidCallCode.TIME_ZONE_MISSING.value:
+            return 'timezone'
+        case InvalidCallCode.COUNT_OUT_OF_RANGE.value:
+            return 'limit'
+        case InvalidCallCode.WINDOW_ENDS_BEFORE_START.value | InvalidCallCode.DURATION_OUT_OF_RANGE.value:
+            return 'end'
+        case _:
+            return 'pattern'
+
+
 def _invalid_fire_times(code_text: str, field: str, detail: str) -> Err[InvalidCall[FireTimesInvalid]]:
     try:
         code = InvalidCallCode(code_text)
@@ -1682,11 +1695,17 @@ class SchedulePattern:
         end_us = _to_epoch_micros(end)
         if end_us is None:
             return _invalid_fire_times(InvalidCallCode.TIME_ZONE_MISSING.value, 'end', 'end datetime must be timezone-aware')
+        from horsies.core.client_checks.bounds import WIRE_COUNT_MAXIMUM
+
+        if not 0 <= limit <= WIRE_COUNT_MAXIMUM:
+            return _invalid_fire_times(
+                InvalidCallCode.COUNT_OUT_OF_RANGE.value, 'limit', f'fire_times limit {limit} is outside 0 to {WIRE_COUNT_MAXIMUM}'
+            )
         try:
             times_us = _core.schedule_fire_times(self._text_for_core, zone_key, start_us, end_us, limit)
         except ValueError as err:
             code_text, _, detail = str(err).partition('|')
-            return _invalid_fire_times(code_text, 'pattern', detail or str(err))
+            return _invalid_fire_times(code_text, _field_of_fire_times_code(code_text), detail or str(err))
         from datetime import timezone as _tz
 
         utc_epoch = datetime(1970, 1, 1, tzinfo=_tz.utc)
