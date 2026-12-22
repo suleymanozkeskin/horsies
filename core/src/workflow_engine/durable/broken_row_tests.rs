@@ -11,13 +11,17 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
+
 use super::step_attempt_tests::turn_of;
-use super::tests::DurableFixture;
+use super::tests::{flaky_attempts, flaky_retry_options, DurableFixture};
 use super::{
-    DurableBodyResult, DurableChildRequest, DurableRunOptions, DurableTaskRequest,
-    DurableTurnOutcome,
+    DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableChildRequest,
+    DurableRunOptions, DurableTaskRequest, DurableTurnOutcome, StepRetry,
 };
 use crate::catalog::WorkflowOrigin;
+use crate::core::config::app_databases::AppDatabaseName;
 use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -212,5 +216,64 @@ async fn a_task_whose_queue_has_no_row_stops_the_wake_up_that_starts_its_step() 
     assert_eq!(
         breach_text(&turn.expect_err("the queue has no row")),
         "the queue 99 of the task \"work.echo\" has no row in horsies_queues"
+    );
+}
+
+/// The first attempt of a database step failed and left its step started. The row
+/// of the step is gone before the retry, so the retry commits nothing.
+#[tokio::test]
+async fn a_retried_database_step_with_no_step_row_stops_its_wake_up_with_the_step() {
+    let fx = DurableFixture::new().await;
+    let client = fx.db.client();
+    client
+        .batch_execute("CREATE TABLE app_ledger (id integer PRIMARY KEY, label text NOT NULL)")
+        .await
+        .expect("the ledger of the app");
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").expect("a database name"),
+        ids: crate::client::IdClock::Wall,
+    };
+    let run = fx.start_parent(b"{}").await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let tries = Arc::new(AtomicUsize::new(0));
+    let mut turns = Vec::new();
+    for loses_its_row in [false, true] {
+        if loses_its_row {
+            change_one_row(
+                client,
+                "DELETE FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await;
+            client
+                .batch_execute("SELECT horsies.horsies_test_clock_advance(interval '31 seconds')")
+                .await
+                .expect("the retry is due");
+        }
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let (target, tries) = (target.clone(), Arc::clone(&tries));
+        let config = DatabaseStepConfig {
+            retry: StepRetry::from_stored_options(&flaky_retry_options(1, 1)),
+            ..DatabaseStepConfig::default()
+        };
+        let turn = turn_of(&fx, &begun, &options, move |ctx| {
+            Box::pin(async move {
+                let _outcome = flaky_attempts(ctx, &target, config, 100, 2, tries).await?;
+                Ok(DurableBodyResult::Completed(b"1".to_vec()))
+            })
+        });
+        turns.push(turn.await);
+    }
+
+    let [Ok(_waits_for_its_retry), Err(refused)] = turns.as_slice() else {
+        panic!("the second attempt has no step row: {turns:?}");
+    };
+    assert_eq!(
+        breach_text(refused),
+        format!(
+            "database step 1 of workflow run {run} breaks its contract: the end of its retried \
+             attempt found 0 started step rows"
+        )
     );
 }

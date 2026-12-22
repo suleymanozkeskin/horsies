@@ -2343,11 +2343,9 @@ async fn insert_ended_step_in(
 
 /// Moves the started step of a retried step (state 3) to its end.
 ///
-/// # Panics
-///
-/// When no started step row moved: the open of this attempt read its
-/// superseded attempts, which only a started step has, under the run's
-/// fence.
+/// Errors: a failed statement; no started step row, which breaks the stored
+/// data: the open of this attempt read its superseded attempts under the run's
+/// fence, and only a started step has them.
 async fn end_started_step_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -2388,14 +2386,17 @@ async fn end_started_step_in(
         deadline,
     )
     .await?;
-    assert_eq!(
-        moved.len(),
-        1,
-        "database step {} of workflow run {}: its retried attempt found no started step row",
-        req.step_seq,
-        req.workflow_run_id
-    );
-    Ok(())
+    match moved.len() {
+        1 => Ok(()),
+        other => Err(ContractBreach::impossible(
+            format!(
+                "database step {} of workflow run {}",
+                req.step_seq, req.workflow_run_id
+            ),
+            format!("the end of its retried attempt found {other} started step rows"),
+        )
+        .into()),
+    }
 }
 
 /// Counts the step's end on the run row: the next ended rank, a failed

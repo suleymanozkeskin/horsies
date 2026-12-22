@@ -1989,6 +1989,26 @@ async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_f
     ));
 }
 
+/// A length above the longest one leaves the time range when it is added to the
+/// end of a run, so the read of its row refuses it.
+#[test]
+fn a_stored_deadline_with_a_length_that_no_definition_stores_is_refused() {
+    let longest = i64::try_from(DEADLINE_LENGTH_MAXIMUM.as_micros()).expect("an int8");
+    assert_eq!(
+        EndHookDeadline::from_stored(1, Some(longest)),
+        Ok(EndHookDeadline::AfterEnd(DEADLINE_LENGTH_MAXIMUM))
+    );
+    assert_eq!(
+        WorkflowRunDeadline::from_stored(1, Some(longest)),
+        Ok(WorkflowRunDeadline::AfterDue(DEADLINE_LENGTH_MAXIMUM))
+    );
+    for micros in [longest + 1, i64::MAX, 0, -1].map(Some) {
+        let refused = StoredDeadlineError { kind: 1, micros };
+        assert_eq!(EndHookDeadline::from_stored(1, micros), Err(refused));
+        assert_eq!(WorkflowRunDeadline::from_stored(1, micros), Err(refused));
+    }
+}
+
 #[tokio::test]
 async fn registration_writes_the_signals_that_a_version_accepts_once_and_refuses_another_list_for_it(
 ) {

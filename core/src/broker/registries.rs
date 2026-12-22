@@ -378,6 +378,13 @@ pub(crate) fn stored_length_micros(
     i64::try_from(length.as_micros()).map_err(|_| StoredLengthError::AboveMaximum { maximum })
 }
 
+/// The length of a stored deadline of `micros` microseconds; `None` for one that
+/// no definition stores: not above 0, or above [`DEADLINE_LENGTH_MAXIMUM`]. Pure.
+fn stored_deadline_length(micros: i64) -> Option<Duration> {
+    let length = Duration::from_micros(u64::try_from(micros).ok()?);
+    (!length.is_zero() && length <= DEADLINE_LENGTH_MAXIMUM).then_some(length)
+}
+
 impl EndHookDeadline {
     /// The stored `(deadline_kind, deadline_length in microseconds)`.
     pub(crate) fn stored(self) -> Result<(i16, Option<i64>), StoredLengthError> {
@@ -393,9 +400,9 @@ impl EndHookDeadline {
     /// The deadline of a stored `(deadline_kind, length in microseconds)`.
     pub(crate) fn from_stored(kind: i16, micros: Option<i64>) -> Result<Self, StoredDeadlineError> {
         match (kind, micros) {
-            (1, Some(length)) if length > 0 => {
-                Ok(Self::AfterEnd(Duration::from_micros(length.unsigned_abs())))
-            }
+            (1, Some(stored)) => stored_deadline_length(stored)
+                .map(Self::AfterEnd)
+                .ok_or(StoredDeadlineError { kind, micros }),
             (2, None) => Ok(Self::NoDeadline),
             (kind, micros) => Err(StoredDeadlineError { kind, micros }),
         }
@@ -414,8 +421,8 @@ impl EndHookDeadline {
 ///
 /// # Panics
 ///
-/// When the sum leaves the `chrono` range: every stored length is at most
-/// [`DEADLINE_LENGTH_MAXIMUM`], so this is a defect.
+/// When the sum leaves the `chrono` range: every declared length and every one
+/// that a row gives is at most [`DEADLINE_LENGTH_MAXIMUM`], so this is a defect.
 fn instant_after_length(start: DateTime<Utc>, length: Duration) -> DateTime<Utc> {
     let sum = chrono::Duration::from_std(length)
         .ok()
@@ -568,9 +575,9 @@ impl WorkflowRunDeadline {
     /// The deadline of a stored `(run_deadline_kind, length in microseconds)`.
     pub(crate) fn from_stored(kind: i16, micros: Option<i64>) -> Result<Self, StoredDeadlineError> {
         match (kind, micros) {
-            (1, Some(length)) if length > 0 => {
-                Ok(Self::AfterDue(Duration::from_micros(length.unsigned_abs())))
-            }
+            (1, Some(stored)) => stored_deadline_length(stored)
+                .map(Self::AfterDue)
+                .ok_or(StoredDeadlineError { kind, micros }),
             (2, None) => Ok(Self::NoDeadline),
             (kind, micros) => Err(StoredDeadlineError { kind, micros }),
         }
@@ -585,7 +592,8 @@ impl WorkflowRunDeadline {
     }
 }
 
-/// A stored deadline whose kind and length do not match the column CHECK.
+/// A stored deadline that no definition stores: its kind and its length do not
+/// match the column CHECK, or its length is above [`DEADLINE_LENGTH_MAXIMUM`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("stored deadline kind {kind} with length {micros:?} µs")]
 pub struct StoredDeadlineError {
