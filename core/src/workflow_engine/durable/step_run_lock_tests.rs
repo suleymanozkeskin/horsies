@@ -1,6 +1,7 @@
-//! The lock that an open database step holds on its run: a call of another
-//! client on that run waits for the end of the step, at most for the bound of
-//! its own call.
+//! The locks of an open database step: the body holds no lock of its run, so a
+//! signal, a pause and a cancel of another client come in during the body. The end
+//! of the step checks the claim, and the body of a second worker waits for the
+//! transaction of the first one.
 
 #![deny(
     clippy::too_many_lines,
@@ -12,39 +13,125 @@
 )]
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::claim_fence_tests::database_target;
-use super::end_statement_tests::turn_with;
+use super::claim_fence_tests::{
+    create_ledger, database_target, ledger_rows, steal_the_claim, written_by,
+};
 use super::step_attempt_tests::long_wake_up;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::TransientCode;
+use crate::catalog::EndingTaskPolicy;
 use crate::core::history::identity::uuid7::mint_workflow_id;
-use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
-use crate::refusal::convert::{Failure, RefusalOf};
-use crate::refusal::RefusalKind;
+use crate::workflow_engine::lifecycle::{
+    run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
+    WorkflowRunCommandAction,
+};
 use crate::workflow_engine::signals::{
     prepare_signal, send_signal, PreparedSignal, SignalDedup, SignalMatchKey, SignalSendAnswer,
-    SignalSendError, SignalSendRequest, SignalSender,
+    SignalSendRequest, SignalSender,
 };
+use crate::workflow_engine::wake_up::BegunWakeUp;
 
-/// The bound of each call of the client that sends the signal: enough for its
-/// connect on a busy machine, so that the bound passes in the wait for the lock.
-const CALL_BOUND_SECONDS: u32 = 3;
+/// The longest wait for a side of a test.
+const SIDE_WAIT: Duration = Duration::from_secs(20);
+
+/// The longest that a call of another client takes during the body: far below the
+/// 10 s that a statement of the engine waits for a lock.
+const CALL_BOUND: Duration = Duration::from_secs(5);
+
+/// The time in which a body that does not wait would start.
+const WOULD_HAVE_STARTED: Duration = Duration::from_millis(500);
+
+/// A wake-up whose database step wrote one row, and holds its transaction open.
+struct HeldStep {
+    /// Told when the body wrote its row.
+    in_the_body: oneshot::Receiver<()>,
+    /// Lets the body return.
+    go: oneshot::Sender<()>,
+    turn: JoinHandle<DurableTurnOutcome>,
+}
+
+impl HeldStep {
+    fn start(fx: &DurableFixture, begun: BegunWakeUp) -> Self {
+        let (tell, in_the_body) = oneshot::channel();
+        let (go, gone) = oneshot::channel();
+        let (target, options, pool) = (database_target(fx), long_wake_up(fx), Arc::clone(&fx.pool));
+        let turn =
+            tokio::spawn(async move {
+                let mut held = Some((tell, gone));
+                let report =
+                    run_durable_wake_up(pool, StatementLog::Off, &begun, &options, move |ctx| {
+                        Box::pin(async move {
+                            let (input, config) = (b"{}".to_vec(), DatabaseStepConfig::default());
+                            let _step = ctx
+                        .database_step(&target, "work.db", input, config, &[], move |mut db_tx| {
+                            let held = held.take();
+                            Box::pin(async move {
+                                let insert = "INSERT INTO app_ledger (id, label) VALUES (1, 'row')";
+                                db_tx.execute_sql("ledger", insert, &[], &[]).await?;
+                                if let Some((tell, gone)) = held {
+                                    let _told = tell.send(());
+                                    let _go = gone.await;
+                                }
+                                Ok(b"\"done\"".to_vec())
+                            })
+                        })
+                        .await?;
+                            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+                        })
+                    });
+                Box::pin(report).await.expect("the turn runs").outcome
+            });
+        Self {
+            in_the_body,
+            go,
+            turn,
+        }
+    }
+
+    async fn until_in_the_body(&mut self) {
+        tokio::time::timeout(SIDE_WAIT, &mut self.in_the_body)
+            .await
+            .expect("the body runs in time")
+            .expect("the body tells");
+    }
+
+    /// Lets the body return, and gives the outcome of the wake-up.
+    async fn let_it_end(self) -> DurableTurnOutcome {
+        let _go = self.go.send(());
+        self.turn.await.expect("the turn ends")
+    }
+}
+
+/// A run whose database step is in its body.
+async fn run_in_a_step() -> (DurableFixture, Uuid, BegunWakeUp, HeldStep) {
+    let fx = DurableFixture::new().await;
+    create_ledger(&fx).await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let mut step = HeldStep::start(&fx, begun.clone());
+    step.until_in_the_body().await;
+    (fx, run, begun, step)
+}
+
+fn location(fx: &DurableFixture, run: Uuid) -> WorkflowRunLocation {
+    WorkflowRunLocation {
+        workflow_run_id: run,
+        retention_class_id: fx.wf_rc_id,
+    }
+}
 
 /// The signal `approval` of a client to the parent run `run`.
 fn approval_of(fx: &DurableFixture, run: Uuid) -> PreparedSignal {
     let request = SignalSendRequest {
-        target: WorkflowRunLocation {
-            workflow_run_id: run,
-            retention_class_id: fx.wf_rc_id,
-        },
+        target: location(fx, run),
         expected_workflow_name: Some("dur.parent".to_owned()),
         signal_name: "approval".to_owned(),
         payload: b"1".to_vec(),
@@ -55,70 +142,107 @@ fn approval_of(fx: &DurableFixture, run: Uuid) -> PreparedSignal {
     prepare_signal(request, SignalSender::Caller).expect("a valid signal")
 }
 
-/// What the client reads when the database refused its signal.
-fn refusal_of(answer: Result<SignalSendAnswer, SignalSendError>) -> RefusalKind {
-    let error = match answer {
-        Err(SignalSendError::Broker(error)) => error,
-        other => panic!("the signal waits for the open step: {other:?}"),
+/// Runs the command `action` on `run` while the body of its step is open.
+async fn command_in_the_body(fx: &DurableFixture, run: Uuid, action: WorkflowRunCommandAction) {
+    let command = WorkflowRunCommand {
+        target: location(fx, run),
+        command_id: mint_workflow_id().expect("a command id"),
+        operator_reason: "the step is open".to_owned(),
+        issuer: CommandIssuer::Operator,
+        action,
     };
-    let site = CallSite {
-        call: CallName::Signal,
-        access: StatementAccess::Writes,
-        lost_reply: LostReplyRepair::ReadOnly,
+    let answer = run_workflow_run_command(&fx.pool, StatementLog::Off, None, &command);
+    let answer = tokio::time::timeout(CALL_BOUND, Box::pin(answer))
+        .await
+        .expect("the command does not wait for the body")
+        .expect("the command is written");
+    assert!(
+        matches!(answer, CommandAnswer::Applied { .. }),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_signal_is_written_while_a_database_step_of_its_run_is_open() {
+    let (fx, run, _begun, step) = run_in_a_step().await;
+
+    let signal = approval_of(&fx, run);
+    let sent = send_signal(&fx.pool, StatementLog::Off, None, None, &signal);
+    let answer = tokio::time::timeout(CALL_BOUND, sent)
+        .await
+        .expect("the signal does not wait for the body");
+
+    assert!(
+        matches!(answer, Ok(SignalSendAnswer::Accepted { .. })),
+        "{answer:?}"
+    );
+    let ended = step.let_it_end().await;
+    assert!(
+        matches!(ended, DurableTurnOutcome::Completed { .. }),
+        "{ended:?}"
+    );
+    assert_eq!(ledger_rows(&fx).await, 1);
+}
+
+/// The end of the step commits with the writes of the app, as the end of an inline
+/// step does. The return of the body goes through a pause, and a cancel ends the run.
+#[tokio::test]
+async fn a_pause_and_a_cancel_come_in_during_the_body_and_the_step_ends_with_its_writes() {
+    const COMPLETED: i16 = 7;
+    const CANCELLED: i16 = 9;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
     };
-    match error.failure(&site) {
-        Failure::Refused { kind, .. } => kind,
-        Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
+    for (action, end) in [
+        (WorkflowRunCommandAction::Pause, COMPLETED),
+        (cancel, CANCELLED),
+    ] {
+        let (fx, run, _begun, step) = run_in_a_step().await;
+
+        command_in_the_body(&fx, run, action).await;
+        let ended = step.let_it_end().await;
+
+        assert_eq!(ledger_rows(&fx).await, 1, "{ended:?}");
+        assert_eq!(written_by(&fx, run).await, (1, 1, 1, 0, end), "{ended:?}");
     }
 }
 
-/// An open database step holds the lock of its run to its end. A signal of
-/// another client waits for the lock, and is refused at the bound of its call as
-/// a statement that ran out of time. That call wrote nothing: the same request,
-/// sent again after the step, is accepted as a first one.
+/// Another worker took the run while the body ran: the end of the step finds another
+/// claim, and nothing commits.
 #[tokio::test]
-async fn a_signal_waits_for_the_open_database_step_of_its_run_and_writes_nothing_at_its_bound() {
-    let fx = DurableFixture::new().await;
-    let run = fx.start_parent(b"{}").await;
-    let target = database_target(&fx);
-    let client = session_core_pool_for_test_url_with_timeout(fx.db.url(), 1, CALL_BOUND_SECONDS);
-    let (client, signal) = (Arc::new(client), Arc::new(approval_of(&fx, run)));
-    let (answers, mut answered) = mpsc::channel(2);
+async fn a_step_whose_run_was_taken_during_the_body_commits_nothing() {
+    let (fx, run, _begun, step) = run_in_a_step().await;
 
-    let ended = turn_with(&fx, long_wake_up(&fx), move |ctx| {
-        Box::pin(async move {
-            let (input, config) = (b"{}".to_vec(), DatabaseStepConfig::default());
-            let _step = ctx
-                .database_step(&target, "work.db", input, config, &[], |_db_tx| {
-                    let (client, signal) = (Arc::clone(&client), Arc::clone(&signal));
-                    let answers = answers.clone();
-                    Box::pin(async move {
-                        let during =
-                            send_signal(&client, StatementLog::Off, None, None, &signal).await;
-                        answers.send(during).await.expect("the test reads it");
-                        Ok(b"\"done\"".to_vec())
-                    })
-                })
-                .await?;
-            let after = send_signal(&client, StatementLog::Off, None, None, &signal).await;
-            answers.send(after).await.expect("the test reads it");
-            Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
-        })
-    })
-    .await;
-    let during = answered.recv().await.expect("the signal during the step");
-    let after = answered.recv().await.expect("the signal after the step");
+    let _generation = steal_the_claim(&fx, run).await;
+    let ended = step.let_it_end().await;
 
-    assert_eq!(
-        refusal_of(during),
-        RefusalKind::Transient(TransientCode::DatabaseStatementTimedOut)
-    );
+    assert_eq!(ended, DurableTurnOutcome::LostClaim);
+    assert_eq!(ledger_rows(&fx).await, 0);
+    let (steps, task_runs, ends, superseded, _state) = written_by(&fx, run).await;
+    assert_eq!((steps, task_runs, ends, superseded), (0, 0, 0, 0));
+}
+
+/// The transaction of a step can outlive the claim of its worker. The step of the
+/// next worker waits for its end before the body, so two bodies of one run never run
+/// at once, and the write is there once.
+#[tokio::test]
+async fn the_step_of_the_next_worker_waits_for_the_open_step_of_the_last_one() {
+    let (fx, run, begun, last) = run_in_a_step().await;
+    let begun_next = BegunWakeUp {
+        claim_generation: steal_the_claim(&fx, run).await,
+        ..begun
+    };
+
+    let mut next = HeldStep::start(&fx, begun_next);
+    let early = tokio::time::timeout(WOULD_HAVE_STARTED, &mut next.in_the_body).await;
+    assert!(early.is_err(), "the next body waits: {early:?}");
+    assert_eq!(last.let_it_end().await, DurableTurnOutcome::LostClaim);
+    next.until_in_the_body().await;
+    let ended = next.let_it_end().await;
+
     assert!(
-        matches!(after, Ok(SignalSendAnswer::Accepted { .. })),
-        "{after:?}"
-    );
-    assert!(
-        matches!(&ended, Ok(report) if matches!(report.outcome, DurableTurnOutcome::Completed { .. })),
+        matches!(ended, DurableTurnOutcome::Completed { .. }),
         "{ended:?}"
     );
+    assert_eq!(ledger_rows(&fx).await, 1);
 }

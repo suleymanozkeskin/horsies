@@ -476,6 +476,13 @@ pub const LOCK_NS_PARTITION_DDL: i32 = 1_213_354_833;
 /// (`0x48525352`); second key is `0`. Worker beats never take this lock.
 pub const LOCK_NS_SCHEMA_REGISTRATION: i32 = 1_213_354_834;
 
+/// Advisory lock namespace of the open database step of a workflow run
+/// (`0x48525353`); second key: `horsies_workflow_run_lock_key(run)`. Only a
+/// database step takes it, from the open of its attempt to its commit. It keeps
+/// the body of a step apart from the body of the same run on a session that a
+/// lost worker left open.
+pub const LOCK_NS_DATABASE_STEP: i32 = 1_213_354_835;
+
 #[cfg(test)]
 mod tests {
     use super::*;

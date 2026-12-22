@@ -1,8 +1,14 @@
 //! Durable database step execution (`kind = 3`, `invocation = 3`) on the
 //! horsies database: each attempt is one transaction (Transaction C) that
-//! holds the workflow run fence, the user's writes, the row of the attempt,
-//! and, at the step's end, the outcome row, the step row and the step's hook
-//! runs. A database step never runs on a separate app database.
+//! holds the user's writes, the row of the attempt, and, at the step's end, the
+//! outcome row, the step row and the step's hook runs. A database step never
+//! runs on a separate app database.
+//!
+//! The transaction holds the lock of the open database step of its run from its
+//! open to its commit ([`LOCK_NS_DATABASE_STEP`]), and the locks of the run (its
+//! row and its run lock) only for the writes of its end. So a signal or a command
+//! of the run does not wait for the body. A pause or a cancel that comes during
+//! the body leaves the end of the step as it is, as for an inline step.
 //!
 //! The step takes one connection of its [`StepPool`] and holds it to its end.
 //! It waits for a free one until the time limit or the cancel of its wake-up:
@@ -14,10 +20,10 @@
 //! 1. **Pre-flight budget**: `min(step_timeout, wake-up remaining)`; below
 //!    1 ms the attempt does not begin (PostgreSQL reads a `statement_timeout`
 //!    of 0 as no timeout).
-//! 2. **Open**: `BEGIN`, the backend pid, the run row `FOR UPDATE` and its
-//!    advisory lock (the fence), the attempt number and the due time of a
-//!    retried step from its superseded attempt rows, the hook targets' limit
-//!    key locks; a retry that is not due yet ends the attempt unbegun.
+//! 2. **Open**: `BEGIN`, the backend pid, the lock of the open database step of
+//!    the run, the claim and the state of the run, the attempt number and the
+//!    due time of a retried step from its superseded attempt rows, the hooks; a
+//!    retry that is not due yet ends the attempt unbegun.
 //! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
 //!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that fires at
 //!    the budget or at the wake-up's cancel. After that fire no statement of
@@ -30,7 +36,10 @@
 //!    that the body broke is a failure of the body, not of the commit.
 //! 4. **End** (by how the body ended), a unit of database work with its own
 //!    deadline, as the open, in the role and with the bounds of the engine
-//!    (a `SET LOCAL ROLE` of the body holds for its own statements only):
+//!    (a `SET LOCAL ROLE` of the body holds for its own statements only). It
+//!    first locks the run row and takes the run lock and the limit keys of the
+//!    hook targets, and checks the claim. Another worker that took the run
+//!    meanwhile has another claim: nothing commits. Then:
 //!    - it returned: the output, the attempt's end, the step's end, its
 //!      outcome and its hook runs commit with the user's writes;
 //!    - it raised its own error (a declared error, an unhandled error, a
@@ -96,7 +105,7 @@ use crate::broker::terminalization::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
+use crate::core::defaults::{LOCK_NS_DATABASE_STEP, LOCK_NS_WORKFLOW_RUN};
 use crate::core::history::enqueue::PreparedTaskSend;
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::SqlStateOf;
@@ -135,6 +144,12 @@ static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",
     "SELECT pg_backend_pid() AS pid",
     &[],
+);
+
+static LOCK_OPEN_DATABASE_STEP: TypedStatement = TypedStatement::new(
+    "durable_db_step_lock_open_step",
+    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
+    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
@@ -832,7 +847,8 @@ struct OpenAttempt {
     backend_pid: i32,
     began_at: DateTime<Utc>,
     attempt: i16,
-    next_rank: i32,
+    /// The hooks that the end of the step starts. Their limit keys are locked at
+    /// the end.
     hooks: StepHookPlan,
 }
 
@@ -979,7 +995,7 @@ async fn prepare_step(
     }))
 }
 
-/// Runs one attempt in its own transaction: open it under the fence, run
+/// Runs one attempt in its own transaction: open it, run
 /// the body inside its savepoint and bounds, and end it by how the body
 /// ended. Every path ends the transaction: a commit, or a rollback after
 /// which nothing of the attempt stays. The open and the end have a deadline
@@ -1033,9 +1049,9 @@ where
     end_attempt(tx, call, step, &open, end, end_deadline).await
 }
 
-/// Opens one attempt: the backend pid, the run row and its fence, the
-/// attempt number and the due time of a retried step, and the hook targets'
-/// limit key locks (before the body's statements).
+/// Opens one attempt: the backend pid, the lock of the open database step of the
+/// run, the claim and the state of the run, the attempt number and the due time
+/// of a retried step, and the hooks. It takes no lock of the run.
 async fn open_attempt_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1049,22 +1065,31 @@ async fn open_attempt_in(
         return Err(ContractBreach::impossible(read, "it answered no row").into());
     };
     let backend_pid: i32 = column(pid_row, &READ_PG_BACKEND_PID, "pid")?;
-    let next_rank = match fence_run_in(tx, call, step, deadline).await? {
-        RunFence::Held { next_rank } => next_rank,
-        RunFence::Lost => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(LOST_CLAIM))),
-        RunFence::Absent => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(RUN_ABSENT))),
+    lock_of_run_in(
+        tx,
+        call,
+        &LOCK_OPEN_DATABASE_STEP,
+        LOCK_NS_DATABASE_STEP,
+        deadline,
+    )
+    .await?;
+    let run = run_of_claim_in(tx, call, step, &READ_THE_RUN, deadline).await?;
+    let state = match run {
+        RunOfClaim::Held(facts) => facts.state,
+        RunOfClaim::Lost => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(LOST_CLAIM))),
+        RunOfClaim::Absent => return Ok(AttemptOpening::Closed(AttemptEnd::Ended(RUN_ABSENT))),
     };
+    refuse_stopped_run(req, state)?;
     let before = attempts_before_in(tx, call, step, deadline).await?;
     if let Some(retry_due_at) = before.retry_due_at.filter(|due| *due > before.db_now) {
         return Ok(AttemptOpening::Closed(AttemptEnd::NotDue { retry_due_at }));
     }
     let attempt = before.attempts.saturating_add(1);
-    let hooks = lock_step_hooks_in(tx, call, step, attempt, deadline).await?;
+    let hooks = step_hooks_in(tx, call, step, attempt, deadline).await?;
     Ok(AttemptOpening::Open(OpenAttempt {
         backend_pid,
         began_at: before.db_now.max(req.wake_up_claimed_at),
         attempt,
-        next_rank,
         hooks,
     }))
 }
@@ -1072,35 +1097,60 @@ async fn open_attempt_in(
 const LOST_CLAIM: DatabaseStepOutcome = DatabaseStepOutcome::LostClaim;
 const RUN_ABSENT: DatabaseStepOutcome = DatabaseStepOutcome::RunAbsent;
 
-/// The fence of the run row for this wake-up.
-enum RunFence {
-    /// The run is active and this wake-up holds its claim.
-    Held { next_rank: i32 },
-    /// The run is not active, or another generation holds it.
+/// A read of the run row: its name in logs, and its row lock.
+struct RunRead {
+    statement: &'static str,
+    row_lock: &'static str,
+}
+
+/// The read of the open: it takes no lock.
+const READ_THE_RUN: RunRead = RunRead {
+    statement: "durable_db_step_read_run",
+    row_lock: "",
+};
+
+/// The read of the end: it locks the row.
+const LOCK_THE_RUN: RunRead = RunRead {
+    statement: "durable_db_step_lock_run",
+    row_lock: " FOR UPDATE",
+};
+
+/// What a read of the run row says of the claim of this wake-up.
+enum RunOfClaim {
+    /// This wake-up holds the run.
+    Held(HeldRunFacts),
+    /// Another generation holds the run, or none does.
     Lost,
     /// The run row or its leaf is gone.
     Absent,
 }
 
-/// Locks the run row `FOR UPDATE` and its advisory lock X(R), and reads
-/// whether this wake-up still holds the run.
-async fn fence_run_in(
+struct HeldRunFacts {
+    state: i16,
+    /// The ended rank of the next step that ends.
+    next_rank: i32,
+}
+
+/// Reads the run row by `read`, and whether this wake-up holds the run.
+async fn run_of_claim_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
+    read: &RunRead,
     deadline: WorkDeadline,
-) -> Result<RunFence, DurableBodyError> {
+) -> Result<RunOfClaim, DurableBodyError> {
     let req = call.req;
-    let lock_sql = format!(
+    let statement = read.statement;
+    let sql = format!(
         "SELECT state, next_ended_rank, wake_up_state, wake_up_worker_id, wake_up_generation \
-         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
-        step.run_leaf
+         FROM horsies.{} WHERE id = $1 AND retention_class_id = $2{}",
+        step.run_leaf, read.row_lock
     );
     let rows = match query_unnamed_in(
         tx,
         call.log,
-        "durable_db_step_lock_run",
-        &lock_sql,
+        statement,
+        &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&req.workflow_run_id, &req.retention_class_id],
         deadline,
@@ -1108,52 +1158,97 @@ async fn fence_run_in(
     .await
     {
         Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => return Ok(RunFence::Absent),
+        Err(failure) if is_undefined_table(&failure) => return Ok(RunOfClaim::Absent),
         Err(failure) => return Err(BrokerError::from(failure).into()),
     };
     let Some(row) = rows.first() else {
-        return Ok(RunFence::Absent);
+        return Ok(RunOfClaim::Absent);
     };
-    let fence = LOCK_WORKFLOW_RUN_EXCL
-        .bind()
-        .value(&LOCK_NS_WORKFLOW_RUN)
-        .value(&req.workflow_run_id)
-        .finish();
-    let _locked: Vec<crate::db::Row> = query_in(tx, call.log, &fence, deadline).await?;
-    let statement = "durable_db_step_lock_run";
-    let state: i16 = get_col(row, statement, "state")?;
     let wake_up_state: i16 = get_col(row, statement, "wake_up_state")?;
     let worker: Option<i32> = get_col(row, statement, "wake_up_worker_id")?;
     let generation: Option<i64> = get_col(row, statement, "wake_up_generation")?;
-    let holds_fence = wake_up_state == 2
+    let holds_it = wake_up_state == 2
         && worker == Some(req.worker_id)
         && generation == Some(req.claim_generation);
-    if !holds_fence {
-        return Ok(RunFence::Lost);
-    }
-    match crate::workflow_engine::durable::frontier::held_run_state(
-        req.workflow_run_id,
-        req.claim_generation,
-        state,
-    )? {
-        crate::workflow_engine::durable::frontier::HeldRunState::Active => Ok(RunFence::Held {
+    match holds_it {
+        false => Ok(RunOfClaim::Lost),
+        true => Ok(RunOfClaim::Held(HeldRunFacts {
+            state: get_col(row, statement, "state")?,
             next_rank: get_col(row, statement, "next_ended_rank")?,
-        }),
-        crate::workflow_engine::durable::frontier::HeldRunState::Paused => {
-            Err(DurableBodyError::RunNotActive {
-                state: crate::workflow_engine::durable::HeldRunNotActive::Paused,
-            })
-        }
-        crate::workflow_engine::durable::frontier::HeldRunState::Ending => {
-            Err(DurableBodyError::RunNotActive {
-                state: crate::workflow_engine::durable::HeldRunNotActive::Ending,
-            })
-        }
+        })),
     }
 }
 
+/// Takes the advisory lock of the run in the namespace `namespace` by `statement`,
+/// to the end of the transaction.
+async fn lock_of_run_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    statement: &TypedStatement,
+    namespace: i32,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let lock = statement
+        .bind()
+        .value(&namespace)
+        .value(&call.req.workflow_run_id)
+        .finish();
+    let _locked: Vec<crate::db::Row> = query_in(tx, call.log, &lock, deadline).await?;
+    Ok(())
+}
+
+/// Refuses to start a body for a held run in the stored state `state` that is
+/// not active.
+///
+/// Errors: [`DurableBodyError::RunNotActive`].
+fn refuse_stopped_run(req: &DatabaseStepRequest, state: i16) -> Result<(), DurableBodyError> {
+    use crate::workflow_engine::durable::frontier::{held_run_state, HeldRunState};
+    use crate::workflow_engine::durable::HeldRunNotActive;
+    match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
+        HeldRunState::Active => Ok(()),
+        HeldRunState::Paused => Err(DurableBodyError::RunNotActive {
+            state: HeldRunNotActive::Paused,
+        }),
+        HeldRunState::Ending => Err(DurableBodyError::RunNotActive {
+            state: HeldRunNotActive::Ending,
+        }),
+    }
+}
+
+/// The locks of the end of an attempt: the run row, the run lock and the limit
+/// keys of the hook targets. Gives the ended rank of the step. A pause or a cancel
+/// that came during the body does not stop the end: it checks the claim only.
+///
+/// Errors: [`DurableBodyError::LostClaim`] when another worker took the run, and
+/// [`DurableBodyError::RunAbsent`]; a failed statement.
+async fn lock_run_for_the_end_in(
+    tx: &mut Transaction<'_>,
+    call: &DatabaseStepCall<'_>,
+    step: &PreparedStep,
+    open: &OpenAttempt,
+    deadline: WorkDeadline,
+) -> Result<i32, DurableBodyError> {
+    let next_rank = match run_of_claim_in(tx, call, step, &LOCK_THE_RUN, deadline).await? {
+        RunOfClaim::Held(facts) => facts.next_rank,
+        RunOfClaim::Lost => return Err(DurableBodyError::LostClaim),
+        RunOfClaim::Absent => return Err(DurableBodyError::RunAbsent),
+    };
+    lock_of_run_in(
+        tx,
+        call,
+        &LOCK_WORKFLOW_RUN_EXCL,
+        LOCK_NS_WORKFLOW_RUN,
+        deadline,
+    )
+    .await?;
+    open.hooks
+        .lock_limit_keys_in(tx, call.log, deadline)
+        .await?;
+    Ok(next_rank)
+}
+
 /// The attempts that the step used before this one, the due time of its
-/// next attempt, and the database clock under the run lock.
+/// next attempt, and the database clock.
 struct AttemptsBefore {
     attempts: i16,
     retry_due_at: Option<DateTime<Utc>>,
@@ -1742,20 +1837,21 @@ async fn end_returned(
         }
     };
     let written = write_success_in(&mut tx, call, step, open, &stored, deadline).await;
-    let ended_at = finish_attempt_tx(tx, written, deadline).await?;
+    let (ended_at, ended_rank) = finish_attempt_tx(tx, written, deadline).await?;
     Ok(AttemptEnd::Ended(DatabaseStepOutcome::Succeeded {
         step_seq: call.req.step_seq,
         task_run_id: step.task_run_id,
         plain_output: output,
         stored_envelope: stored,
         ended_at,
-        ended_rank: open.next_rank,
+        ended_rank,
         backend_pid: open.backend_pid,
     }))
 }
 
 /// Writes a returned attempt: its savepoint released, the engine's bounds
-/// back, the attempt's end, the step's end with its output, and its hooks.
+/// back, the locks of the end, the attempt's end, the step's end with its
+/// output, and its hooks. Gives the time and the rank of the end.
 async fn write_success_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
@@ -1763,19 +1859,21 @@ async fn write_success_in(
     open: &OpenAttempt,
     stored_output: &[u8],
     deadline: WorkDeadline,
-) -> Result<DateTime<Utc>, DurableBodyError> {
+) -> Result<(DateTime<Utc>, i32), DurableBodyError> {
     release_savepoint(tx, call.log, deadline).await?;
     restore_engine_session(tx, call.log, deadline).await?;
+    let ended_rank = lock_run_for_the_end_in(tx, call, step, open, deadline).await?;
     let ended =
         end_attempt_row_in(tx, call, step, open, AttemptRowEnd::Completed, deadline).await?;
     let end = StepEndWrite {
         state: StepEndState::Succeeded,
         ended_at: ended.ended_at,
+        ended_rank,
         error_code_id: None,
         envelope: stored_output,
     };
     write_step_end_in(tx, call, step, open, &end, deadline).await?;
-    Ok(ended.ended_at)
+    Ok((ended.ended_at, ended_rank))
 }
 
 /// The failed end of an attempt, prepared once for each write of it.
@@ -1793,6 +1891,7 @@ enum WrittenFailure {
     /// The failed end of the step, with its error envelope.
     StepEnded {
         ended_at: DateTime<Utc>,
+        ended_rank: i32,
         envelope: Vec<u8>,
     },
 }
@@ -1835,19 +1934,21 @@ async fn end_failed(
     };
     match finish_attempt_tx(tx, written, deadline).await? {
         WrittenFailure::RetryDueAt(retry_due_at) => Ok(AttemptEnd::Retried { retry_due_at }),
-        WrittenFailure::StepEnded { ended_at, envelope } => {
-            Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
-                step_seq: call.req.step_seq,
-                task_run_id: step.task_run_id,
-                error_code: failure.error_code.to_string(),
-                error_message: failure.error_message,
-                error_data: failure.error_data,
-                stored_envelope: envelope,
-                seat_end: failure.seat_end,
-                ended_at,
-                ended_rank: open.next_rank,
-            }))
-        }
+        WrittenFailure::StepEnded {
+            ended_at,
+            ended_rank,
+            envelope,
+        } => Ok(AttemptEnd::Ended(DatabaseStepOutcome::Failed {
+            step_seq: call.req.step_seq,
+            task_run_id: step.task_run_id,
+            error_code: failure.error_code.to_string(),
+            error_message: failure.error_message,
+            error_data: failure.error_data,
+            stored_envelope: envelope,
+            seat_end: failure.seat_end,
+            ended_at,
+            ended_rank,
+        })),
     }
 }
 
@@ -1867,8 +1968,8 @@ fn is_ended_by_a_late_cancel(error: &DurableBodyError, late_cancel: LateCancel) 
 }
 
 /// Writes the failed end of the attempt after its savepoint: the body's writes
-/// roll back, the engine's session comes back, then the end of the attempt, and
-/// the started step or the failed end of the step. The savepoint stays until
+/// roll back, the engine's session comes back, then the locks of the end, the end
+/// of the attempt, and the started step or the failed end of the step. The savepoint stays until
 /// the commit, so a second call after a failed statement undoes the first one.
 ///
 /// The row of the task run holds the attempts of the step from its first one, so
@@ -1883,6 +1984,7 @@ async fn write_failed_end_in(
     deadline: WorkDeadline,
 ) -> Result<WrittenFailure, DurableBodyError> {
     undo_body_in(tx, call.log, deadline).await?;
+    let ended_rank = lock_run_for_the_end_in(tx, call, step, open, deadline).await?;
     let failure = end.failure;
     // The end statement takes registered codes only: the code is registered on
     // its first use, as every step end does.
@@ -1911,12 +2013,14 @@ async fn write_failed_end_in(
     let step_end = StepEndWrite {
         state: StepEndState::Failed,
         ended_at: ended.ended_at,
+        ended_rank,
         error_code_id: Some(error_code_id),
         envelope: &envelope,
     };
     write_step_end_in(tx, call, step, open, &step_end, deadline).await?;
     Ok(WrittenFailure::StepEnded {
         ended_at: ended.ended_at,
+        ended_rank,
         envelope,
     })
 }
@@ -2134,11 +2238,12 @@ impl StepEndState {
     }
 }
 
-/// The end of a step: its state, its time, and its outcome row's error code
-/// (a failure) and envelope.
+/// The end of a step: its state, its time, its rank among the ended steps of the
+/// run, and its outcome row's error code (a failure) and envelope.
 struct StepEndWrite<'e> {
     state: StepEndState,
     ended_at: DateTime<Utc>,
+    ended_rank: i32,
     error_code_id: Option<i32>,
     envelope: &'e [u8],
 }
@@ -2158,7 +2263,7 @@ async fn write_step_end_in(
     tx.watch_spans(req.workflow_run_id, req.retention_class_id);
     match open.attempt {
         1 => insert_ended_step_in(tx, call, step, open, end, deadline).await?,
-        _ => end_started_step_in(tx, call, step, open.next_rank, end, deadline).await?,
+        _ => end_started_step_in(tx, call, step, end, deadline).await?,
     }
     let outcome_sql = format!(
         "INSERT INTO horsies.{} ( \
@@ -2333,7 +2438,7 @@ async fn insert_ended_step_in(
             &req.end_hooks.stored_ids(),
             &end.state.to_db_code(),
             &end.ended_at,
-            &open.next_rank,
+            &end.ended_rank,
         ],
         deadline,
     )
@@ -2344,13 +2449,12 @@ async fn insert_ended_step_in(
 /// Moves the started step of a retried step (state 3) to its end.
 ///
 /// Errors: a failed statement; no started step row, which breaks the stored
-/// data: the open of this attempt read its superseded attempts under the run's
-/// fence, and only a started step has them.
+/// data: the open of this attempt read its superseded attempts, only a started step
+/// has them, and only the wake-up that holds the run ends it.
 async fn end_started_step_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
-    next_rank: i32,
     end: &StepEndWrite<'_>,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
@@ -2381,7 +2485,7 @@ async fn end_started_step_in(
             &req.retention_class_id,
             &end.state.to_db_code(),
             &end.ended_at,
-            &next_rank,
+            &end.ended_rank,
         ],
         deadline,
     )
@@ -2450,11 +2554,10 @@ async fn count_step_end_in(
 // Internal SQL helpers
 // ---------------------------------------------------------------------------
 
-/// The hooks that the end of attempt `attempt` of the step starts, with the
-/// locks of their limit keys taken. The first attempt writes the step row with
+/// The hooks that the end of attempt `attempt` of the step starts. The first attempt writes the step row with
 /// the hooks of the call. A later one takes the list of that row: a deploy that
 /// changes the hooks of a call changes new steps only.
-async fn lock_step_hooks_in(
+async fn step_hooks_in(
     tx: &mut Transaction<'_>,
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
@@ -2466,18 +2569,16 @@ async fn lock_step_hooks_in(
         workflow_run_id: req.workflow_run_id,
         retention_class_id: req.retention_class_id,
     };
-    let plan = match attempt {
+    match attempt {
         1 => {
             let declared = (req.step_seq, &req.end_hooks);
-            read_declared_step_hook_plan_in(tx, log, run, declared, deadline).await?
+            read_declared_step_hook_plan_in(tx, log, run, declared, deadline).await
         }
         _later => {
             let this_step = BTreeSet::from([req.step_seq]);
-            read_step_hook_plan_in(tx, log, &step.steps_leaf, run, &this_step, deadline).await?
+            read_step_hook_plan_in(tx, log, &step.steps_leaf, run, &this_step, deadline).await
         }
-    };
-    plan.lock_limit_keys_in(tx, log, deadline).await?;
-    Ok(plan)
+    }
 }
 
 async fn apply_local_timeouts(
