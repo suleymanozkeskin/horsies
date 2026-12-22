@@ -1,6 +1,7 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of each way that a durable body can end: a value, a declared error, a
 //! failed step, and each kind of panic. The async form and the blocking form of one body end the run the same way. A
-//! body that handles the panic of a refused call does not end its run.
+//! body that handles the panic of a refused call does not end its run. A step whose deadline passed before its start is
+//! not refused: it ends with the deadline.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
@@ -10,11 +11,12 @@ use std::panic::AssertUnwindSafe;
 use std::task::Poll;
 use std::time::Duration;
 
+use chrono::{TimeZone, Utc};
 use horsies::{
-    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Definitions,
+    AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, Deadline, Definitions,
     DurableFunction, DurableFunctionSpec, Execution, HorsiesDefect, HorsiesError, RunDeadline,
-    RunStop, StartOutcome, StepError, Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings,
-    WorkflowContext, WorkflowRunStatus, blocking,
+    RunStop, StartOutcome, StepError, Task, TaskCall, TaskSpec, TestRuntime, TestRuntimeReason,
+    TestSettings, WorkflowContext, WorkflowRunStatus, blocking,
 };
 use horsies_test_support::database::TestDatabase;
 use serde::{Deserialize, Serialize};
@@ -31,6 +33,7 @@ enum End {
     WideValue,
     DeclaredError,
     FailedStep,
+    StepAfterItsDeadline,
     PanicWithAText,
     PanicWithAnOwnedText,
     PanicWithNoText,
@@ -38,10 +41,11 @@ enum End {
     PanicWithALongText,
 }
 
-const ENDS: [End; 8] = [
+const ENDS: [End; 9] = [
     End::WideValue,
     End::DeclaredError,
     End::FailedStep,
+    End::StepAfterItsDeadline,
     End::PanicWithAText,
     End::PanicWithAnOwnedText,
     End::PanicWithNoText,
@@ -57,7 +61,7 @@ const WIDE: Wide = (u64::MAX - 1, i128::MIN + 1, u128::MAX - 1);
 /// The ends that need no context.
 fn end_with(end: End) -> Result<Wide, Declined> {
     match end {
-        End::WideValue | End::FailedStep => Ok(WIDE),
+        End::WideValue | End::FailedStep | End::StepAfterItsDeadline => Ok(WIDE),
         End::DeclaredError => Err(Declined::CardDeclined {
             cents: (1 << 53) + 1,
         }),
@@ -93,6 +97,15 @@ impl Task for Breaks {
     }
 }
 
+/// A step whose deadline passed before its start.
+fn late_step() -> TaskCall<i64, i64, horsies::NoError> {
+    let long_ago = Utc
+        .with_ymd_and_hms(2020, 1, 1, 0, 0, 0)
+        .single()
+        .expect("one time");
+    Breaks::call(1).deadline(Deadline::first_attempt_start_by(long_ago))
+}
+
 struct Ends;
 
 #[horsies::workflow]
@@ -112,6 +125,16 @@ impl DurableFunction for Ends {
             match ctx.run_step(Breaks::call(1)).await {
                 Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                 other => panic!("the step fails: {other:?}"),
+            }
+        }
+        if input == End::StepAfterItsDeadline {
+            match ctx.run_step(late_step()).await {
+                Err(StepError::NotCompleted(failure)) => {
+                    let code = horsies::Reason::code(&failure.reason);
+                    assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
+                    return Err(failure.into());
+                }
+                other => panic!("the deadline of the step passed: {other:?}"),
             }
         }
         Ok(end_with(input)?)
@@ -137,6 +160,16 @@ impl BlockingDurableFunction for BlockingEnds {
             match ctx.run_step(Breaks::call(1)) {
                 Err(StepError::NotCompleted(failure)) => return Err(failure.into()),
                 other => panic!("the step fails: {other:?}"),
+            }
+        }
+        if input == End::StepAfterItsDeadline {
+            match ctx.run_step(late_step()) {
+                Err(StepError::NotCompleted(failure)) => {
+                    let code = horsies::Reason::code(&failure.reason);
+                    assert_eq!(code.text(), "DEADLINE_PASSED_BEFORE_ATTEMPT");
+                    return Err(failure.into());
+                }
+                other => panic!("the deadline of the step passed: {other:?}"),
             }
         }
         Ok(end_with(input)?)
@@ -256,7 +289,7 @@ async fn each_end_of_a_durable_body_ends_the_run_the_same_way_in_both_forms() {
         let expected = match end {
             End::WideValue => format!("completed {WIDE:?}"),
             End::DeclaredError => "failed CardDeclined { cents: 9007199254740993 }".to_owned(),
-            End::FailedStep => "FAILED_OUTCOME_RETURNED".to_owned(),
+            End::FailedStep | End::StepAfterItsDeadline => "FAILED_OUTCOME_RETURNED".to_owned(),
             End::PanicWithAText => "the body broke".to_owned(),
             End::PanicWithAnOwnedText => "the body broke at 7".to_owned(),
             End::PanicWithNoText => "the panic payload is not text".to_owned(),

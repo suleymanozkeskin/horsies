@@ -1,6 +1,7 @@
 // How a wake-up of a durable function ends when its body breaks a rule of the context, on the test runtime: a
-// synchronous call while another call runs, a recorded value that is too large or that no longer fits its schema, and a
-// thrown error with facts that are no text. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
+// synchronous call while another call runs, a refused call that the body hides, a recorded value that is too large or
+// that no longer fits its schema, and a thrown error with facts that are no text. A step whose deadline passed before its
+// start is no such rule: it ends with the deadline. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database
 // (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
@@ -8,12 +9,14 @@ import { describe, test } from "node:test";
 
 import {
   AllOf,
+  Deadline,
   Definitions,
   Duration,
   Retention,
   TestRuntime,
   defineDurableFunction,
   defineGraph,
+  defineSignal,
   defineTask,
   h,
   ignore,
@@ -46,6 +49,9 @@ const CASES = h.enumOf([
   "NEW_SEGMENT_WHILE_A_CALL_RUNS",
   "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL",
   "HANDLES_THE_REFUSAL_OF_A_SLEEP_OF_ZERO",
+  "HANDLES_THE_REFUSAL_OF_A_STEP_DEADLINE_OF_ZERO",
+  "HANDLES_THE_REFUSAL_OF_A_SECOND_REPLY",
+  "RUNS_A_STEP_AFTER_ITS_DEADLINE",
   "RECORD_OVER_THE_LIMIT",
   "RECORD_OF_A_CHANGED_TYPE",
   "THROWS_A_MESSAGE_THAT_IS_AN_OBJECT",
@@ -53,6 +59,8 @@ const CASES = h.enumOf([
   "THROWS_WITH_NO_NAME",
   "THROWS_A_MESSAGE_THAT_THROWS",
 ]);
+
+const ASK = defineSignal({ name: "guards_ask", payload: h.string(), reply: h.string(), bufferLimit: 1 });
 
 const guarded = defineDurableFunction({
   name: "guards_flow",
@@ -63,6 +71,7 @@ const guarded = defineDurableFunction({
   deadline: Duration.hours(1),
   retention: RETENTION,
   waitsOn: [slowTask],
+  signals: [ASK],
 });
 
 const guardedGraph = defineGraph({
@@ -105,6 +114,40 @@ async function handledSecondCall(ctx: WorkflowContext): Promise<string> {
   await first;
 
   return second;
+}
+
+/** Replies twice to one signal and handles the refusal of the second reply. */
+async function handledSecondReply(ctx: WorkflowContext): Promise<string> {
+  const asked = await ctx.waitFirst([ASK.arrival()], { until: Duration.days(1) });
+
+  if (asked.kind === "TIME_REACHED") {
+    return asked.kind;
+  }
+
+  await ctx.reply(asked.value, "first");
+
+  return ctx.reply(asked.value, "second").then(
+    () => "ANSWERED",
+    () => "REFUSED",
+  );
+}
+
+/** The end of the late step in each wake-up of the case `RUNS_A_STEP_AFTER_ITS_DEADLINE`. */
+const lateEnds: string[] = [];
+
+/** Runs a step whose deadline is a time in the past, and sleeps, so that a second wake-up replays the step. */
+async function endOfALateStep(ctx: WorkflowContext): Promise<string> {
+  const ended = await ctx.runStep(slowTask, null, { deadline: Deadline.firstAttempt({ startBy: new Date("2020-01-01T00:00:00Z") }) });
+
+  const text =
+    ended.kind === "NOT_COMPLETED" && ended.reason.kind === "DEADLINE_PASSED"
+      ? `${ended.reason.code} ${ended.reason.endedAt.toISOString()}`
+      : ended.kind;
+
+  lateEnds.push(text);
+  await ctx.sleep(Duration.minutes(1));
+
+  return text;
 }
 
 /** The recorded value is a text at the first wake-up; the next wake-up reads it with another schema. */
@@ -159,6 +202,17 @@ const DEFINITIONS = Definitions({
               () => "REFUSED",
             ),
           );
+        case "HANDLES_THE_REFUSAL_OF_A_STEP_DEADLINE_OF_ZERO":
+          return ok(
+            await ctx.startStep(slowTask, null, { deadline: Deadline.firstAttempt({ startBy: Duration.seconds(0) }) }).then(
+              () => "ANSWERED",
+              () => "REFUSED",
+            ),
+          );
+        case "HANDLES_THE_REFUSAL_OF_A_SECOND_REPLY":
+          return ok(await handledSecondReply(ctx));
+        case "RUNS_A_STEP_AFTER_ITS_DEADLINE":
+          return ok(await endOfALateStep(ctx));
         case "RECORD_OVER_THE_LIMIT": {
           const recorded = await ctx.record(h.string(), () => OVER_THE_RECORD_LIMIT);
 
@@ -237,6 +291,48 @@ describe("a durable body that breaks a rule of its context", () => {
 
       assert.equal(quarantine.reason, "WORKFLOW_CODE_RAISED");
       assert.match(quarantine.detail, /ctx\.sleep is refused: .*\(DURATION_OUT_OF_RANGE\)/u);
+    });
+  });
+
+  test("a body that handles the refusal of a step deadline of zero length: the run is quarantined with the call and the code", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await onRuntime("guards_zero", async (rt) => {
+      const quarantine = await quarantineOfCase(rt, "HANDLES_THE_REFUSAL_OF_A_STEP_DEADLINE_OF_ZERO");
+
+      assert.equal(quarantine.reason, "WORKFLOW_CODE_RAISED");
+      assert.match(quarantine.detail, /ctx\.start_step is refused: .*\(DEADLINE_NOT_AFTER_DUE_TIME\)/u);
+    });
+  });
+
+  test("a body that handles the refusal of a second reply: the run is quarantined with the call and the code", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await onRuntime("guards_reply", async (rt) => {
+      const started = assertOk(await rt.app.start(guarded, { how: "HANDLES_THE_REFUSAL_OF_A_SECOND_REPLY" }));
+
+      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertOk(await rt.app.signal(started.run, ASK, "ready?"));
+      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+
+      const quarantine = requireQuarantine(assertOk(await rt.app.state(started.run)));
+
+      assert.equal(quarantine.reason, "WORKFLOW_CODE_RAISED");
+      assert.match(quarantine.detail, /ctx\.reply is refused: .*\(SIGNAL_ALREADY_REPLIED\)/u);
+    });
+  });
+
+  test("a step whose deadline passed before its start ends DEADLINE_PASSED, and the replay reads the same end", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await onRuntime("guards_late", async (rt) => {
+      lateEnds.length = 0;
+
+      const started = assertOk(await rt.app.start(guarded, { how: "RUNS_A_STEP_AFTER_ITS_DEADLINE" }));
+
+      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+      assertDone(await rt.clock.advance(Duration.minutes(2)));
+      assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
+
+      const ended = assertOk(await rt.app.wait(started.run, { maxWait: Duration.seconds(5) }));
+
+      assert.match(ended, /^DEADLINE_PASSED_BEFORE_ATTEMPT /u);
+      assert.ok(lateEnds.length >= 2, JSON.stringify(lateEnds));
+      assert.deepEqual([...new Set(lateEnds)], [ended]);
     });
   });
 

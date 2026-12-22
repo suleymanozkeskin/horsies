@@ -199,7 +199,7 @@ impl EndingFailure {
 /// names the call, and ends with the code of the refusal. A refusal of the
 /// value codec is a value that did not encode for storage. Pure.
 fn refused_call_detail(call: ContextCallName, cause: &InvalidDurableCall) -> QuarantineDetail {
-    let text = format!("ctx.{} is refused: {}", call.text(), cause.text_with_code());
+    let text = call.refused_text(&cause.text_with_code());
     match cause.is_codec_refusal() {
         true => QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, &text),
         false => QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, &text),

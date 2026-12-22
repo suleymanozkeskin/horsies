@@ -12,7 +12,7 @@ import pytest
 
 import horsies
 import horsies._core as _core
-from tests.flow_support import FLOW_TASKS, Num, ok_task, open_runtime, run_idle, run_state_of, task_run_count
+from tests.flow_support import FLOW_TASKS, FlowError, Num, ok_task, open_runtime, run_idle, run_state_of, task_run_count
 from tests.task_support import WEEK
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -446,7 +446,7 @@ async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsi
     try:
         match call:
             case 'start_step':
-                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(LONG_AGO))
+                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(timedelta(0)))
             case _:
                 await ctx.sleep(timedelta(0))
     except horsies.HorsiesDefect:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of a defect that its body hides
@@ -470,6 +470,55 @@ async def test_a_body_that_catches_the_defect_of_a_refused_call_and_returns_is_q
     assert isinstance(state, horsies.WorkflowRunQuarantined), state
     assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
     assert f'ctx.{call} is refused: ' in state.quarantine.detail and f'({code})' in state.quarantine.detail, state.quarantine
+    assert sent_tasks == 0
+
+
+# --- a step whose deadline passed before its start
+
+_LATE_ENDS_SEEN: list[str] = []
+"""The end of the late step in each wake-up of `runs_a_late_step`."""
+
+
+def _end_text(end: horsies.StepOutcome[int, FlowError]) -> str:
+    match end:
+        case horsies.NotCompleted(reason=horsies.DeadlinePassed() as passed):
+            return f'{passed.code.value} {passed.ended_at.isoformat()}'
+        case _:
+            return repr(end)
+
+
+@horsies.durable_function(
+    'refusals_late_step', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(ok_task,)
+)
+async def runs_a_late_step(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
+    """Makes a step whose deadline is a time in the past, reads its end, and sleeps, so that a second wake-up replays it."""
+    late = horsies.Deadline.first_attempt(LONG_AGO)
+    match call:
+        case 'run_step':
+            end = await ctx.run_step(ok_task, Num(n=1), deadline=late)
+        case _:
+            (end,) = await ctx.wait_all(await ctx.start_step(ok_task, Num(n=1), deadline=late))
+    text = _end_text(end)
+    _LATE_ENDS_SEEN.append(text)
+    await ctx.sleep(MINUTE)
+    return horsies.Ok(text)
+
+
+@pytest.mark.parametrize('call', ['run_step', 'start_step'])
+async def test_a_step_whose_deadline_passed_before_its_start_ends_with_the_deadline_at_each_replay(db_url: str, call: str) -> None:
+    _LATE_ENDS_SEEN.clear()
+    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, workflows=(runs_a_late_step,)), db_url)
+    async with runtime:
+        started = await runtime.app.start(runs_a_late_step, call)
+        assert isinstance(started, horsies.Started), started
+        await run_idle(runtime)
+        assert isinstance(await runtime.clock.advance(2 * MINUTE), horsies.Ok)
+        await run_idle(runtime)
+        ended = await runtime.app.wait(started.run, max_wait=timedelta(seconds=5))
+        sent_tasks = await task_run_count(db_url)
+    assert isinstance(ended, horsies.Completed), (ended, _LATE_ENDS_SEEN)
+    assert ended.value.startswith('DEADLINE_PASSED_BEFORE_ATTEMPT '), ended
+    assert len(_LATE_ENDS_SEEN) >= 2 and set(_LATE_ENDS_SEEN) == {ended.value}, _LATE_ENDS_SEEN
     assert sent_tasks == 0
 
 

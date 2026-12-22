@@ -29,12 +29,13 @@ use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, first_row, query_in, query_unnamed_in, StatementLog,
+    checkout_batch, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
 };
+use crate::catalog::CodeEnum;
 use crate::core::history::identity::uuid7::{mint_engine_v8_id, uuid7_birth_at};
 use crate::core::history::reads::TaskAbsenceReason;
 use crate::core::value_codec::{
@@ -42,8 +43,10 @@ use crate::core::value_codec::{
     CODEC_HEADER_PLAIN,
 };
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::host::call_name::ContextCallName;
 use crate::operations::sends::signals::SignalWorkflowError;
 use crate::operations::CallName;
+use crate::refusal::RefusalCode;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::args_merge::{decode_step_error_envelope, encode_step_error_envelope};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
@@ -56,7 +59,9 @@ use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, DurableBodyError, DurableReplayOp, DurableStepKind,
     DurableStepMetadata, DurableStepState,
 };
-use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind, UnreadableRecord};
+use crate::workflow_engine::quarantine::{
+    CodePlace, QuarantineDetail, StepCallKind, UnreadableRecord,
+};
 use crate::workflow_engine::signals::target_run::{
     arm_run_wake_in_tx, read_target_run_facts_in, workflow_run_leaves_in, RunRowLock,
 };
@@ -243,7 +248,8 @@ pub enum RecordedSignalRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordedReply {
     Replied,
-    /// The signal had a reply already; the first reply stays.
+    /// The journal holds a failed step for a second reply to the signal. A new
+    /// second reply writes no step: [`DurableContext::reply`] refuses it.
     AlreadyReplied {
         replied_at_micros: i64,
     },
@@ -262,7 +268,6 @@ pub enum RecordedEndRequest {
 enum RecordedRefusalCode {
     SignalRefused,
     SignalTargetAbsent,
-    SignalAlreadyReplied,
     EndRequestRefused,
     EndRequestTargetAbsent,
     CommandRefused,
@@ -285,7 +290,6 @@ impl RecordedRefusalCode {
         match self {
             Self::SignalRefused => "RECORDED_SIGNAL_REFUSED",
             Self::SignalTargetAbsent => "RECORDED_SIGNAL_TARGET_ABSENT",
-            Self::SignalAlreadyReplied => "SIGNAL_ALREADY_REPLIED",
             Self::EndRequestRefused => "RECORDED_END_REQUEST_REFUSED",
             Self::EndRequestTargetAbsent => "RECORDED_END_REQUEST_TARGET_ABSENT",
             Self::CommandRefused => "RECORDED_COMMAND_REFUSED",
@@ -950,9 +954,35 @@ fn signal_send_failure(
 
 static SIGNAL_SENDER: &str = "durable_reply_read_signal_sender";
 
+/// What the insert of a reply row met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyRow {
+    /// The signal had no reply: the row is written.
+    Written,
+    /// The signal has the reply of `replied_at`: no row is written.
+    OfAnEarlierReply { replied_at: DateTime<Utc> },
+}
+
+/// The refusal of a second reply to a signal that has the reply of
+/// `replied_at`. The type of the call has no outcome for it, so the run is
+/// quarantined as for each refused call of its kind. Pure.
+fn second_reply_refused(replied_at: DateTime<Utc>) -> DurableBodyError {
+    let cause = format!(
+        "the signal has a reply since {replied_at} ({})",
+        RefusalCode::SignalAlreadyReplied.wire_value()
+    );
+    DurableBodyError::Quarantine(QuarantineDetail::code_raised(
+        CodePlace::DurableFunctionBody,
+        &ContextCallName::Reply.refused_text(&cause),
+    ))
+}
+
 impl DurableContext {
-    /// Replies to a received signal (step kind 10). A second reply to the same
-    /// signal is recorded failed (`SIGNAL_ALREADY_REPLIED`); the first reply stays.
+    /// Replies to a received signal (step kind 10).
+    ///
+    /// Errors: a second reply to the same signal quarantines the run
+    /// (`SIGNAL_ALREADY_REPLIED`). It writes nothing: the first reply stays,
+    /// and code that does not reply twice goes on after an unblock.
     pub async fn reply(
         &mut self,
         received: &ReceivedSignal,
@@ -1000,20 +1030,20 @@ impl DurableContext {
                 &mut tx, self.log, deadline,
             )
             .await?;
-        let recorded = self
+        match self
             .insert_reply_row(&mut tx, received, step_seq, db_now, deadline)
-            .await?;
-        if let (RecordedReply::Replied, Some(requester)) = (recorded, requester) {
+            .await?
+        {
+            ReplyRow::Written => {}
+            ReplyRow::OfAnEarlierReply { replied_at } => {
+                let _rolled_back = roll_back(tx, deadline).await;
+                return Err(second_reply_refused(replied_at));
+            }
+        }
+        if let Some(requester) = requester {
             self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
                 .await?;
         }
-        let outcome = match recorded {
-            RecordedReply::Replied => RecordedOutcome::Completed(stored_value),
-            RecordedReply::AlreadyReplied { .. } => RecordedOutcome::Refused {
-                code: RecordedRefusalCode::SignalAlreadyReplied,
-                detail: encode_record(&recorded)?,
-            },
-        };
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::SignalReply,
@@ -1022,10 +1052,10 @@ impl DurableContext {
             input_digest: digest,
             target_text,
             now: db_now,
-            outcome,
+            outcome: RecordedOutcome::Completed(stored_value),
         };
         self.finish_recorded_call(tx, write, deadline).await?;
-        Ok(recorded)
+        Ok(RecordedReply::Replied)
     }
 
     /// The answer of a replayed reply step. A completed step is the reply:
@@ -1109,7 +1139,7 @@ impl DurableContext {
         step_seq: i32,
         now: DateTime<Utc>,
         deadline: WorkDeadline,
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<ReplyRow, DurableBodyError> {
         let sql = format!(
             "WITH ins AS ( \
                  INSERT INTO horsies.{replies} (workflow_run_id, dedup_digest, signal_seq, replied_at, step_seq, \
@@ -1164,10 +1194,8 @@ impl DurableContext {
             })
         })?;
         Ok(match (inserted, earlier) {
-            (Some(_), _) => RecordedReply::Replied,
-            (None, Some(at)) => RecordedReply::AlreadyReplied {
-                replied_at_micros: at.timestamp_micros(),
-            },
+            (Some(_), _) => ReplyRow::Written,
+            (None, Some(replied_at)) => ReplyRow::OfAnEarlierReply { replied_at },
             (None, None) => {
                 let what = "its insert met an earlier reply and its read met none";
                 return Err(ContractBreach::impossible(reply, what).into());

@@ -1399,7 +1399,7 @@ async fn signals_of(fx: &DurableFixture, run: Uuid) -> i64 {
 
 /// The caller sends the signal `approval` to the run `parent`; it is
 /// accepted.
-async fn send_approval(fx: &DurableFixture, parent: Uuid) {
+pub(super) async fn send_approval(fx: &DurableFixture, parent: Uuid) {
     let prepared = crate::workflow_engine::signals::prepare_signal(
         approval_for(fx, parent, "dur.parent"),
         crate::workflow_engine::signals::SignalSender::Caller,

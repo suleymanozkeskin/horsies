@@ -2722,11 +2722,14 @@ fn the_client_accepts_the_definitions_and_the_settings() -> Result<(), String> {
     Ok(())
 }
 
+/// A check that needs no database and no worker.
+type CheckWithNoWorker = fn() -> Result<(), String>;
+
 fn main() {
     if let Ok(url) = std::env::var(URL_VARIABLE) {
         return runtime().block_on(serve(url));
     }
-    let with_no_worker: [(&str, fn() -> Result<(), String>); 16] = [
+    let with_no_worker: [(&str, CheckWithNoWorker); 16] = [
         (
             "bodies_one_after_the_other_are_no_problem",
             bodies_one_after_the_other_are_no_problem,

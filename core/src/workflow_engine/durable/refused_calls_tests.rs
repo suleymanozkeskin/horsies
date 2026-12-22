@@ -1,7 +1,8 @@
 //! A context call that the core refuses, and a body that hides the refusal and
 //! goes on. When the type of the call has no outcome for a refusal, the run is
 //! quarantined with the refused call. When the refusal is an answer of the
-//! call, each replay gives it again.
+//! call, each replay gives it again. A step whose deadline passed before its
+//! start is not refused: it ends failed, and each replay reads that end.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,16 +29,17 @@ use super::context_wire_tests::{
 use super::database_step::DatabaseStepTx;
 use super::host_contract_tests::{echo_request, journal, or_pend};
 use super::replay::DurableReplayOp;
-use super::semantics_tests::unblock;
+use super::semantics_tests::{send_approval, unblock};
 use super::tests::DurableFixture;
-use super::waits::{ReceivedSignal, SignalArrival, WaitMember, WaitUntil};
+use super::waits::{ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest,
-    DurableStepKind, DurableTaskRequest, DurableTurnOutcome, InlineStepConfig,
+    DurableStepKind, DurableStepOutcome, DurableStepState, DurableTaskRequest, DurableTurnOutcome,
+    InlineStepConfig,
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{InvalidCallCode, QuarantineReason};
+use crate::catalog::{DeadlineCause, InvalidCallCode, QuarantineReason};
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::DeadlineScope;
@@ -138,21 +140,22 @@ fn starts_with_an_oversized_input() -> Vec<Refused> {
     ]
 }
 
-/// Calls of a step or a child whose deadline is before its start.
-fn starts_after_their_deadline() -> Vec<Refused> {
+/// Calls of a step or a child whose deadline has no length: no clock makes
+/// such a deadline a usable one.
+fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
     let too_early = InvalidCallCode::DeadlineNotAfterDueTime;
     vec![
         Refused::new(ContextCallName::StartStep, too_early, |ctx| {
             let mut request = echo_request();
-            request.deadline = Some(TaskSendDeadline::At {
-                instant: Utc::now() - chrono::Duration::hours(1),
+            request.deadline = Some(TaskSendDeadline::AfterDue {
+                duration: Duration::ZERO,
                 scope: DeadlineScope::BeforeFirstAttempt,
             });
             Box::pin(async move { heard(ctx.start_step(request).await) })
         }),
         Refused::new(ContextCallName::StartChild, too_early, |ctx| {
             let mut request = DurableChildRequest::new("dur.child", b"{}".to_vec());
-            request.deadline = WorkflowStartDeadline::At(Utc::now() - chrono::Duration::hours(1));
+            request.deadline = WorkflowStartDeadline::AfterDue(Duration::ZERO);
             Box::pin(async move { heard(ctx.start_child(request).await) })
         }),
     ]
@@ -277,9 +280,23 @@ async fn assert_quarantined_with_the_refused_call(
     refused: &Refused,
     body: &dyn DurableBody,
 ) {
-    let report = run_with(fx, &app(), body).await;
-    let call = refused.name.text();
     let code = refused.code.as_str();
+    assert_wake_up_quarantines_with(fx, run, (refused.name, code), body).await;
+    let call = refused.name.text();
+    let recorded = journal(fx, run).await;
+    assert!(recorded.is_empty(), "ctx.{call} ({code}): {recorded:?}");
+}
+
+/// Runs the next wake-up of `run`. It ends with a quarantine that names the
+/// refused call and the code of its refusal.
+async fn assert_wake_up_quarantines_with(
+    fx: &DurableFixture,
+    run: Uuid,
+    (name, code): (ContextCallName, &str),
+    body: &dyn DurableBody,
+) {
+    let report = run_with(fx, &app(), body).await;
+    let call = name.text();
     assert!(
         matches!(
             report.outcome,
@@ -297,8 +314,6 @@ async fn assert_quarantined_with_the_refused_call(
             && detail.contains(&format!("({code})")),
         "ctx.{call} ({code}): {detail}"
     );
-    let recorded = journal(fx, run).await;
-    assert!(recorded.is_empty(), "ctx.{call} ({code}): {recorded:?}");
 }
 
 /// Runs each call of `calls` in a body that hides its refusal. The run is
@@ -321,8 +336,8 @@ async fn a_hidden_refusal_of_an_oversized_step_input_quarantines_the_run() {
 }
 
 #[tokio::test]
-async fn a_hidden_refusal_of_a_deadline_before_the_start_quarantines_the_run() {
-    assert_each_quarantines_its_run(starts_after_their_deadline()).await;
+async fn a_hidden_refusal_of_a_deadline_of_zero_length_quarantines_the_run() {
+    assert_each_quarantines_its_run(starts_with_a_deadline_of_zero_length()).await;
 }
 
 #[tokio::test]
@@ -514,4 +529,182 @@ async fn a_call_that_leaves_its_step_number_without_a_record_quarantines_the_run
     );
     let recorded = journal(&fx, run).await;
     assert!(recorded.is_empty(), "{recorded:?}");
+}
+
+/// How often a body replies to the signal that it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replies {
+    Once,
+    Twice,
+}
+
+/// A body that takes a signal and replies to it. It hides the refusal of its
+/// second reply, reads the time, sleeps a minute and completes.
+fn replies_to_an_approval(replies: Replies) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            let approval = WaitMember::Signal(SignalArrival::Declared {
+                name: "approval".to_owned(),
+                match_key: SignalMatchKey::NoKey,
+            });
+            let answer = or_pend(ctx.wait_first(vec![approval], a_minute()).await).await?;
+            let WaitFirstAnswer::SignalReceived { signal, .. } = answer else {
+                panic!("the approval answers the wait: {answer:?}")
+            };
+            let _replied = ctx.reply(signal.clone(), b"\"first\"".to_vec()).await?;
+            match replies {
+                Replies::Once => {}
+                Replies::Twice => {
+                    let _hidden = ctx.reply(signal, b"\"second\"".to_vec()).await;
+                }
+            }
+            let _time = ctx.now().await;
+            let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+            or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// A second reply to one signal writes nothing, so the run is quarantined with
+/// the refused call at each replay, and code that replies once goes on after
+/// an unblock.
+#[tokio::test]
+async fn a_hidden_second_reply_quarantines_the_run_until_the_code_replies_once() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let twice = replies_to_an_approval(Replies::Twice);
+    let waits = run_with(&fx, &app(), &twice).await;
+    assert!(
+        matches!(waits.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        waits.outcome
+    );
+    send_approval(&fx, run).await;
+
+    let succeeded = DurableStepState::Succeeded.to_db_code();
+    let wait = (1, DurableStepKind::WaitFirst.to_db_code(), succeeded);
+    let first_reply = (2, DurableStepKind::SignalReply.to_db_code(), succeeded);
+    for _wake_up in 0..2 {
+        let refused = (ContextCallName::Reply, "SIGNAL_ALREADY_REPLIED");
+        assert_wake_up_quarantines_with(&fx, run, refused, &twice).await;
+        assert_eq!(journal(&fx, run).await, [wait, first_reply]);
+        unblock(&fx, run).await;
+    }
+
+    let once = replies_to_an_approval(Replies::Once);
+    let goes_on = run_with(&fx, &app(), &once).await;
+    assert!(
+        matches!(goes_on.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?} with {}",
+        goes_on.outcome,
+        fx.quarantine_text(run).await
+    );
+    advance_past_the_sleep(&fx).await;
+    let ends = run_with(&fx, &app(), &once).await;
+    assert!(
+        matches!(ends.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        ends.outcome,
+        fx.quarantine_text(run).await
+    );
+}
+
+/// A task step whose named deadline was an hour ago.
+fn late_echo() -> DurableTaskRequest {
+    let mut request = echo_request();
+    request.deadline = Some(TaskSendDeadline::At {
+        instant: Utc::now() - chrono::Duration::hours(1),
+        scope: DeadlineScope::BeforeFirstAttempt,
+    });
+    request
+}
+
+/// A body that starts a late step and reads its end, runs another late step,
+/// sleeps a minute and completes. `ends` gets the two ends of each wake-up.
+fn runs_two_late_steps(ends: Arc<Mutex<Vec<[DurableStepOutcome; 2]>>>) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let ends = Arc::clone(&ends);
+        Box::pin(async move {
+            let started = ctx.start_step(late_echo()).await?;
+            let of_the_started = or_pend(ctx.await_step(started).await).await?;
+            let of_the_run = or_pend(ctx.run_step(late_echo()).await).await?;
+            ends.lock()
+                .expect("the lock")
+                .push([of_the_started, of_the_run]);
+            let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+            or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
+/// The clock decides that a named deadline passed before the start of its step,
+/// so the call is not refused. The step ends failed with the cause that a graph
+/// node has for the same fact, no task run is written, and the replay reads the
+/// recorded end.
+#[tokio::test]
+async fn a_step_whose_named_deadline_passed_before_its_start_ends_failed_at_each_replay() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    let body = runs_two_late_steps(Arc::clone(&ends));
+    let first = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?} with {}",
+        first.outcome,
+        fx.quarantine_text(run).await
+    );
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &app(), &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?} with {}",
+        second.outcome,
+        fx.quarantine_text(run).await
+    );
+
+    let ends = ends.lock().expect("the lock").clone();
+    assert_eq!(ends.len(), 2, "one entry for each wake-up: {ends:?}");
+    assert_eq!(ends[0], ends[1], "the replay gives the recorded ends");
+    for end in &ends[0] {
+        assert!(
+            matches!(
+                end,
+                DurableStepOutcome::Failed {
+                    error_code,
+                    ended_at: Some(_),
+                    deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
+                    ..
+                } if error_code == "DEADLINE_PASSED_BEFORE_ATTEMPT"
+            ),
+            "{end:?}"
+        );
+    }
+    let failed = DurableStepState::Failed.to_db_code();
+    let task_step = DurableStepKind::QueuedTask.to_db_code();
+    let sleep = (
+        3,
+        DurableStepKind::Sleep.to_db_code(),
+        DurableStepState::Succeeded.to_db_code(),
+    );
+    assert_eq!(
+        journal(&fx, run).await,
+        [(1, task_step, failed), (2, task_step, failed), sleep]
+    );
+    assert_eq!(task_runs_of(&fx, run).await, 0);
+}
+
+/// The number of task runs of the steps of `run`.
+async fn task_runs_of(fx: &DurableFixture, run: Uuid) -> i64 {
+    fx.db
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("count the task runs")
+        .get(0)
 }

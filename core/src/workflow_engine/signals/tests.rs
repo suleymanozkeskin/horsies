@@ -1126,11 +1126,11 @@ async fn peer_replies(ctx: &mut DurableContext) -> Result<DurableBodyResult, Dur
         panic!("expected a signal, got {answer:?}")
     };
     ctx.reply(&signal, b"\"pong\"").await?;
-    let again = ctx.reply(&signal, b"\"late\"").await?;
-    assert!(matches!(
-        again,
-        crate::workflow_engine::durable::recorded_calls::RecordedReply::AlreadyReplied { .. }
-    ));
+    let again = ctx.reply(&signal, b"\"late\"").await;
+    assert!(
+        matches!(again, Err(DurableBodyError::Quarantine(_))),
+        "a second reply is refused: {again:?}"
+    );
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }
 
