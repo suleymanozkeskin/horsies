@@ -562,12 +562,7 @@ mod tests {
         assert_eq!(span.start_time, SystemTime::from(started_at));
         assert_eq!(span.end_time, SystemTime::from(ended_at));
         assert_eq!(span.status, Status::error("TASK_TIMEOUT"));
-        let attr = |key: &str| {
-            span.attributes
-                .iter()
-                .find(|kv| kv.key.as_str() == key)
-                .map(|kv| kv.value.as_str().into_owned())
-        };
+        let attr = |key: &str| attribute_of(span, key);
         assert_eq!(attr("horsies.task.name").as_deref(), Some("app.charge"));
         assert_eq!(attr("horsies.queue.name").as_deref(), Some("payments"));
         assert_eq!(attr("horsies.attempt").as_deref(), Some("2"));
