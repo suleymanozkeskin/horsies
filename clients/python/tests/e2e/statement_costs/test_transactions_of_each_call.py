@@ -125,10 +125,7 @@ CASES: Final = (
     Case('chain', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
     Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
-    Case(
-        'signals', Kind.SIGNAL_READ, 0, 'the load of the record can read every received signal of the segment',
-        'a replay reads each received signal of the segment in a transaction of its own, so the count grows',
-    ),
+    Case('signals', Kind.SIGNAL_READ, 0, 'the load of the record reads every received signal of the segment'),
 )
 OPERATIONS: Final = frozenset(case.operation for case in CASES) | {'idle'}
 

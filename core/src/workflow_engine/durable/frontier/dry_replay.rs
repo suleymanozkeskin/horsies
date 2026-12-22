@@ -395,7 +395,7 @@ async fn read_journal(
     let outcomes = load_active_segment_outcomes_in(
         tx,
         log,
-        &leaves.outcomes_leaf,
+        leaves,
         run.workflow_run_id,
         run.retention_class_id,
         row.segment_first_seq,

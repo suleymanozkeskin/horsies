@@ -95,9 +95,9 @@ use crate::workflow_engine::durable::registry_cache::DurableRegistryCache;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, compute_sleep_input_digest, decode_recorded_id,
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
-    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, PatchAtCursor,
+    encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeSignal, PatchAtCursor,
     RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
-    PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
+    StoredSignal, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
@@ -1683,7 +1683,7 @@ impl DurableContext {
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
                                 envelope: Some(env),
-                                signal_seq: None,
+                                signal: None,
                             }),
                             false,
                         ));
@@ -2147,7 +2147,7 @@ impl DurableContext {
                         error_code_id: Some(err_id),
                         error_code: Some(code.to_owned()),
                         envelope: Some(env),
-                        signal_seq: None,
+                        signal: None,
                     }),
                     false,
                 ));
@@ -2348,7 +2348,7 @@ impl DurableContext {
                                 error_code_id: Some(err_id),
                                 error_code: Some(code.to_owned()),
                                 envelope: Some(env),
-                                signal_seq: None,
+                                signal: None,
                             }),
                             false,
                         ));
@@ -3813,7 +3813,7 @@ impl DurableContext {
                         None
                     },
                     envelope: Some(envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(pub_out)
@@ -3963,7 +3963,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: None,
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4005,7 +4005,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: Some(error_code),
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -4053,7 +4053,7 @@ impl DurableContext {
                                 .to_owned(),
                         ),
                         envelope: Some(env),
-                        signal_seq: None,
+                        signal: None,
                     });
                     self.cursor.register_persisted_step(step_row, out_row);
                 }
@@ -4206,7 +4206,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: None,
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 Ok(DurableStepOutcome::Succeeded(plain_output))
@@ -4248,7 +4248,7 @@ impl DurableContext {
                     error_code_id: None,
                     error_code: Some(error_code),
                     envelope: Some(stored_envelope),
-                    signal_seq: None,
+                    signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
                 self.recorded_step_outcome(step_seq)
@@ -4851,7 +4851,7 @@ impl DurableContext {
             error_code_id: Some(error_code_id),
             error_code: Some(ended.code.to_owned()),
             envelope: Some(envelope),
-            signal_seq: None,
+            signal: None,
         };
         Ok((step, outcome))
     }
@@ -5017,7 +5017,7 @@ impl DurableContext {
                             error_code_id: None,
                             error_code: None,
                             envelope: Some(stored_bytes),
-                            signal_seq: None,
+                            signal: None,
                         },
                         DurableStepOutcome::Succeeded(plain_bytes.to_vec()),
                         false,
@@ -5083,7 +5083,7 @@ impl DurableContext {
                             error_code_id: Some(err_id),
                             error_code: Some(code.to_owned()),
                             envelope: Some(env),
-                            signal_seq: None,
+                            signal: None,
                         },
                         DurableStepOutcome::Failed {
                             error_code: code.to_owned(),
@@ -7210,21 +7210,52 @@ async fn load_active_segment_steps_in(
     Ok(out)
 }
 
+/// The signal of one loaded outcome row, with the values of its signal row
+/// when the join found it.
+fn outcome_signal_of(
+    row: &tokio_postgres::Row,
+    statement: &'static str,
+) -> Result<Option<OutcomeSignal>, BrokerError> {
+    let Some(signal_seq) = get_col::<Option<i64>>(row, statement, "signal_seq")? else {
+        return Ok(None);
+    };
+    let Some(name) = get_col::<Option<String>>(row, statement, "signal_name")? else {
+        return Ok(Some(OutcomeSignal::Named { signal_seq }));
+    };
+    Ok(Some(OutcomeSignal::Read(Box::new(StoredSignal {
+        signal_seq,
+        name,
+        payload: get_col(row, statement, "payload")?,
+        match_key_text: get_col(row, statement, "match_key_text")?,
+        match_key_digest: get_col(row, statement, "match_key_digest")?,
+        arrived_at: get_col(row, statement, "arrived_at")?,
+        dedup_digest: get_col(row, statement, "dedup_digest")?,
+    }))))
+}
+
+/// Loads the outcomes of the active segment, each with the signal that it
+/// names, in one statement.
 async fn load_active_segment_outcomes_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    outcomes_leaf: &str,
+    leaves: &LeafNames,
     workflow_run_id: Uuid,
     retention_class_id: i16,
     segment_first_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Vec<RecordedStepOutcomeRow>, BrokerError> {
+    let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
     let sql = format!(
         "SELECT \
              o.step_seq, o.outcome_kind, o.error_code_id, ec.code AS error_code, \
-             o.envelope, o.signal_seq \
+             o.envelope, o.signal_seq, n.name AS signal_name, s.payload, s.match_key_text, \
+             s.match_key_digest, s.arrived_at, s.dedup_digest \
          FROM horsies.{outcomes_leaf} o \
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = o.error_code_id \
+         LEFT JOIN horsies.{signals_leaf} s \
+           ON s.workflow_run_id = o.workflow_run_id AND s.signal_seq = o.signal_seq \
+          AND s.retention_class_id = o.retention_class_id \
+         LEFT JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
          WHERE o.workflow_run_id = $1 \
            AND o.retention_class_id = $2 \
            AND o.step_seq > $3 \
@@ -7257,7 +7288,7 @@ async fn load_active_segment_outcomes_in(
             error_code_id: get_col(row, "durable_load_active_segment_outcomes", "error_code_id")?,
             error_code: get_col(row, "durable_load_active_segment_outcomes", "error_code")?,
             envelope: get_col(row, "durable_load_active_segment_outcomes", "envelope")?,
-            signal_seq: get_col(row, "durable_load_active_segment_outcomes", "signal_seq")?,
+            signal: outcome_signal_of(row, "durable_load_active_segment_outcomes")?,
         });
     }
     Ok(out)
