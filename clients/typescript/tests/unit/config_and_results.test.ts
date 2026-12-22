@@ -270,7 +270,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(negativePoll.kind, "ERR");
-    assert.ok(negativePoll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
+    assert.ok(negativePoll.error.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO" && p.subject.text === "config appDatabases[0].relayWake.every"));
 
     const wideQueue = Queue("wide", { priority: 32_768 });
 
