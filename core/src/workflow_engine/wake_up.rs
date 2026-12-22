@@ -546,8 +546,9 @@ pub struct SuspendWakeUpRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub steps_recorded: i32,
-    /// Optional future timer (e.g., sleep / wait / run deadline). When `None`
-    /// and no inbox or ready steps exist, the entry is deleted.
+    /// The time at which the run is due again by itself: the end of a sleep, of a
+    /// wait or of a retry delay, or its end window. When `None` and no inbox or ready
+    /// steps exist, the entry is deleted.
     pub next_due_at: Option<DateTime<Utc>>,
     pub next_route_id: Option<i32>,
 }
@@ -1006,7 +1007,17 @@ pub async fn begin_wake_up(
     }
 }
 
-/// Cleanly suspends a begun wake-up (`ended_how = 1`).
+/// How a wake-up ends that leaves its run waiting, in both forms of a workflow: it
+/// is re-armed when it gives the due time of the next one, and suspended when only an
+/// event starts the next one. The deadline of the run is no such due time. Pure.
+pub(crate) const fn end_of_waiting_wake_up(next_due_at: Option<DateTime<Utc>>) -> SeatEndCode {
+    match next_due_at {
+        Some(_) => SeatEndCode::ReArmed,
+        None => SeatEndCode::Suspended,
+    }
+}
+
+/// Cleanly ends a begun wake-up whose run waits ([`end_of_waiting_wake_up`]).
 ///
 /// Resets `wake_up_crash_count = 0` while preserving `wake_up_suspect_count`
 /// and `wake_up_placement`. If an inbox item or ready step (in active state)
@@ -1025,7 +1036,7 @@ pub async fn suspend_wake_up(
         request.retention_class_id,
         request.worker_id,
         request.claim_generation,
-        SeatEndCode::Suspended,
+        end_of_waiting_wake_up(request.next_due_at),
         None,
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
@@ -1051,7 +1062,7 @@ pub(crate) async fn suspend_before_inline_retry(
         request.retention_class_id,
         request.worker_id,
         request.claim_generation,
-        SeatEndCode::Suspended,
+        end_of_waiting_wake_up(request.next_due_at),
         None,
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,

@@ -1046,9 +1046,9 @@ class SignalNotConsumedAtEndEvent:
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended (22 codes)."""
     SUSPENDED = "SUSPENDED"
-    """The body waited; the run suspends until its next wake-up."""
+    """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
     RE_ARMED = "RE_ARMED"
-    """The wake-up ended and the run is due again at once."""
+    """The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay."""
     YIELDED = "YIELDED"
     """The wake-up reached its slice and gave its seat to other work."""
     WORKFLOW_RUN_ENDED = "WORKFLOW_RUN_ENDED"

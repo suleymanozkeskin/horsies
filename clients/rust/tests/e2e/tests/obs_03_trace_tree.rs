@@ -360,7 +360,9 @@ async fn suspended_generation<W: WorkflowRef>(app: &Client, run: &W, what: &str)
                 })
                 .max_by_key(|(generation, _)| *generation);
             match last {
-                Some((generation, WakeUpEndCode::Suspended)) => Some(generation.to_string()),
+                Some((generation, WakeUpEndCode::Suspended | WakeUpEndCode::ReArmed)) => {
+                    Some(generation.to_string())
+                }
                 Some(_) | None => None,
             }
         },

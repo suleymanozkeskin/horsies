@@ -53,10 +53,10 @@ use crate::worker::executor::protocol::{
 };
 use crate::workflow_engine::durable::{LingerWait, LingerWindow, NextDue};
 use crate::workflow_engine::wake_up::{
-    rearm_wake_up, reconcile_lost_wake_up_reply, record_wake_up_crash_or_quarantine,
-    suspend_wake_up, yield_wake_up, LostReplyResolution, RearmWakeUpRequest, StepsRecorded,
-    SuspendWakeUpRequest, WakeUpCrashRecordRequest, WakeUpFailureKind, WakeUpPolicy,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
+    end_of_waiting_wake_up, rearm_wake_up, reconcile_lost_wake_up_reply,
+    record_wake_up_crash_or_quarantine, suspend_wake_up, yield_wake_up, LostReplyResolution,
+    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpCrashRecordRequest,
+    WakeUpFailureKind, WakeUpPolicy, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod body_hosting;
@@ -203,7 +203,8 @@ pub enum SuspendLinger {
 /// far, across the runs of its body: the host keeps the largest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WakeUpBodyDecision {
-    /// Clean suspend (`ended_how = 1`), committed now or after a linger.
+    /// The run waits: committed now or after a linger. `ended_how` is 2 with a due
+    /// time and 1 without one ([`end_of_waiting_wake_up`]).
     Suspend {
         steps_recorded: i32,
         next_due_at: Option<DateTime<Utc>>,
@@ -233,7 +234,7 @@ impl WakeUpBodyDecision {
     /// The seat end of a wake-up that ends with this decision. Pure.
     pub(crate) const fn seat_end(&self) -> SeatEndCode {
         match self {
-            Self::Suspend { .. } => SeatEndCode::Suspended,
+            Self::Suspend { next_due_at, .. } => end_of_waiting_wake_up(*next_due_at),
             Self::ReArm { .. } => SeatEndCode::ReArmed,
             Self::Yield { .. } => SeatEndCode::Yielded,
             Self::WorkflowRunEnded { .. } => SeatEndCode::WorkflowRunEnded,

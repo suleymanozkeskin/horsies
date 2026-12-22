@@ -1706,7 +1706,10 @@ pub struct SuspectGroup {
 /// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a
+    /// retry delay.
     ReArmed,
     Yielded,
     WorkflowRunEnded,

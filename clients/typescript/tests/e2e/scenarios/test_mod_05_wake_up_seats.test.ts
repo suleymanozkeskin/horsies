@@ -57,7 +57,7 @@ describe("MOD-05 the seat of a wake-up", () => {
 
           assert.deepEqual(
             wakeUps.map((wakeUp) => wakeUp.endedHow),
-            ["SUSPENDED", "WORKFLOW_RUN_ENDED"],
+            ["RE_ARMED", "WORKFLOW_RUN_ENDED"],
             JSON.stringify(wakeUps),
           );
           const pids = [end.value.first, end.value.second];

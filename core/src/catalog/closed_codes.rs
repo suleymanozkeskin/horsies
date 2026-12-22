@@ -1892,7 +1892,10 @@ impl_str_code_boilerplate!(EndedBy, "EndedBy");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SeatEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -2262,7 +2265,10 @@ impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,

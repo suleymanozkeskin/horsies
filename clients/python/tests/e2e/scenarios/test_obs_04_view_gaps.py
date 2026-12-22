@@ -278,7 +278,7 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
             second_id,
         )
         # guarantee: E04p
-        assert any(turn['ended_how'] == 'SUSPENDED' and turn['worker_id'] == first_id for turn in wake_ups), wake_ups
+        assert any(turn['ended_how'] in ('SUSPENDED', 'RE_ARMED') and turn['worker_id'] == first_id for turn in wake_ups), wake_ups
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
 

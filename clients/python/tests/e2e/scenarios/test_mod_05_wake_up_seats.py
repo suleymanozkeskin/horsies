@@ -61,7 +61,7 @@ async def test_mod_05_every_wake_up_runs_in_a_child_of_the_mode_that_its_functio
             assert isinstance(end, horsies.Completed), f'{mode}: {end}: {await describe_run(app, run)}'
             wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
             assert [wake_up.ended_how for wake_up in wake_ups] == [
-                horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED
+                horsies.WakeUpEndCode.RE_ARMED, horsies.WakeUpEndCode.WORKFLOW_RUN_ENDED
             ], wake_ups
             pids = [end.value.first.pid, end.value.second.pid]
             # guarantee: D62p
