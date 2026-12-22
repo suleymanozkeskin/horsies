@@ -37,8 +37,8 @@ use uuid::Uuid;
 use super::run::HostContext;
 use super::seats::{take_seat, CoreStopWatch};
 use super::wake_up_seat::{
-    give_signal, run_wake_up_turn, ChildWakeUpCore, TurnEnd, WakeUpDatabase, WakeUpKey, WakeUpSeat,
-    WAKE_UP_CONTROL_SIGNALS,
+    give_signal, run_wake_up_turn, tell_commits, ChildWakeUpCore, TurnEnd, WakeUpDatabase,
+    WakeUpKey, WakeUpSeat, WAKE_UP_CONTROL_SIGNALS,
 };
 use crate::worker::executor::protocol::{DispatchNumber, WakeUpFrame};
 use crate::worker::executor::wake_up_host::WakeUpControlSignal;
@@ -170,15 +170,19 @@ impl WakeUpOnSeat {
     /// its seat, then queues its end frame. A panic of its engine frees no
     /// seat and sends no frame: the child ends.
     async fn run(self, frame: WakeUpFrame, mut control: mpsc::Receiver<WakeUpControlSignal>) {
-        let end = run_wake_up_turn(
+        let turn = run_wake_up_turn(
             &self.core,
             &self.context.body_hosting,
             &self.context.code,
             frame,
             self.hosts.seat_kind.seat(self.dispatch),
             &mut control,
-        )
-        .await;
+        );
+        tokio::pin!(turn);
+        let end = tokio::select! {
+            end = &mut turn => end,
+            never = tell_commits(&self.core, &self.context.writer) => match never {},
+        };
         self.hosts.leave(self.key);
         match end {
             TurnEnd::Report(frame) => {

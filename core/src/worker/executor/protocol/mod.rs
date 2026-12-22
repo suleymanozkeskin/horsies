@@ -14,7 +14,12 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 22 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! Version 23 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 22, and adds the child frame `feed_written`, which has no member:
+//! a wake-up of the child committed, so the worker orders the feed soon. A
+//! peer of version 22 is refused at boot.
+//!
+//! Version 22 ([`PROTOCOL_VERSION`] before version 23) keeps the framing and the content of
 //! version 21, and adds:
 //!
 //! - The init frame carries `sends_and_starts`: `allowed` or `turned_off`, the
@@ -322,4 +327,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
