@@ -91,6 +91,7 @@ pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
         replies: leaves.replies_leaf.clone(),
         events: leaves.events_leaf.clone(),
         published: leaves.published_leaf.clone(),
+        wake_ups: leaves.wake_ups_leaf.clone(),
     }
 }
 

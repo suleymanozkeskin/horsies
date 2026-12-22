@@ -75,8 +75,23 @@ import {
   worker as surfaceReasonsWorker,
 } from "./programs/surface_reasons.ts";
 import { clusterWorker as surfaceCodesClusterWorker, environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
-import { METRICS_PORT_VARIABLE, program as observedMetricsProgram, profile as observedMetricsProfile, workerName as observedMetricsWorkerName } from "./programs/observed_metrics.ts";
-import { enableInfoLogs, program as observedLogsProgram, profile as observedLogsProfile, workerName as observedLogsWorkerName } from "./programs/observed_logs.ts";
+import {
+  METRICS_PORT_VARIABLE,
+  profile as observedMetricsProfile,
+  program as observedMetricsProgram,
+  receiverProfile as observedMetricsReceiverProfile,
+  receiverProgram as observedMetricsReceiverProgram,
+  receiverWorkerName as observedMetricsReceiverWorkerName,
+  workerName as observedMetricsWorkerName,
+} from "./programs/observed_metrics.ts";
+import {
+  enableInfoLogs,
+  heldProgram as observedLogsHeldProgram,
+  heldWorker as observedLogsHeldWorker,
+  profile as observedLogsProfile,
+  program as observedLogsProgram,
+  workerName as observedLogsWorkerName,
+} from "./programs/observed_logs.ts";
 import { APP_DATABASE_URL_VARIABLE, appDatabase as identityAppDatabase, program as appDatabaseIdentityProgram, profile as identityProfile, workerName as identityWorkerName } from "./programs/app_database_identity.ts";
 import { program as queueWakesProgram, worker as queueWakesWorker } from "./programs/queue_wakes.ts";
 import { program as importsProgram, workerName as importsWorkerName, workerProfile as importsWorkerProfile } from "./programs/imports.ts";
@@ -673,21 +688,35 @@ function build(locator: string): Built {
     }
 
     case "observed_metrics": {
-      const prog = observedMetricsProgram();
       const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
 
-      definitions = prog.definitions;
+      telemetry = port === undefined ? {} : { metricsPort: port };
+
+      if (mode === "isolated") {
+        definitions = observedMetricsReceiverProgram().definitions;
+        profile = observedMetricsReceiverProfile();
+        workerName = observedMetricsReceiverWorkerName();
+        break;
+      }
+
+      definitions = observedMetricsProgram().definitions;
       profile = observedMetricsProfile();
       workerName = observedMetricsWorkerName();
-      telemetry = port === undefined ? {} : { metricsPort: port };
       break;
     }
 
     case "observed_logs": {
-      const prog = observedLogsProgram();
-
       enableInfoLogs();
-      definitions = prog.definitions;
+
+      if (mode === "isolated") {
+        return {
+          definitions: observedLogsHeldProgram().definitions,
+          worker: observedLogsHeldWorker(),
+          telemetry: { logs: "JSON" },
+        };
+      }
+
+      definitions = observedLogsProgram().definitions;
       profile = observedLogsProfile();
       workerName = observedLogsWorkerName();
       telemetry = { logs: "JSON" };

@@ -26,6 +26,7 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use super::{WorkerCoordinator, WorkerCoordinatorError};
+use crate::telemetry::logged_step::LoggedStep;
 use crate::worker::held_claims::ClaimKey;
 use crate::worker::recovery::{
     read_begun_attempts_of_runs, DeadWorkerBegunAttempt, DeadWorkerEntryReleaser,
@@ -72,10 +73,13 @@ impl WorkerCoordinator {
             return Ok(0);
         }
         for entry in &begun {
+            let step = LoggedStep::of_claim(entry.workflow_run_id);
             tracing::error!(
                 task_run_id = %entry.task_run_id,
                 attempt = i64::from(entry.attempt),
-                claim_generation = entry.claim_generation,
+                workflow_run_id = step.run_field(),
+                step_seq = step.seq_field(),
+                attempt_claim_generation = entry.claim_generation,
                 "the worker began an attempt of task run {} and lost sight of it; it sends the \
                  end of the attempt as lost with its worker",
                 entry.task_run_id

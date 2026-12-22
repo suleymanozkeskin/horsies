@@ -64,6 +64,20 @@ RETRY_SPECS: Final[dict[PaletteTask, RetrySpec]] = {
     'gen_hook_task': RetrySpec(1, 0, NO_TRIGGER),
 }
 
+# Design 1.2: the delay before a retry of a task with `delay_units` 0. It stays inside the window (`SETTLE_STEP_SECONDS`).
+FAST_RETRY_SECONDS: Final[int] = 1
+EXPONENTIAL_RETRY_SECONDS_MAXIMUM: Final[int] = 4
+EXPONENTIAL_TASK: Final[PaletteTask] = 'gen_task_exponential'
+
+
+def fast_retry_seconds(task: PaletteTask, failed_attempt: int) -> int:
+    """The delay between the end of attempt `failed_attempt` and the next attempt of a task with `delay_units` 0: fixed, or
+    doubled after each attempt up to the maximum for the exponential task."""
+    if task == EXPONENTIAL_TASK:
+        return min(FAST_RETRY_SECONDS * 2 ** (failed_attempt - 1), EXPONENTIAL_RETRY_SECONDS_MAXIMUM)
+    return FAST_RETRY_SECONDS
+
+
 # Which palette tasks each step kind may call.
 QUEUED_TASKS: Final[tuple[PaletteTask, ...]] = (
     'gen_task_none',

@@ -12,6 +12,8 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
+
 use axum::extract::{Path, RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -19,43 +21,50 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::{
-    list_task_runs, read_task_run_attempts, read_task_run_detail, read_task_run_published_values,
-    TaskReadError,
+    list_task_runs, read_task_run_attempts, read_task_run_detail, TaskReadError,
 };
+use crate::broker::ops::workflow_view::{read_workflow_view, StepFacts, WorkflowViewBounds};
+use crate::broker::published_values::{list_task_published_values, TaskPublishedValueList};
 use crate::broker::queue_pauses::{list_paused_queues, PausedQueueInfo, QueuePauseError};
 use crate::broker::run_limits::read_run_limit_facts;
 use crate::broker::schedules::{
     list_schedules, ScheduleError, ScheduleFiringState, ScheduleListCursor,
     ScheduleListPageRequest, ScheduleOwner,
 };
-use crate::broker::workflow_history::read_history_sources;
 use crate::broker::workflow_reads::{
-    list_workflow_runs, read_graph_shape, read_workflow_run, read_workflow_steps,
-    GraphShapeReadOutcome, WorkflowAbsenceReason, WorkflowListCursor, WorkflowListPageRequest,
-    WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation, WorkflowStepRecord,
-    WorkflowStepsReadOutcome,
+    list_workflow_runs, read_graph_shape, read_workflow_run, GraphShapeReadOutcome,
+    WorkflowAbsenceReason, WorkflowListCursor, WorkflowListPageRequest, WorkflowReadError,
+    WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::{
     PageRequestError, TaskAbsenceReason, TaskListCursor, TaskListPageRequest, TaskReadOutcome,
 };
 use crate::core::task::TaskRunOrigin;
+use crate::core::value_codec::CodecRoot;
 use crate::workflow_engine::quarantine::list::{
-    list_quarantined_runs, QuarantinedRunCursor, QuarantinedRunListRequest, ReasonFilter,
-    VersionFilter,
+    first_quarantined_of, list_quarantined_runs, QuarantinedRunCursor, QuarantinedRunListRequest,
+    ReasonFilter, VersionFilter,
 };
 
-use super::app::WebState;
-use super::codec::WebPresenceCodec;
+use super::app::{open_pools_of, WebState};
+use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
+use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
 use super::view::{
-    graph_nodes, quarantine_page, segment_fill_warning, task_page, workflow_page, PageView,
-    PublishedValueView, QuarantineEntryView, RunLimitView, ScheduleView, TaskDetailView,
-    TaskRunView, WakeUpTurnView, WorkflowDetailView, WorkflowRunView, WAKE_UP_TURNS_MAXIMUM,
+    graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, step_views,
+    task_page, workflow_page, PageView, QuarantineEntryView, RunLimitView, ScheduleView,
+    TaskDetailView, TaskRunView, WorkflowDetailView, WorkflowRunView, NEWEST_ROWS_MAXIMUM,
 };
 use super::worker_facts::list_run_limit_names;
 
 const LOG: StatementLog = StatementLog::Off;
+
+/// How much of a workflow run one detail holds.
+const DETAIL_BOUNDS: WorkflowViewBounds = WorkflowViewBounds {
+    newest_rows: NEWEST_ROWS_MAXIMUM,
+    published_value_bytes: SHOWN_VALUE_STORED_BYTES,
+};
 
 /// The query parameters of each list route, in declaration order.
 const TASK_LIST_PARAMETERS: &[&str] = &["size", "after", "task_name", "origin", "live_only"];
@@ -148,6 +157,18 @@ pub(crate) fn workflow_read_error(error: &WorkflowReadError) -> ApiError {
     }
 }
 
+/// What a read of the workflow run `run_id` found, or the answer for a read
+/// that failed and for a run that is absent.
+fn found_run<T>(
+    run_id: Uuid,
+    read: Result<WorkflowReadOutcome<T>, WorkflowReadError>,
+) -> Result<T, ApiError> {
+    match read.map_err(|error| workflow_read_error(&error))? {
+        WorkflowReadOutcome::Found(found) => Ok(found),
+        WorkflowReadOutcome::Absent(reason) => Err(workflow_absence(run_id, reason)),
+    }
+}
+
 pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
     name: &str,
     raw: &str,
@@ -199,9 +220,10 @@ async fn task_detail(
     Path(raw_id): Path<String>,
 ) -> Result<Json<TaskDetailView>, ApiError> {
     let task_run_id = parse_run_id(&raw_id)?;
-    let pools = state.open().await?;
+    let connected = state.connect().await?;
+    let pools = open_pools_of(&connected)?;
     let pool = pools.main();
-    let codec = WebPresenceCodec;
+    let codec = RunDetailCodec::new(Arc::clone(connected.codec()));
     let detail = match read_task_run_detail(pool, LOG, task_run_id, None, Some(&codec), None)
         .await
         .map_err(|error| task_read_error(&error))?
@@ -220,18 +242,22 @@ async fn task_detail(
                 return Err(task_absence(task_run_id, reason))
             }
         };
-    let published_values =
-        match read_task_run_published_values(pool, LOG, task_run_id, class, Some(&codec), None)
+    let published =
+        list_task_published_values(pool, LOG, task_run_id, class, SHOWN_VALUE_STORED_BYTES)
             .await
-            .map_err(|error| task_read_error(&error))?
-        {
-            TaskReadOutcome::Found(read) => {
-                read.values.iter().map(PublishedValueView::from).collect()
-            }
-            TaskReadOutcome::Absent { reason, .. } => {
-                return Err(task_absence(task_run_id, reason))
-            }
-        };
+            .map_err(|error| ApiError::from_broker("published values", &error))?;
+    let published_values = match published {
+        TaskPublishedValueList::Listed(values) => {
+            published_value_views(&values, connected.codec().as_ref())
+        }
+        // The run had its leaf in the reads above, so retention dropped it.
+        TaskPublishedValueList::MissingLeaf { .. } => {
+            return Err(task_absence(
+                task_run_id,
+                TaskAbsenceReason::RunDroppedByRetention,
+            ))
+        }
+    };
     Ok(Json(TaskDetailView {
         run: TaskRunView::from(&detail),
         attempts,
@@ -298,53 +324,20 @@ async fn list_workflows(
     Ok(Json(workflow_page(&page, cursor)))
 }
 
-/// The first open child step of `steps` whose child run is quarantined.
+/// The child run of the first open child step of `steps` whose child run is
+/// quarantined: one read for all of them.
 async fn quarantined_child(
     pool: &crate::db::CorePool,
-    steps: &[WorkflowStepRecord],
-    codec: &WebPresenceCodec,
+    steps: &[StepFacts],
 ) -> Result<Option<Uuid>, ApiError> {
-    for step in steps {
-        if step.state.is_terminal() {
-            continue;
-        }
-        let Some(child_id) = step.child_workflow_run_id else {
-            continue;
-        };
-        let read = read_workflow_run(pool, LOG, child_id, None, Some(codec))
-            .await
-            .map_err(|error| workflow_read_error(&error))?;
-        if let WorkflowReadOutcome::Found(child) = read {
-            if child.run.state.is_quarantined() {
-                return Ok(Some(child_id));
-            }
-        }
-    }
-    Ok(None)
-}
-
-/// The wake-up turns of a run, at most one page, and whether the page cut.
-async fn wake_up_turns(
-    pool: &crate::db::CorePool,
-    location: WorkflowRunLocation,
-) -> Result<(Vec<WakeUpTurnView>, bool), ApiError> {
-    let rows = read_history_sources(pool, LOG, location, None, WAKE_UP_TURNS_MAXIMUM)
-        .await
-        .map_err(|error| workflow_read_error(&error))?;
-    let rows = match rows {
-        WorkflowReadOutcome::Found(rows) => rows,
-        WorkflowReadOutcome::Absent(reason) => {
-            return Err(workflow_absence(location.workflow_run_id, reason))
-        }
-    };
-    let truncated = rows.wake_ups.len() > WAKE_UP_TURNS_MAXIMUM;
-    let wake_ups = rows
-        .wake_ups
+    let open_children: Vec<Uuid> = steps
         .iter()
-        .take(WAKE_UP_TURNS_MAXIMUM)
-        .map(WakeUpTurnView::from)
+        .filter(|step| !step.state.is_terminal())
+        .filter_map(|step| step.child_workflow_run_id)
         .collect();
-    Ok((wake_ups, truncated))
+    first_quarantined_of(pool, LOG, &open_children)
+        .await
+        .map_err(|error| ApiError::from_broker("quarantined child read", &error))
 }
 
 async fn workflow_detail(
@@ -352,51 +345,52 @@ async fn workflow_detail(
     Path(raw_id): Path<String>,
 ) -> Result<Json<WorkflowDetailView>, ApiError> {
     let run_id = parse_run_id(&raw_id)?;
-    let pools = state.open().await?;
+    let connected = state.connect().await?;
+    let pools = open_pools_of(&connected)?;
     let pool = pools.main();
-    let codec = WebPresenceCodec;
-    let detail = match read_workflow_run(pool, LOG, run_id, None, Some(&codec))
-        .await
-        .map_err(|error| workflow_read_error(&error))?
-    {
-        WorkflowReadOutcome::Found(detail) => detail,
-        WorkflowReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
+    let codec = RunDetailCodec::new(Arc::clone(connected.codec()));
+    let detail = found_run(
+        run_id,
+        read_workflow_run(pool, LOG, run_id, None, Some(&codec)).await,
+    )?;
+    let location = WorkflowRunLocation {
+        workflow_run_id: run_id,
+        retention_class_id: detail.run.retention_class_id,
     };
-    let class = Some(detail.run.retention_class_id);
-    let step_records = match read_workflow_steps(pool, LOG, run_id, class, Some(&codec))
+    let root = CodecRoot::workflow_run(detail.run.root_workflow_run_id);
+    let parts = found_run(
+        run_id,
+        read_workflow_view(pool, LOG, location, root, DETAIL_BOUNDS).await,
+    )?;
+    let shape = match read_graph_shape(pool, LOG, run_id, Some(location.retention_class_id))
         .await
         .map_err(|error| workflow_read_error(&error))?
     {
-        WorkflowStepsReadOutcome::Found(steps) => steps,
-        WorkflowStepsReadOutcome::GraphNotBuiltYet => Vec::new(),
-        WorkflowStepsReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
-    };
-    let graph = match read_graph_shape(pool, LOG, run_id, class)
-        .await
-        .map_err(|error| workflow_read_error(&error))?
-    {
-        GraphShapeReadOutcome::Found(shape) => Some(graph_nodes(&shape)),
+        GraphShapeReadOutcome::Found(shape) => Some(shape),
         GraphShapeReadOutcome::GraphNotBuiltYet | GraphShapeReadOutcome::NotAGraphWorkflow => None,
         GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
-    let (wake_ups, wake_ups_truncated) = wake_up_turns(
-        pool,
-        WorkflowRunLocation {
-            workflow_run_id: run_id,
-            retention_class_id: detail.run.retention_class_id,
-        },
-    )
-    .await?;
-    let child = quarantined_child(pool, &step_records, &codec).await?;
+    let child = quarantined_child(pool, &parts.steps).await?;
     let mut run = WorkflowRunView::from(&detail);
-    run.wait_summary = child.map(|id| format!("waiting on a quarantined child run {id}"));
-    run.segment_fill_warning = segment_fill_warning(&detail, &step_records, &state.segment_limits);
+    run.wait_summary = child
+        .map(quarantined_child_wait)
+        .transpose()
+        .map_err(|error| ApiError::stored_row("child run id", &error))?;
+    run.segment_fill_warning = segment_fill_warning(&detail, &parts.steps, &state.segment_limits);
     Ok(Json(WorkflowDetailView {
         run,
-        steps: step_records.iter().map(Into::into).collect(),
-        graph,
-        wake_ups,
-        wake_ups_truncated,
+        steps: step_views(&parts.steps, shape.as_ref()),
+        graph: shape.as_ref().map(graph_nodes),
+        open_waits: parts.open_waits.iter().map(Into::into).collect(),
+        signals: parts.signals.rows.iter().map(Into::into).collect(),
+        signals_truncated: parts.signals.older_left_out,
+        published_values: published_value_views(
+            &parts.published_values,
+            connected.codec().as_ref(),
+        ),
+        end_hooks: parts.run_hooks.iter().map(Into::into).collect(),
+        wake_ups: parts.wake_ups.rows.iter().map(Into::into).collect(),
+        wake_ups_truncated: parts.wake_ups.older_left_out,
     }))
 }
 
@@ -590,9 +584,9 @@ async fn list_data_schedules(
 
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct PausedQueueView {
-    queue_name: String,
+    pub(super) queue_name: String,
     #[serde(serialize_with = "super::time_text::utc")]
-    paused_at: chrono::DateTime<chrono::Utc>,
+    pub(super) paused_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl From<&PausedQueueInfo> for PausedQueueView {

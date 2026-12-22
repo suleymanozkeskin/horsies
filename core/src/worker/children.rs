@@ -601,9 +601,10 @@ impl ChildrenView {
     }
 
     /// What the worker snapshot reads from the slots: the seats of each kind
-    /// and those out of service, the down slots, and the child processes. A
-    /// slot with no child (booting, retiring or down) has no child fact of
-    /// its own; a killed child whose exit is not seen keeps one.
+    /// and those out of service, the down slots, and the child processes,
+    /// each with its occupants. A slot with no child (booting, retiring or
+    /// down) has no child fact of its own; a killed child whose exit is not
+    /// seen keeps one.
     pub fn board_facts(&self) -> BoardFacts {
         let now = SnapshotClock::now();
         let mut facts = BoardFacts::default();
@@ -693,7 +694,8 @@ pub struct BoardFacts {
 /// its own facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SnapshotChild {
-    /// It serves its slot with `runs` occupants.
+    /// It serves its slot with `runs` occupants; none of them is stuck, for a
+    /// child with a stuck occupant drains.
     Serving { runs: u32 },
     /// It is closed and its `runs` occupants are finishing: no drain clock.
     Closing { runs: u32 },
@@ -1051,10 +1053,13 @@ impl WorkerChildren {
         let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
             Ok(route) => route,
             Err(unserved) => {
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
-                    trace_id = task.trace_id.log_field(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "{unserved}; the attempt goes back to the queue"
                 );
                 return Submitted::NotDispatched(NotRunCause::NoChildOfItsKind);
