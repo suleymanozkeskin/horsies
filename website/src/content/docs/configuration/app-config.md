@@ -57,7 +57,7 @@ AsyncHorsies.create(
 
 ## The Value Codec
 
-`ValueCodec` has two methods, `encode(data: bytes, context: CodecContext) -> bytes` and `decode(data: bytes, context: CodecContext) -> bytes | None`. `context.role` is the kind of the value (`INPUT`, `OUTPUT`, `ERROR_DATA`, `SIGNAL_PAYLOAD`, `REPLY`, `PUBLISHED_VALUE`, `RECORDED_VALUE`, `OUTPUT_CHUNK`, `STORED_SCHEDULE_INPUT`, `KEY_TEXT`, `MATCH_KEY_TEXT`). `context.root` names the tree that owns the value (a task run, a workflow run, a schedule or a held call), so that one key per tree can protect it.
+`ValueCodec` has two methods, `encode(data: bytes, context: CodecContext) -> bytes` and `decode(data: bytes, context: CodecContext) -> bytes | None`. `context.role` is the kind of the value (`INPUT`, `OUTPUT`, `ERROR_DATA`, `SIGNAL_PAYLOAD`, `REPLY`, `PUBLISHED_VALUE`, `RECORDED_VALUE`, `OUTPUT_CHUNK`, `STORED_SCHEDULE_INPUT`, `KEY_TEXT`, `MATCH_KEY_TEXT`). `context.root` names the tree that owns the value (a task run, a workflow run, a schedule or a held call), so that one key per tree can protect it. `context.root.to_text()` is the same text in every client: a run id (`tr_...`, `wr_...`), `sc_` and the UUID of a schedule, or `hc_` and the UUID of a held call. A codec can store it as a key id.
 
 - A codec that raises gives `DeployError` with `VALUE_CODEC_REFUSED`.
 - `decode` that returns `None` means that the key of the value was destroyed. The reader gets `ValueErased`.

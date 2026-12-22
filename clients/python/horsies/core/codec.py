@@ -94,7 +94,7 @@ from horsies._runs import (
 )
 
 if TYPE_CHECKING:
-    from horsies._app import CodecContext, ValueCodec
+    from horsies._app import CodecContext, CodecRoot, ValueCodec
 
 _END_SUBJECT: Final[ReasonSubject] = ReasonSubject(call=CallName.WAIT, target=None)
 """The subject of a run end that a wait or a body reads. `app.step` gives its own."""
@@ -3346,6 +3346,28 @@ def extract_signal_reply_type(sig_cls: type[object]) -> object:
     return Never
 
 
+def _codec_root_of_text(text: str) -> CodecRoot:
+    """The root that `text`, which the core gives, names. A text of no known kind is a defect: a codec that takes its key by
+    the root would take the key of another tree."""
+    from horsies._app import HELD_CALL_ROOT_PREFIX, SCHEDULE_ROOT_PREFIX, CodecHeldCallRoot, CodecScheduleRoot
+
+    kind, separator, rest = text.partition('_')
+    match kind + separator:
+        case 'tr_':
+            run = TaskRunId.parse(text)
+        case 'wr_':
+            run = WorkflowRunId.parse(text)
+        case prefix if prefix == SCHEDULE_ROOT_PREFIX:
+            return CodecScheduleRoot(uuid.UUID(rest))
+        case prefix if prefix == HELD_CALL_ROOT_PREFIX:
+            return CodecHeldCallRoot(uuid.UUID(rest))
+        case _:
+            raise HorsiesDefect('ValueCodec', f'the codec root {text!r} of the core names no run, no schedule and no held call')
+    if isinstance(run, Err):
+        raise HorsiesDefect('ValueCodec', f'the codec root {text!r} of the core is no run id: {run.error}')
+    return run.value
+
+
 class ValueCodecBridgeAdapter:
     """Adapts a v9 `ValueCodec` object to `bridge/src/value_codec.rs` (`dict` context protocol)."""
 
@@ -3357,32 +3379,10 @@ class ValueCodecBridgeAdapter:
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; both are converted with `str` and parsed into closed types.
     def _build_context(self, raw_ctx: dict[str, object]) -> CodecContext:
-        from horsies._app import CodecContext, CodecHeldCallRoot, CodecRole, CodecScheduleRoot
+        from horsies._app import CodecContext, CodecRole
 
         role = CodecRole(str(raw_ctx['role']))
-        raw_root = str(raw_ctx['root'])
-        root: TaskRunId | WorkflowRunId | CodecScheduleRoot | CodecHeldCallRoot
-        if raw_root.startswith('tr_'):
-            parsed_task = TaskRunId.parse(raw_root)
-            if not isinstance(parsed_task, Ok):
-                raise HorsiesDefect('codec.root', f'the core sent an invalid TaskRunId codec root {raw_root!r}')
-            root = parsed_task.value
-        elif raw_root.startswith('wr_'):
-            parsed_wf = WorkflowRunId.parse(raw_root)
-            if not isinstance(parsed_wf, Ok):
-                raise HorsiesDefect('codec.root', f'the core sent an invalid WorkflowRunId codec root {raw_root!r}')
-            root = parsed_wf.value
-        elif raw_root.startswith('sc_'):
-            root = CodecScheduleRoot(uuid.UUID(raw_root[3:]))
-        elif raw_root.startswith('hc_'):
-            root = CodecHeldCallRoot(uuid.UUID(raw_root[3:]))
-        else:
-            root_uuid = uuid.UUID(raw_root)
-            if role is CodecRole.STORED_SCHEDULE_INPUT:
-                root = CodecScheduleRoot(root_uuid)
-            else:
-                root = WorkflowRunId._from_uuid(root_uuid)
-        return CodecContext(role=role, root=root)
+        return CodecContext(role=role, root=_codec_root_of_text(str(raw_ctx['root'])))
 
     # SAFETY: the dict is the codec context that `bridge/src/value_codec.rs` builds with the fixed keys `role` and `root`; `_build_context` parses it.
     def encode(self, data: bytes, raw_ctx: dict[str, object]) -> bytes:

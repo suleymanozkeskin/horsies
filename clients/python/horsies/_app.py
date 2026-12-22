@@ -496,6 +496,13 @@ class CodecRole(Enum):
     MATCH_KEY_TEXT = 'MATCH_KEY_TEXT'
 
 
+SCHEDULE_ROOT_PREFIX: Final[str] = 'sc_'
+"""The text of a codec root of a schedule begins with this, as `CodecRoot::to_text` of the core writes it."""
+
+HELD_CALL_ROOT_PREFIX: Final[str] = 'hc_'
+"""The text of a codec root of a held call begins with this, as `CodecRoot::to_text` of the core writes it."""
+
+
 @final
 @dataclass(frozen=True)
 class CodecScheduleRoot:
@@ -504,7 +511,7 @@ class CodecScheduleRoot:
     id: UUID
 
     def to_text(self) -> str:
-        return f'sch_{self.id}'
+        return f'{SCHEDULE_ROOT_PREFIX}{self.id}'
 
 
 @final
@@ -515,7 +522,7 @@ class CodecHeldCallRoot:
     id: UUID
 
     def to_text(self) -> str:
-        return f'call_{self.id}'
+        return f'{HELD_CALL_ROOT_PREFIX}{self.id}'
 
 
 """The root of the tree whose key protects a value."""

@@ -917,7 +917,7 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     role: str, raw_root: str, expected_root_type: type[object]
 ) -> None:
     """`ValueCodecBridgeAdapter` decodes every core `CodecRoot` text form and propagates erasure (`None`)."""
-    seen_roots: list[object] = []
+    seen_roots: list[horsies.CodecRoot] = []
 
     class _CapturingCodec:
         def encode(self, data: bytes, context: CodecContext) -> bytes:
@@ -935,10 +935,20 @@ def test_codec_value_codec_bridge_adapter_round_trip_and_erasure(
     assert wire == b'}1:"a"{'
     assert adapter.decode(wire, ctx_dict) == b'{"a":1}'
     assert len(seen_roots) == 2
-    assert all(isinstance(r, expected_root_type) for r in seen_roots)
+    assert all(isinstance(root, expected_root_type) for root in seen_roots)
+    # A codec can store the text of the root as a key id, and the three clients share this text.
+    assert [root.to_text() for root in seen_roots] == [raw_root, raw_root]
 
     erasing = ValueCodecBridgeAdapter(_ErasingCodec())
     assert erasing.decode(b'{"a":1}', ctx_dict) is None
+
+
+@pytest.mark.parametrize('raw_root', [str(_SAMPLE_UUID), f'xx_{_SAMPLE_UUID}', ''], ids=['no_kind', 'unknown_kind', 'empty'])
+def test_a_codec_root_of_no_known_kind_is_a_defect(raw_root: str) -> None:
+    # SAFETY: the bridge adapter takes the codec context as the `dict[str, object]` that the extension passes
+    context: dict[str, object] = {'role': 'INPUT', 'root': raw_root}
+    with pytest.raises(HorsiesDefect, match='names no run, no schedule and no held call'):
+        ValueCodecBridgeAdapter(_ErasingCodec()).decode(b'1', context)
 
 
 @pytest.mark.parametrize(
