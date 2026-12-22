@@ -78,11 +78,9 @@ const WAKE_UP_WAIT: Duration = Duration::from_secs(20);
 
 /// The code of an app with no task and no step body.
 fn hosted_without_steps() -> HostedCode {
-    HostedCode {
-        code: Arc::new(AppCode::of_tasks(crate::core::TaskRegistry::new())),
-        database_app: super::database_step_app_database(),
-        ids: crate::client::IdClock::Wall,
-    }
+    HostedCode::of_test(Arc::new(
+        AppCode::of_tasks(crate::core::TaskRegistry::new()),
+    ))
 }
 
 async fn run_hosted(
@@ -877,9 +875,6 @@ async fn arm_one_shot_step_serialization_failure(fx: &DurableFixture) {
 async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next_wake_up_completes()
 {
     use crate::db::{RefusalCause, StatementFailure};
-    use crate::workflow_engine::wake_up::{
-        rearm_wake_up, RearmWakeUpRequest, WakeUpReleaseOutcome,
-    };
 
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
@@ -921,23 +916,7 @@ async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next
         "SQLSTATE 40001 must classify as retryable: {first_err:?}"
     );
 
-    let rearmed = rearm_wake_up(
-        &fx.pool,
-        StatementLog::Off,
-        &RearmWakeUpRequest {
-            workflow_run_id: first_begun.workflow_run_id,
-            retention_class_id: first_begun.retention_class_id,
-            worker_id: fx.ids.worker_id,
-            claim_generation: first_begun.claim_generation,
-            steps_recorded: 0,
-            next_due_at: chrono::Utc::now() - chrono::Duration::seconds(1),
-            next_route_id: None,
-        },
-    )
-    .await
-    .expect("rearm after transient db error");
-    assert_eq!(rearmed, WakeUpReleaseOutcome::Released);
-
+    rearm_after_a_failure(&fx, &first_begun).await;
     let second = run_hosted(&fx, &begin(&fx).await, &body).await;
     assert!(
         matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
@@ -945,6 +924,103 @@ async fn a_retryable_server_error_on_a_context_call_seals_for_retry_and_the_next
         second.outcome
     );
     assert_eq!(journal(&fx, run).await.len(), 1);
+}
+
+/// A body that catches the failure of a call and goes on: the wake-up is over,
+/// so its later calls record nothing and give the same failure again. The step
+/// of the failed call has no record, so a record after it would be a hole that
+/// no replay matches. The next wake-up makes the calls again and completes.
+#[tokio::test]
+async fn a_call_after_a_failure_that_ends_the_wake_up_records_nothing_and_gives_the_failure_again()
+{
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    arm_one_shot_step_serialization_failure(&fx).await;
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let replies = Arc::clone(&replies);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let replies = Arc::clone(&replies);
+            Box::pin(async move {
+                let charge = ctx.record(|| b"\"charge\"".to_vec()).await;
+                let refund = ctx.record(|| b"\"refund\"".to_vec()).await;
+                let rolled = ctx.new_segment(b"{}".to_vec(), None);
+                replies.lock().expect("the lock").push(
+                    [charge.err(), refund.err(), rolled.err()].map(|error| {
+                        error.map_or_else(|| "answered".to_owned(), |error| format!("{error:?}"))
+                    }),
+                );
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+
+    let first_begun = begin(&fx).await;
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let failed = run_hosted_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first_begun,
+        &options,
+        hosted_without_steps(),
+        &body,
+    )
+    .await
+    .expect_err("the wake-up ends with the failure of the first call");
+    assert!(is_transient_wake_up_db_error(&failed), "{failed:?}");
+    let recorded = journal(&fx, run).await;
+    assert!(
+        recorded.is_empty(),
+        "the call after the failure recorded nothing: {recorded:?}"
+    );
+
+    rearm_after_a_failure(&fx, &first_begun).await;
+    let second = run_hosted(&fx, &begin(&fx).await, &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        second.outcome
+    );
+    assert_eq!(
+        journal(&fx, run)
+            .await
+            .iter()
+            .map(|step| step.0)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+
+    let replies = replies.lock().expect("the lock");
+    let [charge, refund, rolled] = &replies[0];
+    assert!(charge.contains("DatabaseFailureOfCall"), "{charge}");
+    assert_eq!(charge, refund, "the later call gives the failure again");
+    assert_eq!(charge, rolled, "new_segment gives the failure again");
+    assert_eq!(replies[1], ["answered", "answered", "answered"]);
+}
+
+/// Makes the wake-up entry of `begun` due again, as the worker does after a
+/// wake-up that a database failure ended.
+async fn rearm_after_a_failure(fx: &DurableFixture, begun: &BegunWakeUp) {
+    use crate::workflow_engine::wake_up::{
+        rearm_wake_up, RearmWakeUpRequest, WakeUpReleaseOutcome,
+    };
+
+    let rearmed = rearm_wake_up(
+        &fx.pool,
+        StatementLog::Off,
+        &RearmWakeUpRequest {
+            workflow_run_id: begun.workflow_run_id,
+            retention_class_id: begun.retention_class_id,
+            worker_id: fx.ids.worker_id,
+            claim_generation: begun.claim_generation,
+            steps_recorded: 0,
+            next_due_at: chrono::Utc::now() - chrono::Duration::seconds(1),
+            next_route_id: None,
+        },
+    )
+    .await
+    .expect("rearm after a database failure");
+    assert_eq!(rearmed, WakeUpReleaseOutcome::Released);
 }
 
 /// Settling a body end a second time on a context whose ending failure was
