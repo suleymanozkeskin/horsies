@@ -111,7 +111,7 @@ impl From<&LimitedRun> for PublicLimitedRun {
         Self {
             summary: PublicRunSummary::from(&run.summary),
             key_digest: run.key_digest,
-            standing: run.standing,
+            standing: run.standing.without_time(),
         }
     }
 }

@@ -12,6 +12,7 @@ use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
 };
+use crate::web::started_by::StartedByView;
 use crate::web::time_text::{task_run_text, workflow_run_text, RunIdView};
 use crate::web::view::{
     AttemptStatusView, AttemptView, EndedRunView, LifecycleView, LiveAttemptView, PageView,
@@ -31,6 +32,12 @@ fn waiting_entry() -> TaskEntryView {
         task_run_id: run_id(1),
         retention_class_id: 1,
         task_name: "send_invoice".to_owned(),
+        queue_name: Some("default".to_owned()),
+        attempt: Some(1),
+        worker_id: None,
+        claimed_at: None,
+        began_at: None,
+        error_code: None,
         origin: TaskRunOrigin::Send,
         priority: 50,
         max_attempts: 3,
@@ -47,6 +54,11 @@ fn waiting_entry() -> TaskEntryView {
 fn failed_rerun_entry() -> TaskEntryView {
     TaskEntryView {
         task_run_id: run_id(2),
+        attempt: Some(3),
+        worker_id: Some(7),
+        claimed_at: Some(at_second(80)),
+        began_at: Some(at_second(81)),
+        error_code: Some("CARD_DECLINED".to_owned()),
         origin: TaskRunOrigin::Rerun,
         deadline: None,
         state: TaskRunStateCode::Ended,
@@ -194,7 +206,10 @@ fn step_task_run(lifecycle: LifecycleView) -> TaskRunView {
         origin: TaskRunOrigin::WorkflowStep,
         workflow_run_id: Some(run_id(10)),
         step_seq: Some(2),
-        sent_by_workflow_run_id: None,
+        started_by: StartedByView::WorkflowRun {
+            run_id: run_id(10),
+            step_seq: Some(2),
+        },
         rerun_of_task_run_id: None,
         rerun_root_task_run_id: None,
         trace_id: Some(run_id(90)),
@@ -212,7 +227,7 @@ fn plain_task_run(lifecycle: LifecycleView) -> TaskRunView {
         origin: TaskRunOrigin::Rerun,
         workflow_run_id: None,
         step_seq: None,
-        sent_by_workflow_run_id: Some(run_id(11)),
+        started_by: StartedByView::None,
         rerun_of_task_run_id: Some(run_id(2)),
         rerun_root_task_run_id: Some(run_id(2)),
         trace_id: None,
@@ -289,7 +304,10 @@ fn limit_runs() -> LimitRunsView {
             LimitedRunView {
                 run: listed_quarantined_run(),
                 key_digest: run_id(80),
-                standing: StandingView::HoldsPlace { place: 1 },
+                standing: StandingView::HoldsPlace {
+                    place: 1,
+                    taken_at: at_second(5),
+                },
                 line: Some("limit place held by a quarantined run"),
             },
             LimitedRunView {
