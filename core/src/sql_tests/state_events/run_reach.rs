@@ -13,7 +13,9 @@
 use std::collections::BTreeSet;
 
 use super::run_starts::RunWalk;
-use super::run_table::{run_table, Body, Entry, OpenRun, RunState, StepAttempt, Timer, Told};
+use super::run_table::{
+    run_table, Body, Entry, OpenRun, OwnStep, RunState, StepAttempt, Timer, Told,
+};
 use super::standing::{Ending, EndsAs, RunningSteps, Standing};
 use super::walk::reached;
 
@@ -25,12 +27,13 @@ const ENTRIES: [Entry; 5] = [
     Entry::Begun,
 ];
 
-const BODIES: [Body; 11] = [
+const BODIES: [Body; 12] = [
     Body::GoesOn,
     Body::StartsLater,
     Body::WaitsForSignal,
     Body::WaitsForTime,
-    Body::WaitsForInlineRetry,
+    Body::WaitsForRetry(OwnStep::Inline),
+    Body::WaitsForRetry(OwnStep::Database),
     Body::WaitsForStep(StepAttempt::Queued),
     Body::WaitsForStep(StepAttempt::RetriesLater),
     Body::WaitsForStep(StepAttempt::Running),
@@ -102,7 +105,7 @@ fn why_never(run: OpenRun) -> Option<&'static str> {
         Body::GoesOn => why_never_goes_on(run),
         Body::StartsLater => why_never_starts_later(run),
         Body::WaitsForSignal | Body::WaitsForTime => why_never_waits(run),
-        Body::WaitsForInlineRetry => why_never_waits_for_an_inline_retry(run),
+        Body::WaitsForRetry(_) => why_never_waits_for_a_retry(run),
         Body::WaitsForStep(attempt) => why_never_waits_for_a_step(run, attempt),
     })
 }
@@ -142,7 +145,7 @@ fn why_never_waits(run: OpenRun) -> Option<&'static str> {
     }
 }
 
-fn why_never_waits_for_an_inline_retry(run: OpenRun) -> Option<&'static str> {
+fn why_never_waits_for_a_retry(run: OpenRun) -> Option<&'static str> {
     match (run.standing, run.entry) {
         (Standing::Active, Entry::Absent) => Some("the time of the retry wakes an active run"),
         (Standing::Paused, Entry::Later) => Some("a paused run runs no retry of its code"),

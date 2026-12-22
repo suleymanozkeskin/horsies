@@ -137,7 +137,7 @@ fn record_of(body: Body, recorded: i64) -> Result<Record, String> {
         Body::WaitsForSignal => Ok(Record::OpenWait),
         other @ (Body::StartsLater
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry
+        | Body::WaitsForRetry(_)
         | Body::WaitsForStep(_)) => Err(format!("no code of the walk stands at {other:?}")),
     }
 }

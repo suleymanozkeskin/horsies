@@ -11,12 +11,14 @@
 
 use std::sync::Arc;
 
-use super::run_table::Does;
+use super::run_table::{Does, OwnStep};
 use super::run_world::{AWAITED_SIGNAL, A_WHILE, SIGNAL_LIMIT};
 use crate::broker::core_rows::StatementLog;
+use crate::client::IdClock;
 use crate::db::CorePool;
 use crate::workflow_engine::durable::waits::{SignalArrival, WaitMember, WaitUntil};
 use crate::workflow_engine::durable::{
+    database_step_app_database, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepTarget,
     DurableBodyError, DurableBodyResult, DurableContext, DurableSleepRequest, DurableTaskRequest,
     InlineStepBodyError, InlineStepConfig, StepRetry,
 };
@@ -29,6 +31,8 @@ use crate::workflow_engine::signals::SignalMatchKey;
 pub(super) const STEP_TASK: &str = "t.a";
 /// The task of the inline step.
 const INLINE_TASK: &str = "t.b";
+/// The task of the database step.
+pub(super) const DATABASE_TASK: &str = "walk.database";
 /// A declared error of the test definitions.
 const DECLARED_ERROR: &str = "USER_ERR";
 
@@ -62,13 +66,14 @@ pub(super) async fn run_body(
         .expect("the command that comes in the turn");
     }
     for &call in &body.calls {
-        recorded_call(ctx, call, InlineAttempt::Completes).await?;
+        recorded_call(ctx, &body.pool, call, AttemptOfOwnStep::Completes).await?;
     }
     match body.does {
-        Does::WaitForSignal | Does::Sleep | Does::RunStep | Does::RunFlakyInlineStep => {
-            recorded_call(ctx, body.does, InlineAttempt::Fails).await?;
+        Does::WaitForSignal | Does::Sleep | Does::RunStep | Does::RunFlakyStep(_) => {
+            recorded_call(ctx, &body.pool, body.does, AttemptOfOwnStep::Fails).await?;
             panic!("{:?} has its answer at once", body.does)
         }
+        Does::NewSegment => ctx.new_segment(b"null".to_vec(), None),
         Does::Yield => Ok(DurableBodyResult::Yield),
         Does::Return => Ok(DurableBodyResult::Completed(b"null".to_vec())),
         Does::ReturnError => Ok(DurableBodyResult::Failed {
@@ -83,9 +88,9 @@ pub(super) async fn run_body(
     }
 }
 
-/// What the next attempt of an inline step does, when one runs.
+/// What the next attempt of a step that the wake-up runs itself does, when one runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InlineAttempt {
+enum AttemptOfOwnStep {
     Completes,
     Fails,
 }
@@ -93,8 +98,9 @@ enum InlineAttempt {
 /// Makes one call that the journal records, or replays it.
 async fn recorded_call(
     ctx: &mut DurableContext,
+    pool: &Arc<CorePool>,
     call: Does,
-    attempt: InlineAttempt,
+    attempt: AttemptOfOwnStep,
 ) -> Result<(), DurableBodyError> {
     match call {
         Does::WaitForSignal => {
@@ -112,33 +118,75 @@ async fn recorded_call(
                 .await?;
             let _outcome = ctx.await_step(step)?;
         }
-        Does::RunFlakyInlineStep => {
-            let config = InlineStepConfig {
-                retry: StepRetry::from_stored_options(&retries_after_a_while()),
-                ..InlineStepConfig::default()
-            };
-            let _outcome = ctx
-                .inline_step(INLINE_TASK, b"1".to_vec(), config, &[], move |_input| {
-                    let end = end_of_inline_attempt(attempt);
-                    async move { end }
-                })
-                .await?;
-        }
-        Does::Yield | Does::Return | Does::ReturnError | Does::Raise => {
+        Does::RunFlakyStep(OwnStep::Inline) => run_the_inline_step(ctx, attempt).await?,
+        Does::RunFlakyStep(OwnStep::Database) => run_the_database_step(ctx, pool, attempt).await?,
+        Does::NewSegment | Does::Yield | Does::Return | Does::ReturnError | Does::Raise => {
             panic!("the journal records no {call:?}")
         }
     }
     Ok(())
 }
 
-fn end_of_inline_attempt(attempt: InlineAttempt) -> Result<Vec<u8>, InlineStepBodyError> {
+async fn run_the_inline_step(
+    ctx: &mut DurableContext,
+    attempt: AttemptOfOwnStep,
+) -> Result<(), DurableBodyError> {
+    let config = InlineStepConfig {
+        retry: StepRetry::from_stored_options(&retries_after_a_while()),
+        ..InlineStepConfig::default()
+    };
+    let _outcome = ctx
+        .inline_step(INLINE_TASK, b"1".to_vec(), config, &[], move |_input| {
+            let end = end_of_inline_attempt(attempt);
+            async move { end }
+        })
+        .await?;
+    Ok(())
+}
+
+async fn run_the_database_step(
+    ctx: &mut DurableContext,
+    pool: &Arc<CorePool>,
+    attempt: AttemptOfOwnStep,
+) -> Result<(), DurableBodyError> {
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(pool),
+        app_database: database_step_app_database(),
+        ids: IdClock::Wall,
+    };
+    let config = DatabaseStepConfig {
+        retry: StepRetry::from_stored_options(&retries_after_a_while()),
+        ..DatabaseStepConfig::default()
+    };
+    let input = b"1".to_vec();
+    let _outcome = ctx
+        .database_step(&target, DATABASE_TASK, input, config, &[], move |_step| {
+            let end = end_of_database_attempt(attempt);
+            Box::pin(async move { end })
+        })
+        .await?;
+    Ok(())
+}
+
+fn end_of_inline_attempt(attempt: AttemptOfOwnStep) -> Result<Vec<u8>, InlineStepBodyError> {
     match attempt {
-        InlineAttempt::Completes => Ok(b"1".to_vec()),
-        InlineAttempt::Fails => Err(InlineStepBodyError::Declared {
+        AttemptOfOwnStep::Completes => Ok(b"1".to_vec()),
+        AttemptOfOwnStep::Fails => Err(InlineStepBodyError::Declared {
             error_code: DECLARED_ERROR.to_owned(),
             error_message: None,
             error_data: None,
             retryable: true,
+        }),
+    }
+}
+
+fn end_of_database_attempt(attempt: AttemptOfOwnStep) -> Result<Vec<u8>, DatabaseStepBodyError> {
+    match attempt {
+        AttemptOfOwnStep::Completes => Ok(b"1".to_vec()),
+        AttemptOfOwnStep::Fails => Err(DatabaseStepBodyError::Declared {
+            error_code: DECLARED_ERROR.to_owned(),
+            error_message: None,
+            error_data: None,
         }),
     }
 }

@@ -324,6 +324,8 @@ fn answer_of_the_run(answer: RunAnswer) -> LimitAnswer {
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall
+        | RunAnswer::SegmentBegun
+        | RunAnswer::PausedAtNewSegment
         | RunAnswer::Draining
         | RunAnswer::ReturnedCompleted
         | RunAnswer::ReturnedFailed

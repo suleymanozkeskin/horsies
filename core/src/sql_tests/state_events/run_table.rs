@@ -68,9 +68,9 @@ pub(super) enum Body {
     /// The time limit of the wait is far away: longer than each walk.
     WaitsForSignal,
     WaitsForTime,
-    /// The first attempt of an inline step failed, and the time of its retry has
-    /// not come.
-    WaitsForInlineRetry,
+    /// The first attempt of a step that the wake-up runs itself failed, and the time
+    /// of its retry has not come.
+    WaitsForRetry(OwnStep),
     /// A wait for a queued step has no time limit.
     WaitsForStep(StepAttempt),
 }
@@ -126,15 +126,25 @@ pub(super) enum RunState {
 // The events and their answers
 // ---------------------------------------------------------------------------
 
+/// A step that the wake-up runs itself. No worker claims it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum OwnStep {
+    Inline,
+    /// A step in a transaction of the database of horsies.
+    Database,
+}
+
 /// What the code of the body does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Does {
     WaitForSignal,
     Sleep,
     RunStep,
-    /// Runs an inline step whose first attempt fails and whose second one, half
-    /// an hour later, completes.
-    RunFlakyInlineStep,
+    /// Runs a step whose first attempt fails and whose second one, half an hour
+    /// later, completes.
+    RunFlakyStep(OwnStep),
+    /// Starts the next segment of the record of the run.
+    NewSegment,
     Yield,
     Return,
     ReturnError,
@@ -175,6 +185,8 @@ pub(super) enum RunEvent {
     Crash,
     /// The process of the wake-up dies, and the crash limit is reached.
     CrashAtLimit,
+    /// No child process took the wake-up, so its worker gives it back.
+    NoChildProcess,
     /// The worker that holds the wake-up and the running step is lost, and
     /// another worker takes its work back.
     WorkerLost,
@@ -223,6 +235,8 @@ pub(super) enum RunAnswer {
     Suspended,
     Yielded,
     PausedAtCall,
+    SegmentBegun,
+    PausedAtNewSegment,
     Draining,
     ReturnedCompleted,
     /// The run ended failed or expired.
@@ -248,11 +262,13 @@ pub(super) enum RunAnswer {
 pub(super) type Row = Gives<RunState, RunAnswer>;
 
 /// What a body of the walk does.
-pub(super) const DOES: [Does; 8] = [
+pub(super) const DOES: [Does; 10] = [
     Does::WaitForSignal,
     Does::Sleep,
     Does::RunStep,
-    Does::RunFlakyInlineStep,
+    Does::RunFlakyStep(OwnStep::Inline),
+    Does::RunFlakyStep(OwnStep::Database),
+    Does::NewSegment,
     Does::Yield,
     Does::Return,
     Does::ReturnError,
@@ -289,7 +305,9 @@ fn ended_run(event: RunEvent) -> RunAnswer {
         | RunEvent::TurnMeets(..)
         | RunEvent::LateTurn => RunAnswer::LostClaim,
         // The end deleted the entry.
-        RunEvent::Crash | RunEvent::CrashAtLimit => RunAnswer::NothingToRelease,
+        RunEvent::Crash | RunEvent::CrashAtLimit | RunEvent::NoChildProcess => {
+            RunAnswer::NothingToRelease
+        }
         RunEvent::WorkerLost => RunAnswer::WorkerReaped,
         RunEvent::StepBegins => RunAnswer::NoStepDue,
         RunEvent::StepEnds | RunEvent::StepFails => RunAnswer::StepLostClaim,
@@ -337,6 +355,7 @@ fn open_run(run: OpenRun, event: RunEvent) -> Row {
         },
         RunEvent::Crash => crash(run, CrashLimit::NotReached),
         RunEvent::CrashAtLimit => crash(run, CrashLimit::Reached),
+        RunEvent::NoChildProcess => given_back(run),
         RunEvent::WorkerLost => worker_lost(run),
         RunEvent::StepBegins => step_begins(run),
         RunEvent::StepEnds => step_ends(run),
@@ -472,7 +491,7 @@ impl OpenRun {
                 Body::GoesOn
                 | Body::WaitsForSignal
                 | Body::WaitsForTime
-                | Body::WaitsForInlineRetry
+                | Body::WaitsForRetry(_)
                 | Body::WaitsForStep(_) => self.with_a_due_wake_up(),
             },
             Standing::Ending(_) => match self.body {
@@ -481,7 +500,7 @@ impl OpenRun {
                 Body::GoesOn
                 | Body::WaitsForSignal
                 | Body::WaitsForTime
-                | Body::WaitsForInlineRetry
+                | Body::WaitsForRetry(_)
                 | Body::WaitsForStep(_) => self.with_a_due_wake_up(),
             },
         }
@@ -534,7 +553,7 @@ const fn told_to_cancel(run: OpenRun) -> OpenRun {
                     body @ (Body::GoesOn
                     | Body::WaitsForSignal
                     | Body::WaitsForTime
-                    | Body::WaitsForInlineRetry
+                    | Body::WaitsForRetry(_)
                     | Body::WaitsForStep(_)) => body,
                 };
                 run.with_told(Told::Cancel)
@@ -602,7 +621,7 @@ fn given_signal(run: OpenRun) -> Row {
             Body::GoesOn
             | Body::StartsLater
             | Body::WaitsForTime
-            | Body::WaitsForInlineRetry
+            | Body::WaitsForRetry(_)
             | Body::WaitsForStep(_) => gives(RunAnswer::SignalBuffered, run.woken()),
         },
         Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => {
@@ -659,7 +678,7 @@ fn active_turn(run: OpenRun, does: Does) -> Row {
         Body::GoesOn => goes_on(run, does),
         // No wake-up of such a run is due before its start time.
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
-        Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
+        Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForRetry(_) => {
             gives(RunAnswer::Suspended, run.sleeps_until_its_time())
         }
         Body::WaitsForStep(attempt) => gives(
@@ -676,7 +695,8 @@ fn goes_on(run: OpenRun, does: Does) -> Row {
         Does::WaitForSignal => new_call(run, Body::WaitsForSignal),
         Does::Sleep => new_call(run, Body::WaitsForTime),
         Does::RunStep => new_call(run, Body::WaitsForStep(StepAttempt::Queued)),
-        Does::RunFlakyInlineStep => new_call(run, Body::WaitsForInlineRetry),
+        Does::RunFlakyStep(step) => new_call(run, Body::WaitsForRetry(step)),
+        Does::NewSegment => gives(RunAnswer::SegmentBegun, run.with_entry(Entry::Due)),
         Does::Yield => gives(RunAnswer::Yielded, run.with_entry(Entry::Due)),
         Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
         Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
@@ -698,7 +718,7 @@ fn new_call(run: OpenRun, waits_at: Body) -> Row {
             Body::GoesOn | Body::StartsLater | Body::WaitsForStep(_) => {
                 run.with_body(waits_at).sleeps()
             }
-            Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
+            Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForRetry(_) => {
                 run.with_body(waits_at).sleeps_until_its_time()
             }
         },
@@ -707,11 +727,11 @@ fn new_call(run: OpenRun, waits_at: Body) -> Row {
 }
 
 /// A paused run runs none of its code (R34p, R35p): its wake-up parks the step
-/// that waits for a worker, and keeps the timer of a wait. The retry of an inline
-/// step is code of the run, so its time wakes no paused run.
+/// that waits for a worker, and keeps the timer of a wait. The retry of a step that
+/// the wake-up runs itself is code of the run, so its time wakes no paused run.
 fn paused_turn(run: OpenRun) -> Row {
     let next = match run.body {
-        Body::GoesOn | Body::WaitsForInlineRetry => run.sleeps(),
+        Body::GoesOn | Body::WaitsForRetry(_) => run.sleeps(),
         Body::StartsLater | Body::WaitsForSignal | Body::WaitsForTime => {
             run.sleeps_until_its_time()
         }
@@ -756,7 +776,7 @@ fn drain(run: OpenRun, ending: Ending) -> Row {
         | Body::StartsLater
         | Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry
+        | Body::WaitsForRetry(_)
         | Body::WaitsForStep(
             StepAttempt::Queued
             | StepAttempt::RetriesLater
@@ -815,13 +835,13 @@ fn cancelled_in_the_turn(run: OpenRun, ending: Ending, does: Does) -> Row {
     match run.body {
         Body::GoesOn => match does {
             Does::Yield => gives(RunAnswer::Yielded, wakes_again),
-            Does::WaitForSignal | Does::Sleep | Does::RunStep | Does::RunFlakyInlineStep => {
+            Does::WaitForSignal | Does::Sleep | Does::RunStep | Does::RunFlakyStep(_) => {
                 gives(RunAnswer::Suspended, wakes_again)
             }
-            Does::Return | Does::ReturnError | Does::Raise => drain(run, ending),
+            Does::NewSegment | Does::Return | Does::ReturnError | Does::Raise => drain(run, ending),
         },
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
-        Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForInlineRetry => {
+        Body::WaitsForSignal | Body::WaitsForTime | Body::WaitsForRetry(_) => {
             gives(RunAnswer::Suspended, wakes_again)
         }
         Body::WaitsForStep(attempt) => gives(
@@ -842,17 +862,18 @@ fn paused_in_the_turn(run: OpenRun, does: Does) -> Row {
             }
             Does::Sleep => gives(RunAnswer::Suspended, paused.with_body(Body::WaitsForTime)),
             Does::Yield => gives(RunAnswer::Yielded, paused),
-            // Nothing of the step or of the quarantine is written.
-            Does::RunStep | Does::RunFlakyInlineStep | Does::Raise => {
+            // Nothing of the step, of the segment or of the quarantine is written.
+            Does::RunStep | Does::RunFlakyStep(_) | Does::Raise => {
                 gives(RunAnswer::PausedAtCall, paused)
             }
+            Does::NewSegment => gives(RunAnswer::PausedAtNewSegment, paused),
             Does::Return => ends(RunAnswer::ReturnedCompleted, End::Completed),
             Does::ReturnError => ends(RunAnswer::ReturnedFailed, End::Failed),
         },
         Body::StartsLater => gives(RunAnswer::LostClaim, run),
         Body::WaitsForSignal | Body::WaitsForTime => gives(RunAnswer::Suspended, paused),
-        // The next attempt of the inline step is new work.
-        Body::WaitsForInlineRetry => gives(RunAnswer::PausedAtCall, paused),
+        // The next attempt of the step is new work.
+        Body::WaitsForRetry(_) => gives(RunAnswer::PausedAtCall, paused),
         Body::WaitsForStep(attempt) => gives(
             RunAnswer::Suspended,
             paused.with_body(Body::WaitsForStep(unparked(attempt))),
@@ -885,6 +906,16 @@ fn crash(run: OpenRun, limit: CrashLimit) -> Row {
             RunAnswer::ReleaseQuarantined,
             stopped_by_the_crash_limit(run),
         ),
+    }
+}
+
+/// `horsies_release_unreached_wake_up`: the wake-up counts for nothing, and it is due
+/// again.
+fn given_back(run: OpenRun) -> Row {
+    match run.entry {
+        Entry::Absent => gives(RunAnswer::NothingToRelease, run),
+        Entry::Due | Entry::Later => gives(RunAnswer::LostClaim, run),
+        Entry::Claimed | Entry::Begun => gives(RunAnswer::Released, run.with_entry(Entry::Due)),
     }
 }
 
@@ -933,7 +964,7 @@ fn worker_lost(run: OpenRun) -> Row {
         | Body::StartsLater
         | Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry => released,
+        | Body::WaitsForRetry(_) => released,
     };
     gives(RunAnswer::WorkerReaped, next)
 }
@@ -969,7 +1000,7 @@ fn step_begins(run: OpenRun) -> Row {
         | Body::StartsLater
         | Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry => gives(RunAnswer::NoStepDue, run),
+        | Body::WaitsForRetry(_) => gives(RunAnswer::NoStepDue, run),
     }
 }
 
@@ -993,7 +1024,7 @@ fn step_ends(run: OpenRun) -> Row {
         | Body::StartsLater
         | Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry => gives(RunAnswer::StepLostClaim, run),
+        | Body::WaitsForRetry(_) => gives(RunAnswer::StepLostClaim, run),
     }
 }
 
@@ -1027,7 +1058,7 @@ fn step_fails(run: OpenRun) -> Row {
         | Body::StartsLater
         | Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry => step_ends(run),
+        | Body::WaitsForRetry(_) => step_ends(run),
     }
 }
 
@@ -1044,14 +1075,14 @@ const fn after_an_hour(run: OpenRun) -> OpenRun {
             | Body::StartsLater
             | Body::WaitsForSignal
             | Body::WaitsForTime
-            | Body::WaitsForInlineRetry
+            | Body::WaitsForRetry(_)
             | Body::WaitsForStep(_),
             Timer::NotSet | Timer::Ahead(_) | Timer::Passed(_),
         ) => Entry::Due,
         (entry @ (Entry::Absent | Entry::Due | Entry::Claimed | Entry::Begun), _, _) => entry,
     };
     let body = match run.body {
-        Body::StartsLater | Body::WaitsForTime | Body::WaitsForInlineRetry => Body::GoesOn,
+        Body::StartsLater | Body::WaitsForTime | Body::WaitsForRetry(_) => Body::GoesOn,
         Body::WaitsForStep(attempt) => Body::WaitsForStep(attempt_after_an_hour(attempt)),
         body @ (Body::GoesOn | Body::WaitsForSignal) => body,
     };

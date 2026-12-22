@@ -148,6 +148,7 @@ fn events_of_a_run_with_no_timer() -> Vec<RunEvent> {
         RunEvent::LateTurn,
         RunEvent::Crash,
         RunEvent::CrashAtLimit,
+        RunEvent::NoChildProcess,
         RunEvent::WorkerLost,
         RunEvent::StepBegins,
         RunEvent::StepEnds,

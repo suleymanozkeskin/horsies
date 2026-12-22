@@ -14,7 +14,9 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use super::graph_table::Stage;
-use super::run_table::{Body, Entry, OpenRun, RunState, StepAttempt, TimedEnd, Timer, Told};
+use super::run_table::{
+    Body, Entry, OpenRun, OwnStep, RunState, StepAttempt, TimedEnd, Timer, Told,
+};
 use super::run_world::{end_of, ends_as_of, RunWorld};
 use super::standing::{Ending, RunningSteps, Standing};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
@@ -317,10 +319,14 @@ fn body_of(row: &Row) -> Result<Body, String> {
         }
         // 1: the queued task.
         Some(1) => step_of(row),
-        // 2: the inline task, between two attempts.
+        // 2 and 3: the inline step and the database step, between two attempts.
         Some(2) => Ok(or_goes_on(
             still_waits("its_retry_is_due"),
-            Body::WaitsForInlineRetry,
+            Body::WaitsForRetry(OwnStep::Inline),
+        )),
+        Some(3) => Ok(or_goes_on(
+            still_waits("its_retry_is_due"),
+            Body::WaitsForRetry(OwnStep::Database),
         )),
         // 5: the sleep.
         Some(5) => Ok(or_goes_on(

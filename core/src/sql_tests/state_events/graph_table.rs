@@ -127,7 +127,7 @@ const fn stage_after(before: Stage, run: OpenRun) -> Stage {
         Body::GoesOn | Body::StartsLater => before,
         Body::WaitsForSignal
         | Body::WaitsForTime
-        | Body::WaitsForInlineRetry
+        | Body::WaitsForRetry(_)
         | Body::WaitsForStep(_) => Stage::Built,
     }
 }
@@ -159,6 +159,8 @@ const fn answer_of_a_graph(answer: RunAnswer) -> RunAnswer {
         | RunAnswer::Suspended
         | RunAnswer::Yielded
         | RunAnswer::PausedAtCall
+        | RunAnswer::SegmentBegun
+        | RunAnswer::PausedAtNewSegment
         | RunAnswer::ReturnedCompleted
         | RunAnswer::ReturnedFailed
         | RunAnswer::ReturnedCancelled
@@ -247,7 +249,7 @@ const EVERY_WALK: [RunEvent; 11] = [
     RunEvent::HourPasses,
 ];
 
-const COMMANDS_WALK: [RunEvent; 9] = [
+const COMMANDS_WALK: [RunEvent; 10] = [
     RunEvent::Command(Command::Cancel(RunningSteps::Stop)),
     RunEvent::Command(Command::Fail(RunningSteps::Finish)),
     RunEvent::Command(Command::Fail(RunningSteps::Stop)),
@@ -255,6 +257,7 @@ const COMMANDS_WALK: [RunEvent; 9] = [
     RunEvent::LateBegin,
     RunEvent::LateTurn,
     RunEvent::Crash,
+    RunEvent::NoChildProcess,
     RunEvent::WorkerLost,
     RunEvent::StepFails,
 ];

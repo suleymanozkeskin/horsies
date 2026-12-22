@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::attempt_worker::{AttemptWorker, RETRIED_CODE};
 use super::graph_turn::{register_graph, GraphOfTheWalk};
-use super::run_body::{run_body, BodyOfOneTurn, STEP_TASK};
+use super::run_body::{run_body, BodyOfOneTurn, DATABASE_TASK, STEP_TASK};
 use super::run_starts::RunStart;
 use super::run_step::RunningStep;
 use super::run_table::{Does, ParentCommand, RunAnswer, RunEvent};
@@ -57,9 +57,9 @@ use crate::workflow_engine::signals::{
 };
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue};
 use crate::workflow_engine::wake_up::{
-    begin_wake_up, record_wake_up_crash_or_quarantine, BeginWakeUpOutcome, BeginWakeUpRequest,
-    BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind,
-    WakeUpReleaseOutcome,
+    begin_wake_up, record_wake_up_crash_or_quarantine, release_unreached_wake_up,
+    BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 
 /// The version of each workflow that a run starts with.
@@ -195,7 +195,9 @@ pub(super) struct RunWorld {
 impl RunWorld {
     pub(super) async fn new(limit: LimitOfTheWalk) -> Self {
         let retries = retrying_task_options(STEP_ATTEMPTS, &[RETRIED_CODE]);
-        let mut config = HarnessConfig::default().with_task_options(STEP_TASK, retries);
+        let mut config = HarnessConfig::default()
+            .with_task_options(STEP_TASK, retries)
+            .with_database_step_task(DATABASE_TASK);
         config.error_codes.push(RETRIED_CODE.to_owned());
         let config = match limit {
             LimitOfTheWalk::NoLimit => config,
@@ -355,6 +357,7 @@ impl RunWorld {
             }
             RunEvent::Crash => self.crash(subject, FAR_CRASH_LIMIT).await,
             RunEvent::CrashAtLimit => self.crash(subject, FIRST_CRASH_LIMIT).await,
+            RunEvent::NoChildProcess => self.give_the_wake_up_back(subject).await,
             RunEvent::WorkerLost => {
                 self.lose_the_worker().await;
                 subject.wake_up = HeldWakeUp::Nothing;
@@ -643,13 +646,18 @@ impl RunWorld {
         ))
         .await
         .expect("the turn");
-        if self.recorded_steps(subject.run).await > recorded {
-            subject.calls.push(does);
+        let answer = answer_of_turn(&report.outcome);
+        let recorded_a_call = self.recorded_steps(subject.run).await > recorded;
+        match (answer, recorded_a_call) {
+            // The code of the new segment replays nothing of the segments before.
+            (RunAnswer::SegmentBegun, _) => subject.calls.clear(),
+            (_, true) => subject.calls.push(does),
+            (_, false) => {}
         }
         if begun.claim_generation != GONE_GENERATION {
             subject.gave_its_wake_up_back();
         }
-        answer_of_turn(&report.outcome)
+        answer
     }
 
     /// The turn of the begun wake-up with code whose first call is not the recorded
@@ -687,22 +695,42 @@ impl RunWorld {
         let outcome = record_wake_up_crash_or_quarantine(&self.h.pool, StatementLog::Off, &request)
             .await
             .expect("the release after a crash");
-        match outcome {
-            WakeUpReleaseOutcome::Released => {
-                subject.wake_up = HeldWakeUp::Nothing;
-                RunAnswer::Released
-            }
-            WakeUpReleaseOutcome::Quarantined => {
-                subject.wake_up = HeldWakeUp::Nothing;
-                RunAnswer::ReleaseQuarantined
-            }
-            WakeUpReleaseOutcome::LostClaim => RunAnswer::LostClaim,
-            WakeUpReleaseOutcome::WakeUpAbsent => RunAnswer::NothingToRelease,
-            other @ (WakeUpReleaseOutcome::Suspended
-            | WakeUpReleaseOutcome::AlreadyEnded
-            | WakeUpReleaseOutcome::RunAbsent
-            | WakeUpReleaseOutcome::Defect) => panic!("the release gives {other:?}"),
+        answer_of_release(subject, outcome)
+    }
+
+    /// The release of a wake-up that no child process took.
+    async fn give_the_wake_up_back(&self, subject: &mut RunSubject) -> RunAnswer {
+        let outcome = release_unreached_wake_up(
+            &self.h.pool,
+            StatementLog::Off,
+            subject.run,
+            self.h.workflow_class_id,
+            self.h.ids.worker_id,
+            subject.wake_up.generation(),
+        )
+        .await
+        .expect("the release with no record");
+        answer_of_release(subject, outcome)
+    }
+}
+
+/// The answer of a release. After one that applied, the worker holds no wake-up.
+fn answer_of_release(subject: &mut RunSubject, outcome: WakeUpReleaseOutcome) -> RunAnswer {
+    match outcome {
+        WakeUpReleaseOutcome::Released => {
+            subject.wake_up = HeldWakeUp::Nothing;
+            RunAnswer::Released
         }
+        WakeUpReleaseOutcome::Quarantined => {
+            subject.wake_up = HeldWakeUp::Nothing;
+            RunAnswer::ReleaseQuarantined
+        }
+        WakeUpReleaseOutcome::LostClaim => RunAnswer::LostClaim,
+        WakeUpReleaseOutcome::WakeUpAbsent => RunAnswer::NothingToRelease,
+        other @ (WakeUpReleaseOutcome::Suspended
+        | WakeUpReleaseOutcome::AlreadyEnded
+        | WakeUpReleaseOutcome::RunAbsent
+        | WakeUpReleaseOutcome::Defect) => panic!("the release gives {other:?}"),
     }
 }
 
@@ -774,6 +802,8 @@ fn answer_of_turn(outcome: &DurableTurnOutcome) -> RunAnswer {
         DurableTurnOutcome::Suspend { .. } => RunAnswer::Suspended,
         DurableTurnOutcome::Yield { .. } => RunAnswer::Yielded,
         DurableTurnOutcome::RunPausedAtCall { .. } => RunAnswer::PausedAtCall,
+        DurableTurnOutcome::NewSegment { .. } => RunAnswer::SegmentBegun,
+        DurableTurnOutcome::RunPausedAtNewSegment { .. } => RunAnswer::PausedAtNewSegment,
         DurableTurnOutcome::Completed { .. } => RunAnswer::ReturnedCompleted,
         DurableTurnOutcome::Failed { .. } => RunAnswer::ReturnedFailed,
         DurableTurnOutcome::Cancelled { .. } => RunAnswer::ReturnedCancelled,
@@ -783,8 +813,6 @@ fn answer_of_turn(outcome: &DurableTurnOutcome) -> RunAnswer {
         DurableTurnOutcome::VersionMoveSuperseded { .. } => RunAnswer::MoveSuperseded,
         DurableTurnOutcome::LostClaim => RunAnswer::LostClaim,
         other @ (DurableTurnOutcome::Lingering { .. }
-        | DurableTurnOutcome::RunPausedAtNewSegment { .. }
-        | DurableTurnOutcome::NewSegment { .. }
         | DurableTurnOutcome::WakeUpTimeLimit { .. }
         | DurableTurnOutcome::RunEndedInAnotherState
         | DurableTurnOutcome::WakeUpAbsent
