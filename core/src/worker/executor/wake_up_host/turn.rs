@@ -6,8 +6,10 @@
 //!   of the worker, or by a panic of the engine.
 //! - The body is dropped, and its drop confirmed, before the final commit
 //!   starts.
-//! - A body that goes on after the time limit for longer than its cancel
-//!   grace ends the turn with the stuck frame, and nothing is committed.
+//! - A body, or work that the body left, that goes on after the time limit for
+//!   longer than the cancel grace ends the turn with the stuck frame. The host
+//!   commits nothing then. The engine can have committed the end of the run
+//!   before: the worker then finds the wake-up over.
 //! - A cancel of the worker asks the body to stop and makes no body stuck
 //!   sooner: the host waits for it as long as without the cancel. The worker
 //!   holds the bound of its own stop: at its drain deadline it kills the

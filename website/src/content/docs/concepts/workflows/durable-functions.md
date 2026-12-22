@@ -275,6 +275,13 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
 5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
 
+A wake-up holds its seat until its body has ended, and the work that the body started: its asyncio tasks, and its calls in the default executor of the loop (`asyncio.to_thread`). So the next wake-up of the run never starts beside them.
+
+- When the body suspends, its asyncio tasks are cancelled at once. When it returns or raises, they have 5 s to end, and are cancelled then.
+- When the body returns, the end of the run is recorded at once. The result does not wait for work that the body left.
+- Three things can hold the seat after that: a body that cleans up for a long time after the suspend, an asyncio task that goes on after its cancel, and a call in a thread.
+- They hold it up to the time limit of the wake-up (`WorkflowPolicy(wake_up_time_limit=)`, default 60 s). Then the worker replaces the child process, also a shared one. It kills a shared child when the other runs in it have ended, and after `max_drain_time` at the latest.
+
 A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. A run that crashes its wake-ups `wake_up_crash_limit` times (`WorkflowPolicy`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
 
 A step that the record holds is not run again. A step that was started before a crash, and has not ended, is claimed by a worker as any task run: the retry policy of the task applies.

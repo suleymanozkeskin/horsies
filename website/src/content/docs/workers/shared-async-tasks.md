@@ -60,6 +60,8 @@ An operator cancel, and the end of the workflow run that owns the run, reach the
 
 An attempt ends when its coroutine and the work that it started have ended: the asyncio tasks that it created, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). A thread cannot be cancelled. A call that still runs after the last cancel makes the attempt stuck, so a retry never starts beside the call. A thread or an executor that the body makes itself is not part of the attempt.
 
+Work that goes on after the body returned has `cancel_grace` to end. Then it is cancelled, the child takes no new run, and a new child replaces it. The attempt keeps what its body returned. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+
 ## Connections
 
 A task-only child opens no database connection. The calls of an attempt (`attempt.output.write`, `attempt.publish`, `attempt.read_published`, `attempt.app`) go through the worker process, which commits each one before the call returns.
