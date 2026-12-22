@@ -4,6 +4,9 @@ Each case names one kind of transaction of one call, and the least number that t
 count is the difference between a run with 11 units and a run with 1 unit, divided by 10, so the start and the end of
 the run are not in it. No case uses a time.
 
+A claim takes every due entry that a seat is free for, so entries that become due together share one claim. The budget
+of a claim round is therefore the most that a unit makes, and the count of every other kind is exact.
+
 A case with a `gap` is a known cost above its budget: a strict expected failure. The change that removes the cost makes
 the case pass, the strict mark then fails the run, and the change removes the mark.
 
@@ -85,13 +88,12 @@ class Case:
 
 
 CLAIM_GAP: Final = (
-    'one turn of the claim loop sends a claim for each kind and each seat budget, and the loop turns again after each '
-    'claim and at each freed seat, also when free seats were left'
+    'the loop claims again for a run that it forgot, for each seat budget, and for a doorbell that rang during its claim'
 )
 READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
 
 CASES: Final = (
-    Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once', CLAIM_GAP),
+    Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once'),
     Case('tasks', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
     Case('tasks', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case('queued_steps', Kind.CLAIM_ROUND, 1, 'the step becomes due once, and its run keeps its claim', CLAIM_GAP),
@@ -113,7 +115,7 @@ CASES: Final = (
     Case('records', Kind.STOP_CHECK, 0, 'the record of the value checks the run under its lock'),
     Case('records', Kind.SINGLE_READ, 0, 'the transaction of the value can read what it needs', READ_GAP),
     Case('sends', Kind.STOP_CHECK, 0, 'the recorded send checks the run under its lock'),
-    Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once', CLAIM_GAP),
+    Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once'),
     Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
     Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
     Case('children', Kind.CLAIM_ROUND, 2, 'the child becomes due once, and its end makes its parent due once', CLAIM_GAP),
@@ -164,8 +166,10 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
     if case.budget > 0 and many == 0:
         # No AssertionError: a marked case must not take a changed statement text for its known gap.
         pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
-    assert many - few == case.budget * (MANY - FEW), (
-        f'{case.kind.value}: {(many - few) / (MANY - FEW)} for each unit of {case.operation}; '
+    counted, allowed = many - few, case.budget * (MANY - FEW)
+    within = counted <= allowed if case.kind is Kind.CLAIM_ROUND else counted == allowed
+    assert within, (
+        f'{case.kind.value}: {counted / (MANY - FEW)} for each unit of {case.operation}; '
         f'the budget is {case.budget}, because {case.reason}'
     )
 

@@ -200,7 +200,7 @@ impl SettledEnd {
         Self {
             after: AfterWakeUp::Settled,
             steps,
-            left: LeftOfRun::MaybeADueEntry,
+            left: LeftOfRun::MaybeADueWakeUp,
         }
     }
 }

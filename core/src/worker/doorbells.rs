@@ -111,9 +111,7 @@ impl RungTurns {
     fn note(&mut self, demand: RingDemand) {
         match demand {
             RingDemand::AttemptOf(budget) => self.note_attempt_of(budget),
-            RingDemand::WakeUpOf(budget) => {
-                let _new: bool = self.wake_ups.insert(budget);
-            }
+            RingDemand::WakeUpOf(budget) => self.note_wake_up_of(budget),
             RingDemand::EveryTurn => self.note_every_turn(),
         }
     }
@@ -122,6 +120,12 @@ impl RungTurns {
     /// one of its task routes rang, or a later due time of its attempts came.
     pub(crate) fn note_attempt_of(&mut self, budget: ExecutionMode) {
         let _new: bool = self.attempts.insert(budget);
+    }
+
+    /// Notes that a wake-up of `budget` can wait to be claimed: the doorbell of
+    /// one of its wake-up routes rang, or a forgotten run left an entry.
+    pub(crate) fn note_wake_up_of(&mut self, budget: ExecutionMode) {
+        let _new: bool = self.wake_ups.insert(budget);
     }
 
     /// Notes that any turn can find work.

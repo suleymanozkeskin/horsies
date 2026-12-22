@@ -85,7 +85,7 @@ use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{child_run_of, ChildRun, QueueNames};
 use super::claimed_ahead::ClaimedAhead;
 use super::confirmations::{dispatch_confirmation, Confirmation};
-use super::freed_seats::{FreedSeats, LeftOfRun};
+use super::freed_seats::{FreedSeats, LeftEntry, LeftOfRun};
 use super::notices::{
     relay_held_commands_at_notices, wake_waiting_runs_at_notices, HeldCommandRelayEnd,
     ServingNotices, WaitingRunNotices,
@@ -1179,7 +1179,7 @@ fn release_unbegun_wake_up(dispatch: &WakeUpDispatch, claimed: &ClaimedWakeUp) {
             .await;
         let key = WakeUpFenceKey::new(run, generation);
         count_release(&release, key, NotRunCause::PoolStopping, released);
-        forget_settled(&release, run, LeftOfRun::MaybeADueEntry);
+        forget_settled(&release, run, LeftOfRun::MaybeADueWakeUp);
     });
 }
 
@@ -1244,7 +1244,7 @@ fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
         let due = unbegun.due;
         release_unbegun(writer, unbegun).await;
         match due {
-            ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueEntry),
+            ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueAttempt),
             // The release rang the route, and the claims read the due time.
             ReleaseDue::After(_) => {}
         }
@@ -1289,7 +1289,7 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
             );
         }
         drop(hand_over);
-        freed.give_back(LeftOfRun::MaybeADueEntry);
+        freed.give_back(LeftOfRun::MaybeADueAttempt);
     });
 }
 
@@ -1592,26 +1592,36 @@ async fn select_work_wake(
     }
 }
 
-/// The work that a claim can find for a freed seat.
+/// Whether a claim can find work for a freed seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FreedSeatWork {
-    /// A run that the worker forgot left an entry that a turn passed over, and
-    /// no notice comes for it: every turn is asked.
-    EntryPassedOver,
-    /// Due entries that the last turns left, or an attempt claimed ahead.
-    LeftByTurns,
-    /// None: the seat stays free until the next wake.
+    Some,
+    /// The seat stays free until the next wake.
     None,
 }
 
-/// The work that a claim can find for a seat that was freed after the step that
-/// left `rest`.
-fn freed_seat_work(serving: &Serving, rest: &StepRest) -> FreedSeatWork {
-    let left_by_turns = rest.needs_a_seat() || serving.ahead.len() > 0;
-    match (serving.freed.take_left(), left_by_turns) {
-        (LeftOfRun::MaybeADueEntry, _) => FreedSeatWork::EntryPassedOver,
-        (LeftOfRun::Nothing, true) => FreedSeatWork::LeftByTurns,
-        (LeftOfRun::Nothing, false) => FreedSeatWork::None,
+/// Whether a claim can find work for a seat that was freed after the step that
+/// left `rest`: due entries that the last turns left, an attempt claimed ahead, or
+/// an entry of a run that the worker forgot. The turns passed over such an entry
+/// and no notice comes for it, so the turns of its kind are noted in `rung`.
+fn freed_seat_work(serving: &Serving, rest: &StepRest, rung: &mut RungTurns) -> FreedSeatWork {
+    let left = serving.freed.take_left();
+    for budget in serving.claim_plan.budgets() {
+        match left.attempts {
+            LeftEntry::MaybeDue => rung.note_attempt_of(budget),
+            LeftEntry::None => {}
+        }
+        match left.wake_ups {
+            LeftEntry::MaybeDue => rung.note_wake_up_of(budget),
+            LeftEntry::None => {}
+        }
+    }
+    match (left.attempts, left.wake_ups) {
+        (LeftEntry::MaybeDue, _) | (_, LeftEntry::MaybeDue) => FreedSeatWork::Some,
+        (LeftEntry::None, LeftEntry::None) if rest.needs_a_seat() || serving.ahead.len() > 0 => {
+            FreedSeatWork::Some
+        }
+        (LeftEntry::None, LeftEntry::None) => FreedSeatWork::None,
     }
 }
 
@@ -1639,12 +1649,8 @@ async fn wait_for_work(
         }
         #[cfg(test)]
         super::seat_notify_probe::claim_loop_woke_on_a_freed_seat(&serving.dispatched);
-        match freed_seat_work(serving, rest) {
-            FreedSeatWork::EntryPassedOver => {
-                rung.note_every_turn();
-                break woke;
-            }
-            FreedSeatWork::LeftByTurns => break woke,
+        match freed_seat_work(serving, rest, &mut rung) {
+            FreedSeatWork::Some => break woke,
             FreedSeatWork::None => {}
         }
     };
