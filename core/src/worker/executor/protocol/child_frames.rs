@@ -536,7 +536,7 @@ pub struct WakeUpEndNotWrittenFrame {
     pub detail: FailureDetail,
 }
 
-/// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
+/// A workflow wake-up turn did not stop within cancel grace after its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
     pub dispatch: Option<DispatchNumber>,

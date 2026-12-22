@@ -20,6 +20,7 @@ use crate::core::task::result::TaskResult;
 use crate::events::AttemptStart;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     CancelGraceMicros, IsolatedWork, ResultEnvelopeText, SharedWork, StoredOptionsRefusal,
 };
@@ -676,6 +677,8 @@ async fn a_begun_task_that_a_stop_request_reached_before_a_child_ends_cancelled(
     .expect("request the stop")
     .rows_affected();
     assert_eq!(stop_requested, 1);
+    let capture = LogCapture::new();
+    let _default = capture.set_default();
 
     let settled = writer(&fx)
         .await
@@ -687,6 +690,15 @@ async fn a_begun_task_that_a_stop_request_reached_before_a_child_ends_cancelled(
 
     assert_eq!(queue_entry(&fx, claimed.task_id).await, None);
     assert_eq!(settled, Settlement::RecordedByCancel);
+    let logged = capture.lines_starting(
+        tracing::Level::INFO,
+        &format!(
+            "a stop request holds task run {}, so its claim is not released; the worker wrote its \
+             end",
+            claimed.task_id
+        ),
+    );
+    assert_eq!(logged.len(), 1, "{:?}", capture.events());
     assert_eq!(
         end_row(&fx, claimed.task_id).await,
         (
@@ -716,6 +728,76 @@ async fn a_task_that_reached_no_child_leaves_an_entry_of_another_claim_alone() {
 
     assert_eq!(settled, Settlement::NotHeld);
     assert_eq!(queue_entry(&fx, earlier_claim.task_id).await, before);
+}
+
+/// Refuses the release of the attempt of `run` with `42501`, an error that no
+/// resend can clear.
+async fn refuse_the_release_of(fx: &TaskSendFixture, run: uuid::Uuid) {
+    crate::test_support::connect(fx.pool.url())
+        .await
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.refuse_the_release() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'the release is refused' USING ERRCODE = '42501'; END $$; \
+             CREATE TRIGGER refuse_one_release BEFORE UPDATE ON horsies.horsies_attempt_queue \
+             FOR EACH ROW WHEN (NEW.state = 1 AND NEW.task_run_id = '{run}') \
+             EXECUTE FUNCTION public.refuse_the_release()"
+        ))
+        .await
+        .expect("refuse the release of one attempt");
+}
+
+/// The log says what each release came to by the answer of the database: only
+/// a claim that is released is called released.
+#[tokio::test]
+async fn the_log_of_each_release_of_a_claim_says_what_the_database_answered() {
+    let fx = TaskSendFixture::new().await;
+    seed_codes(&fx).await;
+    let writer = writer(&fx).await;
+    let waiting = make_claimed_task(&fx, 3, 1, None).await;
+    let mut lost = make_claimed_task(&fx, 2, 1, None).await;
+    lost.claim_generation -= 1;
+    let gone = make_claimed_task(&fx, 3, 1, None).await;
+    let _ended = writer
+        .settle(&gone, reported(super::scripted::ok_envelope(1)))
+        .await;
+    let refused = make_claimed_task(&fx, 3, 1, None).await;
+    refuse_the_release_of(&fx, refused.task_id).await;
+    let capture = LogCapture::new();
+    let _default = capture.set_default();
+
+    for task in [&waiting, &lost, &gone, &refused] {
+        let _settled = writer
+            .settle(task, AttemptEnd::NotDispatched(NotRunCause::PoolStopping))
+            .await;
+    }
+
+    let lines: Vec<String> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.target.ends_with("worker::claim_release"))
+        .map(|event| event.message)
+        .collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(
+        lines[..3],
+        [
+            format!("the claim of task run {} is released", waiting.task_id),
+            format!(
+                "the claim of task run {} was lost already, so nothing was released",
+                lost.task_id
+            ),
+            format!("task run {} is gone, so nothing was released", gone.task_id),
+        ]
+    );
+    assert!(
+        lines[3].starts_with(&format!(
+            "the release of the claim of task run {} was not written (",
+            refused.task_id
+        )) && lines[3].contains("the release is refused")
+            && lines[3].ends_with("no send can clear it"),
+        "{}",
+        lines[3]
+    );
 }
 
 /// A result of a run whose claim moved on is refused by the fence: nothing

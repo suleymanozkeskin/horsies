@@ -39,17 +39,18 @@ use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::core::length::whole_micros;
 use crate::events::RunTrace;
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
 use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
 use crate::workflow_engine::wake_up::{
-    begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    release_unreached_confirmation, release_wake_up_unhosted, yield_wake_up, BeginWakeUpOutcome,
-    BeginWakeUpRequest, FreshConfirmationOutcome, FreshConfirmationRequest, StepsRecorded,
-    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
-    YieldWakeUpRequest,
+    begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
+    record_wake_up_crash_or_quarantine, release_unreached_confirmation, release_wake_up_unhosted,
+    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome,
+    FreshConfirmationRequest, RecordedSteps, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind, WakeUpRecordKey, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 /// What the begin of a kept wake-up gave.
@@ -274,6 +275,39 @@ impl WorkerCoordinator {
                 .await
             }
             NotWrittenEnd::Failure(failure) => self.release_with(wake_up, failure).await,
+        }
+    }
+
+    /// Adds the steps in the wake-up records `records` to the metric of
+    /// recorded steps: the wake-ups of this worker whose steps only their
+    /// records have. Reads one record after the other, with no read when the
+    /// metrics are off.
+    ///
+    /// Call it once the ends are written and nothing waits for the caller: each
+    /// read can take as long as its deadline. The first read that fails ends
+    /// the reads: it is logged at the debug level, the metric misses the steps
+    /// of the records that were not read, and nothing else fails.
+    pub(crate) async fn count_recorded_steps(&self, records: &[WakeUpRecordKey]) {
+        let telemetry = self.held_ends.telemetry();
+        match telemetry {
+            WorkerTelemetry::On(_) => {}
+            WorkerTelemetry::Off => return,
+        }
+        for record in records {
+            match read_recorded_steps(&self.main_pool, self.log, *record).await {
+                Ok(RecordedSteps::Counted(steps)) => telemetry.recorded_steps_read(steps),
+                Ok(RecordedSteps::NoRecord) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        workflow_run_id = %record.run.workflow_run_id,
+                        wake_up_generation = record.wake_up_generation,
+                        %error,
+                        "the steps of a wake-up record were not read ({error}); the metric of \
+                         recorded steps misses them"
+                    );
+                    return;
+                }
+            }
         }
     }
 

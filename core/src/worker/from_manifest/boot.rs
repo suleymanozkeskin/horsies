@@ -816,7 +816,7 @@ pub(super) async fn boot_worker(
                 beats,
                 serving,
             };
-            let stopped = super::serve::stop_worker(booted).await;
+            let stopped = Box::pin(super::serve::stop_worker(booted)).await;
             Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::Children(stopped),
             )))

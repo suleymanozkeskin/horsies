@@ -476,7 +476,8 @@ mod tests {
         let released: String =
             h.db.client()
                 .query_one(
-                    "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, p_ended_how => $5)",
+                    "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
+                         p_exit_kind => 1::smallint, p_exit_value => 9)",
                     &[
                         &run,
                         &h.workflow_class_id,

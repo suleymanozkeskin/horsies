@@ -1,8 +1,8 @@
 //! Live PostgreSQL tests of the route, the priority and the due time that the
 //! wake-up entry of a run takes: at a re-arm to a timer, at a new segment, at
 //! a command while the next wake-up must run alone, at the release of a
-//! confirmation that reached no child, and at the keep of a confirmation
-//! whose run moves to a version on another queue.
+//! wake-up that reached no child, and at the keep of a confirmation whose run
+//! moves to a version on another queue.
 
 #![deny(
     clippy::too_many_lines,
@@ -18,10 +18,10 @@ use uuid::Uuid;
 
 use super::{
     begin_wake_up, keep_wake_up_for_fresh_confirmation, rearm_wake_up,
-    record_wake_up_crash_or_quarantine, release_unreached_confirmation, BeginWakeUpOutcome,
-    BeginWakeUpRequest, BegunWakeUp, FreshConfirmationOutcome, FreshConfirmationRequest,
-    RearmWakeUpRequest, StepsRecorded, WakeUpCrashRecordRequest, WakeUpExitFacts,
-    WakeUpFailureKind, WakeUpReleaseOutcome,
+    record_wake_up_crash_or_quarantine, release_unreached_confirmation, release_unreached_wake_up,
+    BeginWakeUpOutcome, BeginWakeUpRequest, BegunWakeUp, FreshConfirmationOutcome,
+    FreshConfirmationRequest, RearmWakeUpRequest, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
 };
 use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, ClaimedWakeUp};
 use crate::broker::core_rows::StatementLog;
@@ -182,6 +182,29 @@ async fn keep_for_confirmation(h: &GraphTestHarness, begun: &BegunWakeUp) -> i64
     }
 }
 
+/// Releases `begun` with the record of a loss in a reused child that held only
+/// it: the entry stays on its route, and its next wake-up is a confirmation.
+async fn release_with_the_record_of_a_reused_child(h: &GraphTestHarness, begun: &BegunWakeUp) {
+    let ended_how = SeatEndCode::LostInReusedChildProcess.to_db_code();
+    let released: String =
+        h.db.client()
+            .query_one(
+                "SELECT horsies.horsies_release_wake_up($1, $2, $3, $4, p_ended_how => $5, \
+                         p_exit_kind => 1::smallint, p_exit_value => 9)",
+                &[
+                    &begun.workflow_run_id,
+                    &begun.retention_class_id,
+                    &begun.worker_id,
+                    &begun.claim_generation,
+                    &ended_how,
+                ],
+            )
+            .await
+            .expect("the release")
+            .get(0);
+    assert_eq!(released, "RELEASED");
+}
+
 /// Releases the confirmation that holds `claim_generation` of `run` and that
 /// reached no child.
 async fn release_unreached(h: &GraphTestHarness, run: Uuid, claim_generation: i64) {
@@ -192,6 +215,21 @@ async fn release_unreached(h: &GraphTestHarness, run: Uuid, claim_generation: i6
         h.workflow_class_id,
         h.ids.worker_id,
         claim_generation,
+    )
+    .await
+    .expect("the release");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+}
+
+/// Releases `begun`, a wake-up that is no confirmation and that no child took.
+async fn release_begun_unreached(h: &GraphTestHarness, begun: &BegunWakeUp) {
+    let released = release_unreached_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        begun.workflow_run_id,
+        begun.retention_class_id,
+        begun.worker_id,
+        begun.claim_generation,
     )
     .await
     .expect("the release");
@@ -332,18 +370,81 @@ async fn a_confirmation_that_reached_no_child_waits_on_the_isolated_route_after_
     let h = fixture().await;
     let run = h.start_graph(FLOW, 1, b"{}").await;
     let lost = h.begin_next_wake_up_of(FLOW).await;
-    let kept = keep_for_confirmation(&h, &lost).await;
-    release_unreached(&h, run, kept).await;
-    assert_eq!(place_of(&h, run).await, ALONE_ON_1);
+    release_with_the_record_of_a_reused_child(&h, &lost).await;
+    let claimed = claim_next(&h).await.expect("the confirmation");
+    assert_eq!(claimed.execution_mode, ExecutionMode::SharedAsync);
 
+    release_unreached(&h, run, claimed.claim_generation).await;
+
+    assert_eq!(place_of(&h, run).await, ALONE_ON_1);
+    h.teardown().await;
+}
+
+/// A cancel that applies while the confirmation of the run is claimed: the
+/// ending needs no isolated child, so the release offers it to every worker of
+/// the version.
+#[tokio::test]
+async fn a_confirmation_that_reached_no_child_takes_the_declared_route_when_its_run_is_cancelled() {
+    let h = fixture().await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let lost = h.begin_next_wake_up_of(FLOW).await;
+    let kept = keep_for_confirmation(&h, &lost).await;
     let cancel = WorkflowRunCommandAction::Cancel {
         running_steps: EndingTaskPolicy::IncludeRunning,
     };
     h.command_applies(run, cancel).await;
+    assert_eq!(place_of(&h, run).await, ALONE_ON_1, "the entry is claimed");
+
+    release_unreached(&h, run, kept).await;
+
+    assert_eq!(place_of(&h, run).await, DECLARED_ON_1);
     let claimed = claim_next(&h).await.expect("the wake-up of the ending");
     assert_eq!(claimed.execution_mode, ExecutionMode::SharedAsync);
-    release_unreached(&h, run, claimed.claim_generation).await;
-    assert_eq!(place_of(&h, run).await, ALONE_ON_1);
+    h.teardown().await;
+}
+
+/// A begun wake-up of version 1 that no child took waits on a route of
+/// version 2 when its run moved to version 2 meanwhile: the last worker of
+/// version 1 can release it at its stop. It keeps the seat that it had: alone
+/// after a loss beside other suspects.
+#[tokio::test]
+async fn a_wake_up_that_no_child_took_waits_on_the_route_of_the_version_that_a_move_named() {
+    let h = fixture().await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let lost = h.begin_next_wake_up_of(FLOW).await;
+    lose_beside_other_suspects(&h, &lost).await;
+    let alone = h.begin_next_wake_up_of(FLOW).await;
+    move_to_version_2(&h, run).await;
+
+    release_begun_unreached(&h, &alone).await;
+
+    assert_eq!(place_of(&h, run).await, ALONE_ON_2);
+    assert_eq!(
+        free_permits(&h).await,
+        vec![(FIRST_QUEUE.to_owned(), 2), (SECOND_QUEUE.to_owned(), 2)]
+    );
+    h.teardown().await;
+}
+
+/// A cancel that applies while a wake-up that runs alone is begun and reached
+/// no child: the ending needs no isolated child, so the release offers it to
+/// every worker of the version.
+#[tokio::test]
+async fn a_wake_up_that_no_child_took_takes_the_declared_route_when_its_run_is_cancelled() {
+    let h = fixture().await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let lost = h.begin_next_wake_up_of(FLOW).await;
+    lose_beside_other_suspects(&h, &lost).await;
+    let alone = h.begin_next_wake_up_of(FLOW).await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+    assert_eq!(place_of(&h, run).await, ALONE_ON_1, "the entry is claimed");
+
+    release_begun_unreached(&h, &alone).await;
+
+    assert_eq!(place_of(&h, run).await, DECLARED_ON_1);
     h.teardown().await;
 }
 

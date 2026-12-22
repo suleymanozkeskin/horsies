@@ -85,6 +85,27 @@ static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
     ],
 );
 
+/// Puts the waiting entry of a run on the route of version `$3` and keeps its
+/// time. No row: the run has no waiting entry, and it gets none.
+static REROUTE_WAITING_ENTRY: TypedStatement = TypedStatement::new(
+    "signals_reroute_waiting_entry",
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, q.due_at) AS status \
+     FROM horsies.horsies_wake_up_queue q \
+     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = $3 \
+     JOIN horsies.horsies_claim_routes r \
+       ON r.kind = 2 \
+      AND r.workflow_version_id = v.workflow_version_id \
+      AND r.queue_id = v.wake_up_queue_id \
+      AND r.execution_mode = CASE WHEN $4::smallint = 2 THEN 1::smallint ELSE v.execution_mode END \
+     WHERE q.workflow_run_id = $1 AND q.state = 1",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int2,
+    ],
+);
+
 /// The first statement of a transaction that starts with the target's lock X.
 pub(crate) fn lock_statement() -> &'static TypedStatement {
     &LOCK_RUN_EXCLUSIVE
@@ -435,6 +456,29 @@ impl WakeDue {
             ) => Self::AtItsStart(facts.end_window),
         }
     }
+}
+
+/// Puts the waiting entry of a run on the route of its wake version; the entry
+/// keeps its time. For a run that runs no wake-up ([`RunWake::NoWakeInState`]):
+/// a quarantined run keeps one entry, for its deadline or its end window, and
+/// has none when it has neither. The caller holds lock X of the run.
+pub(crate) async fn reroute_waiting_entry_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    facts: &TargetRunFacts,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let placement = facts.placement.to_db_code();
+    let statement = REROUTE_WAITING_ENTRY
+        .bind()
+        .value(&location.workflow_run_id)
+        .value(&location.retention_class_id)
+        .value(&facts.wake_version_id)
+        .value(&placement)
+        .finish();
+    let _status_or_no_entry = query_in(tx, log, &statement, deadline).await?;
+    Ok(())
 }
 
 /// Arms the wake of a run on the route of its wake version: an entry insert that

@@ -332,10 +332,12 @@ impl InlineAttemptScope {
         running.await
     }
 
-    /// Fires the cancel signal of the attempt with `cause`. A signal that
-    /// fired already keeps its first cause.
-    pub(crate) fn fire(&self, cause: CancelCause) {
-        let _fire: Fire = self.scope.fire_cancel(cause);
+    /// Fires the cancel signal of the attempt with `cause`, so its body and its
+    /// work see the stop request. Gives what the fire did, as for a run: a
+    /// signal that fired already keeps its first cause, and a deadline does not
+    /// reach a body that returned ([`Fire::EndPath`]).
+    pub(crate) fn fire(&self, cause: CancelCause) -> Fire {
+        self.scope.fire_cancel(cause)
     }
 
     /// Waits until nothing of the attempt is alive. Call it after the body
@@ -1843,7 +1845,8 @@ impl HostStop {
 /// handle: the stop request of host-held work
 /// ([`HostWork::stop_requested`]) comes only at the cancel rounds, after the
 /// cancel grace, and at the stop of left work. An inline step attempt has its
-/// first cancel round at once when it is stopped.
+/// first cancel round when its body ended or is dropped: after the cancel
+/// grace at the timeout of the attempt, and at once at a stop of its wake-up.
 #[derive(Clone)]
 pub struct RunHandle {
     scope: RunScope,
@@ -2816,7 +2819,7 @@ mod tests {
 
         // The body of an inline step attempt reads the signal of its attempt.
         let inline = InlineAttemptScope::new(test_token());
-        inline.fire(CancelCause::WakeUpTimeLimit);
+        let _fired: Fire = inline.fire(CancelCause::WakeUpTimeLimit);
         let seen = inline.run_body(async { run_cancel_state() }).await;
         assert_eq!(
             seen,

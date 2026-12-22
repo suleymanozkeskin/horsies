@@ -2,7 +2,8 @@
 //! a worker coordinator settles the exit of the child. The record of the dead
 //! wake-up counts the steps that it recorded, and the next claim turn finds
 //! the run on the `ISOLATED` route, with the priority of its start and with the
-//! code of the version that the run moves to.
+//! code of the version that the run moves to. The reconcile of the worker adds
+//! the steps of a wake-up that it releases to the metric.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,7 +14,7 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,13 +34,18 @@ use crate::broker::workflow_start::{
 };
 use crate::catalog::{ChildProcessExitKind, SeatEndCode};
 use crate::core::lifecycle::ExitFacts;
+use crate::telemetry::catalog::MetricId;
+use crate::telemetry::registry::SampleValue;
+use crate::test_support::telemetry::WatchedTelemetry;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
     PreparedBegunWakeUp, RegisteredTaskBodies, RegisteredWorkflowVersions,
 };
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::finalize_batch::CloseReport;
-use crate::worker::held_ends::test_held_ends;
+use crate::worker::held_ends::{
+    test_held_ends, test_held_ends_watched, HeldEnds, HeldEndsBounds, HeldEndsCapacity,
+};
 use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
 use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
@@ -80,6 +86,19 @@ async fn fixture() -> GraphTestHarness {
 
 /// The worker of `h`, which serves every version on every wake-up route.
 fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
+    coordinator_holding_in(h, test_held_ends())
+}
+
+/// [`coordinator`] whose metrics are those of `watched`.
+fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> WorkerCoordinator {
+    let seat = NonZeroUsize::MIN;
+    let bounds = HeldEndsBounds::of_worker(HeldEndsCapacity::of_count(seat), seat);
+    let held_ends = test_held_ends_watched(seat, bounds, watched.telemetry.clone());
+    coordinator_holding_in(h, held_ends)
+}
+
+/// [`coordinator`] with the held end store `held_ends`.
+fn coordinator_holding_in(h: &GraphTestHarness, held_ends: HeldEnds) -> WorkerCoordinator {
     let versions = h.ids.workflow_versions.values();
     let served = versions.map(|id| (*id, ExecutionMode::SharedAsync));
     WorkerCoordinator::new(
@@ -104,7 +123,7 @@ fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
             end_batch_flushers: NonZeroUsize::MIN,
             end_batch_queue_capacity: 16,
             end_batch_options: EndBatchOptions::default(),
-            held_ends: test_held_ends(),
+            held_ends,
             owner_death_span: Duration::from_secs(30),
             reaper_options: ReaperPassOptions::default(),
             live_wake_ups: LiveWakeUps::default(),
@@ -335,5 +354,28 @@ async fn the_record_of_a_wake_up_that_died_with_its_child_counts_the_steps_that_
                 .expect("hold the run back");
         assert_eq!(moved, 1);
     }
+    stop(worker, h).await;
+}
+
+/// A worker that lost sight of a begun wake-up releases it at its reconcile. No
+/// child reported its steps, so the metric gets them from its record.
+#[tokio::test]
+async fn the_reconcile_adds_the_steps_of_a_wake_up_that_it_releases_to_the_metric() {
+    let h = fixture().await;
+    let watched = WatchedTelemetry::new();
+    let worker = watched_coordinator(&h, &watched);
+    let _run = h.start_graph(FLOW, 1, b"{}").await;
+    let wake_up = next_wake_up(&worker).await.expect("the wake-up");
+    h.record_two_values_and_die(&begun_of(&h, &wake_up).await)
+        .await;
+    let reconciled = worker
+        .reconcile_claimed_wake_ups(&HashSet::new())
+        .await
+        .expect("the reconcile");
+    assert_eq!(reconciled.released_unhosted, 1);
+    assert_eq!(
+        watched.series(MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), SampleValue::Counter(2))]
+    );
     stop(worker, h).await;
 }

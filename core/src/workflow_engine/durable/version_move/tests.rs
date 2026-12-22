@@ -1042,6 +1042,74 @@ async fn waits_on_version_and_is_due(h: &GraphTestHarness, run: Uuid) -> (i16, b
     (row.get(0), row.get(1))
 }
 
+/// Gives `run` a deadline in one hour.
+async fn set_a_deadline(h: &GraphTestHarness, run: Uuid) {
+    let set =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET deadline = horsies.horsies_now() + interval '1 hour' WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("set the deadline");
+    assert_eq!(set, 1);
+}
+
+/// [`records_the_time_then_raises`], with `move_command` sent before the error.
+fn is_moved_before_it_raises(
+    pool: Arc<CorePool>,
+    move_command: WorkflowRunCommand,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> BodyFuture<'a> {
+    move |ctx| {
+        Box::pin(async move {
+            let recorded = send(&pool, &move_command).await.expect("the move");
+            assert!(matches!(
+                recorded,
+                CommandAnswer::VersionMoveRecorded { .. }
+            ));
+            records_the_time_then_raises(ctx).await
+        })
+    }
+}
+
+/// A quarantined run keeps one wake-up entry, for its deadline. The workers of
+/// version 1 can be gone when the deadline passes.
+#[tokio::test]
+async fn the_deadline_of_a_quarantined_run_waits_on_the_route_of_the_version_that_it_moves_to() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    set_a_deadline(&h, run).await;
+    let stopped = turn(&h, records_the_time_then_raises).await;
+    assert!(
+        matches!(stopped.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        stopped.outcome
+    );
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (1, false));
+    let _recorded = move_to(&h, run, 4).await.expect("recorded");
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (4, false));
+    h.teardown().await;
+}
+
+/// The same when the move came first: the wake-up that quarantines the run
+/// still runs the code of version 1, on the route of version 1.
+#[tokio::test]
+async fn the_deadline_of_a_run_that_is_quarantined_with_a_pending_move_waits_on_the_new_version() {
+    let h = fixture().await;
+    let run = h.start_graph("dur.mv", 1, b"{}").await;
+    set_a_deadline(&h, run).await;
+    let body = is_moved_before_it_raises(Arc::clone(&h.pool), command(&h, run, 4));
+    let stopped = turn(&h, body).await;
+    assert!(
+        matches!(stopped.outcome, DurableTurnOutcome::Quarantined { .. }),
+        "{:?}",
+        stopped.outcome
+    );
+    assert_eq!(waits_on_version_and_is_due(&h, run).await, (4, false));
+    h.teardown().await;
+}
+
 /// A wake-up that lingers runs the engine again for the inbox item of a move.
 /// That run consumes the item, and its code is still the code of version 1. The
 /// move does not wait for the timer at which the code suspends.

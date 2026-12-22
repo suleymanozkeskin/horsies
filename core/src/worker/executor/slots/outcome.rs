@@ -62,6 +62,9 @@ use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::events::AttemptNumber;
+use crate::worker::claim_release::{
+    log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
+};
 use crate::worker::end_write_span::{
     write_held_end, write_held_statement, HeldEndWrite, HeldStatementWrite,
 };
@@ -539,8 +542,8 @@ impl OutcomeWriter {
     /// ended; `LeftToRecovery` when no send gave an answer for `T_self` and
     /// `HeldEndsAtBound` when the release did not fit the held end store (the
     /// worker stops by the liveness rule, and the reaper decides the row);
-    /// `WriteFailed` at a failure that no send can clear. Each settlement
-    /// that wrote nothing is logged with the task run and its cause.
+    /// `WriteFailed` at a failure that no send can clear. What the release came
+    /// to is logged once ([`log_claim_release`]).
     pub async fn release_unreached(&self, claimed: &ClaimedAttempt, due: ReleaseDue) -> Settlement {
         self.release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
             .await
@@ -563,8 +566,8 @@ impl OutcomeWriter {
                 Ok(match released {
                     ReleaseUnreachedAttemptOutcome::Released => ReleaseStep::Released,
                     ReleaseUnreachedAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
-                    ReleaseUnreachedAttemptOutcome::LostClaim
-                    | ReleaseUnreachedAttemptOutcome::TaskAbsent => ReleaseStep::NotHeld,
+                    ReleaseUnreachedAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseUnreachedAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
                 })
             })
             .await;
@@ -575,7 +578,8 @@ impl OutcomeWriter {
     /// drain: the release records that the attempt began and that this worker
     /// released it.
     ///
-    /// Settlements: as [`Self::release_unreached`]. No retry is used.
+    /// Settlements: as [`Self::release_unreached`], and `LeftToRecovery` when
+    /// the row holds the claim and is not begun. No retry is used.
     async fn release_begun_at_drain(&self, claim: &AttemptClaim) -> Settlement {
         let step = self
             .send_release(claim, move || async move {
@@ -591,9 +595,9 @@ impl OutcomeWriter {
                 Ok(match released {
                     ReleaseBegunAttemptOutcome::Released => ReleaseStep::Released,
                     ReleaseBegunAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
-                    ReleaseBegunAttemptOutcome::LostClaim
-                    | ReleaseBegunAttemptOutcome::TaskAbsent
-                    | ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::NotHeld,
+                    ReleaseBegunAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseBegunAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
+                    ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::OtherState,
                 })
             })
             .await;
@@ -601,28 +605,34 @@ impl OutcomeWriter {
     }
 
     /// The settlement of the release of `claim` that the sends gave as
-    /// `step`; writes the end that a stop request owes.
+    /// `step`; writes the end that a stop request owes, and logs what the
+    /// release came to.
     async fn settle_release(
         &self,
         claim: &AttemptClaim,
-        step: Result<ReleaseStep, Settlement>,
+        step: Result<ReleaseStep, ReleaseNotWritten>,
     ) -> Settlement {
-        match step {
-            Ok(ReleaseStep::Released) => Settlement::Written(WrittenEnd::ClaimReleased),
-            Ok(ReleaseStep::NotHeld) => Settlement::NotHeld,
-            Ok(ReleaseStep::StopOwed) => self.write_stopped_at_stop_request(claim).await,
-            Err(settlement) => settlement,
-        }
+        let release = match step {
+            Ok(ReleaseStep::Released) => ClaimRelease::Released,
+            Ok(ReleaseStep::ClaimLost) => ClaimRelease::ClaimLost,
+            Ok(ReleaseStep::TaskRunGone) => ClaimRelease::TaskRunGone,
+            Ok(ReleaseStep::OtherState) => ClaimRelease::OtherState,
+            Ok(ReleaseStep::StopOwed) => ClaimRelease::StopRequested {
+                end: self.write_stopped_at_stop_request(claim).await,
+            },
+            Err(not_written) => ClaimRelease::NotWritten(not_written),
+        };
+        log_claim_release(claim.task_run_id, i64::from(claim.attempt.get()), &release);
+        release.settlement()
     }
 
     /// Sends the release of `claim` with `send` (one call of its statement)
-    /// by the resend rule of the end path. The `Err` side is the settlement
-    /// of a release that no send wrote; it is logged with its cause.
+    /// by the resend rule of the end path.
     async fn send_release<F, Fut>(
         &self,
         claim: &AttemptClaim,
         send: F,
-    ) -> Result<ReleaseStep, Settlement>
+    ) -> Result<ReleaseStep, ReleaseNotWritten>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<ReleaseStep, BrokerError>>,
@@ -630,18 +640,21 @@ impl OutcomeWriter {
         let subject = EndSubject::TaskRun(claim.task_run_id);
         match write_held_statement(&self.held_ends, subject, send).await {
             HeldStatementWrite::Written(step) => Ok(step),
-            HeldStatementWrite::Refused { error, sends } => {
-                log_release_not_written(claim, sends, &error, "no send can clear it");
-                Err(Settlement::WriteFailed)
-            }
-            HeldStatementWrite::ReachedSelfStop { stop, sends } => {
-                log_release_not_written(claim, sends, &stop, "the worker stops");
-                Err(Settlement::LeftToRecovery)
-            }
-            HeldStatementWrite::StoreAtBound(stop) => {
-                log_release_not_written(claim, 0, &stop, "the worker stops");
-                Err(Settlement::HeldEndsAtBound)
-            }
+            HeldStatementWrite::Refused { error, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::RefusedForGood,
+                cause: error.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::ReachedSelfStop { stop, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::HeldForSelfStop,
+                cause: stop.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::StoreAtBound(stop) => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::StoreAtBound,
+                cause: stop.to_string(),
+                sends: 0,
+            }),
         }
     }
 
@@ -666,26 +679,12 @@ enum ReleaseStep {
     Released,
     /// A stop request holds the row: the end of the stop is owed.
     StopOwed,
-    /// The claim is lost or the row moved on.
-    NotHeld,
-}
-
-/// Log a release of `claim` that no send wrote after `sends` sends, with its
-/// `cause` and what comes `after` it.
-fn log_release_not_written(
-    claim: &AttemptClaim,
-    sends: u32,
-    cause: &dyn std::fmt::Display,
-    after: &str,
-) {
-    tracing::error!(
-        task_run_id = %claim.task_run_id,
-        attempt = claim.attempt.get(),
-        sends,
-        cause = %cause,
-        "the release of the claim of task run {} was not written ({cause}); {after}",
-        claim.task_run_id,
-    );
+    /// Another claim holds the row, or none.
+    ClaimLost,
+    /// The task run has no row.
+    TaskRunGone,
+    /// The claim holds the row in a state that the release does not take.
+    OtherState,
 }
 
 /// The settlement of what the sends of a held end of the attempt of `task`

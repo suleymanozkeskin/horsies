@@ -924,6 +924,44 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
     }
 }
 
+/// The frame of a wake-up holds its step count only when its engine ended it:
+/// the six clean ends. After every other end the server counts the steps, and
+/// the number in the frame is not the count.
+#[test]
+fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
+    use crate::worker::executor::protocol::{
+        ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
+    };
+    let watched = WatchedTelemetry::new();
+    let wake_up = begun_wake_up(
+        "wf.orders",
+        crate::broker::registries::ExecutionMode::Isolated,
+    );
+    for ended_how in SeatEndCode::ALL {
+        if !ended_how.is_wake_up_code() {
+            continue;
+        }
+        let end = WakeUpEnd::Ended(WakeUpEndedFrame {
+            dispatch: None,
+            workflow_run_id: uuid::Uuid::from_u128(1),
+            claim_generation: 1,
+            ended_how: ended_how.to_db_code(),
+            steps_recorded: 1,
+            phase_at_end: WakeUpPhase::FinalCommit,
+            body_dropped_before_commit: true,
+            rss: RssReading::Unreadable,
+            child: ChildAfterFrame::ServesOn,
+        });
+        watched
+            .telemetry
+            .wake_up_ended(&end, &wake_up, Instant::now());
+    }
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), 6)]
+    );
+}
+
 #[test]
 fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
     use crate::worker::executor::protocol::{

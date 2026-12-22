@@ -367,14 +367,8 @@ impl TestWorker {
     }
 }
 
-/// A graph of two echo task nodes, a join over both and a child workflow
-/// node (a durable function) runs end to end through a worker: the child
-/// host builds it with the graph builder of the child app at its first
-/// wake-up, the graph engine advances it in the next wake-ups, and the run
-/// completes with the output of its child node.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_graph_with_a_task_a_join_and_a_child_node_runs_end_to_end_through_a_worker() {
-    let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
+/// The task and the workflows of [`GRAPH_FLOW`], all on isolated children.
+fn graph_app() -> (Vec<(&'static str, ExecutionMode)>, Vec<Workflow>) {
     let workflows = vec![
         Workflow {
             name: GRAPH_FLOW,
@@ -392,6 +386,78 @@ async fn a_graph_with_a_task_a_join_and_a_child_node_runs_end_to_end_through_a_w
             steps: Vec::new(),
         },
     ];
+    (vec![(ECHO_TASK, ExecutionMode::Isolated)], workflows)
+}
+
+/// The total of the counter `name` over its series, as the worker on `port`
+/// serves it.
+#[cfg(feature = "metrics-endpoint")]
+pub(super) async fn counter_total(port: u16, name: &str) -> i64 {
+    let (_head, text) = super::metrics_scrape::get(port, "/metrics").await;
+    text.lines()
+        .filter(|line| line.starts_with(name))
+        .filter_map(|line| line.rsplit_once(' '))
+        .map(|(_, count)| count.trim().parse::<i64>().expect("a counter value"))
+        .sum()
+}
+
+/// The worker counts the steps of a graph run and of its child run as the
+/// wake-up records of both state them.
+#[cfg(feature = "metrics-endpoint")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_metric_of_recorded_steps_is_the_sum_of_the_wake_up_records_of_a_graph_run() {
+    let (tasks, workflows) = graph_app();
+    let children = Children {
+        isolated: 2,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let port = super::metrics_scrape::free_port();
+    let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    let worker = RunningWorker::start(parsed(&document), app_definitions(&tasks, workflows));
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = start_when_open(&pool, GRAPH_FLOW, class, b"{}").await;
+    let _ended = ended_workflow_run(&pool, run).await;
+    let records = database
+        .client()
+        .query_one(
+            "SELECT count(*), sum(steps_recorded)::bigint \
+             FROM horsies.horsies_workflow_run_wake_ups",
+            &[],
+        )
+        .await
+        .expect("read the wake-up records");
+    let (wake_ups, steps): (i64, i64) = (records.get(0), records.get(1));
+    assert!(steps > 0, "the wake-ups of the graph recorded steps");
+    super::tests::until(
+        "every wake-up in the metrics",
+        super::tests::END_WAIT,
+        || async { counter_total(port, "horsies_workflow_wake_ups_total").await == wake_ups },
+    )
+    .await;
+    assert_eq!(
+        counter_total(port, "horsies_workflow_steps_recorded_total").await,
+        steps
+    );
+    pool.close();
+    let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// A graph of two echo task nodes, a join over both and a child workflow
+/// node (a durable function) runs end to end through a worker: the child
+/// host builds it with the graph builder of the child app at its first
+/// wake-up, the graph engine advances it in the next wake-ups, and the run
+/// completes with the output of its child node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_graph_with_a_task_a_join_and_a_child_node_runs_end_to_end_through_a_worker() {
+    let (tasks, workflows) = graph_app();
     let children = Children {
         isolated: 2,
         shared_async: 0,

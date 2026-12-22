@@ -16,17 +16,21 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{reconcile_worker_claimed_wake_ups, BegunWakeUp, WakeUpReleaseOutcome};
+use super::{reconcile_worker_claimed_wake_ups, BegunWakeUp, WakeUpPolicy, WakeUpReleaseOutcome};
 use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest};
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::SeatEndCode;
 use crate::caught_future::caught;
 use crate::feed::event::{FeedEvent, WorkflowRunEvent};
 use crate::test_runtime::{with_crash_plan, CrashPlan, CrashPoint};
+use crate::worker::executor::protocol::WakeUpCancelCause;
 use crate::worker::executor::wake_up_host::{
-    PostgresWakeUpCommitter, WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter,
+    BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
+    WakeUpCommitOutcome, WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpHost,
+    WakeUpSeatKind,
 };
 use crate::worker::recovery::owner_gone::{reap_unreaped_workers, ReapWorkersOptions};
 use crate::workflow_engine::graph_runtime::{
@@ -230,6 +234,42 @@ async fn a_begin_that_writes_the_record_of_an_older_wake_up_counts_the_steps_of_
     assert_eq!(
         records_of(&h, run).await,
         vec![two_steps(SeatEndCode::EndNotRecorded)]
+    );
+    h.teardown().await;
+}
+
+/// The worker stops a wake-up. Its engine ends at the stop and reports the two
+/// steps that it recorded.
+#[tokio::test]
+async fn the_yield_of_a_wake_up_that_its_worker_stops_records_the_steps_that_the_engine_reports() {
+    let h = fixture().await;
+    let (run, begun) = run_with_a_dead_wake_up(&h).await;
+    let committer = PostgresWakeUpCommitter::new(Arc::clone(&h.pool), StatementLog::Off);
+    let hosted = HostedWakeUp {
+        dispatch: None,
+        workflow_run_id: run,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        seat_kind: WakeUpSeatKind::Alone,
+        body_place: WakeUpBodyPlace::RuntimeTask,
+        body_hosting: BodyHosting::RuntimeTasks,
+        policy: WakeUpPolicy::with_crash_limit(3).expect("a policy"),
+    };
+    let (worker, mut control) = mpsc::channel(1);
+    worker
+        .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
+        .await
+        .expect("the stop of the worker");
+    let _ended = WakeUpHost::run_turn(&hosted, &committer, &mut control, |turn| async move {
+        turn.cancel.cancelled().await;
+        WakeUpBodyDecision::Yield { steps_recorded: 2 }
+    })
+    .await
+    .expect("the turn");
+    assert_eq!(
+        records_of(&h, run).await,
+        vec![two_steps(SeatEndCode::Yielded)]
     );
     h.teardown().await;
 }

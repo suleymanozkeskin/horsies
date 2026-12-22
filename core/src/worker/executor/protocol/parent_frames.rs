@@ -527,8 +527,9 @@ impl CancelRunCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpCancelCause {
     /// The worker stops serving (its graceful stop or an operator's drain
-    /// request): the wake-up ends at once and its run is due again for any
-    /// worker.
+    /// request): the wake-up ends as soon as its body stopped, and its run is
+    /// due again for any worker. The worker kills the child of a body that goes
+    /// on at its drain deadline.
     WorkerStop,
 }
 
