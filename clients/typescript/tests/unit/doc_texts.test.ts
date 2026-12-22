@@ -14,6 +14,7 @@ const TS_ROOT = path.resolve(HERE, "../..");
 const SPEC_ENTRY = path.resolve(TS_ROOT, "../../spec/typescript/horsies.d.ts");
 const CLIENT_ENTRY = path.join(TS_ROOT, "horsies/src/index.ts");
 const VALUES = path.join(TS_ROOT, "horsies/src/api/values.ts");
+
 // Engine tuning: the check compared 1,254 texts when this value was set. The margin lets a few public names go
 // without a change here; a check that compares nothing, or only a part of the client, fails.
 const MINIMUM_COMPARED_TEXTS = 1_220;
@@ -37,6 +38,7 @@ function planted(file: string, find: string, replace: string): readonly Differen
   const source = readFileSync(file, "utf8");
   assert.equal(source.split(find).length, 2, `the planted text stands one time: ${find}`);
   const client = docTexts(ts, CLIENT_ENTRY, OPTIONS, new Map([[file, source.replace(find, replace)]]));
+
   return compareDocTexts(spec, client).differences;
 }
 
