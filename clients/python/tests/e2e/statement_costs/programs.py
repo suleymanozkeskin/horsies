@@ -7,6 +7,7 @@ the units: the start and the end of the run drop out. `app` is the worker app.
 from __future__ import annotations
 
 import asyncio
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
@@ -21,6 +22,9 @@ DEADLINE: Final = timedelta(minutes=30)
 BODY_TIMEOUT: Final = timedelta(seconds=30)
 SIGNAL_WINDOW: Final = timedelta(minutes=10)
 SEATS: Final = 8
+RECORD_SPACING_SECONDS: Final = 1.3
+"""Above the longest time between two looks of the feed sequencer (1 s), and no multiple of it: the looks do not keep
+step with the records."""
 STOPPED_STEP_SECONDS: Final = 20.0
 """Far above the time to a stop: a stopped step never ends by itself."""
 SEGMENT_STEPS: Final = 10_000
@@ -137,6 +141,18 @@ async def records(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.Wo
 
 
 @horsies.durable_function(
+    'cost_spaced_records', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
+    max_steps_per_segment=SEGMENT_STEPS,
+)
+async def spaced_records(ctx: horsies.AsyncWorkflowContext, value: Units) -> horsies.WorkflowResult[int]:
+    """Commits `count` values from its child process, with a pause of `RECORD_SPACING_SECONDS` before each."""
+    for number in range(value.count):
+        await asyncio.sleep(RECORD_SPACING_SECONDS)
+        horsies.ignore(await ctx.record(lambda number=number: number))
+    return horsies.Ok(value.count)
+
+
+@horsies.durable_function(
     'cost_sends', version=1, execution=horsies.Execution.SHARED, deadline=DEADLINE,
     max_steps_per_segment=SEGMENT_STEPS,
 )
@@ -235,7 +251,7 @@ def wide(g: horsies.GraphBuilder, value: Units) -> horsies.GraphEnd[int]:
 
 TASKS: Final = (echo, one_statement, slow)
 WORKFLOWS: Final = (
-    nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, sends, fan_out, children,
+    nothing, after_the_end, hooked, queued_steps, inline_steps, database_steps, records, spaced_records, sends, fan_out, children,
     sleeps, signals, chain, wide, stops, first_waits,
 )
 DEFINITIONS: Final = horsies.Definitions(tasks=TASKS, workflows=WORKFLOWS)

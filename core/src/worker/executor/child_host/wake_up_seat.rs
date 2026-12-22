@@ -47,12 +47,13 @@
     clippy::unused_result_ok
 )]
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use super::link::FrameWriter;
@@ -64,6 +65,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
+use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::host::DurableBody;
@@ -125,6 +127,8 @@ pub(super) struct ChildWakeUpCore {
     /// parent has not got yet; none when the parent does not forward
     /// notices.
     notice_tap: NoticeTap,
+    /// Rung by each commit of the pool.
+    committed: Arc<Notify>,
 }
 
 /// Whether the pool of a child taps the feed events that it commits.
@@ -213,6 +217,10 @@ pub(super) fn open_wake_up_database(
             }
         }
     };
+    let committed = Arc::new(Notify::new());
+    if pool.ring_at_commits(Arc::clone(&committed)).is_err() {
+        unreachable!("the pool of a child is made here and gets its bell once");
+    }
     Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
         _handle: handle,
         pools,
@@ -223,7 +231,21 @@ pub(super) fn open_wake_up_database(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
         notice_tap,
+        committed,
     })))
+}
+
+/// Tells the parent of the commits of the wake-ups of `core` while a wake-up
+/// runs: one `feed_written` frame for all commits since the last one, at most
+/// one for each shortest time between two looks of the sequencer. The frame
+/// that reports the end of the wake-up tells of the commits after the last
+/// one.
+pub(super) async fn tell_commits(core: &ChildWakeUpCore, writer: &FrameWriter) -> Infallible {
+    loop {
+        core.committed.notified().await;
+        writer.send(ChildFrame::FeedWritten).await;
+        tokio::time::sleep(Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS)).await;
+    }
 }
 
 /// How the serve loop of an isolated child goes on after a wake-up.
@@ -276,9 +298,12 @@ pub(super) async fn serve_isolated_wake_up(
         &mut control,
     );
     tokio::pin!(turn);
+    let telling = tell_commits(&core, &context.writer);
+    tokio::pin!(telling);
     let (end, next) = loop {
         tokio::select! {
             end = &mut turn => break (end, WakeUpServed::ReadOn),
+            never = &mut telling => match never {},
             parent = frames.recv() => match route_frame(parent, key, &signals) {
                 FrameRoute::Routed => {}
                 FrameRoute::Held(held) => {
