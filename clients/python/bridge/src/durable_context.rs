@@ -127,7 +127,8 @@ impl CoreDurableContext {
     }
 }
 
-fn workflow_origin_to_py<'py>(
+/// The origin of a workflow run as the dict that `horsies.core.events_conv.decode_origin_dict` reads.
+pub(crate) fn workflow_origin_to_py<'py>(
     py: Python<'py>,
     origin: &WorkflowRunOrigin,
 ) -> PyResult<Bound<'py, PyDict>> {
