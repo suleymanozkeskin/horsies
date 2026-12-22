@@ -14,6 +14,7 @@ mod end_kind_tests;
 pub mod enqueue_task;
 pub mod error;
 pub mod expiry_and_orphans;
+pub(crate) mod failed_rows;
 #[cfg(test)]
 mod first_send_race_tests;
 pub mod history_reads;

@@ -25,7 +25,9 @@ use crate::db::{RefusalCause, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOU
 mod claim_lease;
 mod command_lock_order;
 mod end_reap;
+mod key_sweep;
 mod parent_cancel_cascade;
+mod raise_in_batch;
 mod release_reap;
 
 /// The longest wait for a change while no session is at its gate and each

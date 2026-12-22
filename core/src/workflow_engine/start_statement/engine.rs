@@ -39,13 +39,16 @@ use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
     column, count_column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
-use crate::broker::enqueue_task::ReplayedRunEnd;
+use crate::broker::enqueue_task::{each_met_key_locked, ReplayedRunEnd};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
-use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
+use crate::broker::run_limits::{
+    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+};
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::durable::step_deadline::first_wake_up_due;
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
 
@@ -500,6 +503,7 @@ impl EngineRun {
         )
         .await
         .map_err(broker)?;
+        each_met_key_locked(statement.name(), conflicting.len(), rows.len()).map_err(broker)?;
         let mut replays = HashMap::new();
         let mut moves = KeyMoves::default();
         for row in &rows {
@@ -721,10 +725,7 @@ impl EngineRun {
         let mut drained = 0;
         for (limit_id, key) in keys {
             drained +=
-                arrive_due_state7_for_key(tx, self.log, limit_id, key, self.deadline).await?;
-            drained +=
-                arrive_due_state7_wake_ups_for_key(tx, self.log, limit_id, key, self.deadline)
-                    .await?;
+                arrive_due_entries_of_key(tx, self.log, limit_id, key, self.deadline).await?;
         }
         Ok(drained)
     }
@@ -837,7 +838,8 @@ impl EngineRun {
 }
 
 /// The entry of an item that holds a place of its run limit: claimable from
-/// the later of its due time and the arrival time.
+/// the later of its due time and the arrival time, or at its run deadline
+/// when that comes first ([`first_wake_up_due`]).
 fn held_row(
     meta: &ResolvedWorkflowItem,
     limit_id: i32,
@@ -846,7 +848,7 @@ fn held_row(
     let may_run_from = arrived_due.map_or(meta.due_at, |due| due.max(meta.due_at));
     PreparedInsertRow {
         item_index: meta.index,
-        entry_due_at: may_run_from,
+        entry_due_at: first_wake_up_due(may_run_from, meta.deadline),
         arrives_at: None,
         parked_at: None,
         limit_wait_seq: None,
@@ -911,6 +913,19 @@ impl EngineRun {
             let owe =
                 owe_notices_statement(&routes).unwrap_or_else(|refused| built_wrongly(&refused));
             own.run(&owe).await.map_err(own_failure)?;
+        }
+        // A single item has no later arrival that can give it a place.
+        if plan.rows.len() > 1 {
+            let waiting = plan
+                .rows
+                .iter()
+                .filter(|row| row.state == 6)
+                .map(|row| items[row.item_index].workflow_run_id)
+                .collect();
+            let arrived = ArrivedWaiting::WorkflowRuns(waiting);
+            let _promoted = move_promoted_entries_in(tx, self.log, &arrived, self.deadline)
+                .await
+                .map_err(broker)?;
         }
         Ok(routes)
     }

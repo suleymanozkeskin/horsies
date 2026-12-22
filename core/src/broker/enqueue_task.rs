@@ -47,7 +47,9 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::run_limits::arrive_due_state7_for_key;
+use crate::broker::run_limits::{
+    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+};
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
@@ -169,9 +171,13 @@ static UPSERT_ROUTE_PRIORITIES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array, ParameterType::Int2Array],
 );
 
+/// Inserts the key rows of the keyed items. A key that has a row already is
+/// not inserted, and its row is locked by this statement (`DO UPDATE` with a
+/// condition that is false writes nothing and locks): no other session can
+/// move or delete it before [`LOCK_CONFLICTING_KEYS`] reads it.
 static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_insert_idempotency_keys",
-    "INSERT INTO horsies.horsies_idempotency_keys ( \
+    "INSERT INTO horsies.horsies_idempotency_keys AS k ( \
          key_digest, subject_id, request_digest, expires_at, keep, \
          subject_kind, state, end_kind \
      ) \
@@ -187,8 +193,8 @@ static INSERT_IDEMPOTENCY_KEYS: TypedStatement = TypedStatement::new(
      FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::bigint[]) \
           AS u(key_digest, subject_id, request_digest, keep_micros) \
      ORDER BY u.key_digest \
-     ON CONFLICT (key_digest) DO NOTHING \
-     RETURNING key_digest",
+     ON CONFLICT (key_digest) DO UPDATE SET key_digest = k.key_digest WHERE false \
+     RETURNING k.key_digest",
     &[
         ParameterType::UuidArray,
         ParameterType::UuidArray,
@@ -227,6 +233,26 @@ static REPLAYED_OWN_SEND_OUTCOME: TypedStatement = TypedStatement::new(
      WHERE t.id = $1 AND t.retention_class_id = $2",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
+
+/// Checks that `statement` read the row of each key that the insert of the
+/// key rows met: the insert holds each of them locked, so none can be gone. A
+/// run written without its key row would run again at the next call with the
+/// key. Pure.
+///
+/// Errors: [`RowDecodeError::Shape`] naming `statement` and both counts.
+pub(crate) fn each_met_key_locked(
+    statement: &'static str,
+    met: usize,
+    locked: usize,
+) -> Result<(), BrokerError> {
+    match locked == met {
+        true => Ok(()),
+        false => Err(BrokerError::RowDecode(RowDecodeError::Shape {
+            statement,
+            reason: format!("{met} keys have a row already, and {locked} of their rows were read"),
+        })),
+    }
+}
 
 static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     "enqueue_move_expired_keys",
@@ -1717,6 +1743,11 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             )
             .await
             .map_err(BrokerError::from)?;
+            each_met_key_locked(
+                LOCK_CONFLICTING_KEYS.name(),
+                conflicting_digests.len(),
+                locked_rows.len(),
+            )?;
 
             let mut move_digests: Vec<Uuid> = Vec::new();
             let mut move_subjects: Vec<Uuid> = Vec::new();
@@ -1849,7 +1880,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         }
     }
     for (lid, lk) in touched_direct_keys {
-        state7_drained += arrive_due_state7_for_key(tx, log, lid, lk, deadline).await?;
+        state7_drained += arrive_due_entries_of_key(tx, log, lid, lk, deadline).await?;
     }
 
     let mut to_insert: Vec<PreparedInsertRow> =
@@ -2283,6 +2314,17 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             });
         }
         return Err(BrokerError::from(failure).into());
+    }
+
+    // A single item has no later arrival that can give it a place.
+    if to_insert.len() > 1 {
+        let waiting = to_insert
+            .iter()
+            .filter(|row| row.state == 6)
+            .map(|row| items[row.item_index].task_run_id)
+            .collect();
+        let arrived = ArrivedWaiting::TaskRuns(waiting);
+        let _promoted = move_promoted_entries_in(tx, log, &arrived, deadline).await?;
     }
 
     let notice_routes: Vec<i32> = routes_with_state1.into_iter().collect();

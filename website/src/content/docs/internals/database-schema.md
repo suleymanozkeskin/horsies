@@ -153,6 +153,7 @@ SELECT * FROM horsies.horsies_retention_classes;
 | Child process incidents | Row delete by a sweep | `Cluster(incident_records=)`, 30 days by default |
 | Caller commands and operator commands | Row delete by a sweep. `horsies_sweep_marks` records how far each sweep deleted | `Cluster(repeat_records=)`, 1 day by default |
 | Refused schedule fires | Row delete by a sweep | 30 days |
+| Idempotency keys (`horsies_idempotency_keys`) of ended runs | Row delete by a sweep, after the keep window of the key and then the window of the repeat records | The keep window of the key, and `Cluster(repeat_records=)`. A key that is kept forever is not deleted |
 
 Each sweep deletes the oldest rows first in bounded batches.
 
@@ -578,7 +579,7 @@ CHECK constraints: 4.
 | `cluster_cap` | `integer` | yes | the cluster cap in queue permits; NULL: no cluster cap |
 | `worker_snapshot_days` | `smallint` | no | the window of horsies_worker_states |
 | `incident_record_days` | `smallint` | no | the window of horsies_child_process_incidents |
-| `request_record_days` | `smallint` | no | the window of every side record of a request: horsies_operator_commands and applied horsies_caller_commands |
+| `request_record_days` | `smallint` | no | the window of every side record of a request: horsies_operator_commands, applied horsies_caller_commands and horsies_idempotency_keys whose keep window passed |
 | `batches_at_once` | `integer` | no | 0 to 10,000 (`Cluster(batches_at_once=)`) |
 
 Foreign keys: `FOREIGN KEY (registered_by) REFERENCES horsies.horsies_workers(worker_id)`.

@@ -3091,6 +3091,64 @@ mod tests {
         assert!(probe.found[&run].needs_fresh_process_confirmation());
     }
 
+    /// The pass settles each waiter in its own transaction. A waiter whose
+    /// stored facts refuse its end does not hold back the waiters after it, and
+    /// the pass reports the failure.
+    #[tokio::test]
+    async fn a_waiter_whose_end_is_refused_does_not_hold_back_the_waiters_after_it() {
+        let fx = setup_wake_up_fixture().await;
+        let limit = DeclaredRunLimitBinding {
+            limit_name: "wu.wait_one".to_owned(),
+            keying: RunLimitKeying::WholeLimit,
+            limit_key_digest: Uuid::nil(),
+        };
+        let mut runs = Vec::new();
+        for _ in 0..3 {
+            let form = WorkflowForm::DurableFunction;
+            let limited = Some(limit.clone());
+            runs.push(start_run(&fx, "wu.limited", form, None, None, limited).await);
+        }
+        let (refused, after) = (runs[1], runs[2]);
+        let client = fx.db.client();
+        // An ending with the cause of a fail cannot end as expired.
+        let ending = client
+            .execute(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET state = 4, intended_end = 8, ending_task_policy = 2, ending_cause = 9, \
+                     ending_started_at = horsies.horsies_now() \
+                 WHERE id = $1",
+                &[&refused],
+            )
+            .await
+            .expect("store an ending of the first waiter");
+        let expired = client
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue \
+                 SET deadline = horsies.horsies_now() \
+                     - CASE WHEN workflow_run_id = $1 THEN interval '2 s' ELSE interval '1 s' END \
+                 WHERE state = 6",
+                &[&refused],
+            )
+            .await
+            .expect("move both deadlines to the past");
+        assert_eq!((ending, expired), (1, 2));
+
+        let pass = run_wake_up_deadline_pass(&fx.pool, StatementLog::Off, 16).await;
+        assert!(pass.is_err(), "the pass reports the refused end: {pass:?}");
+        let states = client
+            .query_one(
+                "SELECT (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1), \
+                        (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $2)",
+                &[&refused, &after],
+            )
+            .await
+            .expect("read both runs");
+        let states: (i16, i16) = (states.get(0), states.get(1));
+        assert_eq!(states, (4, WorkflowRunState::Expired.to_db_code()));
+        fx.pool.close();
+        fx.db.drop().await;
+    }
+
     #[tokio::test]
     async fn state6_wake_up_deadline_pass_and_state7_arrival_pass() {
         let fx = setup_wake_up_fixture().await;

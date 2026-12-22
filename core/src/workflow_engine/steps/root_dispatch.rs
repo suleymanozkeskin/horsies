@@ -42,6 +42,7 @@ use super::{
 };
 use crate::broker::core_rows::{column, execute_in, one_row, query_in, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::broker::run_limits::{move_promoted_entries_in, ArrivedWaiting};
 use crate::catalog::{BuiltInCode, CancelCause, DeployCode, InvalidCallCode};
 use crate::core::defaults::{FEED_GROUP_EVENTS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM};
 use crate::core::history::identity::fingerprint::workflow_request_digest;
@@ -55,7 +56,7 @@ use crate::workflow_engine::args_merge::{
     assemble_step_input_with_plain, whole_value_source, NodeInputBinding, StepInputEncoding,
 };
 use crate::workflow_engine::durable::step_deadline::{
-    resolve_child_deadline, resolve_step_deadline,
+    child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
 };
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, DecodedGraphShape, GraphChildNodeSpec,
@@ -503,6 +504,24 @@ impl PendingRootStarts {
             .filter(|root| root.placement.state == EntryState::Ready)
             .map(|root| root.route_id);
         tasks.chain(children).collect()
+    }
+
+    /// The roots whose arrival answered that they wait for a place. Pure.
+    fn arrived_waiting(&self) -> [ArrivedWaiting; 2] {
+        let tasks = self
+            .tasks
+            .iter()
+            .filter(|root| root.placement.state == EntryState::WaitingForPlace)
+            .map(|root| root.task_run_id);
+        let children = self
+            .children
+            .iter()
+            .filter(|root| root.placement.state == EntryState::WaitingForPlace)
+            .map(|root| root.child_run_id);
+        [
+            ArrivedWaiting::TaskRuns(tasks.collect()),
+            ArrivedWaiting::WorkflowRuns(children.collect()),
+        ]
     }
 }
 
@@ -1273,11 +1292,13 @@ pub(super) async fn prepare_task_root_in(
         }
         Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
-    let (run_due_at, (deadline, deadline_scope)) =
-        match resolve_step_deadline(spec.deadline, placement.due_at) {
-            Ok(resolved) => (placement.due_at, resolved.columns()),
-            Err(_) => (ctx.db_now, initial_deadline.columns()),
-        };
+    let (run_due_at, resolved_deadline) = step_timing(
+        spec.deadline,
+        ctx.db_now,
+        initial_deadline,
+        placement.due_at,
+    );
+    let (deadline, deadline_scope) = resolved_deadline.columns();
     starts.tasks.push(StartedTaskRoot {
         task_run_id,
         step_seq,
@@ -1445,10 +1466,12 @@ pub(super) async fn prepare_child_root_in(
         }
         Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
     };
-    let timing = match resolve_child_deadline(spec.deadline, meta.run_deadline, placement.due_at) {
-        Ok(resolved) => (placement.due_at, resolved),
-        Err(_) => (ctx.db_now, initial_deadline),
-    };
+    let timing = child_timing(
+        spec.deadline,
+        meta.run_deadline,
+        (ctx.db_now, initial_deadline),
+        placement.due_at,
+    );
     starts.children.push(started_child_root(
         child_run_id,
         step_seq,
@@ -1639,7 +1662,10 @@ async fn write_child_entries_in(
     let retention = ctx.begun.retention_class_id;
     let ids: Vec<Uuid> = roots.iter().map(|r| r.child_run_id).collect();
     let digests: Vec<Option<Uuid>> = roots.iter().map(|r| r.placement.limit_key_digest).collect();
-    let due_ats: Vec<DateTime<Utc>> = roots.iter().map(|r| r.placement.due_at).collect();
+    let due_ats: Vec<DateTime<Utc>> = roots
+        .iter()
+        .map(|r| first_wake_up_due(r.placement.due_at, r.run_deadline))
+        .collect();
     let limits: Vec<Option<i32>> = roots.iter().map(|r| r.run_limit_id).collect();
     let routes: Vec<i32> = roots.iter().map(|r| r.route_id).collect();
     let priorities: Vec<i16> = roots.iter().map(|r| r.priority).collect();
@@ -1677,7 +1703,8 @@ async fn write_child_entries_in(
 /// the roots: the distinct route priority pairs; the task runs with one feed
 /// group and their attempt queue entries; the child runs with one feed group
 /// and their wake-up entries; one owed notice per distinct route of a root
-/// whose entry is ready. Nothing is written when no root is pending.
+/// whose entry is ready; the entries of the roots that got a limit place since
+/// their arrival. Nothing is written when no root is pending.
 ///
 /// Errors: a statement failed, and the transaction is aborted then. A write
 /// that inserts another row count than it must is a contract error.
@@ -1710,6 +1737,9 @@ pub(super) async fn write_root_starts_in(
         write_child_roots_in(tx, ctx, root_workflow_run_id, child_depth, chunk).await?;
     }
     owe_route_notices_in(tx, ctx, &starts.ready_routes()).await?;
+    for arrived in starts.arrived_waiting() {
+        let _promoted = move_promoted_entries_in(tx, ctx.log, &arrived, ctx.deadline).await?;
+    }
     *starts = PendingRootStarts::default();
     Ok(())
 }

@@ -20,14 +20,16 @@ use super::record::{
     encode_command_event_data, insert_command_row_in, CommandEventData, OperatorCommandKind,
 };
 use super::{CommandIssuer, WorkflowRunCommand};
-use crate::broker::core_rows::{column, first_row, query_in, query_unnamed_in, StatementLog};
+use crate::broker::core_rows::{
+    column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{
-    EndingTaskPolicy, PauseReason, QuarantineReason, WorkflowEventKind, WorkflowFailureCause,
-    WorkflowRunState,
+    EndingTaskPolicy, PauseReason, QuarantineReason, WakeUpQueueState, WorkflowEventKind,
+    WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::LOCK_NS_LIMIT_KEY;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
@@ -125,12 +127,12 @@ static REMOVE_LIMIT_WAITER: TypedStatement = TypedStatement::new(
     ],
 );
 
-static ENTRY_LEAVES_WAIT_LINE: TypedStatement = TypedStatement::new(
-    "workflow_command_entry_leaves_wait_line",
+static ENTRY_LEAVES_ITS_LIMIT: TypedStatement = TypedStatement::new(
+    "workflow_command_entry_leaves_its_limit",
     "UPDATE horsies.horsies_wake_up_queue \
      SET state = 1::smallint, due_at = horsies.horsies_now(), parked_at = NULL, limit_wait_seq = NULL, \
-         deadline = NULL \
-     WHERE workflow_run_id = $1 AND state = 6 \
+         arrives_at = NULL, deadline = NULL \
+     WHERE workflow_run_id = $1 AND state IN (6, 7) \
      RETURNING route_id",
     &[ParameterType::Uuid],
 );
@@ -227,24 +229,26 @@ pub(crate) struct CommandTarget {
     pub wake: TargetRunFacts,
     /// The run's version, its run limit facts and its pending version move.
     pub versions: RunVersions,
-    /// Whether the run's wake-up entry waits for a limit place: read with no
-    /// lock before the limit key lock; a cancel takes that lock.
+    /// Whether the run's wake-up entry waits at its run limit: read with no
+    /// lock before the limit key lock; a cancel and a fail take that lock.
     pub limit_wait: LimitWait,
 }
 
-/// Whether a run waits in the wait line of its limit key.
+/// Whether a run waits at its run limit: in the wait line of its limit key,
+/// or for its arrival there when it is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LimitWait {
     NotWaiting,
-    /// The run's entry is in state 6; its limit key lock is held.
-    WaitsForPlace {
+    /// The run's entry waited for a place or for its arrival when it was read.
+    /// Its limit key lock is held, so no other transaction gives it a place.
+    WaitsAtItsLimit {
         run_limit_id: i32,
         limit_key_digest: Uuid,
     },
 }
 
 /// Reads and locks the command's target: the run row lock, lock X(R), and for
-/// a cancel of a run that waits for a limit place, its limit key lock.
+/// a cancel or a fail of a run that waits at its run limit, its limit key lock.
 pub(crate) async fn read_and_lock_target(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -268,13 +272,13 @@ pub(crate) async fn read_and_lock_target(
     let versions = decode_run_versions(&row, location.workflow_run_id)?;
     lock_run_exclusive_in(tx, log, location.workflow_run_id, deadline).await?;
     let limit_wait = match command.action {
-        super::WorkflowRunCommandAction::Cancel { .. } => {
+        super::WorkflowRunCommandAction::Cancel { .. }
+        | super::WorkflowRunCommandAction::Fail { .. } => {
             lock_limit_key_of_waiting_run(tx, log, location, &wake, deadline).await?
         }
         super::WorkflowRunCommandAction::Pause
         | super::WorkflowRunCommandAction::Resume
         | super::WorkflowRunCommandAction::Unblock { .. }
-        | super::WorkflowRunCommandAction::Fail { .. }
         | super::WorkflowRunCommandAction::MoveToVersion { .. } => LimitWait::NotWaiting,
     };
     Ok(Ok(CommandTarget {
@@ -300,6 +304,7 @@ async fn read_run_row_for_update(
                 w.limit_key_digest, w.end_window_ends_at, w.ended_at, w.workflow_version_id, \
                 w.quarantine_reason, w.quarantine_event_seq, w.quarantined_at, \
                 w.ending_task_policy, w.pending_version_id, \
+                w.wake_up_generation IS NOT NULL AS began, \
                 wv.run_limit_id AS version_run_limit_id, \
                 wv.run_limit_scope AS version_run_limit_scope \
          FROM horsies.{} w \
@@ -422,10 +427,10 @@ fn decode_run_versions(row: &Row, run_id: Uuid) -> Result<RunVersions, BrokerErr
     })
 }
 
-/// A cancel of a run whose wake-up entry waits for a limit place takes the
-/// run's limit key lock after lock X(R), before its first in-flight row. The
-/// entry is read with no lock: an entry that took its place meanwhile is
-/// waiting or claimed, and the cancel then wakes the run as usual.
+/// A command that ends a run whose wake-up entry waits at its run limit takes
+/// the run's limit key lock after lock X(R), before its first in-flight row.
+/// The entry is read with no lock: an entry that took its place meanwhile is
+/// waiting or claimed, and the command then wakes the run as usual.
 async fn lock_limit_key_of_waiting_run(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -445,12 +450,9 @@ async fn lock_limit_key_of_waiting_run(
         .value(&location.workflow_run_id)
         .finish();
     let rows = query_in(tx, log, &read, deadline).await?;
-    let entry_state: Option<i16> = match first_row(rows) {
-        Some(row) => Some(column(&row, &READ_WAKE_UP_ENTRY_STATE, "state")?),
-        None => None,
-    };
-    if entry_state != Some(WAKE_UP_ENTRY_WAITS_FOR_PLACE) {
-        return Ok(LimitWait::NotWaiting);
+    match entry_at_limit(first_row(rows).as_ref(), &READ_WAKE_UP_ENTRY_STATE)? {
+        EntryAtLimit::InTheWaitLine | EntryAtLimit::ArrivesWhenDue => {}
+        EntryAtLimit::PastItsLimit => return Ok(LimitWait::NotWaiting),
     }
     let lock = LOCK_LIMIT_KEY
         .bind()
@@ -459,14 +461,47 @@ async fn lock_limit_key_of_waiting_run(
         .value(&limit_key_digest)
         .finish();
     let _locked_rows = query_in(tx, log, &lock, deadline).await?;
-    Ok(LimitWait::WaitsForPlace {
+    Ok(LimitWait::WaitsAtItsLimit {
         run_limit_id,
         limit_key_digest,
     })
 }
 
-/// `horsies_wake_up_queue.state` of an entry that waits for a limit place.
-const WAKE_UP_ENTRY_WAITS_FOR_PLACE: i16 = 6;
+/// How the wake-up entry of a limited run stands at the run's limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryAtLimit {
+    /// A waiter row of the limit key names the run.
+    InTheWaitLine,
+    /// The entry arrives at the limit when it is due; no row of the limit key
+    /// names the run.
+    ArrivesWhenDue,
+    /// The entry is claimable or claimed, or the run has no entry.
+    PastItsLimit,
+}
+
+/// Decodes the column `state` of the entry row that `statement` read. Pure.
+///
+/// Errors: a state outside the closed set.
+fn entry_at_limit(
+    entry: Option<&Row>,
+    statement: &'static TypedStatement,
+) -> Result<EntryAtLimit, RowDecodeError> {
+    let Some(entry) = entry else {
+        return Ok(EntryAtLimit::PastItsLimit);
+    };
+    let code: i16 = column(entry, statement, "state")?;
+    match WakeUpQueueState::from_db_code(code) {
+        Some(WakeUpQueueState::WaitsForLimitPlace) => Ok(EntryAtLimit::InTheWaitLine),
+        Some(WakeUpQueueState::ArrivesWhenDue) => Ok(EntryAtLimit::ArrivesWhenDue),
+        Some(WakeUpQueueState::Waiting | WakeUpQueueState::Claimed) => {
+            Ok(EntryAtLimit::PastItsLimit)
+        }
+        None => Err(RowDecodeError::Shape {
+            statement: statement.name(),
+            reason: format!("a wake-up entry has the state {code}, outside its CHECK"),
+        }),
+    }
+}
 
 /// Applies a transition: the compare-and-swap, the quarantine row, the event,
 /// the state change notice, the command row, the inbox item and the wake.
@@ -990,8 +1025,8 @@ pub(crate) async fn insert_command_event_in(
 }
 
 /// The wake after a transition: a run whose new state runs wake-ups gets its
-/// wake-up entry due now on its wake-up route; a cancelled run that waited for
-/// a limit place leaves the wait line instead (its waiter row deleted, its
+/// wake-up entry on its wake-up route. A run that this command ends while it
+/// waits at its run limit leaves the limit first (its waiter row deleted, its
 /// entry waiting and due now), so its next wake-up runs the end.
 async fn wake_after_transition_in(
     tx: &mut Transaction<'_>,
@@ -1001,76 +1036,78 @@ async fn wake_after_transition_in(
     transition: &Transition,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    if let LimitWait::WaitsForPlace {
-        run_limit_id,
-        limit_key_digest,
-    } = target.limit_wait
-    {
-        let left = leave_limit_wait_line_in(
-            tx,
-            log,
-            command.target.workflow_run_id,
+    match target.limit_wait {
+        LimitWait::NotWaiting => {}
+        LimitWait::WaitsAtItsLimit {
             run_limit_id,
             limit_key_digest,
-            deadline,
-        )
-        .await?;
-        match left {
-            WaitLine::Left => return Ok(()),
-            WaitLine::TookItsPlace => {}
+        } => {
+            let run = command.target.workflow_run_id;
+            leave_run_limit_in(tx, log, run, run_limit_id, limit_key_digest, deadline).await?;
         }
     }
     let facts = TargetRunFacts {
         state: transition.state_after(),
+        wake_version_id: wake_version_after(transition, target),
         ..target.wake.clone()
     };
     match arm_run_wake_in_tx(tx, log, command.target, &facts, deadline).await? {
-        RunWake::Armed | RunWake::NoWakeInState => Ok(()),
+        RunWake::Armed | RunWake::WaitsForItsStart | RunWake::NoWakeInState => Ok(()),
     }
 }
 
-/// Whether a cancelled run left its limit key's wait line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WaitLine {
-    Left,
-    /// The run took its place before the entry lock: its entry is waiting or
-    /// claimed, and the usual wake applies.
-    TookItsPlace,
+/// The version whose workers run the next wake-up. The move to ending clears a
+/// pending version move, so the run's own version ends it: workers of the
+/// pending version may not exist. Pure.
+const fn wake_version_after(transition: &Transition, target: &CommandTarget) -> i32 {
+    match transition {
+        Transition::EnterEnding { .. } => target.versions.current_version_id,
+        Transition::Pause
+        | Transition::Resume(_)
+        | Transition::Unblock { .. }
+        | Transition::WidenEndingPolicy
+        | Transition::CancelQuarantineWhileEnding { .. } => target.wake.wake_version_id,
+    }
 }
 
-async fn leave_limit_wait_line_in(
+/// Takes the wake-up entry of a run out of its run limit: the waiter row
+/// deleted, the entry waiting and due now. The caller holds the limit key
+/// lock. An entry that took its place before that lock stays as it is.
+///
+/// Writes: the waiter row and the key row of a run in the wait line, the
+/// entry, and the notice of its route.
+async fn leave_run_limit_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     workflow_run_id: Uuid,
     run_limit_id: i32,
     limit_key_digest: Uuid,
     deadline: WorkDeadline,
-) -> Result<WaitLine, BrokerError> {
+) -> Result<(), BrokerError> {
     let lock = LOCK_WAKE_UP_ENTRY.bind().value(&workflow_run_id).finish();
     let rows = query_in(tx, log, &lock, deadline).await?;
-    let entry_state: Option<i16> = match first_row(rows) {
-        Some(row) => Some(column(&row, &LOCK_WAKE_UP_ENTRY, "state")?),
-        None => None,
-    };
-    if entry_state != Some(WAKE_UP_ENTRY_WAITS_FOR_PLACE) {
-        return Ok(WaitLine::TookItsPlace);
+    match entry_at_limit(first_row(rows).as_ref(), &LOCK_WAKE_UP_ENTRY)? {
+        EntryAtLimit::InTheWaitLine => {
+            let remove = REMOVE_LIMIT_WAITER
+                .bind()
+                .value(&run_limit_id)
+                .value(&limit_key_digest)
+                .value(&workflow_run_id)
+                .finish();
+            let _removed_rows = query_in(tx, log, &remove, deadline).await?;
+        }
+        EntryAtLimit::ArrivesWhenDue => {}
+        EntryAtLimit::PastItsLimit => return Ok(()),
     }
-    let remove = REMOVE_LIMIT_WAITER
-        .bind()
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .value(&workflow_run_id)
-        .finish();
-    let _removed_rows = query_in(tx, log, &remove, deadline).await?;
-    let moved = ENTRY_LEAVES_WAIT_LINE
+    let moved = ENTRY_LEAVES_ITS_LIMIT
         .bind()
         .value(&workflow_run_id)
         .finish();
     let rows = query_in(tx, log, &moved, deadline).await?;
     let row = first_row(rows).unwrap_or_else(|| {
-        panic!("workflow run {workflow_run_id}: its locked entry in state 6 did not leave the wait line")
+        panic!("workflow run {workflow_run_id}: its locked entry did not leave its run limit")
     });
-    let route_id: i32 = column(&row, &ENTRY_LEAVES_WAIT_LINE, "route_id")?;
+    let route_id: i32 = column(&row, &ENTRY_LEAVES_ITS_LIMIT, "route_id")?;
     let subject = workflow_run_id.to_string();
     let owe = OWE_ROUTE_NOTICE
         .bind()
@@ -1078,5 +1115,5 @@ async fn leave_limit_wait_line_in(
         .value(&subject)
         .finish();
     let _owed_rows = query_in(tx, log, &owe, deadline).await?;
-    Ok(WaitLine::Left)
+    Ok(())
 }

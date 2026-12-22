@@ -98,6 +98,49 @@ pub(crate) fn resolve_child_deadline(
     }
 }
 
+/// The due time and the deadline of a step's task run whose deadline
+/// `deadline` resolved to `at_start` at its start `started_at`, and that may
+/// use its run limit place from `may_run_from` on. The run is due then, and a
+/// deadline of some length counts from then. A deadline that names an instant
+/// before that time stays: the run is due at its start, and its deadline
+/// passes while it waits for its place. Pure.
+pub(crate) fn step_timing(
+    deadline: Option<TaskSendDeadline>,
+    started_at: DateTime<Utc>,
+    at_start: ResolvedStepDeadline,
+    may_run_from: DateTime<Utc>,
+) -> (DateTime<Utc>, ResolvedStepDeadline) {
+    match resolve_step_deadline(deadline, may_run_from) {
+        Ok(resolved) => (may_run_from, resolved),
+        Err(_named_an_earlier_instant) => (started_at, at_start),
+    }
+}
+
+/// The due time and the run deadline of a child workflow run: the rule of
+/// [`step_timing`] for a child. Pure.
+pub(crate) fn child_timing(
+    deadline: WorkflowStartDeadline,
+    version_deadline: WorkflowRunDeadline,
+    (started_at, at_start): (DateTime<Utc>, Option<DateTime<Utc>>),
+    may_run_from: DateTime<Utc>,
+) -> (DateTime<Utc>, Option<DateTime<Utc>>) {
+    match resolve_child_deadline(deadline, version_deadline, may_run_from) {
+        Ok(resolved) => (may_run_from, resolved),
+        Err(_named_an_earlier_instant) => (started_at, at_start),
+    }
+}
+
+/// When the first wake-up entry of a workflow run is due that holds its run
+/// limit place, or needs none: from `may_run_from` on, or at the run deadline
+/// when that comes first. The wake-up at the deadline ends the run; a later
+/// one would end it late by the reuse delay of the place. Pure.
+pub(crate) fn first_wake_up_due(
+    may_run_from: DateTime<Utc>,
+    run_deadline: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    run_deadline.map_or(may_run_from, |deadline| may_run_from.min(deadline))
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -223,5 +266,47 @@ mod tests {
             ),
             Err(InvalidDurableCall::StepDeadlineNotAfterDueTime { due_at: due })
         );
+    }
+
+    /// A place that may be used only after a named deadline: the run is due at
+    /// its start and keeps the deadline; a length counts from the place.
+    #[test]
+    fn a_deadline_before_the_place_stays_and_a_length_counts_from_the_place() {
+        let (start, place) = (utc(1_000), utc(5_000));
+        let first = DeadlineScope::BeforeFirstAttempt;
+        let named = Some(TaskSendDeadline::At {
+            instant: utc(2_000),
+            scope: first,
+        });
+        let at_start = resolve_step_deadline(named, start).expect("after the start");
+        assert_eq!(
+            step_timing(named, start, at_start, place),
+            (start, at_start)
+        );
+        let length = Some(TaskSendDeadline::AfterDue {
+            duration: Duration::from_secs(30),
+            scope: first,
+        });
+        let at_start = resolve_step_deadline(length, start).expect("after the start");
+        assert_eq!(
+            step_timing(length, start, at_start, place),
+            (
+                place,
+                ResolvedStepDeadline::At {
+                    instant: utc(5_030),
+                    scope: first
+                }
+            )
+        );
+
+        let version = WorkflowRunDeadline::NoDeadline;
+        let named = WorkflowStartDeadline::At(utc(2_000));
+        assert_eq!(
+            child_timing(named, version, (start, Some(utc(2_000))), place),
+            (start, Some(utc(2_000)))
+        );
+        assert_eq!(first_wake_up_due(place, Some(utc(2_000))), utc(2_000));
+        assert_eq!(first_wake_up_due(place, Some(utc(9_000))), place);
+        assert_eq!(first_wake_up_due(place, None), place);
     }
 }

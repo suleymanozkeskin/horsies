@@ -345,7 +345,7 @@ async fn apply_version_move_in(
         ..target.wake.clone()
     };
     match arm_run_wake_in_tx(tx, log, command.target, &facts, deadline).await? {
-        RunWake::Armed | RunWake::NoWakeInState => {}
+        RunWake::Armed | RunWake::WaitsForItsStart | RunWake::NoWakeInState => {}
     }
     Ok(match transition {
         MoveTransition::Record { .. } => WrittenAnswer::VersionMoveRecorded {

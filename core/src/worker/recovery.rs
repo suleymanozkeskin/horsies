@@ -30,7 +30,9 @@ use crate::broker::terminalization::{
 };
 use crate::broker::BrokerError;
 use crate::catalog::{BuiltInCode, SeatEndCode};
-use crate::core::defaults::{END_BATCH_MAXIMUM, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH};
+use crate::core::defaults::{
+    END_BATCH_MAXIMUM, PURGE_MAX_BATCHES_PER_PASS, PURGE_PASS_INTERVAL_SECS, RELAY_BATCH,
+};
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::errors::HistoryError;
 use crate::core::history::outcomes::{MaintenancePassReport, PartitionUnitFailure, SubStepOutcome};
@@ -63,6 +65,12 @@ pub use step::{PassEnd, RecoveryStep, RecoveryStepFailure, StepOutcome};
 
 /// Default maximum rows deleted per operational table per sweep call.
 pub const DEFAULT_OPERATIONAL_SWEEP_BATCH: i64 = 500;
+
+/// The most batches of expired key rows that one pass deletes. Engine tuning:
+/// the count of [`PURGE_MAX_BATCHES_PER_PASS`]. A larger count clears a backlog
+/// in fewer passes and holds the later steps of the pass longer; no answer
+/// depends on it, since every read takes an expired key row for no row.
+pub const EXPIRED_KEY_BATCHES_PER_PASS: u32 = PURGE_MAX_BATCHES_PER_PASS;
 
 /// Default batch size for claim-lease expiry, deadline expiry, and state-7
 /// arrival passes inside [`run_reaper_pass`].
@@ -182,6 +190,33 @@ static SWEEP_SCHEDULE_FIRE_REFUSALS: TypedStatement = TypedStatement::new(
      DELETE FROM horsies.horsies_schedule_fire_refusals r \
      USING victim v \
      WHERE r.schedule_name_id = v.schedule_name_id AND r.fire_time = v.fire_time",
+    &[ParameterType::Int8],
+);
+
+/// Deletes key rows whose run ended and whose keep window passed longer ago
+/// than the window of the request records, oldest first: a repeat of a keyed
+/// batch reads the row of a key that its first call met. A key kept forever
+/// expires at infinity and the key of an open run has no expiry, so neither is
+/// one. A row that a keyed call holds locked is skipped: the call moves the
+/// key to its new run.
+static SWEEP_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
+    "sweep_expired_idempotency_keys",
+    "WITH settings AS ( \
+         SELECT horsies.horsies_now() - make_interval(days => request_record_days::integer) AS cutoff \
+         FROM horsies.horsies_cluster_settings \
+         LIMIT 1 \
+     ), \
+     victim AS ( \
+         SELECT k.key_digest \
+         FROM horsies.horsies_idempotency_keys k \
+         WHERE k.expires_at IS NOT NULL AND k.expires_at < (SELECT s.cutoff FROM settings s) \
+         ORDER BY k.expires_at ASC \
+         LIMIT $1 \
+         FOR UPDATE SKIP LOCKED \
+     ) \
+     DELETE FROM horsies.horsies_idempotency_keys k \
+     USING victim v \
+     WHERE k.key_digest = v.key_digest",
     &[ParameterType::Int8],
 );
 
@@ -469,9 +504,41 @@ pub struct OperationalSweepReport {
     pub operator_commands_deleted: u64,
     pub operator_commands_sweep_mark: Option<DateTime<Utc>>,
     pub schedule_fire_refusals_deleted: u64,
+    pub expired_keys_deleted: u64,
 }
 
-/// Prunes bounded batches from all five unpartitioned operational tables.
+/// Deletes the key rows that [`SWEEP_EXPIRED_KEYS`] names in batches of `batch_size`
+/// rows, each its own transaction, until a batch is short or
+/// [`EXPIRED_KEY_BATCHES_PER_PASS`] batches ran; the next pass goes on with
+/// the rest. Returns the count of deleted rows.
+///
+/// Errors: a failed statement; the batches before it stay deleted.
+pub(crate) async fn sweep_expired_keys(
+    pool: &CorePool,
+    log: StatementLog,
+    batch_size: i64,
+) -> Result<u64, BrokerError> {
+    let limit = batch_size.max(1);
+    let statement = &SWEEP_EXPIRED_KEYS;
+    let mut deleted = 0_u64;
+    for _batch in 0..EXPIRED_KEY_BATCHES_PER_PASS {
+        log.log(statement);
+        let batch = pool
+            .execute(
+                CheckoutClass::Reserved,
+                &statement.bind().value(&limit).finish(),
+                pool.worker_parent_work_deadline(),
+            )
+            .await?;
+        deleted = deleted.saturating_add(batch);
+        if batch < limit.unsigned_abs() {
+            break;
+        }
+    }
+    Ok(deleted)
+}
+
+/// Prunes bounded batches from all six unpartitioned operational tables.
 pub async fn sweep_operational_tables(
     pool: &CorePool,
     log: StatementLog,
@@ -537,6 +604,8 @@ pub async fn sweep_operational_tables(
         )
         .await?;
 
+    let expired_keys_deleted = sweep_expired_keys(pool, log, limit).await?;
+
     Ok(OperationalSweepReport {
         worker_states_deleted,
         child_incidents_deleted,
@@ -545,6 +614,7 @@ pub async fn sweep_operational_tables(
         operator_commands_deleted,
         operator_commands_sweep_mark,
         schedule_fire_refusals_deleted,
+        expired_keys_deleted,
     })
 }
 

@@ -248,6 +248,15 @@ BEGIN
                 PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
                 RETURN 'ALREADY_CLAIMED';
             ELSE
+                -- an entry that waits for its limit place, or for its arrival at the limit, takes
+                -- the route of a version move: the place puts it on the route that the entry names
+                IF p_route_id <> v_entry.route_id OR p_priority <> v_entry.priority THEN
+                    UPDATE horsies_wake_up_queue
+                    SET route_id = p_route_id,
+                        priority = p_priority
+                    WHERE workflow_run_id = p_workflow_run_id
+                      AND state IN (6, 7);
+                END IF;
                 RETURN 'PARKED_FOR_LIMIT';
             END IF;
         END IF;
@@ -2863,7 +2872,7 @@ DECLARE
     v_due_at timestamptz;
     v_wait_seq bigint;
     v_run_leaf text;
-    v_run_deadline timestamptz := NULL;
+    v_run_timer timestamptz := NULL;
 BEGIN
     SELECT * INTO v_entry
     FROM horsies_wake_up_queue
@@ -2898,36 +2907,41 @@ BEGIN
             RETURN 'REFUSED';
         END IF;
         RETURN 'REFUSED_DEFERRED';
-    ELSIF v_status = 'WAITING' THEN
-        v_run_leaf := horsies_workflow_fact_leaf_name(
-            'horsies_workflow_runs', v_entry.retention_class_id, v_entry.workflow_run_id
-        );
-        IF v_run_leaf IS NOT NULL AND to_regclass(format('%I', v_run_leaf)) IS NOT NULL THEN
-            EXECUTE format(
-                'SELECT least(deadline, end_window_ends_at)
-                 FROM %I WHERE id = $1 AND retention_class_id = $2',
-                v_run_leaf
-            )
-            INTO v_run_deadline
-            USING v_entry.workflow_run_id, v_entry.retention_class_id;
-        END IF;
+    END IF;
 
+    -- The next timer of the run: its deadline or the end of its end window.
+    v_run_leaf := horsies_workflow_fact_leaf_name(
+        'horsies_workflow_runs', v_entry.retention_class_id, v_entry.workflow_run_id
+    );
+    IF v_run_leaf IS NOT NULL AND to_regclass(format('%I', v_run_leaf)) IS NOT NULL THEN
+        EXECUTE format(
+            'SELECT least(deadline, end_window_ends_at)
+             FROM %I WHERE id = $1 AND retention_class_id = $2',
+            v_run_leaf
+        )
+        INTO v_run_timer
+        USING v_entry.workflow_run_id, v_entry.retention_class_id;
+    END IF;
+
+    IF v_status = 'WAITING' THEN
         UPDATE horsies_wake_up_queue
         SET state = 6::smallint,
             arrives_at = NULL,
             limit_wait_seq = v_wait_seq,
-            deadline = v_run_deadline
+            deadline = v_run_timer
         WHERE workflow_run_id = v_entry.workflow_run_id
           AND state = 7;
 
         RETURN 'WAITING';
     END IF;
 
+    -- A place in its reuse delay may be used only later: the timer of the run can come first, and
+    -- the wake-up at the timer ends the run.
     UPDATE horsies_wake_up_queue
     SET state = 1::smallint,
         parked_at = NULL,
         arrives_at = NULL,
-        due_at = greatest(due_at, v_due_at)
+        due_at = least(greatest(due_at, v_due_at), v_run_timer)
     WHERE workflow_run_id = v_entry.workflow_run_id
       AND state = 7;
 

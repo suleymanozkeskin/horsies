@@ -882,6 +882,18 @@ enum ChildCascadeAction {
     },
 }
 
+impl ChildCascadeAction {
+    /// Whether the child wakes now for the command. A child that never began
+    /// waits for its start time, which its entry holds, and finds a pause or a
+    /// resume then; a cancel ends it at once. Pure.
+    const fn wakes_the_child(&self, last_begun_generation: Option<i64>) -> bool {
+        match self {
+            Self::Cancel { .. } => true,
+            Self::Pause { .. } | Self::Resume { .. } => last_begun_generation.is_some(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum PostSliceAction {
     EndRun {
@@ -4329,7 +4341,7 @@ async fn deliver_child_cascades(
         )
         .await?;
 
-        if matches!(child.state, 1 | 2 | 4) {
+        if matches!(child.state, 1 | 2 | 4) && action.wakes_the_child(child.wake_up_generation) {
             let eff_ver = child
                 .pending_version_id
                 .unwrap_or(child.workflow_version_id);

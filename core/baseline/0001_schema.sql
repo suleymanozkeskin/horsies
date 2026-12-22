@@ -722,7 +722,8 @@ CREATE TABLE horsies_cluster_settings (
     worker_snapshot_days smallint NOT NULL,       -- the window of horsies_worker_states
     incident_record_days smallint NOT NULL,       -- the window of horsies_child_process_incidents
     request_record_days smallint NOT NULL,        -- the window of every side record of a request:
-                                                  -- horsies_operator_commands and applied horsies_caller_commands
+                                                  -- horsies_operator_commands, applied horsies_caller_commands and
+                                                  -- horsies_idempotency_keys whose keep window passed
     batches_at_once integer NOT NULL,             -- 0 to 10,000 (ClusterSettings.batches_at_once)
     CONSTRAINT horsies_cluster_settings_stored_value_limit_range CHECK (
         stored_value_limit BETWEEN 1024 AND 268435456
@@ -1274,7 +1275,8 @@ CREATE TABLE horsies_idempotency_keys (
     ),
     CONSTRAINT horsies_idempotency_keys_expiry_by_state CHECK ((state = 2) = (expires_at IS NOT NULL))
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
--- The sweep deletes ended keys past their window, oldest first, in bounded batches.
+-- The sweep deletes ended keys whose window passed longer ago than request_record_days (a repeat of a keyed batch
+-- reads the row of a key that its first call met), oldest first, in bounded batches.
 CREATE INDEX horsies_idempotency_keys_expiry ON horsies_idempotency_keys (expires_at) WHERE expires_at IS NOT NULL;
 
 ------------------------------------------------------------------------------------------------------------------------

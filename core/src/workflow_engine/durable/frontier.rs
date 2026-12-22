@@ -95,7 +95,7 @@ use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
 use crate::workflow_engine::durable::step_deadline::{
-    resolve_child_deadline, resolve_step_deadline,
+    child_timing, first_wake_up_due, resolve_child_deadline, resolve_step_deadline, step_timing,
 };
 use crate::workflow_engine::durable::step_definitions::{require_step_listed_in, StepDefinition};
 use crate::workflow_engine::durable::step_hooks::{
@@ -1093,6 +1093,18 @@ enum ChildCascadeAction {
     Cancel { child_run_id: Uuid, policy: i16 },
 }
 
+impl ChildCascadeAction {
+    /// Whether the child wakes now for the command. A child that never began
+    /// waits for its start time, which its entry holds, and finds a pause or a
+    /// resume then; a cancel ends it at once. Pure.
+    const fn wakes_the_child(&self, last_begun_generation: Option<i64>) -> bool {
+        match self {
+            Self::Cancel { .. } => true,
+            Self::Pause { .. } | Self::Resume { .. } => last_begun_generation.is_some(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct LeafNames {
     pub(super) run_leaf: String,
@@ -1598,6 +1610,8 @@ impl DurableContext {
             let mut limit_key_digest: Option<Uuid> = None;
             let mut limit_wait_seq: Option<i64> = None;
             let mut queue_state: i16 = 1;
+            let deadline_at_start = resolve_step_deadline(req.deadline, db_now)
+                .map_err(DurableBodyError::InvalidCall)?;
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
@@ -1729,9 +1743,9 @@ impl DurableContext {
                 }
             }
 
-            let (step_deadline, deadline_scope) = resolve_step_deadline(req.deadline, due_at)
-                .map_err(DurableBodyError::InvalidCall)?
-                .columns();
+            let (run_due_at, resolved_deadline) =
+                step_timing(req.deadline, db_now, deadline_at_start, due_at);
+            let (step_deadline, deadline_scope) = resolved_deadline.columns();
 
             let _ = execute_in(
                 &mut tx,
@@ -1754,7 +1768,7 @@ impl DurableContext {
                     .value(&self.wake_up.workflow_run_id())
                     .value(&limit_key_digest)
                     .value(&db_now)
-                    .value(&due_at)
+                    .value(&run_due_at)
                     .value(&task_name_id)
                     .value(&route_id)
                     .value(&options_id)
@@ -2263,6 +2277,8 @@ impl DurableContext {
             let mut limit_key_digest: Option<Uuid> = None;
             let mut limit_wait_seq: Option<i64> = None;
             let mut queue_state: i16 = 1;
+            let deadline_at_start = resolve_child_deadline(req.deadline, run_deadline, db_now)
+                .map_err(DurableBodyError::InvalidCall)?;
             let mut due_at = db_now;
             let mut parked_at: Option<DateTime<Utc>> = None;
 
@@ -2426,8 +2442,13 @@ impl DurableContext {
             )
             .await?;
 
-            let resolved_deadline = resolve_child_deadline(req.deadline, run_deadline, due_at)
-                .map_err(DurableBodyError::InvalidCall)?;
+            let (run_due_at, resolved_deadline) = child_timing(
+                req.deadline,
+                run_deadline,
+                (db_now, deadline_at_start),
+                due_at,
+            );
+            let entry_due_at = first_wake_up_due(due_at, resolved_deadline);
 
             let _ = execute_in(
                 &mut tx,
@@ -2440,7 +2461,7 @@ impl DurableContext {
                     .value(&req_digest)
                     .value(&limit_key_digest)
                     .value(&db_now)
-                    .value(&due_at)
+                    .value(&run_due_at)
                     .value(&child_version_id)
                     .value(&step_seq)
                     .value(&child_seg)
@@ -2464,7 +2485,7 @@ impl DurableContext {
                     .bind()
                     .value(&child_run_id)
                     .value(&limit_key_digest)
-                    .value(&due_at)
+                    .value(&entry_due_at)
                     .value(&parked_at)
                     .value(&limit_wait_seq)
                     .value(&route_id)
@@ -7514,6 +7535,8 @@ pub(super) struct ChildRunRow {
     pub(super) run_limit_id: Option<i32>,
     pub(super) limit_key_digest: Option<Uuid>,
     pub(super) result_or_error: Option<Vec<u8>>,
+    /// The generation of its last wake-up that began; none before the first.
+    pub(super) wake_up_generation: Option<i64>,
 }
 
 /// Reads the child run `workflow_run_id` from `run_leaf` in `tx`; `None`
@@ -7529,7 +7552,7 @@ pub(super) async fn load_child_run_row_in(
     let sql = format!(
         "SELECT \
              id, state, workflow_version_id, pending_version_id, wake_up_placement, \
-             run_limit_id, limit_key_digest, result_or_error \
+             run_limit_id, limit_key_digest, result_or_error, wake_up_generation \
          FROM horsies.{run_leaf} \
          WHERE id = $1 AND retention_class_id = $2"
     );
@@ -7560,6 +7583,7 @@ pub(super) async fn load_child_run_row_in(
         run_limit_id: get_col(row, LOAD_CHILD_RUN_ROW, "run_limit_id")?,
         limit_key_digest: get_col(row, LOAD_CHILD_RUN_ROW, "limit_key_digest")?,
         result_or_error: get_col(row, LOAD_CHILD_RUN_ROW, "result_or_error")?,
+        wake_up_generation: get_col(row, LOAD_CHILD_RUN_ROW, "wake_up_generation")?,
     }))
 }
 
@@ -7853,7 +7877,9 @@ async fn deliver_child_cascades(
             )
             .await?;
 
-            if matches!(child_run.state, 1 | 2 | 4) {
+            if matches!(child_run.state, 1 | 2 | 4)
+                && action.wakes_the_child(child_run.wake_up_generation)
+            {
                 let eff_ver = child_run
                     .pending_version_id
                     .unwrap_or(child_run.workflow_version_id);

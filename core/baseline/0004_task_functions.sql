@@ -554,11 +554,13 @@ BEGIN
                   AND state = 6
                 RETURNING route_id INTO v_route_id;
             ELSIF v_waiter.subject_kind = 2 THEN
+                -- the next timer of the waiting run (deadline) can come before the time from which
+                -- it may use the place: the wake-up at the timer ends the run
                 UPDATE horsies_wake_up_queue
                 SET state = 1,
                     parked_at = NULL,
                     limit_wait_seq = NULL,
-                    due_at = v_next,
+                    due_at = least(v_next, deadline),
                     deadline = NULL
                 WHERE workflow_run_id = v_waiter.subject_id
                   AND state = 6
@@ -1167,7 +1169,8 @@ BEGIN
             coalesce(inp.retry_route_id, d.route_id) AS next_route_id,
             coalesce(inp.next_suspect_count, d.suspect_count) AS next_suspect_count,
             inp.key_digest AS req_key_digest,
-            inp.lookup_key_digest,
+            -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
+            (inp.lookup_key_digest AND d.origin IN (1, 3, 7, 8)) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
@@ -1400,7 +1403,7 @@ BEGIN
             bool_or(
                 NOT c.will_retry
                 AND NOT c.is_direct
-                AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7, 8)))
+                AND (c.req_key_digest IS NOT NULL OR c.lookup_key_digest)
             ),
             false
         ),
@@ -1797,9 +1800,7 @@ BEGIN
                     CONTINUE;
                 END IF;
                 v_kd := v_del_key_digests[v_i];
-                IF v_kd IS NULL
-                   AND v_del_lookup_keys[v_i] IS TRUE
-                   AND v_del_origins[v_i] IN (1, 3, 7) THEN
+                IF v_kd IS NULL AND v_del_lookup_keys[v_i] THEN
                     v_leaf := horsies_task_fact_leaf_name(
                         'horsies_task_runs',
                         v_del_classes[v_i],
@@ -1848,25 +1849,29 @@ BEGIN
             END IF;
         END IF;
 
-        -- Update run-limit places/waiters for terminal limited items (state 7 held neither).
+        -- Update run-limit places/waiters for terminal limited items (state 7 held neither). Every
+        -- waiter of the batch leaves its line before the first place moves: a place goes to the
+        -- oldest waiter of its key, and that must be a run that still waits.
         IF v_has_limits THEN
             FOR v_i IN 1..v_del_count LOOP
-                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL THEN
+                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] <> 6 THEN
                     CONTINUE;
                 END IF;
-                IF v_del_states[v_i] = 6 THEN
-                    PERFORM horsies_run_limit_remove_waiter_locked(
-                        v_del_limit_ids[v_i],
-                        v_del_limit_keys[v_i],
-                        v_del_ids[v_i]
-                    );
-                ELSIF v_del_states[v_i] <> 7 THEN
-                    PERFORM horsies_run_limit_move_place_locked(
-                        v_del_limit_ids[v_i],
-                        v_del_limit_keys[v_i],
-                        v_del_ids[v_i]
-                    );
+                PERFORM horsies_run_limit_remove_waiter_locked(
+                    v_del_limit_ids[v_i],
+                    v_del_limit_keys[v_i],
+                    v_del_ids[v_i]
+                );
+            END LOOP;
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] IN (6, 7) THEN
+                    CONTINUE;
                 END IF;
+                PERFORM horsies_run_limit_move_place_locked(
+                    v_del_limit_ids[v_i],
+                    v_del_limit_keys[v_i],
+                    v_del_ids[v_i]
+                );
             END LOOP;
         END IF;
 
