@@ -1393,7 +1393,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 58);
+    assert_eq!(functions.len(), 59);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1485,6 +1485,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_next_wake_up_route",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
+        "horsies_release_attempt_to_isolated_route",
         "horsies_release_begun_attempt",
         "horsies_release_unreached_attempt",
         "horsies_release_unreached_wake_up",

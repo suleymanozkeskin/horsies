@@ -444,6 +444,85 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     );
 }
 
+/// An isolated seat runs every body. A shared seat runs only the bodies that the
+/// build declares for its mode; any other body runs on an isolated seat of the
+/// worker, or nowhere on a worker with no isolated child.
+#[test]
+fn a_body_runs_on_the_seats_of_its_route_or_on_an_isolated_seat_or_nowhere() {
+    use ExecutionMode::{Isolated, SharedAsync, SharedThread};
+
+    const ASYNC_TASK: i32 = 1;
+    const BLOCKING_TASK: i32 = 2;
+    const ISOLATED_TASK: i32 = 3;
+    const UNKNOWN_TASK: i32 = 4;
+    let bodies = RegisteredTaskBodies::from_ids([
+        (ASYNC_TASK, SharedAsync),
+        (BLOCKING_TASK, SharedThread),
+        (ISOLATED_TASK, Isolated),
+    ]);
+    let every_kind = ClaimPlan::for_children(1, 1, 1);
+    let no_isolated = ClaimPlan::for_children(0, 1, 1);
+    let only_isolated = ClaimPlan::for_children(1, 0, 0);
+    let on_isolated = |declared| Hosting::IsolatedSeat { declared };
+    let nowhere = |declared| Hosting::NoSeat { declared };
+    let cases = [
+        (
+            ASYNC_TASK,
+            SharedAsync,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedThread,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(SharedThread),
+        ),
+        (
+            ASYNC_TASK,
+            SharedThread,
+            every_kind,
+            on_isolated(SharedAsync),
+        ),
+        (
+            ISOLATED_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(Isolated),
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            no_isolated,
+            nowhere(SharedThread),
+        ),
+        (ASYNC_TASK, SharedThread, no_isolated, nowhere(SharedAsync)),
+        (ISOLATED_TASK, SharedThread, no_isolated, nowhere(Isolated)),
+        (ASYNC_TASK, Isolated, every_kind, Hosting::SeatsOfTheRoute),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            only_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (UNKNOWN_TASK, SharedAsync, every_kind, Hosting::NoBody),
+    ];
+
+    for (task, route_mode, plan, hosting) in cases {
+        assert_eq!(
+            bodies.hosting(task, route_mode, plan),
+            hosting,
+            "task {task} on a {route_mode} route of {plan:?}"
+        );
+    }
+}
+
 /// Each mode has its own places: a place is taken once, and a mode with
 /// none left gives none, whatever the other modes hold.
 #[test]

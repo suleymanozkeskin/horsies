@@ -2366,6 +2366,61 @@ BEGIN
 END;
 $horsies$;
 
+-- Return a claimed-not-begun (state 2) attempt back to waiting (state 1) under fence, on the ISOLATED route of its
+-- queue. The worker that claimed it registers a body that the seats of the entry's route do not run; an isolated seat
+-- runs every body. The attempt number, the due time and the priority stay, so the entry takes its turn on the new
+-- route. A retry stays on the route of the entry that it replaces.
+-- Writes the pair (route, priority) when it does not exist: a claim reads the pairs of horsies_route_priorities.
+-- Raises for a queue with no ISOLATED attempt route: a registration writes one beside each shared route.
+CREATE FUNCTION horsies_release_attempt_to_isolated_route(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_generation bigint
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_outcome text;
+    v_route_id integer;
+    v_priority smallint;
+BEGIN
+    v_outcome := horsies_release_attempt(p_task_run_id, p_worker_id, p_generation);
+    IF v_outcome <> 'RELEASED' THEN
+        RETURN v_outcome;
+    END IF;
+
+    UPDATE horsies_attempt_queue q
+    SET route_id = alone.route_id
+    FROM horsies_claim_routes claimed
+    JOIN horsies_claim_routes alone
+      ON alone.kind = 1
+     AND alone.queue_id = claimed.queue_id
+     AND alone.execution_mode = 1
+    WHERE q.task_run_id = p_task_run_id
+      AND claimed.route_id = q.route_id
+    RETURNING q.route_id, q.priority INTO v_route_id, v_priority;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'horsies_release_attempt_to_isolated_route: the queue of task run % has no ISOLATED route',
+            p_task_run_id;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM horsies_route_priorities rp
+        WHERE rp.route_id = v_route_id
+          AND rp.priority = v_priority
+    ) THEN
+        INSERT INTO horsies_route_priorities (route_id, priority)
+        VALUES (v_route_id, v_priority)
+        ON CONFLICT (route_id, priority) DO NOTHING;
+    END IF;
+
+    PERFORM horsies_owe_notice('horsies_route_' || v_route_id, p_task_run_id::text);
+    RETURN 'RELEASED';
+END;
+$horsies$;
+
 -- Return a begun (state 3) attempt back to waiting (state 1) under fence: the release of a body that returned at a
 -- worker drain. The attempt number, the retry count and the due time stay, so no retry is used; the begin facts
 -- (begun_at) are cleared, and the next claim begins the same attempt again. The run keeps its limit place and takes no

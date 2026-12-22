@@ -275,6 +275,16 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
+    "claims_release_attempt_to_isolated_route",
+    "SELECT horsies.horsies_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_release_begun_attempt",
     "SELECT horsies.horsies_release_begun_attempt($1, $2, $3) AS outcome",
@@ -978,7 +988,7 @@ impl GroupBegun {
     }
 }
 
-/// Outcome of [`release_attempt`].
+/// Outcome of [`release_attempt`] and of [`release_attempt_to_isolated_route`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseAttemptOutcome {
     Released,
@@ -2681,19 +2691,64 @@ pub(crate) async fn release_attempt_without_drain(
         .value(&delay_us)
         .finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
-    let row = one_row(rows, &CALL_RELEASE_ATTEMPT)?;
-    let status: String = column(&row, &CALL_RELEASE_ATTEMPT, "outcome")?;
+    release_attempt_outcome_of(&CALL_RELEASE_ATTEMPT, rows)
+}
+
+/// The outcome that `rows`, the answer of the release statement `statement` of
+/// a claimed attempt, names.
+fn release_attempt_outcome_of(
+    statement: &'static TypedStatement,
+    rows: Vec<crate::db::Row>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let row = one_row(rows, statement)?;
+    let status: String = column(&row, statement, "outcome")?;
     match status.as_str() {
         "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
         "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
         "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
         "TASK_ABSENT" => Ok(ReleaseAttemptOutcome::TaskAbsent),
         other => Err(RowDecodeError::Shape {
-            statement: CALL_RELEASE_ATTEMPT.name(),
+            statement: statement.name(),
             reason: format!("unexpected horsies_release_attempt outcome {other:?}"),
         }
         .into()),
     }
+}
+
+/// Releases a claimed-not-begun (`state = 2`) attempt back to waiting
+/// (`state = 1`) on the `ISOLATED` route of its queue, via
+/// `horsies_release_attempt_to_isolated_route`: for a worker whose body of the
+/// task does not run on the seats of the route that it claimed. The attempt
+/// number, the due time and the priority stay; the permits return and the wake
+/// notice of the new route is owed (drained after the commit on `Released`).
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub(crate) async fn release_attempt_to_isolated_route(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let statement = &CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let outcome = release_attempt_outcome_of(statement, rows)?;
+    if outcome == ReleaseAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
 }
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via

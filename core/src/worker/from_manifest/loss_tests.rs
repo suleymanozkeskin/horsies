@@ -31,8 +31,8 @@ use super::test_child::loss_bodies::{
     STUCK_ONCE_FLOW, STUCK_ONCE_TASK, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
 };
 use super::test_child::{
-    core_test_child_command, recorded_child_pids, ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK,
-    FLOW_OUTPUT, LEAF_FLOW, PAUSE_TASK,
+    core_test_child_command, recorded_child_pids, stop_the_host_core_of_the_children,
+    ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK, FLOW_OUTPUT, LEAF_FLOW, PAUSE_TASK,
 };
 use super::tests::{
     definitions, ended_run, parsed, registered_class, until, worker_manifest_on, BOOT_WAIT,
@@ -477,18 +477,14 @@ async fn until_child_replaced(worker: &TestWorker) {
     .await;
 }
 
-/// A child that reports a failure of its own worker code for a run is a
-/// seat defect: a shared async child gets a blocking task, which no async
-/// seat runs (the child reports it as a failure of its worker code), while
-/// a paused async task holds its other seat. The slot kills the child, and the
-/// one settle of the exit ends both occupants with seat end 25,
-/// `ATTEMPT_LOST_SEAT_DEFECT` and the exit facts of the kill.
+/// A child that reports a failure of its own worker code for a run is a seat
+/// defect: the host core of a shared async child stopped, so the child cannot run
+/// the next task that it takes, while a paused async task holds its other seat.
+/// The one settle of the exit of the child ends both occupants with seat end 25,
+/// `ATTEMPT_LOST_SEAT_DEFECT` and the facts of that exit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat_defect() {
-    let tasks = [
-        (PAUSE_TASK, ExecutionMode::SharedAsync),
-        (BLOCKING_TASK, ExecutionMode::SharedAsync),
-    ];
+    let tasks = [(PAUSE_TASK, ExecutionMode::SharedAsync)];
     let children = Children {
         isolated: 0,
         shared_async: 1,
@@ -500,7 +496,8 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
     let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
     let holder = holder.await;
     until_begun(&worker.database, holder).await;
-    let refused = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, b"{}", 1).await;
+    stop_the_host_core_of_the_children(worker.pid_directory.path());
+    let refused = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, b"{}", 1).await;
 
     for run in [refused, holder] {
         let record = ended_run(&worker.pool, run).await;
@@ -511,15 +508,55 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
             Some("ATTEMPT_LOST_SEAT_DEFECT"),
             "{run}"
         );
-        assert_eq!(
-            (record.exit_kind, record.exit_value),
-            (Some(ChildProcessExitKind::OsSignal), Some(9)),
-            "the exit facts of the kill: {run}"
-        );
+        assert!(record.exit_kind.is_some(), "the exit of the child: {run}");
     }
     until_child_replaced(&worker).await;
     let (_stopped, children) = worker.stop().await;
-    assert!(children >= 2, "the killed child was replaced");
+    assert!(children >= 2, "the child was replaced");
+}
+
+/// The pause of the async task beside a run whose body does not fit its seat:
+/// it ends after that run.
+const HOLD_BESIDE_AN_UNFIT_BODY_MICROS: u64 = 2_000_000;
+
+/// A run whose body does not fit the seat that it reached fails alone. The
+/// worker declares a task `SHARED_ASYNC` whose body in the child is blocking, as
+/// after a deploy that replaced the code under a running worker: the child loads
+/// the new code. The run ends `WORKER_RESOLUTION_ERROR`, and the paused async
+/// task beside it completes on the same child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_body_does_not_fit_its_seat_fails_alone_and_its_neighbour_completes() {
+    let tasks = [
+        (PAUSE_TASK, ExecutionMode::SharedAsync),
+        (BLOCKING_TASK, ExecutionMode::SharedAsync),
+    ];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, Vec::new()).await;
+    let class = registered_class(&worker.database).await;
+    let input = json!({ "micros": HOLD_BESIDE_AN_UNFIT_BODY_MICROS }).to_string();
+    let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
+    let holder = holder.await;
+    until_begun(&worker.database, holder).await;
+    let unfit = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, b"{}", 1).await;
+
+    let unfit_end = ended_run(&worker.pool, unfit).await;
+    let holder_end = ended_run(&worker.pool, holder).await;
+
+    assert_eq!(
+        (unfit_end.outcome, unfit_end.error_code.as_deref()),
+        (RunEndKind::Failed, Some("WORKER_RESOLUTION_ERROR"))
+    );
+    assert_eq!(unfit_end.exit_kind, None, "no child ended");
+    assert_eq!(
+        (holder_end.outcome, holder_end.error_code.as_deref()),
+        (RunEndKind::Completed, None)
+    );
+    let (_stopped, children) = worker.stop().await;
+    assert_eq!(children, 1, "one child ran both runs");
 }
 
 /// A task and a durable function run on a shared thread child of a worker

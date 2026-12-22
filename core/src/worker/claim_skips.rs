@@ -11,9 +11,15 @@
 //!   for `horsies_worker_states.tasks_without_body` (capped at
 //!   `MONITORING_LIST_CAP`) alongside the uncapped total
 //!   `tasks_without_body_count`.
+//!
+//! A task can have a body on this worker and no seat for the attempts that wait
+//! on the routes of one mode ([`TaskWithoutSeat`]). It is recorded in the same
+//! way, but only a claim that takes from the routes of that mode skips its name:
+//! the attempts on the route of its declared mode are claimed as before.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
+use std::hash::Hash;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -21,6 +27,8 @@ use tokio::time::Instant;
 use crate::broker::claims::{SkippedTaskNameIds, MAX_SKIPPED_TASK_NAME_IDS};
 use crate::core::defaults::MONITORING_LIST_CAP;
 use crate::core::defaults::REGISTRY_REFRESH_INTERVAL_SECS;
+use crate::worker::claim_pass::TaskWithoutSeat;
+use crate::worker::worker::ClaimedModes;
 
 #[cfg(test)]
 mod tests;
@@ -53,6 +61,7 @@ pub(crate) struct MissingBodySnapshot {
 pub(crate) struct LearnedSkips {
     span: Duration,
     until: HashMap<i32, Instant>,
+    without_seat_until: HashMap<TaskWithoutSeat, Instant>,
     observed_without_body: BTreeSet<i32>,
 }
 
@@ -73,14 +82,29 @@ impl LearnedSkips {
         Self {
             span,
             until: HashMap::new(),
+            without_seat_until: HashMap::new(),
             observed_without_body: BTreeSet::new(),
         }
     }
 
-    /// Returns active skipped task name ids as of `now`, evicting expired entries.
-    pub(crate) fn current(&mut self, now: Instant) -> SkippedTaskNameIds {
+    /// Returns the task name ids that a claim from the routes of `modes` skips as
+    /// of `now`, evicting expired entries. The claim statement has one list for all
+    /// its routes, so a claim over several modes skips a task with no seat on one
+    /// of them on every route.
+    pub(crate) fn current(&mut self, now: Instant, modes: ClaimedModes<'_>) -> SkippedTaskNameIds {
         self.forget_ended(now);
-        SkippedTaskNameIds::from_ids(self.until.keys().copied()).unwrap_or_else(|err| {
+        let without_seat = self
+            .without_seat_until
+            .keys()
+            .filter(|task| modes.names(task.route_mode))
+            .map(|task| task.task_name_id);
+        let skipped = self
+            .until
+            .keys()
+            .copied()
+            .chain(without_seat)
+            .take(MAX_SKIPPED_TASK_NAME_IDS);
+        SkippedTaskNameIds::from_ids(skipped).unwrap_or_else(|err| {
             panic!("learned skip list exceeded {MAX_SKIPPED_TASK_NAME_IDS}: {err}")
         })
     }
@@ -95,20 +119,25 @@ impl LearnedSkips {
         let mut counts = LearnedCounts::default();
         for &task_name_id in task_name_ids {
             self.observed_without_body.insert(task_name_id);
-            let has_room = self.until.len() < MAX_SKIPPED_TASK_NAME_IDS;
-            match (self.until.entry(task_name_id), has_room) {
-                (Entry::Occupied(mut entry), _) => {
-                    entry.insert(now + self.span);
-                    counts.skipped += 1;
-                }
-                (Entry::Vacant(slot), true) => {
-                    slot.insert(now + self.span);
-                    counts.skipped += 1;
-                }
-                (Entry::Vacant(_), false) => {
-                    counts.refused += 1;
-                }
-            }
+            skip_until(&mut self.until, task_name_id, now + self.span, &mut counts);
+        }
+        counts
+    }
+
+    /// Records `tasks`, whose attempts on the routes of one mode were released at
+    /// `now` because no seat of this worker runs their body for them. Each is also
+    /// a task observed without a body.
+    pub(crate) fn learn_tasks_without_seat(
+        &mut self,
+        tasks: &[TaskWithoutSeat],
+        now: Instant,
+    ) -> LearnedCounts {
+        self.forget_ended(now);
+        let mut counts = LearnedCounts::default();
+        for &task in tasks {
+            self.observed_without_body.insert(task.task_name_id);
+            let end = now + self.span;
+            skip_until(&mut self.without_seat_until, task, end, &mut counts);
         }
         counts
     }
@@ -132,5 +161,30 @@ impl LearnedSkips {
 
     fn forget_ended(&mut self, now: Instant) {
         self.until.retain(|_, end| *end > now);
+        self.without_seat_until.retain(|_, end| *end > now);
+    }
+}
+
+/// Skips `key` in `skips` until `end`, and counts it in `counts`. A new key is
+/// refused when `skips` holds [`MAX_SKIPPED_TASK_NAME_IDS`] keys.
+fn skip_until<K: Eq + Hash>(
+    skips: &mut HashMap<K, Instant>,
+    key: K,
+    end: Instant,
+    counts: &mut LearnedCounts,
+) {
+    let has_room = skips.len() < MAX_SKIPPED_TASK_NAME_IDS;
+    match (skips.entry(key), has_room) {
+        (Entry::Occupied(mut entry), _) => {
+            entry.insert(end);
+            counts.skipped += 1;
+        }
+        (Entry::Vacant(slot), true) => {
+            slot.insert(end);
+            counts.skipped += 1;
+        }
+        (Entry::Vacant(_), false) => {
+            counts.refused += 1;
+        }
     }
 }

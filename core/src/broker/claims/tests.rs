@@ -2018,6 +2018,86 @@ async fn the_claim_returns_the_attempt_and_claim_counts_of_its_rows() {
     );
 }
 
+/// A claim on a shared route that is released to the `ISOLATED` route of its
+/// queue is claimed there next, with its attempt number and its priority, which
+/// no other entry of that route has. The older claim moves nothing: neither while
+/// the new one holds the entry, nor for a run with no entry.
+#[tokio::test]
+async fn a_claim_released_to_the_isolated_route_is_claimed_there_and_an_older_claim_moves_nothing()
+{
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let isolated = default_isolated_route(&fx, &client).await;
+    let shared = ClaimRouteInput {
+        route_id: route_id_for(&client, isolated.queue_id, 2).await,
+        execution_mode: ExecutionMode::SharedAsync,
+        ..isolated
+    };
+    let mut item = TaskSendItem::new("shared_task", fx.period_14d_class, b"{}".to_vec());
+    item.priority = 7;
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send succeeds");
+    let on_shared = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, shared, 1))
+        .await
+        .expect("claim on the shared route");
+    let task = on_shared.claimed[0].task_run_id;
+    let older = on_shared.claimed[0].claim_generation;
+    let release_of = |run: Uuid| {
+        release_attempt_to_isolated_route(
+            &fx.core,
+            StatementLog::Off,
+            run,
+            fx.ids.worker_id,
+            older,
+            NoticeDrain::LeaveInOutbox,
+        )
+    };
+
+    let released = release_of(task).await.expect("release");
+
+    assert_eq!(released, ReleaseAttemptOutcome::Released);
+    let on_isolated = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, isolated, 1),
+    )
+    .await
+    .expect("claim on the isolated route");
+    let claimed: Vec<_> = on_isolated
+        .claimed
+        .iter()
+        .map(|entry| {
+            (
+                entry.task_run_id,
+                entry.attempt,
+                entry.claims,
+                entry.priority,
+            )
+        })
+        .collect();
+    assert_eq!(claimed, vec![(task, 1, 2, 7)]);
+    assert_eq!(
+        release_of(task)
+            .await
+            .expect("the release of the older claim"),
+        ReleaseAttemptOutcome::LostClaim
+    );
+    assert_eq!(
+        release_of(mint_task_id().unwrap())
+            .await
+            .expect("the release of no entry"),
+        ReleaseAttemptOutcome::TaskAbsent
+    );
+}
+
 #[tokio::test]
 async fn a_release_outcome_outside_the_contract_fails_closed_with_its_statement() {
     let fx = TaskSendFixture::new().await;

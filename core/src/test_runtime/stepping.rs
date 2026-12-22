@@ -479,6 +479,7 @@ impl Stepper<'_> {
         }
         let did_work = !begun.is_empty()
             || !turn.ends_before_launch.is_empty()
+            || turn.moved_to_isolated_route > 0
             || !turn.codec_refused_task_run_ids.is_empty();
         for attempt in begun {
             self.run_attempt(attempt).await?;

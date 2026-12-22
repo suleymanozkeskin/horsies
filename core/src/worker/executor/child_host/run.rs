@@ -39,7 +39,7 @@ use crate::core::task::AttemptLineage;
 use crate::events::{AttemptNumber, MaxRetries, QueueName};
 use crate::host::{with_async_attempt, with_blocking_attempt, AppCode};
 use crate::worker::executor::protocol::{
-    FailureDetail, ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
+    ResultEnvelopeText, RunEnd, StoredOptionsRefusal, TaskInputText, MAX_BODY_BYTES,
 };
 use crate::worker::retry::{MAX_TASK_TIMEOUT_MICROS, MIN_TASK_TIMEOUT_MICROS};
 
@@ -338,9 +338,14 @@ pub(super) fn async_body_in(
     )
 }
 
-/// The end of a task whose kind does not fit the seat it reached.
+/// The end of a task whose kind does not fit the seat it reached:
+/// `WORKER_RESOLUTION_ERROR`, as for a task that this binary does not register
+/// ([`prepare`]). It is a fact of the one attempt: the child and its other runs
+/// are sound. The worker compares the kind that it registers with the seat before
+/// it sends a run, so this run met a child that loaded other code than its worker.
 pub(super) fn kind_mismatch_end(task_name: &str, seat: &str) -> RunEnd {
-    RunEnd::WorkerFailure(FailureDetail::cut(&format!(
-        "task '{task_name}' does not fit a {seat} seat"
-    )))
+    error_envelope(TaskError::built_in(
+        OperationalCode::WorkerResolutionError,
+        format!("the body of task '{task_name}' in this binary does not fit a {seat} seat"),
+    ))
 }

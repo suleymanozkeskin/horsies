@@ -182,7 +182,7 @@ pub enum ClaimedModes<'a> {
 
 impl ClaimedModes<'_> {
     /// Whether the routes of `mode` are taken. Pure.
-    fn names(self, mode: ExecutionMode) -> bool {
+    pub(crate) fn names(self, mode: ExecutionMode) -> bool {
         match self {
             Self::EveryServedMode => true,
             Self::Only(modes) => modes.contains(&mode),
@@ -211,6 +211,9 @@ pub struct WorkerClaimTurn {
     /// can wait as long as `T_self`, and the attempts to dispatch wait for the
     /// turn.
     pub ends_before_launch: Vec<EndBeforeLaunch>,
+    /// The claims that the turn released to the `ISOLATED` route of their queue,
+    /// due as before: the next turn of the isolated children can take them.
+    pub moved_to_isolated_route: usize,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
@@ -783,7 +786,7 @@ impl WorkerCoordinator {
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            skips.current(now_tokio)
+            skips.current(now_tokio, modes)
         };
 
         let request = ClaimAttemptsRequest {
@@ -835,7 +838,7 @@ impl WorkerCoordinator {
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            skips.current(now_tokio)
+            skips.current(now_tokio, modes)
         };
         Ok(has_due_unclaimed_attempt(
             &self.main_pool,
@@ -884,20 +887,21 @@ impl WorkerCoordinator {
         self.held_ends.telemetry().claim_dropped(claim.cause);
     }
 
-    /// The claim turn of a claim pass: learns the missing bodies, names the
-    /// end of each attempt that no child runs, and tags each attempt to
-    /// dispatch. Sends no statement.
+    /// The claim turn of a claim pass: learns the missing bodies and the tasks
+    /// with no seat, names the end of each attempt that no child runs, and tags
+    /// each attempt to dispatch. Sends no statement.
     fn turn_of(&self, pass: ClaimPassOutcome) -> WorkerClaimTurn {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
-        if !pass.missing_body_task_name_ids.is_empty() {
+        if !pass.missing_body_task_name_ids.is_empty() || !pass.tasks_without_seat.is_empty() {
+            let now = TokioInstant::now();
             let mut skips = self
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let _ =
-                skips.learn_missing_bodies(&pass.missing_body_task_name_ids, TokioInstant::now());
+            let _ = skips.learn_missing_bodies(&pass.missing_body_task_name_ids, now);
+            let _ = skips.learn_tasks_without_seat(&pass.tasks_without_seat, now);
         }
 
         let not_launched = |cause: NoLaunchCause| {
@@ -932,6 +936,7 @@ impl WorkerCoordinator {
             begin_unanswered: pass.begin_unanswered,
             unbegun: pass.unbegun,
             ends_before_launch,
+            moved_to_isolated_route: pass.moved_to_isolated_route,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,

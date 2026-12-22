@@ -35,7 +35,7 @@ use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
     ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreWatch, CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreStop, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::AppCodec;
@@ -162,6 +162,37 @@ pub(super) fn next_boot_still_fails(pid_directory: &Path) -> bool {
     pid_directory.join(BOOT_FAILURE_FLAG).exists()
 }
 
+/// The name of the flag in the pid directory of a core test child that stops
+/// the host core of the child.
+const HOST_CORE_STOP_FLAG: &str = "host-core-stopped";
+
+/// Stops the host core of every core test child of `pid_directory`, now and
+/// later: the next run that a child takes meets the stopped core, and the child
+/// reports a failure of its worker code and ends itself.
+pub(super) fn stop_the_host_core_of_the_children(pid_directory: &Path) {
+    std::fs::write(pid_directory.join(HOST_CORE_STOP_FLAG), b"").expect("write the core stop flag");
+}
+
+/// The host core of this child: it runs until its pid directory holds the flag
+/// of [`stop_the_host_core_of_the_children`].
+fn host_core() -> HostCoreWatch {
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    let Some(at) = arguments
+        .iter()
+        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
+    else {
+        panic!("a core test child is started with its pid directory");
+    };
+    let flag = PathBuf::from(&arguments[at + 1]).join(HOST_CORE_STOP_FLAG);
+    HostCoreWatch::Host(Arc::new(move || match flag.exists() {
+        true => HostCoreState::Stopped(HostCoreStop {
+            subject: "the core of the test child".to_owned(),
+            cause: "its test stopped it".to_owned(),
+        }),
+        false => HostCoreState::Running,
+    }))
+}
+
 /// In child mode: serves the worker that started this process with the
 /// test app, then exits with the code of the child host. In a run of the
 /// test suite: does nothing.
@@ -285,7 +316,7 @@ fn test_app() -> ChildApp {
             },
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
-            host_core: HostCoreWatch::NoHostCore,
+            host_core: host_core(),
         },
     }
 }

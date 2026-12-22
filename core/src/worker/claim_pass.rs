@@ -6,7 +6,12 @@
 //! 1. Claim due attempts from `horsies_attempt_queue` via [`claim_attempts`].
 //! 2. Release any attempt whose `task_name_id` has no body registered on this
 //!    worker (`NO_BODY_RELEASE_DELAY_SECS`, zero attempt charged) so the caller
-//!    records it in [`crate::worker::claim_skips::LearnedSkips`].
+//!    records it in [`crate::worker::claim_skips::LearnedSkips`]. A run keeps the
+//!    route of the build that sent it, and a deploy can change the mode of its
+//!    task. An attempt whose body the seats of its route do not run goes to the
+//!    `ISOLATED` route of its queue, which the isolated children of this worker
+//!    serve; on a worker with no isolated child it is released as an attempt
+//!    with no body ([`Hosting`]).
 //! 3. Read `horsies_task_runs` input bytes and options from exact leaf tables
 //!    via [`read_task_run_inputs`] and decode with [`ValueCodec`] BEFORE `begin`:
 //!    - Codec refusal (`CodecMissingForEncodedValue` / `CodecPanicked` /
@@ -46,9 +51,10 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
-    read_task_run_inputs, release_attempt, BeginAttemptItem, BeginAttemptOutcome, BeginBatchResult,
-    ClaimAttemptsRequest, ClaimWakeUpsRequest, ClaimedAttempt, ClaimedWakeUp, ReleaseDue,
-    ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
+    read_task_run_inputs, release_attempt, release_attempt_to_isolated_route, BeginAttemptItem,
+    BeginAttemptOutcome, BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest,
+    ClaimedAttempt, ClaimedWakeUp, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt,
+    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
     TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
 };
 use crate::broker::core_rows::StatementLog;
@@ -93,10 +99,36 @@ pub(crate) fn due_after_a_failure(waited: Duration) -> ReleaseDue {
     ReleaseDue::After(waited.max(UNHOSTED_OR_CODEC_RELEASE_DELAY))
 }
 
-/// Set of `task_name_id`s whose bodies are registered in this worker process.
+/// Set of `task_name_id`s whose bodies are registered in this worker process,
+/// each with the execution mode that this build declares.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RegisteredTaskBodies {
     by_id: HashMap<i32, ExecutionMode>,
+}
+
+/// Where the attempts of a task that wait on one route run on a worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hosting {
+    /// Nowhere: the worker registers no body of the task.
+    NoBody,
+    /// On the seats that take the claims of the route.
+    SeatsOfTheRoute,
+    /// On an isolated seat of the worker only. The build declares the task
+    /// `declared`, and the seats of the route do not run such a body: an async
+    /// seat runs no blocking body, a thread seat no async one, and no shared
+    /// seat runs an isolated task.
+    IsolatedSeat { declared: ExecutionMode },
+    /// As [`Hosting::IsolatedSeat`], on a worker with no isolated child.
+    NoSeat { declared: ExecutionMode },
+}
+
+/// A task whose body no seat of the worker runs for the attempts that wait on
+/// the routes of `route_mode` ([`Hosting::NoSeat`]). The attempts of the task
+/// on the route of its declared mode have their seats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TaskWithoutSeat {
+    pub task_name_id: i32,
+    pub route_mode: ExecutionMode,
 }
 
 impl RegisteredTaskBodies {
@@ -106,8 +138,31 @@ impl RegisteredTaskBodies {
         }
     }
 
-    pub fn contains(&self, task_name_id: i32) -> bool {
-        self.by_id.contains_key(&task_name_id)
+    /// Where the attempts of the task `task_name_id` that wait on a route of
+    /// `route_mode` run on a worker of the plan `plan`. An isolated seat runs
+    /// every body; a shared seat runs the bodies that the build declares for its
+    /// mode. Pure.
+    pub fn hosting(
+        &self,
+        task_name_id: i32,
+        route_mode: ExecutionMode,
+        plan: ClaimPlan,
+    ) -> Hosting {
+        let Some(&declared) = self.by_id.get(&task_name_id) else {
+            return Hosting::NoBody;
+        };
+        let isolated = plan.route(ExecutionMode::Isolated);
+        match (plan.route(route_mode), isolated) {
+            (ClaimRoute::ServedBy(ExecutionMode::Isolated), _) => Hosting::SeatsOfTheRoute,
+            (ClaimRoute::ServedBy(seats), _) if seats == declared => Hosting::SeatsOfTheRoute,
+            (ClaimRoute::ServedBy(_), ClaimRoute::ServedBy(_)) => {
+                Hosting::IsolatedSeat { declared }
+            }
+            (ClaimRoute::ServedBy(_), ClaimRoute::NotServed) => Hosting::NoSeat { declared },
+            // The pass finds no place for the attempt and releases its claim
+            // ([`PlaceTaken::NotServed`]).
+            (ClaimRoute::NotServed, _) => Hosting::SeatsOfTheRoute,
+        }
     }
 }
 
@@ -452,6 +507,12 @@ pub struct ClaimPassOutcome {
     pub stopped_before_launch: Vec<PreparedBegunAttempt>,
     /// Distinct `task_name_id`s released because this worker has no body for them.
     pub missing_body_task_name_ids: Vec<i32>,
+    /// The tasks whose claims were released because no seat of this worker runs
+    /// their body for the claimed route, each once.
+    pub tasks_without_seat: Vec<TaskWithoutSeat>,
+    /// The claims released to the `ISOLATED` route of their queue
+    /// ([`Hosting::IsolatedSeat`]): each attempt is due as before.
+    pub moved_to_isolated_route: usize,
     /// `task_run_id`s released unstarted because `ValueCodec` refused decoding.
     pub codec_refused_task_run_ids: Vec<Uuid>,
     /// `(task_run_id, leaf_name)` entries whose partitioned leaf table was missing.
@@ -636,8 +697,11 @@ impl ClaimPass<'_> {
         }
     }
 
-    /// Releases each claim of `claims` whose task has no body on this worker,
-    /// with the release delay, and notes its task name; gives the others.
+    /// Releases each claim of `claims` that the seats of its route do not run
+    /// on this worker ([`Hosting`]); gives the others. A claim whose task has no
+    /// body, or a body with no seat, is released with the release delay, and its
+    /// task is noted. A claim whose body an isolated seat runs goes to the
+    /// `ISOLATED` route of its queue.
     async fn release_unhosted(
         &self,
         claims: Vec<ClaimInPass>,
@@ -650,22 +714,69 @@ impl ClaimPass<'_> {
                 continue;
             };
             let task_name_id = claim.claimed.task_name_id;
-            if self.scope.registered_bodies.contains(task_name_id) {
-                hosted.push(claim);
-                continue;
-            }
-            self.release_later(claim, outcome).await;
-            if missing_body_seen.insert(task_name_id) {
-                outcome.missing_body_task_name_ids.push(task_name_id);
+            let route_mode = claim.claimed.execution_mode;
+            let plan = self.scope.begin_room.plan;
+            match self
+                .scope
+                .registered_bodies
+                .hosting(task_name_id, route_mode, plan)
+            {
+                Hosting::SeatsOfTheRoute => hosted.push(claim),
+                Hosting::IsolatedSeat { declared } => {
+                    self.release_to_isolated_route(claim, declared, outcome)
+                        .await;
+                }
+                Hosting::NoSeat { declared } => {
+                    outcome.note_without_seat(&claim.claimed, declared);
+                    self.release_later(claim, outcome).await;
+                }
+                Hosting::NoBody => {
+                    self.release_later(claim, outcome).await;
+                    if missing_body_seen.insert(task_name_id) {
+                        outcome.missing_body_task_name_ids.push(task_name_id);
+                    }
+                }
             }
         }
         hosted
     }
 
+    /// Releases `claim`, whose task this build declares `declared`, to the
+    /// `ISOLATED` route of its queue, where it keeps its due time, and logs what
+    /// came of it. A release that failed is handled as in
+    /// [`Self::settle_release`].
+    async fn release_to_isolated_route(
+        &self,
+        claim: ClaimInPass,
+        declared: ExecutionMode,
+        outcome: &mut ClaimPassOutcome,
+    ) {
+        tracing::info!(
+            task_run_id = %claim.claimed.task_run_id,
+            attempt = i64::from(claim.claimed.attempt),
+            "a run of task '{}' waits on a {} route, and this worker declares the task \
+             {declared}; the worker releases its claim to the ISOLATED route of the queue",
+            claim.claimed.task_name,
+            claim.claimed.execution_mode,
+        );
+        let sent = Instant::now();
+        let released = release_attempt_to_isolated_route(
+            self.pool,
+            self.log,
+            claim.claimed.task_run_id,
+            self.worker_id,
+            claim.claimed.claim_generation,
+            self.drain,
+        )
+        .await;
+        if matches!(released, Ok(ReleaseAttemptOutcome::Released)) {
+            outcome.moved_to_isolated_route += 1;
+        }
+        Self::settle_release(claim, released, sent.elapsed(), outcome);
+    }
+
     /// Releases `claim`, which the pass does not begin, due after the release
-    /// delay, and logs what came of it ([`log_claim_release`]). A release that
-    /// failed is logged, and the claim goes to `unbegun`: the worker sends it
-    /// again.
+    /// delay ([`Self::settle_release`]).
     async fn release_later(&self, claim: ClaimInPass, outcome: &mut ClaimPassOutcome) {
         let sent = Instant::now();
         let released = release_attempt(
@@ -678,6 +789,18 @@ impl ClaimPass<'_> {
             self.drain,
         )
         .await;
+        Self::settle_release(claim, released, sent.elapsed(), outcome);
+    }
+
+    /// Settles `claim` by `released`, what its release came to after `waited`,
+    /// and logs it ([`log_claim_release`]). A release that failed is logged, and
+    /// the claim goes to `unbegun`: the worker sends it again.
+    fn settle_release(
+        claim: ClaimInPass,
+        released: Result<ReleaseAttemptOutcome, BrokerError>,
+        waited: Duration,
+        outcome: &mut ClaimPassOutcome,
+    ) {
         match released {
             Ok(answer) => {
                 let release = ClaimRelease::of_unbegun(answer);
@@ -695,7 +818,7 @@ impl ClaimPass<'_> {
                     %error,
                     "the release of a claimed attempt failed ({error}); it is sent again"
                 );
-                outcome.failed([claim], &error, sent.elapsed());
+                outcome.failed([claim], &error, waited);
             }
         }
     }
@@ -969,6 +1092,28 @@ impl ClaimPassOutcome {
                 ReleaseDue::After(UNHOSTED_OR_CODEC_RELEASE_DELAY),
             ),
         }
+    }
+
+    /// Notes the task of `claimed`, which this build declares `declared`: no
+    /// seat of the worker runs its body for the claimed route. The first claim
+    /// of the task in the pass logs it.
+    fn note_without_seat(&mut self, claimed: &ClaimedAttempt, declared: ExecutionMode) {
+        let task = TaskWithoutSeat {
+            task_name_id: claimed.task_name_id,
+            route_mode: claimed.execution_mode,
+        };
+        if self.tasks_without_seat.contains(&task) {
+            return;
+        }
+        tracing::warn!(
+            task_run_id = %claimed.task_run_id,
+            attempt = i64::from(claimed.attempt),
+            "a run of task '{}' waits on a {} route, this worker declares the task {declared}, and \
+             it has no isolated child process for such a run; the worker releases its claim",
+            claimed.task_name,
+            claimed.execution_mode,
+        );
+        self.tasks_without_seat.push(task);
     }
 
     /// Notes `claims` to release, each due again as `due` says.

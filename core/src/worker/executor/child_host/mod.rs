@@ -117,6 +117,8 @@ mod stop_return_tests;
 mod stored_form_vector_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unfit_body_tests;
 
 pub use args::{child_mode, ChildArgs, ChildArgsError, ChildMode, CHILD_MODE_ARGUMENT};
 pub use body_scope::{

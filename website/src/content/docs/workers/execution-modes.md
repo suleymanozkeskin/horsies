@@ -56,6 +56,7 @@ A worker gives a run more isolation than it asked for, never less.
 - A worker with a group for the mode of a run claims the run into the seats of that group.
 - A worker with no shared group, but with an isolated group, claims shared runs into its isolated seats. Each such run is the only run in its child process at that time.
 - A run of an isolated task is never claimed into a shared seat.
+- A run keeps the mode that its task had when the run was sent. A deploy can change the mode of a task while runs of it wait (in Python: from `async def` to `def`). When a worker of the new build claims such a run and the seats of the old mode do not run the new body, the run goes to an isolated seat. A worker with no isolated group releases the run, and the health read lists its task under `tasks_without_body`.
 - `AsyncHorsies.create` refuses a worker that has no group for a mode that a definition needs and no isolated group: `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`.
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the client runs.

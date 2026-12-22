@@ -58,6 +58,8 @@
 
 mod attempt_confirmations;
 mod boot;
+#[cfg(test)]
+mod changed_mode_tests;
 mod handler_child_boot;
 #[cfg(test)]
 mod handler_child_served_tests;
