@@ -1415,13 +1415,19 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 61);
+    assert_eq!(functions.len(), 62);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
         let expected: Vec<String> = match QUALIFIED_BODY_FUNCTIONS.contains(&name.as_str()) {
             true => Vec::new(),
             false => vec![BOUND_SEARCH_PATH.to_owned()],
+        };
+        let expected: Vec<String> = match name.as_str() {
+            "horsies_begin_wake_up" | "horsies_give_back_unbegun_wake_up" => {
+                [expected.as_slice(), &["lock_timeout=1s".to_owned()]].concat()
+            }
+            _ => expected,
         };
         assert_eq!(config, expected, "{name}");
     }

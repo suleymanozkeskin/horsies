@@ -119,6 +119,19 @@ static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_GIVE_BACK_UNBEGUN_WAKE_UP: TypedStatement = TypedStatement::new(
+    "wake_up_call_give_back_unbegun_wake_up",
+    "SELECT horsies.horsies_give_back_unbegun_wake_up( \
+         $1, $2, $3, $4::bigint * interval '1 microsecond' \
+     ) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int8,
+    ],
+);
+
 static READ_RECORDED_STEPS: TypedStatement = TypedStatement::new(
     "wake_up_read_recorded_steps",
     "SELECT steps_recorded AS steps_of_record FROM horsies.horsies_workflow_run_wake_ups \
@@ -1185,6 +1198,40 @@ pub async fn release_unreached_wake_up(
     release_with_no_record(pool, log, &claim, UnreachedKind::AnyOther).await
 }
 
+/// Gives the claim `claim_generation` of `workflow_run_id` back, whose begin did
+/// not get the lock of its run (`horsies_give_back_unbegun_wake_up`): the entry
+/// waits on its route, due `due_after` from now, with its permits returned. One
+/// statement in autocommit; it takes no lock of the run.
+///
+/// Outcomes: `Released`; `LostClaim` (nothing changed).
+///
+/// Errors: the checkout or the statement failed ([`BrokerError`]). A statement
+/// whose outcome is unknown can have given the claim back; else the entry stays
+/// claimed until the claim lease of the worker ends.
+pub async fn give_back_unbegun_wake_up(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    due_after: Duration,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let statement = &CALL_GIVE_BACK_UNBEGUN_WAKE_UP;
+    let due_after_micros = i64::try_from(due_after.as_micros()).unwrap_or(i64::MAX);
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let stmt = statement
+        .bind()
+        .value(&workflow_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&due_after_micros)
+        .finish();
+    let row = one_row(query_on(&mut conn, log, &stmt, deadline).await?, statement)?;
+    let status: String = column(&row, statement, "status")?;
+    decode_release_outcome(statement.name(), &status)
+}
+
 /// The claim of a wake-up that no child process took.
 struct UnreachedClaim {
     workflow_run_id: Uuid,
@@ -1699,6 +1746,8 @@ pub async fn reconcile_worker_claimed_wake_ups(
         }
     }
 
+    // The first release that waited for the lock of its run: the others go on.
+    let mut behind_a_lock: Option<BrokerError> = None;
     for (workflow_run_id, retention_class_id, gen_id) in to_release {
         let outcome = invoke_release_wake_up(
             pool,
@@ -1714,7 +1763,15 @@ pub async fn reconcile_worker_claimed_wake_ups(
             None,
             CrashCountRule::ByTheEnd,
         )
-        .await?;
+        .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) if error.waited_in_the_server() => {
+                let _first = behind_a_lock.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
 
         match outcome {
             WakeUpReleaseOutcome::Released
@@ -1739,7 +1796,10 @@ pub async fn reconcile_worker_claimed_wake_ups(
         }
     }
 
-    Ok(summary)
+    match behind_a_lock {
+        None => Ok(summary),
+        Some(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

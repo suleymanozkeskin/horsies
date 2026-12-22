@@ -12,7 +12,8 @@
 --      `horsies_arm_wake_up`, `horsies_begin_wake_up`,
 --      `horsies_release_wake_up`,
 --      `horsies_keep_wake_up_for_fresh_confirmation`,
---      `horsies_release_unreached_wake_up`).
+--      `horsies_release_unreached_wake_up`,
+--      `horsies_give_back_unbegun_wake_up`).
 --   4. Single authoritative workflow-run terminalizer (`horsies_end_workflow_run`).
 --   5. State-7 delayed/transactional run-limit arrival helper for wake-up entries
 --      (`horsies_run_limit_arrive_wake_up_locked`).
@@ -640,6 +641,11 @@ $horsies$;
 -- Wake-up begin helper (strict lock order: run row -> 1213354823 -> wake_up_queue)
 ------------------------------------------------------------------------------------------------------------------------
 
+-- A worker begins its claimed wake-ups one after the other, so the wait for one run holds back the others. Each lock wait
+-- of the begin ends after 1 s with lock_not_available (55P03), and nothing is written: the worker gives that claim back
+-- (horsies_give_back_unbegun_wake_up) and goes on. The bound is engine tuning: a shorter one gives back a claim whose lock
+-- was about to come free, a longer one holds the other wake-ups longer.
+
 CREATE FUNCTION horsies_begin_wake_up(
     p_workflow_run_id uuid,
     p_retention_class_id smallint,
@@ -667,6 +673,7 @@ CREATE FUNCTION horsies_begin_wake_up(
 )
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
+SET lock_timeout = '1s'
 AS $horsies$
 DECLARE
     v_now timestamptz;
@@ -2242,6 +2249,59 @@ BEGIN
     );
 
     PERFORM horsies_owe_notice('horsies_route_' || v_next_route, p_workflow_run_id::text);
+    RETURN 'RELEASED';
+END;
+$horsies$;
+
+------------------------------------------------------------------------------------------------------------------------
+-- Release of a claimed wake-up whose begin did not get the lock of its run
+------------------------------------------------------------------------------------------------------------------------
+
+-- Gives the claim of a wake-up back that its worker did not begin, because another session holds the run: the entry waits
+-- on its route, due p_due_after from now, and its permits go back. It takes no lock of the run, as the claim took none. The
+-- begin of the claim failed, so the run row has nothing of it. The entry itself can be locked too: the wait for it has the
+-- bound of the begin.
+-- Outcomes: RELEASED, LOST_CLAIM.
+CREATE FUNCTION horsies_give_back_unbegun_wake_up(
+    p_workflow_run_id uuid,
+    p_worker_id integer,
+    p_claim_generation bigint,
+    p_due_after interval
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+SET lock_timeout = '1s'
+AS $horsies$
+DECLARE
+    v_entry horsies_wake_up_queue%ROWTYPE;
+BEGIN
+    SELECT * INTO v_entry
+    FROM horsies_wake_up_queue
+    WHERE workflow_run_id = p_workflow_run_id
+      AND state = 2
+      AND worker_id = p_worker_id
+      AND claim_generation = p_claim_generation
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'LOST_CLAIM';
+    END IF;
+
+    UPDATE horsies_wake_up_queue
+    SET state = 1::smallint,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL,
+        due_at = horsies_clock_timestamp() + p_due_after
+    WHERE workflow_run_id = p_workflow_run_id
+      AND state = 2;
+
+    PERFORM horsies_return_wake_up_permits(
+        v_entry.route_id, v_entry.queue_stripe, v_entry.cluster_stripe
+    );
+
+    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
     RETURN 'RELEASED';
 END;
 $horsies$;

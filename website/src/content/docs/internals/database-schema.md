@@ -1759,6 +1759,7 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_feed_make_leaf`
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
+- `horsies_give_back_unbegun_wake_up`
 - `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_insert_version_move_refused_at_ending`
