@@ -580,7 +580,7 @@ CHECK constraints: 4.
 |---|---|---|---|
 | `registered_at` | `timestamp with time zone` | no |  |
 | `stored_value_limit` | `bigint` | no | bytes: the largest stored value that a writer accepts (1 KiB to STORED_VALUE_MAXIMUM); it acts at a write only |
-| `registered_by` | `integer` | no | the worker that wrote the row |
+| `registered_by` | `integer` | no | the worker that wrote the registry last: each write of a whole declaration writes this row. When that worker is not live, the newest live worker writes its declaration again |
 | `cluster_cap` | `integer` | yes | the cluster cap in queue permits; NULL: no cluster cap |
 | `worker_snapshot_days` | `smallint` | no | the window of horsies_worker_states |
 | `incident_record_days` | `smallint` | no | the window of horsies_child_process_incidents |
@@ -664,7 +664,7 @@ Indexes:
 
 #### `horsies_worker_workflow_versions`
 
-The workflow versions that one worker serves. The reaper deletes the rows of a worker when it reaps the worker.
+The workflow versions that one worker serves. A worker deletes its rows when it stops cleanly. The reaper deletes the rows of a dead worker when it reaps the worker.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
@@ -1523,7 +1523,7 @@ Indexes:
 
 #### `horsies_schedule_state`
 
-The state row of one schedule. It is the first row that every fire, pause, resume, create, change and remove of the schedule locks.
+The state row of one schedule. It is the first row that every fire, pause, resume, create, change and remove of the schedule locks. The row of a code schedule stays when a registration no longer lists the schedule, so the pause and the counts are there when a later one lists it again.
 
 CHECK constraints: 5.
 

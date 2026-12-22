@@ -14,26 +14,33 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use serde_json::json;
 
+use super::boot::{claim_setup_of, plan_of};
 use super::loss_tests::{send_attempts_when_open, until_begun};
+use super::notices::served_route_demands;
 use super::test_child::loss_bodies::BLOCKING_TASK;
 use super::test_child::PAUSE_TASK;
 use super::tests::{ended_run, registered_class};
-use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
+use super::wake_up_seat_tests::{app_definitions, manifest_of, Children, TestWorker};
 use super::AppDefinitions;
 use crate::broker::registries::{
-    register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, WorkerIdentity,
+    register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationRequest,
+    WorkerIdentity, TEST_DEATH_SPAN,
 };
 use crate::catalog::RunEndKind;
 use crate::test_support::TestDatabase;
+use crate::worker::executor::slots::scripted::idle_child_recording_pid;
 
 /// The pause of the async run beside the run of the old build.
 const NEIGHBOUR_PAUSE_MICROS: u64 = 2_000_000;
 
 /// Registers a worker of the build with `definitions`, with no process: the next
 /// send reads its declaration.
-async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) {
+async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) -> RegisteredIds {
     let (mut client, connection) = tokio_postgres::connect(database.url(), tokio_postgres::NoTls)
         .await
         .expect("connect for the registration of the build");
@@ -44,6 +51,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
             hostname: "old-build-host".to_owned(),
             process_name: "horsies-worker".to_owned(),
             capabilities: vec![1, 2, 3],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes,
@@ -61,11 +69,77 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         code_schedules: Vec::new(),
         cluster_settings: definitions.cluster_settings,
     };
-    let _ids = register_worker(&mut client, &request)
+    let ids = register_worker(&mut client, &request)
         .await
         .expect("the build registers");
     drop(client);
     let _driven = driver.await;
+    ids
+}
+
+/// The modes of the attempt routes that a worker with `children` claims, whose
+/// build declares its one task as `mode` after an older build declared it as
+/// `old_mode`. The worker hears one doorbell for each of these routes.
+async fn claimed_modes(
+    children: &Children,
+    old_mode: ExecutionMode,
+    mode: ExecutionMode,
+) -> BTreeSet<ExecutionMode> {
+    let database = TestDatabase::create().await;
+    let old_build = app_definitions(&[(BLOCKING_TASK, old_mode)], Vec::new());
+    let _old_ids = register_a_build(&database, old_build).await;
+    let tasks = [(BLOCKING_TASK, mode)];
+    let definitions = app_definitions(&tasks, Vec::new());
+    let command = idle_child_recording_pid(Path::new("/nonexistent/child.pid"));
+    let manifest = manifest_of(&database, &command, children, &tasks);
+    let plan = plan_of(&manifest, &definitions)
+        .unwrap_or_else(|refused| panic!("the manifest plans: {refused}"));
+    let ids = register_a_build(&database, definitions.clone()).await;
+
+    let setup = claim_setup_of(&ids, &plan, &definitions);
+
+    let claimed: BTreeSet<i32> = setup.routes.iter().map(|route| route.route_id).collect();
+    let heard: BTreeSet<i32> = served_route_demands(&setup).into_keys().collect();
+    assert_eq!(heard, claimed, "a doorbell for each claimed route");
+    let modes = setup
+        .routes
+        .iter()
+        .map(|route| route.execution_mode)
+        .collect();
+    database.drop().await;
+    modes
+}
+
+/// A worker claims each route of its queue that its seats serve, also a route
+/// that only the older build named. A mode with no seats goes to the isolated
+/// ones. A worker with no isolated seat does not claim such a route: the live
+/// check reports it as not served.
+#[tokio::test]
+async fn a_worker_claims_the_routes_of_an_older_build_that_its_seats_serve() {
+    let isolated_seats = Children {
+        isolated: 1,
+        shared_async: 0,
+        shared_thread: 0,
+    };
+    let async_seats = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let (isolated, shared_async, shared_thread) = (
+        ExecutionMode::Isolated,
+        ExecutionMode::SharedAsync,
+        ExecutionMode::SharedThread,
+    );
+
+    assert_eq!(
+        claimed_modes(&isolated_seats, shared_async, isolated).await,
+        BTreeSet::from([isolated, shared_async])
+    );
+    assert_eq!(
+        claimed_modes(&async_seats, shared_thread, shared_async).await,
+        BTreeSet::from([shared_async])
+    );
 }
 
 /// The old build declares [`BLOCKING_TASK`] as an async shared task, and a run of
@@ -94,7 +168,8 @@ async fn a_run_sent_before_its_task_became_blocking_completes_beside_the_async_r
     let neighbour =
         send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1).await;
     until_begun(&worker.database, neighbour).await;
-    register_a_build(&worker.database, app_definitions(&old_build, Vec::new())).await;
+    let _old_ids =
+        register_a_build(&worker.database, app_definitions(&old_build, Vec::new())).await;
     let old_run = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, b"{}", 1).await;
 
     let old_end = ended_run(&worker.pool, old_run).await;

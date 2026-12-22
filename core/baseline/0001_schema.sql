@@ -201,9 +201,8 @@ CREATE SEQUENCE horsies_hook_target_id AS integer NO CYCLE CACHE 1;
 -- newest registration wins. A database step task (kind 2) has no queue and no mode. Every writer of a new task run (a
 -- send, a schedule fire, a rerun, a step start, a hook start) reads its route and its options from this row in its
 -- own statement, never from a process cache. Registration creates the attempt route of each (queue, mode) pair that a
--- registered task names, in the transaction that writes the row. A worker that finds the row written by a dead worker
--- (registered_by) with values that differ from its own declaration writes its own, by a compare-and-swap on
--- registered_by.
+-- registered task names, in the transaction that writes the row. When the worker of registered_by is dead or stopped, a
+-- live worker that declares the task writes the row again at its registry refresh, under the registry order lock.
 CREATE TABLE horsies_task_names (
     task_name_id integer NOT NULL,
     options_id integer NOT NULL,          -- the stored options of the newest registration (timeout, cancel grace,
@@ -445,10 +444,11 @@ CREATE TABLE horsies_workflow_version_waits (
 );
 
 -- the workflow versions that a worker serves, from its registration. Written in the registration transaction of the
--- worker (one row per version that its definitions list), never updated; the reaper deletes the rows of a worker when
--- it writes reaped_at (4.5), in the transaction that releases its claims. horsies_limit_wait_cycle reads it: a worker
--- takes only the wake-ups of the versions that it serves (wake-up routes per version), so a run of a served version
--- can make waits. Bounded by the unreaped workers times their versions.
+-- worker (one row per version that its definitions list), never updated; the reaper deletes the rows of a dead worker
+-- when it writes reaped_at (4.5), in the transaction that releases its claims, and a worker deletes its own rows in the
+-- statement that writes its stopped_at. horsies_limit_wait_cycle reads it: a worker takes only the wake-ups of the
+-- versions that it serves (wake-up routes per version), so a run of a served version can make waits. Bounded by the
+-- workers that are neither stopped nor reaped times their versions.
 CREATE TABLE horsies_worker_workflow_versions (
     workflow_version_id integer NOT NULL,
     worker_id integer NOT NULL,
@@ -458,7 +458,9 @@ CREATE TABLE horsies_worker_workflow_versions (
 CREATE INDEX horsies_worker_workflow_versions_worker ON horsies_worker_workflow_versions (worker_id);
 
 -- A claim route is one claim scan: (queue, execution mode) for attempts, (queue, workflow version, execution mode)
--- for wake-ups. The route is the placement of an entry: a worker claims a route only into seats of its mode. The
+-- for wake-ups. The route is the placement of an entry: a worker claims a route only into seats of its mode. A worker
+-- claims each attempt route of its declared queues that its seats serve, also a route that no task of its build names:
+-- a task run keeps the route that it was sent to when a later build gives its task another mode or queue. The
 -- ISOLATED route means "alone in a process": an isolated seat, or a fresh child process of the declared mode that
 -- holds only that seat occupant. A culprit and a solo suspect are moved to the ISOLATED route of their queue or
 -- version for the rest of their task run or workflow run. A workflow version whose mode is not isolated has two
@@ -712,8 +714,8 @@ CREATE UNIQUE INDEX horsies_queue_permit_pools_one_per_queue ON horsies_queue_pe
 CREATE UNIQUE INDEX horsies_queue_permit_pools_one_cluster ON horsies_queue_permit_pools (kind) WHERE kind = 2;
 
 -- the settings that act on the whole cluster, one registered row. Each worker writes its declared values at its
--- registration (the newest registration wins, as for task names; a worker that finds the row written by a dead worker
--- with other values writes its own). A process that finds no row refuses CLUSTER_SETTINGS_NOT_REGISTERED. A sweep
+-- registration (the newest registration wins, as for task names; when that worker is not live, the newest live worker
+-- writes its declaration again). A process that finds no row refuses CLUSTER_SETTINGS_NOT_REGISTERED. A sweep
 -- reads its window in its own statement; the stored-value check reads the row through the registry cache. one window
 -- for every side record of a request; the cluster cap is a fact of the cluster. batches_at_once, the batches that the
 -- app runs at once over the cluster, which horsies check --live uses (SHARED_LOCK_TABLE_SMALL_FOR_BATCHES); no
@@ -722,7 +724,9 @@ CREATE TABLE horsies_cluster_settings (
     registered_at timestamptz NOT NULL,
     stored_value_limit bigint NOT NULL,   -- bytes: the largest stored value that a writer accepts (1 KiB to
                                           -- STORED_VALUE_MAXIMUM); it acts at a write only
-    registered_by integer NOT NULL,       -- the worker that wrote the row
+    registered_by integer NOT NULL,       -- the worker that wrote the registry last: each write of a whole declaration
+                                          -- writes this row. When that worker is not live, the newest live worker
+                                          -- writes its declaration again
     cluster_cap integer NULL,             -- the cluster cap in queue permits; NULL: no cluster cap
     worker_snapshot_days smallint NOT NULL,       -- the window of horsies_worker_states
     incident_record_days smallint NOT NULL,       -- the window of horsies_child_process_incidents
@@ -2838,7 +2842,10 @@ CREATE INDEX horsies_worker_states_snapshot_at ON horsies_worker_states USING bt
 -- resume sets 1 and resumed_at, each under the row lock with its operator command row (kinds 14 and 15). The fire
 -- locks the row FOR UPDATE as its first row and reads firing_state from the locked version (a row that another
 -- transaction changed is read again in its newest version after the wait), so a pause that committed while the fire
--- waited is seen ( needed a second statement for the separate pause row).
+-- waited is seen ( needed a second statement for the separate pause row). The row of a code schedule outlives its
+-- definition: a registration that does not list the schedule deletes the definition only, so the pause (a fact of the
+-- operator, not of the definition) and the counts are there when a later one lists it again. A row with no definition
+-- never fires. At most one row for each schedule name.
 CREATE TABLE horsies_schedule_state (
     schedule_name_id integer NOT NULL,    -- horsies_schedule_names
     next_fire_at timestamptz NOT NULL,
@@ -3034,16 +3041,17 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
 -- it follows the edges of the source versions only, the versions whose runs can make a wait now
 --   - the newest registered version of each workflow (a new version's default start edge and run-limit check cover it)
---   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's reap): a worker
---     takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups.
+--   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's stop or reap): a
+--     worker takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its
+--     wake-ups.
 -- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that
 -- registration runs this check with the version as a source) or until its deadline or a cancel ends it. An edge
 -- reaches target definitions, whose limits count; the edges of a target count only when it is a source too. An edge
 -- of kind 1 to a workflow reaches each version at or above its lowest_target_version (a run of the source creates
 -- runs of those only); an edge of kind 2 reaches every version (an observed run can be of any version). The sources
--- change only at a registration (under this lock) and at a reap (a reaped worker's claims are released, so its
--- versions make no new wait), and the reach of an edge only grows, so a start in flight across a registration cannot
--- bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
+-- change only at a registration (under this lock), at a reap (a reaped worker's claims are released, so its versions
+-- make no new wait) and at the own stop of a worker (it holds no claim then), and the reach of an edge only grows, so a
+-- start in flight across a registration cannot bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
 -- refuse a registration that no run could ever deadlock.
 CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE SET search_path = horsies, pg_temp AS $$
 WITH RECURSIVE

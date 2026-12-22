@@ -1,10 +1,12 @@
-//! The registry refresh of a serving worker on PostgreSQL 18.2, with the
-//! core test child (real processes): a later registration of another worker
-//! writes its own values into the task name row and the cluster settings
-//! row; while that worker is live the serving worker leaves the rows as
-//! they are; once it is declared dead, the next refresh of the serving
-//! worker writes its own declaration again. The serving worker runs in this
-//! test process; the other worker is a registration with no process.
+//! The registry refresh of a serving worker on PostgreSQL 18.2.
+//!
+//! - With the core test child (real processes): a later registration of another
+//!   worker writes its own values into the task name row and the cluster
+//!   settings row; while that worker is live the serving worker leaves the rows
+//!   as they are; once it is declared dead, the next refresh of the serving
+//!   worker writes its own declaration again. The serving worker runs in this
+//!   test process; the other worker is a registration with no process.
+//! - The cost of a pass that has nothing to write.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,15 +17,21 @@
     clippy::unused_result_ok
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use super::registry_refresh::{refresh_registrations, RegistryRefresh};
 use super::test_child::ECHO_TASK;
 use super::tests::{registered_class, until};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use super::AppDefinitions;
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::refresh::RegistryDuty;
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
-    WorkerIdentity, REGISTRY_REFRESH_INTERVAL, TEST_DEATH_SPAN,
+    WorkerIdentity, REGISTRY_ORDER_LOCK_KEY1, REGISTRY_ORDER_LOCK_KEY2, REGISTRY_REFRESH_INTERVAL,
+    TEST_DEATH_SPAN,
 };
 use crate::test_support::TestDatabase;
 
@@ -66,21 +74,16 @@ async fn serving_worker_id(database: &TestDatabase) -> i32 {
         .get(0)
 }
 
-/// Registers another worker, with no process, whose declaration of
-/// [`ECHO_TASK`] and cluster settings differ from `serving`'s; gives its
-/// worker id.
-async fn register_other_worker(database: &TestDatabase, serving: &AppDefinitions) -> i32 {
-    let (mut client, connection) = tokio_postgres::connect(database.url(), tokio_postgres::NoTls)
-        .await
-        .expect("connect for the other registration");
-    let driver = tokio::spawn(connection);
+/// The declaration of a worker whose options of [`ECHO_TASK`] and cluster
+/// settings differ from `serving`'s.
+fn other_declaration(serving: &AppDefinitions) -> RegistrationRequest {
     let mut tasks = serving.tasks.clone();
     for task in &mut tasks {
         task.options = TaskOptionsSpec::from_encoded(OTHER_OPTIONS.to_vec());
     }
     let mut cluster_settings = serving.cluster_settings.clone();
     cluster_settings.batches_at_once = OTHER_BATCHES_AT_ONCE;
-    let request = RegistrationRequest {
+    RegistrationRequest {
         worker: WorkerIdentity {
             pid: 1,
             hostname: "another-host".to_owned(),
@@ -103,8 +106,17 @@ async fn register_other_worker(database: &TestDatabase, serving: &AppDefinitions
         workflow_versions: Vec::new(),
         code_schedules: Vec::new(),
         cluster_settings,
-    };
-    let ids = register_worker(&mut client, &request)
+    }
+}
+
+/// Registers a worker of [`other_declaration`], with no process; gives its
+/// worker id.
+async fn register_other_worker(database: &TestDatabase, serving: &AppDefinitions) -> i32 {
+    let (mut client, connection) = tokio_postgres::connect(database.url(), tokio_postgres::NoTls)
+        .await
+        .expect("connect for the other registration");
+    let driver = tokio::spawn(connection);
+    let ids = register_worker(&mut client, &other_declaration(serving))
         .await
         .expect("the other worker registers");
     drop(client);
@@ -116,8 +128,7 @@ async fn register_other_worker(database: &TestDatabase, serving: &AppDefinitions
 /// name row and the cluster settings row. While that worker is live, the
 /// refresh of the serving worker leaves both rows to it; once the reaper's
 /// mark declares it dead, the next refresh of the serving worker writes its
-/// own declaration again into both rows (the compare-and-swap on
-/// `registered_by`).
+/// own declaration again into both rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_registry_refresh_takes_over_the_rows_of_a_dead_registrant_and_never_of_a_live_one() {
     let tasks = [(ECHO_TASK, ExecutionMode::Isolated)];
@@ -170,4 +181,51 @@ async fn the_registry_refresh_takes_over_the_rows_of_a_dead_registrant_and_never
         .get(0);
     assert_eq!(batches, view.cluster_settings.batches_at_once);
     let _stopped = worker.stop().await;
+}
+
+/// The longest time of a pass that must not wait for the registry lock.
+const NO_WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// A pass runs in every worker of a fleet at each interval, so a pass with
+/// nothing to write takes no lock that a registration waits for, and its cost
+/// does not grow with the tasks of the worker.
+#[tokio::test]
+async fn a_refresh_pass_with_nothing_to_write_is_one_statement_beside_a_held_registry_lock() {
+    let database = TestDatabase::create().await;
+    let tasks = [
+        ("first", ExecutionMode::Isolated),
+        ("second", ExecutionMode::Isolated),
+        ("third", ExecutionMode::Isolated),
+    ];
+    let declaration = other_declaration(&app_definitions(&tasks, Vec::new()));
+    let mut client = database.connect().await;
+    let ids = register_worker(&mut client, &declaration)
+        .await
+        .expect("the worker registers");
+    let refresh = RegistryRefresh {
+        main: Arc::new(session_core_pool_for_test_url(database.url(), 1)),
+        log: StatementLog::Off,
+        worker_id: ids.worker_id,
+        declaration: Arc::new(declaration),
+        codec: None,
+    };
+    let held = client.transaction().await.expect("begin");
+    let _locked = held
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+        )
+        .await
+        .expect("hold the registry lock");
+
+    for pass in ["the first pass", "a later pass"] {
+        let before = refresh.main.statements_sent();
+        let duty = tokio::time::timeout(NO_WAIT_LIMIT, refresh_registrations(&refresh))
+            .await
+            .unwrap_or_else(|_elapsed| panic!("{pass} waited for the registry lock"))
+            .unwrap_or_else(|failed| panic!("{pass}: {failed}"));
+        assert_eq!(duty, RegistryDuty::Nothing, "{pass}");
+        assert_eq!(refresh.main.statements_sent() - before, 1, "{pass}");
+    }
+    refresh.main.close();
 }

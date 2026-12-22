@@ -22,11 +22,13 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
 use crate::broker::registries::{
-    ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
-    RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
+    register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
+    RegistrationRequest, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration, TEST_DEATH_SPAN,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -1572,7 +1574,11 @@ async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<
 }
 
 async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
-    let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":1}"#.to_vec());
+    send_run_of(fx, "plain_task").await
+}
+
+async fn send_run_of(fx: &TaskSendFixture, task_name: &str) -> uuid::Uuid {
+    let item = TaskSendItem::new(task_name, fx.period_14d_class, br#"{"m":1}"#.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let sent = send_task(
         &fx.core,
@@ -1664,6 +1670,105 @@ async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_r
             LiveFinding::TaskRunsWithoutLiveWorker { task_runs: 1, .. }
         )),
         "{stopped:?}"
+    );
+}
+
+/// The worker that registered the task last stops, and another live worker has
+/// the task too. The registry refresh of that worker makes it the registrant.
+#[tokio::test]
+async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding_after_its_refresh()
+{
+    let fx = TaskSendFixture::new().await;
+    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let _task_run_id = send_plain_task(&fx).await;
+    let request = declared(&["plain_task"], &[]);
+    let last = register_worker(&mut client, &request)
+        .await
+        .expect("register the task again")
+        .worker_id;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            &[&last],
+        )
+        .await
+        .expect("stop the last registrant");
+
+    let duty = do_registry_duty(&mut client, fx.ids.worker_id, &request, None)
+        .await
+        .expect("the refresh of the worker that serves on");
+
+    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    let config = config_of(fx.pool.url());
+    let host = empty_host();
+    let findings = findings_of(&fx, &inputs_with(&request, &config, &host)).await;
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| matches!(finding, LiveFinding::TaskRunsWithoutLiveWorker { .. })),
+        "{findings:?}"
+    );
+}
+
+/// A deploy changes the mode of a task while a run of it waits. The worker of
+/// the later build serves the queue of the task and has seats of the old mode.
+/// It claims the route on which the run waits, or the live check reports that
+/// route: a run that waits for ever is not silent.
+#[tokio::test]
+async fn a_waiting_run_on_a_route_that_no_live_worker_claims_is_a_finding() {
+    let fx = TaskSendFixture::new().await;
+    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let run = send_run_of(&fx, "shared_task").await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("stop the worker of the old build");
+    let mut request = declared(&["shared_task"], &[]);
+    request.queues.push(QueueDeclaration {
+        name: "default".to_owned(),
+        priority: 50,
+        permit_limit: None,
+        stripe_count: None,
+    });
+    for task in &mut request.tasks {
+        task.placement = TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
+        };
+    }
+    let later = register_worker(&mut client, &request)
+        .await
+        .expect("the later build registers");
+    let seats = SeatsOf {
+        isolated: 2,
+        shared_async: 4,
+    };
+    insert_snapshot(&client, later.worker_id, later.queues["default"], &seats).await;
+
+    let config = config_of(fx.pool.url());
+    let host = empty_host();
+    let reported = route_findings_of(&fx, &inputs_with(&request, &config, &host)).await;
+
+    let waits_on: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the entry of the run")
+        .get(0);
+    let claimed = later
+        .attempt_routes
+        .values()
+        .any(|route_id| *route_id == waits_on);
+    assert!(
+        claimed || reported == [("default".to_owned(), ExecutionMode::SharedAsync)],
+        "no live worker claims the route, and the live check reports {reported:?}"
     );
 }
 

@@ -87,6 +87,8 @@ mod fire_targets;
 #[cfg(test)]
 mod id_range_tests;
 #[cfg(test)]
+mod removed_code_schedule_tests;
+#[cfg(test)]
 mod target_change_tests;
 #[cfg(test)]
 mod tests;
@@ -1357,13 +1359,6 @@ static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4Array],
 );
 
-static DELETE_UNLISTED_CODE_STATES: TypedStatement = TypedStatement::new(
-    "schedules_delete_unlisted_code_states",
-    "DELETE FROM horsies.horsies_schedule_state \
-     WHERE schedule_name_id = ANY($1::int4[])",
-    &[ParameterType::Int4Array],
-);
-
 static DELETE_UNLISTED_CODE_DEFINITIONS: TypedStatement = TypedStatement::new(
     "schedules_delete_unlisted_code_definitions",
     "DELETE FROM horsies.horsies_schedule_definitions \
@@ -2470,10 +2465,11 @@ fn decode_schedule_record(
 /// 2. Locks existing `horsies_schedule_state` rows in ascending `schedule_name_id` order.
 /// 3. Upserts every listed schedule (`owner = 1`), refusing with
 ///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data.
-/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed (preserving
-///    `firing_state`, pause facts, and `fire_count`).
-/// 5. Deletes unlisted code-owned definitions and state rows while keeping
-///    `horsies_schedule_names` intact.
+/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed or the
+///    schedule had no definition (preserving `firing_state`, pause facts, and
+///    `fire_count`).
+/// 5. Deletes unlisted code-owned definitions while keeping
+///    `horsies_schedule_names` and `horsies_schedule_state` intact.
 pub(crate) async fn sync_code_schedules(
     pool: &CorePool,
     log: StatementLog,
@@ -2622,9 +2618,10 @@ async fn sync_code_schedules_in_tx(
         )
         .await
         .map_err(BrokerError::from)?;
-        if let Some(owner_row) = first_row(owner_rows) {
+        let stored_definition = first_row(owner_rows);
+        if let Some(owner_row) = &stored_definition {
             let owner: i16 =
-                column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
+                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
             if owner == SCHEDULE_OWNER_DATA {
                 return Err(ScheduleError::ScheduleNameOwnedByData {
                     name: def.name.clone(),
@@ -2698,7 +2695,9 @@ async fn sync_code_schedules_in_tx(
             Some(row) => {
                 let stored_hash: Vec<u8> = column(&row, &READ_SCHEDULE_CONFIG_HASH, "config_hash")
                     .map_err(BrokerError::from)?;
-                if stored_hash.as_slice() != def.config_hash.as_slice() {
+                if stored_definition.is_none()
+                    || stored_hash.as_slice() != def.config_hash.as_slice()
+                {
                     let _ = execute_in(
                         tx,
                         log,
@@ -2721,7 +2720,8 @@ async fn sync_code_schedules_in_tx(
         listed_ids.push(schedule_name_id);
     }
 
-    // Remove unlisted code-owned schedules (keeping horsies_schedule_names rows).
+    // Remove the definitions of unlisted code-owned schedules (keeping their
+    // horsies_schedule_names and horsies_schedule_state rows).
     let unlisted_rows = query_in(
         tx,
         log,
@@ -2744,17 +2744,6 @@ async fn sync_code_schedules_in_tx(
         removed_names.push(name);
     }
     if !removed_ids.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &DELETE_UNLISTED_CODE_STATES
-                .bind()
-                .value(&removed_ids)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
         let _ = execute_in(
             tx,
             log,
@@ -2925,6 +2914,19 @@ pub(crate) async fn create_data_schedule(
                         existing_owner,
                     });
                 }
+                // A code schedule that the registry does not list keeps its state row. The
+                // data schedule that takes the name starts with a state of its own.
+                let _ = execute_in(
+                    &mut tx,
+                    log,
+                    &DELETE_SCHEDULE_STATE_BY_ID
+                        .bind()
+                        .value(&existing_id)
+                        .finish(),
+                    deadline,
+                )
+                .await
+                .map_err(BrokerError::from)?;
                 existing_id
             }
             None => {
@@ -3478,6 +3480,33 @@ pub(crate) async fn remove_data_schedule(
 // 3. Inline pause & resume (both code-owned and data-owned schedules)
 // ---------------------------------------------------------------------------
 
+/// Refuses a command on a schedule that has a state row and no definition: a
+/// code schedule that the registry does not list. The caller holds the lock of
+/// the state row.
+///
+/// Errors: [`ScheduleError::ScheduleWasRemoved`]; [`ScheduleError::Broker`].
+async fn refuse_schedule_with_no_definition_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    schedule_name_id: i32,
+    name: &str,
+    deadline: WorkDeadline,
+) -> Result<(), ScheduleError> {
+    let owner = LOOKUP_SCHEDULE_OWNER
+        .bind()
+        .value(&schedule_name_id)
+        .finish();
+    let rows = query_in(tx, log, &owner, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match first_row(rows) {
+        Some(_definition) => Ok(()),
+        None => Err(ScheduleError::ScheduleWasRemoved {
+            name: name.to_owned(),
+        }),
+    }
+}
+
 /// Pause a live schedule (operator command kind `14`), setting inline
 /// `horsies_schedule_state.firing_state = 2`. Allowed for both code-owned and
 /// data-owned schedules.
@@ -3549,6 +3578,14 @@ pub(crate) async fn pause_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
@@ -3706,6 +3743,14 @@ pub(crate) async fn resume_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_FIRING {

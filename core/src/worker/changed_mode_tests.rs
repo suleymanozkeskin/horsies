@@ -159,11 +159,22 @@ fn route_of(ids: &RegisteredIds, mode: ExecutionMode) -> ClaimRouteInput {
 /// The coordinator of the worker `later` of the later build, which also claims
 /// the `SHARED_ASYNC` route of the old build.
 fn coordinator_of(fx: &TaskSendFixture, later: &RegisteredIds) -> WorkerCoordinator {
-    let (old_route, new_route, isolated_route) = (
+    let routes = vec![
         route_of(&fx.ids, ExecutionMode::SharedAsync),
         route_of(later, ExecutionMode::SharedThread),
         route_of(later, ExecutionMode::Isolated),
-    );
+    ];
+    coordinator_on(fx, later, routes)
+}
+
+/// The coordinator of the worker `later` of the later build, which claims
+/// `routes`.
+fn coordinator_on(
+    fx: &TaskSendFixture,
+    later: &RegisteredIds,
+    routes: Vec<ClaimRouteInput>,
+) -> WorkerCoordinator {
+    let isolated_route = route_of(later, ExecutionMode::Isolated);
     WorkerCoordinator::new(
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 2)),
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
@@ -173,7 +184,7 @@ fn coordinator_of(fx: &TaskSendFixture, later: &RegisteredIds) -> WorkerCoordina
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
             worker_id: later.worker_id,
-            routes: vec![old_route, new_route, isolated_route],
+            routes,
             isolated_routes: HashMap::from([(isolated_route.queue_id, isolated_route.route_id)]),
             registered_bodies: RegisteredTaskBodies::from_ids([(
                 later.task_names[TASK],
@@ -338,5 +349,41 @@ async fn a_worker_with_no_isolated_child_skips_the_task_only_on_the_route_of_its
         dispatched(&thread),
         vec![(new_run, 1, ExecutionMode::SharedThread)],
         "the claim of the thread route takes the new run"
+    );
+}
+
+/// The worker of the later build claims the routes that its registration gives
+/// it, as a booted worker does, and no task of its build is an async one. The
+/// waiting run of the old build begins on it all the same: the first round of
+/// claims moves it to the `ISOLATED` route, and it begins there.
+#[tokio::test]
+async fn a_run_on_a_route_that_no_task_of_the_later_build_names_begins_on_a_worker_of_that_build() {
+    let fx = TaskSendFixture::new().await;
+    let run = sent(&fx).await;
+    let later = register_the_later_build(&fx).await;
+    let routes = later
+        .attempt_routes
+        .keys()
+        .map(|&(_queue_id, mode)| route_of(&later, mode))
+        .collect();
+    let coordinator = coordinator_on(&fx, &later, routes);
+    let every_kind = ClaimPlan::for_children(1, 1, 1);
+
+    let mut begun: Vec<Uuid> = Vec::new();
+    for _round in 0..2 {
+        for mode in ExecutionMode::ALL {
+            let turn = claim_on(&coordinator, mode, every_kind).await;
+            begun.extend(
+                dispatched(&turn)
+                    .into_iter()
+                    .map(|(run, _attempt, _seat)| run),
+            );
+        }
+    }
+
+    assert_eq!(
+        begun,
+        vec![run],
+        "the worker claims the route on which the run waits"
     );
 }

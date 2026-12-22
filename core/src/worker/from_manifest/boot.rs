@@ -751,8 +751,8 @@ pub(crate) struct ServingParts {
     pub(super) snapshot_every: Duration,
     /// The facts of the worker that its snapshots repeat.
     pub(super) snapshot_facts: super::snapshots::StaticFacts,
-    /// The takeover of the registry rows of dead registrants, at each
-    /// registry refresh.
+    /// What the worker writes into the registry again when the worker that
+    /// wrote it last is gone.
     pub(super) registry_refresh: RegistryRefresh,
 }
 
@@ -1197,9 +1197,10 @@ fn serving_parts_of(
         snapshot_facts,
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
+            log: context.log,
             worker_id: ids.worker_id,
-            tasks: context.start.definitions.tasks.clone(),
-            cluster_settings: context.start.definitions.cluster_settings.clone(),
+            declaration: Arc::new(registration_of(&context.start.definitions, context.plan)),
+            codec: context.start.codec.as_coordinator_codec(),
         },
     }
 }

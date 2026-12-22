@@ -50,7 +50,7 @@ pub enum ServiceLoop {
     /// The lease renewal of the claimed attempts that wait for a seat or a
     /// fresh child.
     ClaimRenewal,
-    /// The takeover of the registry rows of dead registrants.
+    /// The refresh of the registry when its last writer is gone.
     RegistryRefresh,
     /// The relays of the separate app databases.
     AppOutboxRelays,

@@ -1,5 +1,6 @@
-//! Registry declarations, atomic worker registration and dead-registrant
-//! takeover against the PostgreSQL registry tables.
+//! Registry declarations and atomic worker registration against the PostgreSQL
+//! registry tables. The [`refresh`] of a live worker writes its declaration
+//! again when the worker that wrote the registry last is gone.
 //!
 //! Registration runs in a single transaction that acquires the exclusive
 //! registry order advisory lock (`pg_advisory_xact_lock(1213354829, 0)`) first
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use tokio_postgres::{Client, Transaction};
+use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
 use crate::broker::schedules::{prepare_schedule_definition, ScheduleDeadline, ScheduleTarget};
@@ -28,8 +29,8 @@ use crate::worker::scheduler::calculator::{
     canonical_pattern_text, initial_next_fire_at, parse_timezone,
 };
 use crate::workflow_engine::hooks::target_ids::{
-    stored_run_limit_scope, HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM,
-    INSERT_HOOK_TARGET_SQL, READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
+    HookTargetKey, COUNT_HOOK_TARGETS_SQL, HOOK_TARGET_ROWS_MAXIMUM, INSERT_HOOK_TARGET_SQL,
+    READ_TASK_HOOK_TARGET_SQL, READ_WORKFLOW_HOOK_TARGET_SQL,
 };
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
@@ -40,6 +41,7 @@ use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
 
 pub(crate) mod conflicts;
 mod permit_pools;
+pub(crate) mod refresh;
 
 #[cfg(test)]
 mod tests;
@@ -104,9 +106,8 @@ pub const MIN_PRIORITY: i16 = 1;
 /// Maximum priority value for queues, wake-ups, and schedule targets.
 pub const MAX_PRIORITY: i16 = 100;
 
-/// Period of the registry refresh of a serving worker: the takeover of the
-/// task name rows and of the cluster settings row of dead registrants
-/// (`worker::from_manifest::registry_refresh`).
+/// Period of the registry refresh of a serving worker ([`refresh`],
+/// `worker::from_manifest::registry_refresh`).
 pub const REGISTRY_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 // ---------------------------------------------------------------------------
@@ -1061,7 +1062,7 @@ pub struct WorkerIdentity {
     pub capabilities: Vec<u8>,
     /// How long the beat count of this worker may stand still before another
     /// worker declares it dead
-    /// ([`WorkerTiming::death_span`](crate::worker::liveness::WorkerTiming::death_span)).
+    /// ([`WorkerLivenessTiming::death_span`](crate::worker::liveness::WorkerLivenessTiming::death_span)).
     pub death_span: Duration,
 }
 
@@ -1112,6 +1113,8 @@ pub struct RegisteredIds {
     pub task_names: HashMap<String, i32>,
     pub workflows: HashMap<String, i32>,
     pub workflow_versions: HashMap<(String, i16), i32>,
+    /// Every attempt route of the declared queues: the routes that the tasks of
+    /// this declaration name, and the routes that only an earlier one named.
     pub attempt_routes: HashMap<(i16, ExecutionMode), i32>,
     pub wake_up_routes: HashMap<(i16, i32, ExecutionMode), i32>,
     pub signal_names: HashMap<(String, String), i32>,
@@ -1120,6 +1123,34 @@ pub struct RegisteredIds {
     pub hook_targets: HashMap<HookTargetSpec, i32>,
     pub schedule_names: HashMap<String, i32>,
     pub findings: Vec<RegistrationFinding>,
+}
+
+impl RegisteredIds {
+    /// The ids of the worker `worker_id` before any other row of its
+    /// declaration is written. Pure.
+    fn of_worker(worker_id: i32) -> Self {
+        Self {
+            worker_id,
+            queues: HashMap::new(),
+            queue_permit_pools: HashMap::new(),
+            cluster_permit_pool: None,
+            retention_classes: HashMap::new(),
+            error_codes: HashMap::new(),
+            run_limits: HashMap::new(),
+            task_options: HashMap::new(),
+            task_names: HashMap::new(),
+            workflows: HashMap::new(),
+            workflow_versions: HashMap::new(),
+            attempt_routes: HashMap::new(),
+            wake_up_routes: HashMap::new(),
+            signal_names: HashMap::new(),
+            task_value_names: HashMap::new(),
+            workflow_value_names: HashMap::new(),
+            hook_targets: HashMap::new(),
+            schedule_names: HashMap::new(),
+            findings: Vec::new(),
+        }
+    }
 }
 
 /// A limit is keyed by an input field exactly when its scope is
@@ -1141,7 +1172,7 @@ fn validate_scope_matches_key_field(limit: &RunLimitDeclaration) -> Result<(), R
     }
 }
 
-/// Typed errors and refusals returned by registry registration, takeover, and read operations.
+/// Typed errors and refusals returned by registry registration, refresh, and read operations.
 #[derive(Debug, thiserror::Error)]
 pub enum RegistrationError {
     #[error(
@@ -1230,11 +1261,11 @@ pub enum RegistrationError {
     #[error("invalid registration declaration: {0}")]
     InvalidDeclaration(String),
 
-    /// A takeover by a worker that has no `horsies_workers` row.
+    /// A refresh by a worker that has no `horsies_workers` row.
     #[error("worker {worker_id} is not registered; it takes no registry row over")]
     WorkerNotRegistered { worker_id: i32 },
 
-    /// A takeover by a worker that is not live (`dead_at` or `stopped_at`
+    /// A refresh by a worker that is not live (`dead_at` or `stopped_at`
     /// set): it takes no registry row over.
     #[error(
         "worker {worker_id} is not live (declared dead or stopped); it takes no registry row over"
@@ -1374,74 +1405,17 @@ pub(crate) async fn register_worker_with_codec(
 ) -> Result<RegisteredIds, RegistrationError> {
     validate_registration_request(req)?;
 
-    let tx = client.transaction().await?;
+    // After its wait for the registry lock the registration reads what the writer before it
+    // committed, so each statement needs a snapshot of its own.
+    let tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()
+        .await?;
     match register_worker_in_tx(&tx, req, codec).await {
         Ok(ids) => {
             tx.commit().await?;
             Ok(ids)
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            Err(err)
-        }
-    }
-}
-
-/// Takes over existing `horsies_task_names` rows whose `registered_by` worker is
-/// not live (`dead_at` or `stopped_at` set) and whose kind, queue, options, or execution
-/// mode differ from `tasks`.
-///
-/// Ensures required `horsies_task_options` and attempt `horsies_claim_routes`
-/// rows exist in the same transaction before running the per-row compare-and-swap.
-/// Returns the `task_name_id` values taken over by `worker_id`.
-pub async fn takeover_dead_task_registrations(
-    client: &mut Client,
-    worker_id: i32,
-    tasks: &[TaskDeclaration],
-) -> Result<Vec<i32>, RegistrationError> {
-    let mut seen_names = HashSet::new();
-    for task in tasks {
-        validate_task_declaration(task)?;
-        if !seen_names.insert(task.name.as_str()) {
-            return Err(RegistrationError::InvalidDeclaration(format!(
-                "duplicate task declaration `{}` in takeover request",
-                task.name
-            )));
-        }
-    }
-
-    let tx = client.transaction().await?;
-    match takeover_dead_task_registrations_in_tx(&tx, worker_id, tasks).await {
-        Ok(taken_over) => {
-            tx.commit().await?;
-            Ok(taken_over)
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            Err(err)
-        }
-    }
-}
-
-/// Takes over the singleton `horsies_cluster_settings` row when its
-/// `registered_by` worker is not live (`dead_at` or `stopped_at` set) and any cluster
-/// setting value differs from `settings`.
-///
-/// When the compare-and-swap updates the row, the cluster permit pool follows
-/// `settings.cluster_cap` in the same transaction.
-/// Returns `true` if `worker_id` won the compare-and-swap and updated the row.
-pub async fn takeover_dead_cluster_settings(
-    client: &mut Client,
-    worker_id: i32,
-    settings: &ClusterSettingsDeclaration,
-) -> Result<bool, RegistrationError> {
-    validate_cluster_settings(settings)?;
-
-    let tx = client.transaction().await?;
-    match takeover_dead_cluster_settings_in_tx(&tx, worker_id, settings).await {
-        Ok(updated) => {
-            tx.commit().await?;
-            Ok(updated)
         }
         Err(err) => {
             let _ = tx.rollback().await;
@@ -2036,6 +2010,19 @@ async fn ensure_retention_class(
     Ok(id)
 }
 
+/// Step 5 of a registration: makes sure that each retention class exists, and
+/// keeps their ids in `ids`.
+async fn ensure_retention_classes_in_tx(
+    tx: &Transaction<'_>,
+    classes: &[RetentionClassDeclaration],
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    for &class in classes {
+        let _ = ensure_retention_class(tx, class, &mut ids.retention_classes).await?;
+    }
+    Ok(())
+}
+
 async fn ensure_task_options(
     tx: &Transaction<'_>,
     spec: &TaskOptionsSpec,
@@ -2567,7 +2554,7 @@ async fn read_hook_target_id(
     let scope: Option<i16> = found.try_get("run_limit_scope")?;
     Ok(RunHookTargetRow {
         hook_target_id: found.try_get("hook_target_id")?,
-        run_limit_scope: scope.map(stored_run_limit_scope),
+        run_limit_scope: scope.map(RunLimitScope::from_i16).transpose()?,
     })
 }
 
@@ -2639,11 +2626,68 @@ struct RegisteredVersionPass1 {
     existing_hook_target_ids: Option<Vec<i32>>,
 }
 
+/// Who writes a declaration into the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclarationWriter {
+    /// A worker that starts. A code schedule that comes back into the registry
+    /// fires from now on.
+    StartingWorker,
+    /// A live worker that declared the same at its start. A code schedule that
+    /// comes back kept its next fire time: the fire times since then were
+    /// missed, and `catch_up` decides about them.
+    LiveWorker,
+}
+
 async fn register_worker_in_tx(
     tx: &Transaction<'_>,
     req: &RegistrationRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<RegisteredIds, RegistrationError> {
+    lock_registry_in_tx(tx).await?;
+    lock_code_schedules_in_tx(tx, &req.code_schedules).await?;
+    seed_registry_singletons_in_tx(tx).await?;
+    let worker_id = insert_worker_row_in_tx(tx, &req.worker).await?;
+    let writer = DeclarationWriter::StartingWorker;
+    let mut ids = write_declaration_in_tx(tx, req, worker_id, writer, codec).await?;
+    read_attempt_routes_of_queues_in_tx(tx, &mut ids).await?;
+    Ok(ids)
+}
+
+/// Adds every attempt route of the queues of `ids` to `ids`. A task run keeps
+/// the route of the declaration that it was sent with, and a later declaration
+/// can give its task another mode or another queue. The worker serves its
+/// queues, so it claims the runs that wait on such a route too. Reads only.
+///
+/// Errors: [`RegistrationError::Statement`];
+/// [`RegistrationError::StoredCodeUnexpected`] for a stored mode that is no mode.
+async fn read_attempt_routes_of_queues_in_tx(
+    tx: &Transaction<'_>,
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    let queue_ids: Vec<i16> = ids.queues.values().copied().collect();
+    let routes = tx
+        .query(
+            "SELECT queue_id, execution_mode, route_id \
+             FROM horsies.horsies_claim_routes \
+             WHERE kind = 1 AND queue_id = ANY($1::smallint[])",
+            &[&queue_ids],
+        )
+        .await?;
+    for route in &routes {
+        let queue_id: i16 = route.try_get("queue_id")?;
+        let mode = stored_execution_mode(route.try_get("execution_mode")?)?;
+        let route_id: i32 = route.try_get("route_id")?;
+        let _known = ids.attempt_routes.insert((queue_id, mode), route_id);
+    }
+    Ok(())
+}
+
+/// Takes the locks of a write of the registry, for the rest of the
+/// transaction.
+///
+/// Errors: [`RegistrationError::SchemaIncompatible`] when the schema of the
+/// database is too new for this build; [`RegistrationError::Statement`].
+async fn lock_registry_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
     // 0. Take the shared schema-registration lock first (before the exclusive
     //    registry order lock) and re-check horsies_migrations so no older
     //    worker can register while a breaking migration runs or after it
@@ -2653,13 +2697,23 @@ async fn register_worker_in_tx(
     check_schema_compatible_under_lock(tx, schema_version).await?;
 
     // 1. Acquire the exclusive registry order lock first and alone.
-    acquire_registry_order_lock(tx).await?;
+    acquire_registry_order_lock(tx).await
+}
 
+/// Locks the state rows of the code schedules whose definitions a declaration
+/// of `code_schedules` writes or deletes.
+///
+/// Errors: [`RegistrationError::ScheduleNameOwnedByData`] for a declared name
+/// that a data schedule has; [`RegistrationError::Statement`].
+async fn lock_code_schedules_in_tx(
+    tx: &Transaction<'_>,
+    code_schedules: &[CodeScheduleDeclaration],
+) -> Result<(), RegistrationError> {
     // 2. Lock existing code schedule state rows (owner = 1) and any target
     //    schedule state rows named by this registration in ascending name order
     //    before any write, honoring the transaction lock order.
     let target_schedule_names: Vec<String> =
-        req.code_schedules.iter().map(|s| s.name.clone()).collect();
+        code_schedules.iter().map(|s| s.name.clone()).collect();
     let _locked_states = tx
         .query(
             "SELECT s.schedule_name_id, n.name \
@@ -2692,7 +2746,12 @@ async fn register_worker_in_tx(
             refuse_schedule_name_owned_by_data(&name, ScheduleOwner::Data)?;
         }
     }
+    Ok(())
+}
 
+/// Writes the bookkeeping rows of the database that the first registration
+/// makes.
+async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationError> {
     // 3. Seed singleton bookkeeping rows once on first registration.
     tx.execute(
         "INSERT INTO horsies.horsies_sweep_marks (deleted_below, record_kind) \
@@ -2708,12 +2767,19 @@ async fn register_worker_in_tx(
         &[],
     )
     .await?;
+    Ok(())
+}
 
+/// Inserts the row of the worker process and gives its id.
+async fn insert_worker_row_in_tx(
+    tx: &Transaction<'_>,
+    worker: &WorkerIdentity,
+) -> Result<i32, RegistrationError> {
     // 4. Allocate worker_id and insert the worker process row. The row records the schema version of
     // this build: an installer refuses a migration that this version cannot serve while the worker lives.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
     // A span past the range of the column holds for ever, as the largest one does.
-    let death_span_micros = i64::try_from(req.worker.death_span.as_micros()).unwrap_or(i64::MAX);
+    let death_span_micros = i64::try_from(worker.death_span.as_micros()).unwrap_or(i64::MAX);
     let worker_id: i32 = tx
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \
@@ -2726,43 +2792,50 @@ async fn register_worker_in_tx(
              ) \
              RETURNING worker_id",
             &[
-                &req.worker.pid,
-                &req.worker.hostname,
-                &req.worker.process_name,
-                &req.worker.capabilities,
+                &worker.pid,
+                &worker.hostname,
+                &worker.process_name,
+                &worker.capabilities,
                 &schema_version,
                 &death_span_micros,
             ],
         )
         .await?
         .get(0);
+    Ok(worker_id)
+}
 
-    let mut ids = RegisteredIds {
-        worker_id,
-        queues: HashMap::new(),
-        queue_permit_pools: HashMap::new(),
-        cluster_permit_pool: None,
-        retention_classes: HashMap::new(),
-        error_codes: HashMap::new(),
-        run_limits: HashMap::new(),
-        task_options: HashMap::new(),
-        task_names: HashMap::new(),
-        workflows: HashMap::new(),
-        workflow_versions: HashMap::new(),
-        attempt_routes: HashMap::new(),
-        wake_up_routes: HashMap::new(),
-        signal_names: HashMap::new(),
-        task_value_names: HashMap::new(),
-        workflow_value_names: HashMap::new(),
-        hook_targets: HashMap::new(),
-        schedule_names: HashMap::new(),
-        findings: Vec::new(),
-    };
+/// Writes the whole declaration of `req` as the worker `worker_id`, whose row
+/// exists: afterwards the registry holds the queues with their caps, the task
+/// names, the signal bounds, the code schedules and the cluster settings of
+/// `req`, and `horsies_cluster_settings.registered_by` names the worker. The
+/// definition of a code schedule that `req` does not list is deleted; its state
+/// row stays. Does not commit.
+///
+/// Errors: [`RegistrationError`]; the caller rolls back.
+async fn write_declaration_in_tx(
+    tx: &Transaction<'_>,
+    req: &RegistrationRequest,
+    worker_id: i32,
+    writer: DeclarationWriter,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<RegisteredIds, RegistrationError> {
+    let mut ids = RegisteredIds::of_worker(worker_id);
+    write_queues_and_limits_in_tx(tx, req, &mut ids).await?;
+    let tasks: Vec<&TaskDeclaration> = req.tasks.iter().collect();
+    write_tasks_in_tx(tx, &tasks, &mut ids).await?;
+    write_workflows_and_schedules_in_tx(tx, req, writer, codec, &mut ids).await?;
+    Ok(ids)
+}
 
-    // 5. Retention classes.
-    for &rc in &req.retention_classes {
-        let _ = ensure_retention_class(tx, rc, &mut ids.retention_classes).await?;
-    }
+/// Steps 5 to 8 of a registration: the retention classes, the error codes, the
+/// queues and the run limits of `req`.
+async fn write_queues_and_limits_in_tx(
+    tx: &Transaction<'_>,
+    req: &RegistrationRequest,
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    ensure_retention_classes_in_tx(tx, &req.retention_classes, ids).await?;
 
     // 6. Error codes.
     for code in &req.error_codes {
@@ -2916,9 +2989,20 @@ async fn register_worker_in_tx(
         };
         ids.run_limits.insert(limit.name.clone(), run_limit_id);
     }
+    Ok(())
+}
 
+/// Step 9 of a registration: writes the rows of `tasks` with the worker of `ids`
+/// as their registrant. The queues and the run limits that they name are
+/// registered, and `ids` holds their retention classes.
+async fn write_tasks_in_tx(
+    tx: &Transaction<'_>,
+    tasks: &[&TaskDeclaration],
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    let worker_id = ids.worker_id;
     // 9. Task options, task names, attempt routes, and task published value names.
-    for task in &req.tasks {
+    for task in tasks {
         let options_id = ensure_task_options(tx, &task.options, &mut ids.task_options).await?;
         let queue_id = match task.queue_name() {
             Some(qname) => Some(lookup_queue_id(tx, qname, &ids.queues).await?),
@@ -3043,7 +3127,20 @@ async fn register_worker_in_tx(
             ids.task_value_names.insert(key, value_id);
         }
     }
+    Ok(())
+}
 
+/// Steps 10 to 17 of a registration: the workflows with their signals and
+/// versions, the code schedules, the cluster settings and the permit pools of
+/// `req`. The rows of its tasks are written.
+async fn write_workflows_and_schedules_in_tx(
+    tx: &Transaction<'_>,
+    req: &RegistrationRequest,
+    writer: DeclarationWriter,
+    codec: Option<&dyn ValueCodec>,
+    ids: &mut RegisteredIds,
+) -> Result<(), RegistrationError> {
+    let worker_id = ids.worker_id;
     // 10. Workflows, signal names, and workflow published value names.
     for wf in &req.workflows {
         let form_code = wf.form.as_i16();
@@ -3434,12 +3531,14 @@ async fn register_worker_in_tx(
         return Err(RegistrationError::RunLimitWaitCycle { cycle });
     }
 
-    // 15. Code-owned schedules: upsert declared list, delete unlisted code schedules + state
-    //     while preserving horsies_schedule_names rows.
+    // 15. Code-owned schedules: upsert declared list, delete the definitions of unlisted code
+    //     schedules while preserving their horsies_schedule_names and horsies_schedule_state rows.
     let db_now: Option<DateTime<Utc>> = match req.code_schedules.is_empty() {
         true => None,
+        // The time of this read, after the lock waits of the transaction: no first fire time is
+        // from before their end.
         false => Some(
-            tx.query_one("SELECT horsies.horsies_now()", &[])
+            tx.query_one("SELECT horsies.horsies_clock_timestamp()", &[])
                 .await?
                 .get(0),
         ),
@@ -3468,13 +3567,13 @@ async fn register_worker_in_tx(
             }
         };
 
-        if let Some(owner_row) = tx
+        let stored_definition = tx
             .query_opt(
                 "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
                 &[&schedule_name_id],
             )
-            .await?
-        {
+            .await?;
+        if let Some(owner_row) = &stored_definition {
             let owner_code: i16 = owner_row.get(0);
             if let Some(owner) = ScheduleOwner::of_stored(owner_code) {
                 refuse_schedule_name_owned_by_data(&sched.name, owner)?;
@@ -3659,7 +3758,12 @@ async fn register_worker_in_tx(
             }
             Some(row) => {
                 let stored_hash: Vec<u8> = row.get(0);
-                if stored_hash.as_slice() != config_hash_slice {
+                let comes_back_at_a_start = match (writer, &stored_definition) {
+                    (DeclarationWriter::StartingWorker, None) => true,
+                    (DeclarationWriter::StartingWorker, Some(_))
+                    | (DeclarationWriter::LiveWorker, None | Some(_)) => false,
+                };
+                if comes_back_at_a_start || stored_hash.as_slice() != config_hash_slice {
                     tx.execute(
                         "UPDATE horsies.horsies_schedule_state \
                          SET next_fire_at = $2, config_hash = $3, updated_at = horsies.horsies_now(), \
@@ -3677,15 +3781,6 @@ async fn register_worker_in_tx(
         listed_schedule_ids.push(schedule_name_id);
     }
 
-    tx.execute(
-        "DELETE FROM horsies.horsies_schedule_state AS s \
-         USING horsies.horsies_schedule_definitions AS d \
-         WHERE s.schedule_name_id = d.schedule_name_id \
-           AND d.owner = 1 \
-           AND d.schedule_name_id <> ALL($1::int4[])",
-        &[&listed_schedule_ids],
-    )
-    .await?;
     tx.execute(
         "DELETE FROM horsies.horsies_schedule_definitions AS d \
          WHERE d.owner = 1 \
@@ -3725,9 +3820,7 @@ async fn register_worker_in_tx(
 
     // 17. The permit pools of the queues and of the cluster, last: the claims and the ends of a
     //     changed pool wait for the commit, and a new pool counts the entries that run now.
-    register_permit_pools(tx, req, &mut ids).await?;
-
-    Ok(ids)
+    register_permit_pools(tx, req, ids).await
 }
 
 /// Writes the permit pools of the declared queues and of the cluster, and
@@ -3762,35 +3855,6 @@ fn cluster_cap_of(settings: &ClusterSettingsDeclaration) -> Result<DeclaredCap, 
     )
 }
 
-// ---------------------------------------------------------------------------
-// Dead-registrant CAS takeover helpers
-// ---------------------------------------------------------------------------
-
-/// Refuses a takeover by `worker_id` unless its worker row is live, read in
-/// the takeover's transaction `tx`, after the registry order lock.
-///
-/// Errors: [`RegistrationError::WorkerNotRegistered`] (no row),
-/// [`RegistrationError::WorkerNotLive`] (`dead_at` or `stopped_at` set),
-/// [`RegistrationError::Statement`].
-async fn ensure_worker_is_live(
-    tx: &Transaction<'_>,
-    worker_id: i32,
-) -> Result<(), RegistrationError> {
-    let Some(row) = tx
-        .query_opt(
-            "SELECT dead_at IS NULL AND stopped_at IS NULL FROM horsies.horsies_workers WHERE worker_id = $1",
-            &[&worker_id],
-        )
-        .await?
-    else {
-        return Err(RegistrationError::WorkerNotRegistered { worker_id });
-    };
-    match row.get::<_, bool>(0) {
-        true => Ok(()),
-        false => Err(RegistrationError::WorkerNotLive { worker_id }),
-    }
-}
-
 fn resolve_declared_retention_class(
     owner: &str,
     family: RetentionFamily,
@@ -3810,216 +3874,4 @@ fn resolve_declared_retention_class(
             detail: format!("{kind:?} is not in the worker's retention classes"),
         }
     })
-}
-
-async fn lookup_required_retention_class_id(
-    tx: &Transaction<'_>,
-    owner: &str,
-    family: RetentionFamily,
-    retention: Option<RetentionKind>,
-) -> Result<i16, RegistrationError> {
-    let Some(kind) = retention else {
-        return Err(RegistrationError::RetentionClassNotRegistered {
-            owner: owner.to_owned(),
-            detail: "no retention class declared".to_owned(),
-        });
-    };
-    let family_code = family.as_i16();
-    let row = match kind {
-        RetentionKind::Period { days } => {
-            tx.query_opt(
-                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
-                 WHERE family = $1 AND kind = 1 AND period_days = $2",
-                &[&family_code, &days],
-            )
-            .await?
-        }
-        RetentionKind::Forever => {
-            tx.query_opt(
-                "SELECT retention_class_id FROM horsies.horsies_retention_classes \
-                 WHERE family = $1 AND kind = 2",
-                &[&family_code],
-            )
-            .await?
-        }
-    };
-    row.map(|r| r.get(0))
-        .ok_or_else(|| RegistrationError::RetentionClassNotRegistered {
-            owner: owner.to_owned(),
-            detail: format!("{kind:?} is not registered"),
-        })
-}
-
-async fn takeover_dead_task_registrations_in_tx(
-    tx: &Transaction<'_>,
-    worker_id: i32,
-    tasks: &[TaskDeclaration],
-) -> Result<Vec<i32>, RegistrationError> {
-    acquire_registry_order_lock(tx).await?;
-    ensure_worker_is_live(tx, worker_id).await?;
-
-    let empty_queues = HashMap::new();
-    let empty_limits = HashMap::new();
-    let mut options_cache = HashMap::new();
-    let mut attempt_route_cache = HashMap::new();
-    let mut taken_over = Vec::new();
-
-    for task in tasks {
-        let Some(existing) = tx
-            .query_opt(
-                "SELECT t.run_limit_id, t.run_limit_scope, (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) AS registrant_not_live \
-                 FROM horsies.horsies_task_names AS t \
-                 JOIN horsies.horsies_workers AS w ON w.worker_id = t.registered_by \
-                 WHERE t.name = $1",
-                &[&task.name],
-            )
-            .await?
-        else {
-            continue;
-        };
-
-        let registrant_not_live: bool = existing.get(2);
-        if !registrant_not_live {
-            continue;
-        }
-
-        let stored_limit_id: Option<i32> = existing.get(0);
-        let stored_scope_raw: Option<i16> = existing.get(1);
-        let (declared_limit_id, declared_scope_raw) = match task.run_limit() {
-            Some(binding) => (
-                Some(lookup_run_limit_id(tx, &binding.limit_name, &empty_limits).await?),
-                Some(binding.scope.as_i16()),
-            ),
-            None => (None, None),
-        };
-        compare_task_run_limit(
-            &task.name,
-            TaskRunLimitBinding {
-                limit_id: stored_limit_id,
-                scope_code: stored_scope_raw,
-            },
-            TaskRunLimitBinding {
-                limit_id: declared_limit_id,
-                scope_code: declared_scope_raw,
-            },
-        )?;
-
-        let queue_id = match task.queue_name() {
-            Some(qname) => Some(lookup_queue_id(tx, qname, &empty_queues).await?),
-            None => None,
-        };
-        let options_id = ensure_task_options(tx, &task.options, &mut options_cache).await?;
-        let kind_code = task.kind().as_i16();
-        let mode_code = task.execution_mode().map(ExecutionMode::to_db_code);
-        let retention_class_id = match &task.placement {
-            TaskPlacement::Queued { retention, .. } => Some(
-                lookup_required_retention_class_id(
-                    tx,
-                    &format!("task `{}`", task.name),
-                    RetentionFamily::Task,
-                    *retention,
-                )
-                .await?,
-            ),
-            TaskPlacement::DatabaseStep => None,
-        };
-
-        if let (Some(qid), Some(mode)) = (queue_id, task.execution_mode()) {
-            let _ = ensure_attempt_route(tx, qid, mode, &mut attempt_route_cache).await?;
-            if mode != ExecutionMode::Isolated {
-                let _ = ensure_attempt_route(
-                    tx,
-                    qid,
-                    ExecutionMode::Isolated,
-                    &mut attempt_route_cache,
-                )
-                .await?;
-            }
-        }
-
-        if let Some(updated_row) = tx
-            .query_opt(
-                "UPDATE horsies.horsies_task_names AS t \
-                 SET options_id = $2, \
-                     registered_by = $3, \
-                     queue_id = $4, \
-                     kind = $5, \
-                     execution_mode = $6, \
-                     retention_class_id = $7 \
-                 FROM horsies.horsies_workers AS w \
-                 WHERE t.name = $1 \
-                   AND t.registered_by = w.worker_id \
-                   AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
-                   AND (t.options_id, t.queue_id, t.kind, t.execution_mode, t.retention_class_id) \
-                       IS DISTINCT FROM ($2, $4, $5, $6, $7) \
-                 RETURNING t.task_name_id",
-                &[
-                    &task.name,
-                    &options_id,
-                    &worker_id,
-                    &queue_id,
-                    &kind_code,
-                    &mode_code,
-                    &retention_class_id,
-                ],
-            )
-            .await?
-        {
-            taken_over.push(updated_row.get(0));
-        }
-    }
-
-    Ok(taken_over)
-}
-
-async fn takeover_dead_cluster_settings_in_tx(
-    tx: &Transaction<'_>,
-    worker_id: i32,
-    settings: &ClusterSettingsDeclaration,
-) -> Result<bool, RegistrationError> {
-    acquire_registry_order_lock(tx).await?;
-    ensure_worker_is_live(tx, worker_id).await?;
-
-    let updated = tx
-        .query_opt(
-            "UPDATE horsies.horsies_cluster_settings AS cs \
-             SET registered_at = horsies.horsies_now(), \
-                 stored_value_limit = $1, \
-                 registered_by = $2, \
-                 cluster_cap = $3, \
-                 worker_snapshot_days = $4, \
-                 incident_record_days = $5, \
-                 request_record_days = $6, \
-                 batches_at_once = $7 \
-             FROM horsies.horsies_workers AS w \
-             WHERE cs.registered_by = w.worker_id \
-               AND (w.dead_at IS NOT NULL OR w.stopped_at IS NOT NULL) \
-               AND ( \
-                   cs.stored_value_limit, \
-                   cs.cluster_cap, \
-                   cs.worker_snapshot_days, \
-                   cs.incident_record_days, \
-                   cs.request_record_days, \
-                   cs.batches_at_once \
-               ) IS DISTINCT FROM ($1, $3, $4, $5, $6, $7) \
-             RETURNING cs.registered_by",
-            &[
-                &settings.stored_value_limit,
-                &worker_id,
-                &settings.cluster_cap_limit(),
-                &settings.worker_snapshot_days,
-                &settings.incident_record_days,
-                &settings.request_record_days,
-                &settings.batches_at_once,
-            ],
-        )
-        .await?
-        .is_some();
-
-    if updated {
-        let declared = BTreeMap::from([(PoolOwner::Cluster, cluster_cap_of(settings)?)]);
-        let _pool_ids = settle_permit_pools(tx, &declared).await?;
-    }
-
-    Ok(updated)
 }
