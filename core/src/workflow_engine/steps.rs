@@ -1078,9 +1078,11 @@ pub async fn run_graph_wake_up(
 
         // Commands before the build: the follow-ups of commands are consumed (nothing
         // was built, so nothing is parked or restored), and a parent's pause or resume
-        // is applied. A run that is paused afterwards is not built yet.
+        // is applied. A run that is paused afterwards is not built yet; its inbox is
+        // consumed whole, so that no item makes its wake-up entry due again.
         let pre_has_commands = pre_inbox.iter().any(|item| item.kind == 4);
-        let pre_outcome = if pre_has_commands {
+        let paused_with_items = initial_run.state == 2 && !pre_inbox.is_empty();
+        let pre_outcome = if pre_has_commands || paused_with_items {
             let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
             let outcome = Box::pin(apply_stage2_commands_in(
                 &mut tx, log, &run_leaf, begun, deadline,
@@ -1502,6 +1504,16 @@ async fn apply_stage2_commands_in(
             }
             _ => {}
         }
+    }
+    if state == 2 {
+        // The item of a signal (kind 2) only wakes the run. The signal itself is in the
+        // buffer of the run, where the build finds it.
+        consumed.extend(
+            inbox
+                .iter()
+                .filter(|item| item.kind == 2)
+                .map(|item| item.seq),
+        );
     }
     if !consumed.is_empty() {
         let _deleted_rows = execute_in(

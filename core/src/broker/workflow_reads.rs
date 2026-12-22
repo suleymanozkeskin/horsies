@@ -1069,34 +1069,68 @@ pub(crate) fn build_workflow_signal_payload_sql(signals_leaf: &str) -> String {
 // Public read entry points
 // ---------------------------------------------------------------------------
 
-/// Reads a single workflow run's facts, live wake-up queue state, and decoded
-/// result/error inside one `REPEATABLE READ` snapshot using leaf-named queries.
-pub async fn read_workflow_run(
-    pool: &CorePool,
+/// A run as one transaction read it, with its stored outcome not decoded yet.
+pub(crate) struct RunInSnapshot {
+    run: WorkflowRunRecord,
+    /// The state changes of the run up to this read, from the row of `run`.
+    state_change_seq: i32,
+    location: WorkflowRunLocation,
+    live_wake_up: Option<LiveWakeUpFacts>,
+    raw_outcome: Option<Vec<u8>>,
+    end_cause: Option<ResolvedEndCause>,
+}
+
+/// A run that no leaf held in the transaction of a lookup.
+pub(crate) struct RunNotInLeaves {
+    workflow_run_id: Uuid,
+    class_hint: Option<i16>,
+    missing_leaf_classes: HashSet<i16>,
+}
+
+/// What [`look_up_run_in`] found.
+pub(crate) enum RunLookup {
+    Found(Box<RunInSnapshot>),
+    NotInLeaves(RunNotInLeaves),
+}
+
+impl RunNotInLeaves {
+    /// Why the run is absent. Reads on `conn`, after the transaction of the lookup.
+    pub(crate) async fn reason(
+        &self,
+        conn: &mut PooledConnection,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<WorkflowAbsenceReason, WorkflowReadError> {
+        classify_workflow_absence(
+            conn,
+            log,
+            self.workflow_run_id,
+            self.class_hint,
+            &self.missing_leaf_classes,
+            deadline,
+        )
+        .await
+    }
+}
+
+/// Reads a run in the snapshot of `tx`. Reads only.
+///
+/// Errors: [`WorkflowReadError`] for a failed statement, a row outside its
+/// check, or a key text that `codec` cannot decode.
+pub(crate) async fn look_up_run_in(
+    tx: &mut Transaction<'_>,
     log: StatementLog,
     workflow_run_id: Uuid,
     retention_class_hint: Option<i16>,
     codec: Option<&dyn ValueCodec>,
-) -> Result<WorkflowReadOutcome<WorkflowRunDetail>, WorkflowReadError> {
-    if !is_valid_workflow_uuid(workflow_run_id) {
-        return Ok(WorkflowReadOutcome::Absent(
-            WorkflowAbsenceReason::RunNotFound,
-        ));
-    }
-
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::RepeatableRead, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-
-    let live_row = probe_wake_up_queue_in(&mut tx, log, workflow_run_id, deadline).await?;
-    let effective_hint = live_row
+    deadline: WorkDeadline,
+) -> Result<RunLookup, WorkflowReadError> {
+    let live_row = probe_wake_up_queue_in(tx, log, workflow_run_id, deadline).await?;
+    let class_hint = live_row
         .as_ref()
         .map(|(cid, _)| *cid)
         .or(retention_class_hint);
-    let classes = load_workflow_classes_in(&mut tx, log, effective_hint, deadline).await?;
+    let classes = load_workflow_classes_in(tx, log, class_hint, deadline).await?;
 
     let mut missing_leaf_classes: HashSet<i16> = HashSet::new();
     let mut matched: Option<(Row, i16)> = None;
@@ -1105,7 +1139,7 @@ pub async fn read_workflow_run(
             retention_leaf_name("horsies_workflow_runs", workflow_run_id, *class_id, *meta)?;
         let sql = build_workflow_run_by_id_sql(&leaf_name);
         match query_leaf_with_savepoint(
-            &mut tx,
+            tx,
             log,
             "workflow_reads_by_id",
             &sql,
@@ -1128,17 +1162,11 @@ pub async fn read_workflow_run(
     }
 
     let Some((run_row, matched_class)) = matched else {
-        roll_back(tx, deadline).await?;
-        let reason = classify_workflow_absence(
-            &mut conn,
-            log,
+        return Ok(RunLookup::NotInLeaves(RunNotInLeaves {
             workflow_run_id,
-            effective_hint,
-            &missing_leaf_classes,
-            deadline,
-        )
-        .await?;
-        return Ok(WorkflowReadOutcome::Absent(reason));
+            class_hint,
+            missing_leaf_classes,
+        }));
     };
 
     let live_wake_up = live_row.map(|(_, facts)| facts);
@@ -1148,70 +1176,134 @@ pub async fn read_workflow_run(
         workflow_run_id,
         retention_class_id: matched_class,
     };
-    let extras = read_run_extras_in(&mut tx, log, &run, location, deadline).await?;
-    roll_back(tx, deadline).await?;
+    let extras = read_run_extras_in(tx, log, &run, location, deadline).await?;
     run.end_requested_at = extras.end_requested_at;
-    let (result_or_error, failure) = match raw_outcome {
-        None => (None, None),
-        Some(bytes) if is_step_error_envelope(&bytes) => {
-            let env = decode_step_error_envelope(&bytes).map_err(|err| {
-                BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: "workflow_reads_by_id",
-                    reason: format!("malformed workflow error envelope: {err}"),
-                })
-            })?;
-            let decoded_data = match env.data_stored {
-                None => None,
-                Some(raw_data) => {
-                    let ctx = CodecContext::new(
-                        CodecRole::ErrorData,
-                        CodecRoot::workflow_run(run.root_workflow_run_id),
-                    );
-                    Some(decode_value_with_erasure(codec, &raw_data, &ctx)?)
-                }
-            };
-            let cause = failure_cause_of(&env.code, decoded_data.as_ref())?;
-            (
-                None,
-                Some(WorkflowRunFailureRead {
-                    code: env.code,
-                    cause,
-                    message: env.message,
-                    data: decoded_data,
-                }),
-            )
-        }
-        Some(bytes) => {
-            let ends_failed = run.intended_end == Some(WorkflowRunState::Failed);
-            let role = match run.state {
-                WorkflowRunState::Failed => CodecRole::ErrorData,
-                WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
-                    match ends_failed {
-                        true => CodecRole::ErrorData,
-                        false => CodecRole::Output,
-                    }
-                }
-                WorkflowRunState::Active
-                | WorkflowRunState::Paused
-                | WorkflowRunState::Quarantined
-                | WorkflowRunState::QuarantinedWhilePaused
-                | WorkflowRunState::Completed
-                | WorkflowRunState::Cancelled
-                | WorkflowRunState::Expired => CodecRole::Output,
-            };
-            let ctx = CodecContext::new(role, CodecRoot::workflow_run(run.root_workflow_run_id));
-            (Some(decode_value_with_erasure(codec, &bytes, &ctx)?), None)
-        }
-    };
-
-    Ok(WorkflowReadOutcome::Found(WorkflowRunDetail {
+    Ok(RunLookup::Found(Box::new(RunInSnapshot {
         run,
         state_change_seq,
+        location,
         live_wake_up,
-        result_or_error,
-        failure,
+        raw_outcome,
         end_cause: extras.end_cause,
-    }))
+    })))
+}
+
+impl RunInSnapshot {
+    /// Where the rows of the run are.
+    pub(crate) fn location(&self) -> WorkflowRunLocation {
+        self.location
+    }
+
+    /// The detail of the run, with its stored outcome decoded by `codec`. Reads nothing.
+    ///
+    /// Errors: [`WorkflowReadError`] for an outcome that is malformed or that
+    /// `codec` cannot decode.
+    pub(crate) fn into_detail(
+        self,
+        codec: Option<&dyn ValueCodec>,
+    ) -> Result<WorkflowRunDetail, WorkflowReadError> {
+        let run = self.run;
+        let (result_or_error, failure) = match self.raw_outcome {
+            None => (None, None),
+            Some(bytes) if is_step_error_envelope(&bytes) => {
+                let env = decode_step_error_envelope(&bytes).map_err(|err| {
+                    BrokerError::RowDecode(RowDecodeError::Shape {
+                        statement: "workflow_reads_by_id",
+                        reason: format!("malformed workflow error envelope: {err}"),
+                    })
+                })?;
+                let decoded_data = match env.data_stored {
+                    None => None,
+                    Some(raw_data) => {
+                        let ctx = CodecContext::new(
+                            CodecRole::ErrorData,
+                            CodecRoot::workflow_run(run.root_workflow_run_id),
+                        );
+                        Some(decode_value_with_erasure(codec, &raw_data, &ctx)?)
+                    }
+                };
+                let cause = failure_cause_of(&env.code, decoded_data.as_ref())?;
+                (
+                    None,
+                    Some(WorkflowRunFailureRead {
+                        code: env.code,
+                        cause,
+                        message: env.message,
+                        data: decoded_data,
+                    }),
+                )
+            }
+            Some(bytes) => {
+                let ends_failed = run.intended_end == Some(WorkflowRunState::Failed);
+                let role = match run.state {
+                    WorkflowRunState::Failed => CodecRole::ErrorData,
+                    WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
+                        match ends_failed {
+                            true => CodecRole::ErrorData,
+                            false => CodecRole::Output,
+                        }
+                    }
+                    WorkflowRunState::Active
+                    | WorkflowRunState::Paused
+                    | WorkflowRunState::Quarantined
+                    | WorkflowRunState::QuarantinedWhilePaused
+                    | WorkflowRunState::Completed
+                    | WorkflowRunState::Cancelled
+                    | WorkflowRunState::Expired => CodecRole::Output,
+                };
+                let ctx =
+                    CodecContext::new(role, CodecRoot::workflow_run(run.root_workflow_run_id));
+                (Some(decode_value_with_erasure(codec, &bytes, &ctx)?), None)
+            }
+        };
+        Ok(WorkflowRunDetail {
+            run,
+            state_change_seq: self.state_change_seq,
+            live_wake_up: self.live_wake_up,
+            result_or_error,
+            failure,
+            end_cause: self.end_cause,
+        })
+    }
+}
+
+/// Reads a single workflow run's facts, live wake-up queue state, and decoded
+/// result/error inside one `REPEATABLE READ` snapshot using leaf-named queries.
+pub async fn read_workflow_run(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    retention_class_hint: Option<i16>,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowReadOutcome<WorkflowRunDetail>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &WORKFLOW_READS_CHECKOUT_TAG, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let found = look_up_run_in(
+        &mut tx,
+        log,
+        workflow_run_id,
+        retention_class_hint,
+        codec,
+        deadline,
+    )
+    .await?;
+    roll_back(tx, deadline).await?;
+    match found {
+        RunLookup::Found(run) => Ok(WorkflowReadOutcome::Found(run.into_detail(codec)?)),
+        RunLookup::NotInLeaves(missing) => Ok(WorkflowReadOutcome::Absent(
+            missing.reason(&mut conn, log, deadline).await?,
+        )),
+    }
 }
 
 /// Reads the full public state of a workflow run in codec-free stored form
@@ -2455,7 +2547,8 @@ pub async fn list_workflow_runs(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-fn is_valid_workflow_uuid(id: Uuid) -> bool {
+/// Whether `id` has the form of a workflow run id: no other id is in a table.
+pub(crate) fn is_valid_workflow_uuid(id: Uuid) -> bool {
     is_client_uuid7(id) || is_engine_uuid8(id)
 }
 

@@ -1322,7 +1322,8 @@ CREATE FUNCTION horsies_release_wake_up(
     p_steps_recorded integer DEFAULT NULL,
     p_next_due_at timestamptz DEFAULT NULL,
     p_next_route_id integer DEFAULT NULL,
-    p_crash_limit smallint DEFAULT NULL
+    p_crash_limit smallint DEFAULT NULL,
+    p_keep_crash_count boolean DEFAULT false  -- a clean end that did not reach the code that crashed before
 ) RETURNS text
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -1501,7 +1502,9 @@ BEGIN
             v_run.wake_up_span_id;
 
         IF p_ended_how IN (1, 2, 3, 6) THEN
-            v_new_crash_count := 0;
+            IF NOT p_keep_crash_count THEN
+                v_new_crash_count := 0;
+            END IF;
         ELSIF p_ended_how IN (8, 9, 13, 14) THEN
             -- An ending runs none of the run's code. A wake-up that began before the ending of its run ran that code, so
             -- its crash does not count against the wake-ups of the ending.
@@ -1745,6 +1748,7 @@ BEGIN
         v_next_version, v_next_seat, v_entry.route_id, v_entry.priority
     ) n;
 
+    -- An item that came while the wake-up ran makes the next one due at once, also when a timer waits.
     v_next_due := CASE
         WHEN p_ended_how IN (1, 2) AND v_owes_wake_up
             THEN least(v_now, coalesce(p_next_due_at, v_now))

@@ -88,7 +88,7 @@ static CALL_BEGIN_WAKE_UP: TypedStatement = TypedStatement::new(
 static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
     "wake_up_call_release_wake_up",
     "SELECT horsies.horsies_release_wake_up( \
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 \
+         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12 \
      ) AS status",
     &[
         ParameterType::Uuid,
@@ -102,6 +102,7 @@ static CALL_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
         ParameterType::Timestamptz,
         ParameterType::Int4,
         ParameterType::Int2,
+        ParameterType::Bool,
     ],
 );
 
@@ -723,6 +724,19 @@ pub(crate) fn decode_release_outcome(
     }
 }
 
+/// What the release of a wake-up does to the `wake_up_crash_count` of its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrashCountRule {
+    /// A clean end starts the count at 0 again, and a blamed end adds one.
+    ByTheEnd,
+    /// As `ByTheEnd`, and a blamed end that reaches this count quarantines the
+    /// run.
+    LimitedTo(i16),
+    /// The count stays: the end is clean, and the wake-up did not reach the
+    /// code that crashed.
+    Stays,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn invoke_release_wake_up(
     pool: &CorePool,
@@ -736,7 +750,7 @@ async fn invoke_release_wake_up(
     steps_recorded: StepsRecorded,
     next_due_at: Option<DateTime<Utc>>,
     next_route_id: Option<i32>,
-    crash_limit: Option<i16>,
+    crash_count: CrashCountRule,
 ) -> Result<WakeUpReleaseOutcome, BrokerError> {
     let refused = |what: &str| {
         let release = format!(
@@ -767,6 +781,12 @@ async fn invoke_release_wake_up(
     let exit_value = exit.and_then(|f| f.exit_value);
     let steps = steps_recorded.parameter();
 
+    let (crash_limit, keep_crash_count) = match crash_count {
+        CrashCountRule::ByTheEnd => (None, false),
+        CrashCountRule::LimitedTo(limit) => (Some(limit), false),
+        CrashCountRule::Stays => (None, true),
+    };
+
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &CALL_RELEASE_WAKE_UP, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
@@ -784,6 +804,7 @@ async fn invoke_release_wake_up(
         .value(&next_due_at)
         .value(&next_route_id)
         .value(&crash_limit)
+        .value(&keep_crash_count)
         .finish();
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
@@ -995,7 +1016,33 @@ pub async fn suspend_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
         request.next_route_id,
+        CrashCountRule::ByTheEnd,
+    )
+    .await
+}
+
+/// Suspends a begun wake-up that found the retry of its inline step not due
+/// yet, as [`suspend_wake_up`] does, and keeps `wake_up_crash_count`. The body
+/// did not get past the step. When the attempt before the retry crashed, the
+/// retry can crash too, and the crash limit counts both.
+pub(crate) async fn suspend_before_inline_retry(
+    pool: &CorePool,
+    log: StatementLog,
+    request: &SuspendWakeUpRequest,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    invoke_release_wake_up(
+        pool,
+        log,
+        request.workflow_run_id,
+        request.retention_class_id,
+        request.worker_id,
+        request.claim_generation,
+        SeatEndCode::Suspended,
         None,
+        StepsRecorded::Known(request.steps_recorded),
+        request.next_due_at,
+        request.next_route_id,
+        CrashCountRule::Stays,
     )
     .await
 }
@@ -1020,7 +1067,7 @@ pub async fn rearm_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         Some(request.next_due_at),
         request.next_route_id,
-        None,
+        CrashCountRule::ByTheEnd,
     )
     .await
 }
@@ -1043,7 +1090,7 @@ pub async fn yield_wake_up(
         StepsRecorded::Known(request.steps_recorded),
         None,
         request.next_route_id,
-        None,
+        CrashCountRule::ByTheEnd,
     )
     .await
 }
@@ -1075,7 +1122,7 @@ pub async fn release_wake_up_unhosted(
         StepsRecorded::CountFromJournal,
         next_due_at,
         next_route_id,
-        None,
+        CrashCountRule::ByTheEnd,
     )
     .await
 }
@@ -1298,7 +1345,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 *next_due_at,
                 *next_route_id,
-                Some(request.crash_limit),
+                CrashCountRule::LimitedTo(request.crash_limit),
             )
             .await
         }
@@ -1327,7 +1374,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 *next_due_at,
                 *next_route_id,
-                None,
+                CrashCountRule::ByTheEnd,
             )
             .await
         }
@@ -1346,7 +1393,7 @@ pub async fn record_wake_up_crash_or_quarantine(
                 *steps_recorded,
                 None,
                 None,
-                None,
+                CrashCountRule::ByTheEnd,
             )
             .await
         }
@@ -1663,7 +1710,7 @@ pub async fn reconcile_worker_claimed_wake_ups(
             StepsRecorded::CountFromJournal,
             None,
             None,
-            None,
+            CrashCountRule::ByTheEnd,
         )
         .await?;
 

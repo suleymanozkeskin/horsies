@@ -16,6 +16,7 @@ that the pick is allowed. This module reads the picks from the observation, neve
   whose place a run of an earlier execution may or may not still have held;
 - `ending_attempts:<path>` and `ending_end:<path>`: the attempts of a task node that began, and how the last one ended, when the
   ending of its graph reached the node (a live case may have one more attempt than a test-runtime case);
+- `quarantine_attempts:<path>`: the attempts of a step that had begun when the body of its run raised (no attempt begins after);
 - `signal_wait:<run>.<node>`: `signal` when the signal-wait node completed, else `timeout`;
 - `ended_set:<run>:<node>`: the join members that had ended when a node started, when every member is a bound outcome.
 
@@ -186,14 +187,15 @@ def _cancel_races(runs: JsonObject, works: JsonObject) -> dict[str, str]:
 
 def _ending_races(works: JsonObject) -> dict[str, str]:
     """`ending_attempts:<path>` and `ending_end:<path>`: how many attempts of a task run began, and whether the last of them
-    ended cancelled (`stopped`) or by itself (`ran_to_end`)."""
+    ended cancelled (`stopped`) or by itself (`ran_to_end`). `quarantine_attempts:<path>` is the same count, for a step of a run
+    whose body raised."""
     picks: dict[str, str] = {}
     for path, work in works.items():
         attempts = _object(work)['attempts']
         if attempts is None:
             continue
         assert isinstance(attempts, list)
-        picks[f'ending_attempts:{path}'] = str(len(attempts))
+        picks[f'ending_attempts:{path}'] = picks[f'quarantine_attempts:{path}'] = str(len(attempts))
         stopped = bool(attempts) and _object(attempts[-1]).get('end') == 'cancelled'
         picks[f'ending_end:{path}'] = 'stopped' if stopped else 'ran_to_end'
     return picks

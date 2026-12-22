@@ -320,6 +320,13 @@ pub enum InlineStepOutcome {
         next_attempt: i16,
         retry_due_at: DateTime<Utc>,
     },
+    /// The retry of an earlier attempt is not due yet: no attempt ran and
+    /// nothing was written. The attempt before it failed, or was lost with its
+    /// wake-up.
+    RetryNotDue {
+        step_seq: i32,
+        retry_due_at: DateTime<Utc>,
+    },
     LostClaim,
     RunAbsent,
 }
@@ -496,6 +503,12 @@ where
 
         let (attempt, began_at) = match begin_res {
             InlineBeginStatus::Begun { attempt, began_at } => (attempt, began_at),
+            InlineBeginStatus::NotDue { retry_due_at } => {
+                return Ok(InlineStepOutcome::RetryNotDue {
+                    step_seq: req.step_seq,
+                    retry_due_at,
+                })
+            }
             InlineBeginStatus::LostClaim => return Ok(InlineStepOutcome::LostClaim),
             InlineBeginStatus::RunAbsent => return Ok(InlineStepOutcome::RunAbsent),
         };
@@ -1169,6 +1182,11 @@ enum InlineBeginStatus {
         attempt: i16,
         began_at: DateTime<Utc>,
     },
+    /// The retry of the step is not due yet: no attempt begins and nothing is
+    /// written.
+    NotDue {
+        retry_due_at: DateTime<Utc>,
+    },
     LostClaim,
     RunAbsent,
 }
@@ -1279,32 +1297,39 @@ async fn begin_inline_attempt_tx(
         let db_now = read_run_locked_clock_in(&mut tx, log, deadline).await?;
         let began_at = db_now.max(req.wake_up_claimed_at);
 
-        // Count prior superseded attempts (0 for attempt 1).
-        let sup_count_sql = format!(
-            "SELECT count(*)::smallint AS cnt \
+        // The superseded attempts before this one (none for attempt 1), and the due
+        // time of the retry that the last of them left.
+        let attempts_before_sql = format!(
+            "SELECT count(*)::smallint AS cnt, max(retry_due_at) AS retry_due_at \
              FROM horsies.{sup_leaf} \
              WHERE task_run_id = $1 AND retention_class_id = $2"
         );
-        let prior_attempts: i16 = match query_unnamed_in(
+        let attempts_before = match query_unnamed_in(
             &mut tx,
             log,
-            "durable_inline_count_superseded",
-            &sup_count_sql,
+            "durable_inline_attempts_before",
+            &attempts_before_sql,
             &[ParameterType::Uuid, ParameterType::Int2],
             &[&task_run_id, &req.retention_class_id],
             deadline,
         )
         .await
         {
-            Ok(rows) => rows
-                .first()
-                .map(|r| get_col::<i16>(r, "durable_inline_count_superseded", "cnt"))
-                .transpose()?
-                .unwrap_or(0),
-            Err(err) if is_undefined_table(&err) => 0,
+            Ok(rows) => rows.into_iter().next(),
+            Err(err) if is_undefined_table(&err) => None,
             Err(err) => return Err(DurableBodyError::Broker(BrokerError::from(err))),
         };
+        let (prior_attempts, retry_due_at): (i16, Option<DateTime<Utc>>) = match &attempts_before {
+            Some(row) => (
+                get_col(row, "durable_inline_attempts_before", "cnt")?,
+                get_col(row, "durable_inline_attempts_before", "retry_due_at")?,
+            ),
+            None => (0, None),
+        };
         let attempt = prior_attempts.saturating_add(1).clamp(1, 32_767);
+        if let Some(retry_due_at) = retry_due_at.filter(|due| *due > db_now) {
+            return Ok(InlineBeginStatus::NotDue { retry_due_at });
+        }
 
         // Check whether step row already exists (e.g. retrying attempt k > 1).
         let check_step_sql = format!(
@@ -2461,9 +2486,9 @@ impl LostAttemptFacts {
         )
     }
 
-    /// The end of the attempt for `run`, with `message`: a retry with no
-    /// delay when its stored policy names its code and attempts are left
-    /// ([`lost_attempt_retries`]). Pure.
+    /// The end of the attempt for `run`, with `message`: a retry after the
+    /// delay of its stored policy, when that names its code and attempts are
+    /// left ([`lost_attempt_retries`]).
     fn task_end(&self, run: &LostInlineRun<'_>, message: &str) -> DirectStepTaskEnd {
         let count = LostAttemptCount {
             attempt: self.attempt,

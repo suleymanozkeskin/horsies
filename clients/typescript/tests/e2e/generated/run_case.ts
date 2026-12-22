@@ -75,7 +75,8 @@ async function dropTempDatabase(admin: Client, name: string): Promise<void> {
   }
 }
 
-export async function runCase(case_: Case): Promise<CaseResult> {
+/** `driveCase` drives the case on the runtime; a test of the driver gives one whose app calls are slow. */
+export async function runCase(case_: Case, driveCase: typeof drive = drive): Promise<CaseResult> {
   const pal = palette(case_.mode);
 
   clearLogs(pal);
@@ -105,7 +106,7 @@ export async function runCase(case_: Case): Promise<CaseResult> {
     const runtime = created.value;
 
     try {
-      const driven = await drive(case_, pal, runtime);
+      const driven = await driveCase(case_, pal, runtime);
 
       if (driven.kind !== "driven") {
         return {

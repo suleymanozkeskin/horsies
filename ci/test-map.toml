@@ -39,8 +39,12 @@ group = "fallback"
 
 # Core crate modules.
 [[rules]]
+paths = ["core/baseline/**", "core/src/sql_tests/state_events.rs", "core/src/sql_tests/state_events/**"]
+groups = ["core-state-events"]
+
+[[rules]]
 paths = ["core/src/broker/claims/**"]
-groups = ["core-claims"]
+groups = ["core-claims", "core-state-events"]
 
 [[rules]]
 paths = ["core/src/broker/outbox/**"]
@@ -150,7 +154,7 @@ groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "b
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]
-groups = ["core-workflow-engine"]
+groups = ["core-workflow-engine", "core-state-events"]
 
 [[rules]]
 paths = ["core/src/client/**"]
@@ -473,6 +477,14 @@ command = "cargo test --offline -p horsies-core --features web,metrics-endpoint 
 timeout_seconds = 300
 runner = "cargo"
 targets = ["broker::claims::tests"]
+
+# Every pair of a state and an event of a task run and of a workflow run. The
+# walks are independent: each one has a database of its own.
+[groups.core-state-events]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
+timeout_seconds = 600
+runner = "cargo"
+targets = ["sql_tests::state_events::"]
 
 [groups.core-broker-outbox]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::outbox:: -- --test-threads 4"

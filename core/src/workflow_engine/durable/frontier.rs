@@ -158,8 +158,8 @@ use crate::workflow_engine::step_events::{
 use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, StepsRecorded,
-    SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    suspend_before_inline_retry, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
+    StepsRecorded, SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod after_phase1;
@@ -3839,9 +3839,9 @@ impl DurableContext {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_step_outcome(row.step_seq);
             }
-            // A started step has a retry due (or a lost attempt that a
-            // later wake-up recovered): its next attempt runs now, and its
-            // end closes one of the run's open steps.
+            // A started step has a retry (after a failure, or after a lost
+            // attempt that a later wake-up recovered): its next attempt runs
+            // when it is due, and its end closes one of the run's open steps.
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
@@ -4031,6 +4031,19 @@ impl DurableContext {
                     next_due_at: Some(retry_due_at),
                 };
                 self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
+            InlineStepOutcome::RetryNotDue {
+                step_seq,
+                retry_due_at,
+            } => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.wake_up.generation(),
+                    reason: DurableSuspendReason::WaitingOnInlineRetry,
+                    next_due_at: Some(retry_due_at),
+                };
+                self.cursor.arm_suspend_before_inline_retry(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
@@ -5654,6 +5667,7 @@ where
                 SuspendFacts {
                     steps_recorded: total_steps_recorded,
                     next_due_at: earliest_due(sig.next_due_at, end_window_ends_at),
+                    before_inline_retry: ctx.cursor.stands_before_inline_retry(),
                 },
             )
             .await?,
@@ -7236,6 +7250,8 @@ fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
 struct SuspendFacts {
     steps_recorded: i32,
     next_due_at: Option<DateTime<Utc>>,
+    /// The body stands at an inline step whose retry is not due yet.
+    before_inline_retry: bool,
 }
 
 /// The end of a turn whose body suspended at `sig`: with the window
@@ -7261,20 +7277,19 @@ async fn suspend_or_linger(
             wait,
         }),
         LingerReading::Suspend => {
-            let released = suspend_wake_up(
-                pool,
-                log,
-                &SuspendWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
-                    steps_recorded: facts.steps_recorded,
-                    next_due_at: facts.next_due_at,
-                    next_route_id: None,
-                },
-            )
-            .await?;
+            let request = SuspendWakeUpRequest {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+                worker_id: begun.worker_id,
+                claim_generation: begun.claim_generation,
+                steps_recorded: facts.steps_recorded,
+                next_due_at: facts.next_due_at,
+                next_route_id: None,
+            };
+            let released = match facts.before_inline_retry {
+                true => suspend_before_inline_retry(pool, log, &request).await?,
+                false => suspend_wake_up(pool, log, &request).await?,
+            };
             turn_outcome_of_release(
                 begun,
                 released,
