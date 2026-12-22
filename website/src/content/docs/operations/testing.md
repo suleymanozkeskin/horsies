@@ -183,7 +183,7 @@ The same functions run under `pytest` with an async plugin. Each test creates it
 
 ## What the Test Runtime Does Not Do
 
-- It starts no child process and uses no seat. The body of a task runs in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` makes the run end as if its child process had died. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
+- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` makes the run end as if its child process had died. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
 - It needs PostgreSQL. There is no in-memory mode.
 
 ## Next Steps
