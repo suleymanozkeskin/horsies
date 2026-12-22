@@ -21,8 +21,8 @@ use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{defect, transaction_already_aborted};
 use crate::refusal::{
-    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, Refusal,
-    RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
+    BoundedText, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure,
+    Refusal, RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
 };
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.
@@ -48,8 +48,8 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
         }
         SqlStateOf::NotADatabaseError => {
             return defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CallerDriverFailedOutsideTheServer,
+                DefectCause::CallerDriverFailed {
+                    message: BoundedText::new(detail),
                 },
                 CoreComponent::Conversion,
             )
@@ -238,6 +238,16 @@ mod tests {
             Failure::Defect(HorsiesDefect { cause, .. }) => cause,
             Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
         }
+    }
+
+    #[test]
+    fn a_failure_of_the_driver_itself_keeps_the_text_of_the_driver() {
+        let cause = defect_cause_of(SqlStateOf::NotADatabaseError);
+        assert_eq!(
+            cause.text(),
+            "the driver of the caller's transaction failed a statement by itself, not by an \
+             answer of the server: the driver failed the statement"
+        );
     }
 
     #[test]

@@ -200,9 +200,6 @@ pub enum ContractDefect {
     ReadAnsweredOutcomeUnknown,
     /// The fault seam of a test runtime changed the type of the answer of an operation.
     FaultSeamChangedAnswer,
-    /// A step of the in-process worker of a test runtime failed with a cause
-    /// that no database condition clears: no v9 call lists it.
-    TestRuntimeStepFailed,
     /// An attempt call ran with the app as its origin: no attempt makes it.
     AttemptCallOutsideAttempt,
     /// An attempt call names a task run other than the run of its attempt.
@@ -217,10 +214,6 @@ pub enum ContractDefect {
     PublishedValueContract,
     /// The task run row of a live attempt is missing.
     AttemptRunRowMissing,
-    /// The caller's driver failed a statement with an error that did not come
-    /// from the server and did not lose the connection (encoding, decoding or
-    /// another failure of the driver itself).
-    CallerDriverFailedOutsideTheServer,
     /// The core built a caller statement that does not fit its own
     /// declaration.
     CallerStatementRefusedByTheCore,
@@ -367,6 +360,15 @@ pub enum DefectCause {
     /// the transaction able only to roll back: the commit of the caller could
     /// store a half.
     CallerTransactionNotAborted { cause: AbortNotConfirmed },
+    /// The caller's driver failed a statement with an error that did not come
+    /// from the server and did not lose the connection (encoding, decoding or
+    /// another failure of the driver itself). `message` has the text of the
+    /// driver.
+    CallerDriverFailed { message: BoundedText },
+    /// A test runtime could not go on, for a cause that no database condition
+    /// clears (a body that does not end, a definition with no body). `message`
+    /// names the cause.
+    TestRuntimeStepFailed { message: BoundedText },
 }
 
 /// The catalog of the defect causes, as the variant names of [`DefectCause`].
@@ -425,6 +427,12 @@ pub enum DefectCauseCode {
     /// A failed call in the caller's transaction could not be made to leave
     /// the transaction able only to roll back.
     CallerTransactionNotAborted,
+    /// The driver of the caller's transaction failed a statement by itself:
+    /// the error did not come from the server.
+    CallerDriverFailed,
+    /// A test runtime could not go on, for a cause that no database condition
+    /// clears.
+    TestRuntimeStepFailed,
 }
 
 impl DefectCause {
@@ -462,6 +470,8 @@ impl DefectCause {
             Self::CallerTransactionNotAborted { .. } => {
                 DefectCauseCode::CallerTransactionNotAborted
             }
+            Self::CallerDriverFailed { .. } => DefectCauseCode::CallerDriverFailed,
+            Self::TestRuntimeStepFailed { .. } => DefectCauseCode::TestRuntimeStepFailed,
         }
     }
 
@@ -493,6 +503,8 @@ impl DefectCause {
             Self::TestRuntimeRecoveryFailed => "the test runtime could not recover after a crash".to_owned(),
             Self::CorePanicked { message } => format!("the core panicked with a payload that is not a horsies defect: {}", message.as_str()),
             Self::CallerTransactionNotAborted { cause } => format!("a failed call in the caller's transaction could not leave the transaction able only to roll back: {}", cause.words()),
+            Self::CallerDriverFailed { message } => format!("the driver of the caller's transaction failed a statement by itself, not by an answer of the server: {}", message.as_str()),
+            Self::TestRuntimeStepFailed { message } => format!("the test runtime cannot go on: {}", message.as_str()),
         }
     }
 }

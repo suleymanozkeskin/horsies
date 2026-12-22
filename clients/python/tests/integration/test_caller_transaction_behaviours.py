@@ -500,7 +500,7 @@ class _DriverThatBreaksWithoutTheServer:
 async def test_a_driver_error_that_carries_no_server_reply_is_a_defect_that_names_the_cause(db_url: str) -> None:
     async with await _open(db_url) as rt:
         before = await _run_count(db_url)
-        with pytest.raises(horsies.HorsiesDefect, match='CallerDriverFailedOutsideTheServer'):
+        with pytest.raises(horsies.HorsiesDefect, match='the driver broke before it reached the server'):
             _ = await rt.app.transaction(_DriverThatBreaksWithoutTheServer()).send(_double, 1)
         count = await _run_count(db_url)
     assert count == before
