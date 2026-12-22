@@ -15,7 +15,6 @@ fn exit_code_number(code: WorkerExitCode) -> u8 {
         WorkerExitCode::DatabaseUnreachable => 4,
         WorkerExitCode::SelfStoppedByLiveness => 5,
         WorkerExitCode::ModuleImportFailed => 6,
-        WorkerExitCode::SelfStoppedBySchema => 7,
         WorkerExitCode::UsageInvalid => 64,
     }
 }

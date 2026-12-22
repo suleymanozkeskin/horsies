@@ -949,7 +949,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 7, and 64)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -964,9 +964,6 @@ class WorkerExitCode(Enum):
     """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = "MODULE_IMPORT_FAILED"
     """Exit code 6: importing the module of the app raised."""
-    SELF_STOPPED_BY_SCHEMA = "SELF_STOPPED_BY_SCHEMA"
-    """Exit code 7. No command gives it: a running worker that the stored schema stops ends `serve` with
-    `DATABASE_SCHEMA_NEWER_THAN_CLIENT` and exits 3 (`DEPLOYMENT_PROBLEM`), as a start refusal does."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
 

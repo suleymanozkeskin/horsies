@@ -50,7 +50,7 @@ use crate::worker::liveness::LivenessGate;
 use crate::worker::liveness::{
     compute_seat_occupant_lease, write_worker_beat, BeatError, BeatOutcome, EndPathStop,
     EndPathStopSeen, LivenessState, SchemaStop, WorkerLivenessTiming, DEFAULT_WATCH_INTERVAL,
-    SCHEMA_STOPPED_EXIT_CODE, SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
+    SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
 };
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::runner_beats::suspend::{SuspendObservation, SuspendWatch};
@@ -210,21 +210,6 @@ pub enum SelfStopReason {
     SchemaMinimumAboveBuild(SchemaStop),
 }
 
-impl SelfStopReason {
-    /// Exit code associated with this self-stop trigger: `5` for every
-    /// liveness self-stop.
-    pub const fn exit_code(&self) -> i32 {
-        match self {
-            Self::BeatSilenceElapsed { .. }
-            | Self::HostSuspendElapsed { .. }
-            | Self::DeclaredDead { .. }
-            | Self::BeatWriterDied
-            | Self::EndPath(_) => SELF_STOPPED_BY_LIVENESS_EXIT_CODE,
-            Self::SchemaMinimumAboveBuild(_) => SCHEMA_STOPPED_EXIT_CODE,
-        }
-    }
-}
-
 impl std::fmt::Display for SelfStopReason {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -325,7 +310,7 @@ pub trait SelfStopHook: Send + Sync {
 }
 
 /// Production [`SelfStopHook`] that terminates the process through
-/// [`ProcessExit::end`] with `trigger.exit_code` (`5` or `82`).
+/// [`ProcessExit::end`] with `trigger.exit_code` (`5`).
 #[derive(Clone)]
 pub struct ProcessExitSelfStopHook(pub ProcessExit);
 
@@ -877,7 +862,7 @@ fn run_watchdog_loop(mut args: WatchdogArgs) {
 
             // 3. A schema stop ends `serve` with the schema refusal; any other
             // reason invokes the self-stop hook (in production:
-            // ProcessExit::end(5 | 82)).
+            // ProcessExit::end(5)).
             if let SelfStopReason::SchemaMinimumAboveBuild(_) = &reason {
                 tracing::error!(
                     worker_id = args.worker_id,
@@ -888,7 +873,7 @@ fn run_watchdog_loop(mut args: WatchdogArgs) {
                 args.liveness.raise_schema_stop();
                 return;
             }
-            let exit_code = reason.exit_code();
+            let exit_code = SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
             let trigger = SelfStopTrigger {
                 reason,
                 exit_code,

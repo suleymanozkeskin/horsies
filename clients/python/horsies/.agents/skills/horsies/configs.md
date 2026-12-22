@@ -179,7 +179,7 @@ horsies get-docs                           # download the docs of the installed 
 `module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncHorsies` or a `Horsies` (`--live` and `worker` need an app).
 Exit codes of `check`: 0 passed, 1 findings only, 2 a problem, 3 transient fault, 5 the import of the locator raised, 64 usage invalid. The cause is printed.
 Exit codes of `worker`: 0 stopped, 1 config invalid or the locator is not an app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
-5 the worker stopped itself by liveness, 6 the import of the locator raised, 7 the worker stopped itself because the stored schema serves only newer builds, 64 usage invalid.
+5 the worker stopped itself by liveness, 6 the import of the locator raised, 64 usage invalid.
 
 ## Checks
 
