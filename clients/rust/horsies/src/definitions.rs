@@ -44,7 +44,7 @@ pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
 
 impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
 
-fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
+pub(crate) fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
     if file.is_empty() || line == 0 || column == 0 {
         return DefinitionSite::NotCaptured;
     }
@@ -1001,6 +1001,8 @@ pub struct BodyFacts {
     read: BodyRead,
     patches: &'static [Patch],
     task_targets: &'static [&'static str],
+    /// The names of `task_targets` that the body runs as inline steps.
+    inline_targets: &'static [&'static str],
     child_targets: &'static [&'static str],
     unresolved_task_sites: usize,
     unresolved_child_sites: usize,
@@ -1015,6 +1017,7 @@ impl BodyFacts {
             read: BodyRead::Finished,
             patches: &[],
             task_targets: &[],
+            inline_targets: &[],
             child_targets: &[],
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
@@ -1023,12 +1026,14 @@ impl BodyFacts {
     }
 
     /// The facts that the attribute found: each patch that `patch_applies` names as a constant or `Patch::new("..")`,
-    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, and the `NAME` of each
-    /// child workflow that `run_child` or `start_child` names as `X::call(..)`.
+    /// the `NAME` of each task or database step that a step method names as `X::call(..)`, the ones of these that the
+    /// body runs as inline steps, and the `NAME` of each child workflow that `run_child` or `start_child` names as
+    /// `X::call(..)`.
     #[doc(hidden)]
     pub const fn written_by_workflow_attribute_with(
         patches: &'static [Patch],
         task_targets: &'static [&'static str],
+        inline_targets: &'static [&'static str],
         child_targets: &'static [&'static str],
         unresolved_task_sites: usize,
         unresolved_child_sites: usize,
@@ -1038,6 +1043,7 @@ impl BodyFacts {
             read: BodyRead::Finished,
             patches,
             task_targets,
+            inline_targets,
             child_targets,
             unresolved_task_sites,
             unresolved_child_sites,
@@ -1052,6 +1058,7 @@ impl BodyFacts {
     pub const fn written_by_workflow_attribute_cut_short(
         patches: &'static [Patch],
         task_targets: &'static [&'static str],
+        inline_targets: &'static [&'static str],
         child_targets: &'static [&'static str],
         depth_limit: usize,
     ) -> BodyFacts {
@@ -1059,6 +1066,7 @@ impl BodyFacts {
             read: BodyRead::CutShort { depth_limit },
             patches,
             task_targets,
+            inline_targets,
             child_targets,
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
@@ -1090,12 +1098,13 @@ impl BodyFacts {
     }
 
     /// The patches that the body reads, for the check `PATCH_NOT_DECLARED`.
-    #[allow(
-        dead_code,
-        reason = "the check of the patches of a definition reads it (client check package)"
-    )]
     pub(crate) fn patches(&self) -> &'static [Patch] {
         self.patches
+    }
+
+    /// The tasks that the body runs as inline steps, for the check rules of inline steps.
+    pub(crate) fn inline_targets(&self) -> &'static [&'static str] {
+        self.inline_targets
     }
 
     /// Whether the body can call a task that it does not name: a step method with another argument, or a context
@@ -1163,7 +1172,7 @@ pub trait Task: Sized + Send + Sync + 'static {
     ) -> impl Future<Output = Result<Self::Output, AttemptStop<Self::Error>>> + Send;
     /// A call of this task with `input`, for a send, a step, a graph node or a schedule.
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
-        TaskCall::new(Self::NAME, input)
+        TaskCall::of_definition(Self::NAME, input, || Self::spec().draft.send_facts())
     }
     /// A call of this task for `run_inline_step`. It has no `deadline` and no `priority`.
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
@@ -1208,7 +1217,7 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
         input: Self::Input,
     ) -> Result<Self::Output, AttemptStop<Self::Error>>;
     fn call(input: Self::Input) -> TaskCall<Self::Input, Self::Output, Self::Error> {
-        TaskCall::new(Self::NAME, input)
+        TaskCall::of_definition(Self::NAME, input, || Self::spec().draft.send_facts())
     }
     fn inline_call(input: Self::Input) -> InlineStepCall<Self::Input, Self::Output, Self::Error> {
         InlineStepCall::new(Self::NAME, input)
@@ -1229,10 +1238,23 @@ pub trait BlockingTask: Sized + Send + Sync + 'static {
     }
 }
 
+/// The facts of a task definition that `ctx.send` gives to the core with the call; every other call leaves them to the
+/// registered definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaskSendFacts {
+    /// The priority of the queue of the task, 1 (highest) to 100: the priority of a send that names none.
+    pub(crate) queue_priority: u8,
+    /// The attempts of its retry policy, the first one included.
+    pub(crate) max_attempts: u32,
+}
+
 /// A call of one task with its input and its run options. Only a task's `call` makes it.
 #[derive(Debug)]
 pub struct TaskCall<In, T, E> {
     task_name: &'static str,
+    /// Reads the definition that made the call. So the facts are there also for a task that the `Definitions` of the
+    /// program do not list: the core says what such a call becomes.
+    send_facts: fn() -> TaskSendFacts,
     input: In,
     /// The input as the JSON the core stores, or the reason it does not encode.
     encoded_input: Result<Vec<u8>, String>,
@@ -1248,6 +1270,7 @@ where
     fn clone(&self) -> TaskCall<In, T, E> {
         TaskCall {
             task_name: self.task_name,
+            send_facts: self.send_facts,
             input: self.input.clone(),
             encoded_input: self.encoded_input.clone(),
             options: self.options.clone(),
@@ -1835,7 +1858,10 @@ macro_rules! durable_function_spec {
                 self.draft.max_steps_per_segment = steps;
                 self
             }
-            /// Declares a definition that the body waits on through dynamic dispatch, for the run-limit cycle check.
+            /// Declares a definition that the body scan cannot name: a step or a child that the body calls through a
+            /// helper or a variable (for the run-limit cycle check), and each run that the body reads (`ctx.state`,
+            /// `ctx.published`) or waits on (`ChangeOf`). A read or a wait of a run whose definition is not declared
+            /// quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
             pub fn waits_on<R>(mut self, definition: DefinitionRef<R>) -> $spec<D> {
                 self.draft.shared.waits_on.push(wait_target_of(&definition));
                 self
@@ -2037,7 +2063,7 @@ impl SchedulePattern {
         let pattern = self
             .pattern
             .parse_core(CallName::Parse)
-            .map_err(narrow_fire_times)?;
+            .map_err(crate::link::refused_text::<FireTimesInvalid>)?;
         horsies_core::definitions::fire_times_between(
             &pattern,
             timezone.name(),
@@ -2140,6 +2166,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2161,6 +2188,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2202,10 +2230,7 @@ impl Definitions {
         crate::error_codec::register_error::<D::Error>();
         let mut resolved =
             D::spec().into_resolved(BodyForm::Async, self.registry.default_retention.resolved());
-        resolved.data.body_targets = D::BODY_FACTS.step_targets();
-        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
-        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
-        resolved.data.body_read = D::BODY_FACTS.read();
+        resolved.data.take_body_facts(&D::BODY_FACTS);
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2216,6 +2241,7 @@ impl Definitions {
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2230,10 +2256,7 @@ impl Definitions {
             BodyForm::Blocking,
             self.registry.default_retention.resolved(),
         );
-        resolved.data.body_targets = D::BODY_FACTS.step_targets();
-        resolved.data.body_unnamed_tasks = D::BODY_FACTS.unnamed_tasks();
-        resolved.data.body_unnamed_children = D::BODY_FACTS.unnamed_children();
-        resolved.data.body_read = D::BODY_FACTS.read();
+        resolved.data.take_body_facts(&D::BODY_FACTS);
         self.add_workflow_entry(
             WorkflowEntry {
                 name: D::NAME,
@@ -2244,6 +2267,7 @@ impl Definitions {
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2265,6 +2289,7 @@ impl Definitions {
                     builder: std::sync::Arc::new(crate::bodies::graph_builder::<D>),
                     build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2415,6 +2440,13 @@ impl TaskDraft {
             on_stop_request_set: false,
             published: Vec::new(),
             run_limit: None,
+        }
+    }
+
+    fn send_facts(&self) -> TaskSendFacts {
+        TaskSendFacts {
+            queue_priority: self.queue.priority(),
+            max_attempts: self.retry.max_attempts(),
         }
     }
 
@@ -2576,7 +2608,9 @@ impl DurableDraft {
                 patches: self.patches,
                 max_steps_per_segment: self.max_steps_per_segment,
                 waits_on: shared.waits_on,
+                body_patches: Vec::new(),
                 body_targets: Vec::new(),
+                body_inline_tasks: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
@@ -2635,7 +2669,7 @@ impl GraphDraft {
 
 /// The input as the JSON the core stores, or the reason it does not encode.
 fn encode_input<In: Serialize>(input: &In) -> Result<Vec<u8>, String> {
-    serde_json::to_vec(input).map_err(|error| error.to_string())
+    crate::json_values::json_bytes_of(input)
 }
 
 fn wait_target_of<R>(definition: &DefinitionRef<R>) -> WaitTargetData {
@@ -2646,21 +2680,38 @@ fn wait_target_of<R>(definition: &DefinitionRef<R>) -> WaitTargetData {
 }
 
 impl<In: Serialize, T, E> TaskCall<In, T, E> {
-    pub(crate) fn new(task_name: &'static str, input: In) -> TaskCall<In, T, E> {
+    /// The call of the task `task_name`, whose definition `send_facts` reads.
+    fn of_definition(
+        task_name: &'static str,
+        input: In,
+        send_facts: fn() -> TaskSendFacts,
+    ) -> TaskCall<In, T, E> {
         let encoded_input = encode_input(&input);
         TaskCall {
             task_name,
+            send_facts,
             input,
             encoded_input,
             options: TaskCallOptions::default(),
             types: PhantomData,
         }
     }
+
+    /// A call by its name alone, for a test of a request that takes no fact of the definition.
+    #[cfg(test)]
+    pub(crate) fn new(task_name: &'static str, input: In) -> TaskCall<In, T, E> {
+        TaskCall::of_definition(task_name, input, || {
+            panic!("this call of a test has no definition")
+        })
+    }
 }
 
 impl<In, T, E> TaskCall<In, T, E> {
     pub(crate) fn task_name(&self) -> &'static str {
         self.task_name
+    }
+    pub(crate) fn send_facts(&self) -> TaskSendFacts {
+        (self.send_facts)()
     }
     pub(crate) fn input(&self) -> &In {
         &self.input
@@ -3404,6 +3455,7 @@ mod tests {
                     unimplemented!("a body is not run in this test")
                 }),
             },
+            input_shape: crate::input_shape::InputShape::of::<Order>(),
             input_type_check: crate::bodies::json_type_check::<Order>(),
             outcome_type_check: crate::bodies::json_type_check::<Order>(),
             site: DefinitionSite::NotCaptured,
@@ -3610,6 +3662,32 @@ mod tests {
             .fire_times(chrono_tz::UTC, start, end, 10)
             .expect_err("no days");
         assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed);
+    }
+
+    /// `fire_times` lists no code for the size of a text.
+    #[test]
+    fn a_cron_text_outside_its_bound_is_refused_as_malformed_with_its_size() {
+        let on = |day| {
+            chrono::Utc
+                .with_ymd_and_hms(2030, 1, day, 0, 0, 0)
+                .single()
+                .expect("a time")
+        };
+        let fire_times_of =
+            |text: &str| SchedulePattern::cron(text).fire_times(chrono_tz::UTC, on(1), on(4), 10);
+        let of_the_bound = format!("{:<255}", "30 9 * * *");
+        let fires = fire_times_of(&of_the_bound).expect("a text of 255 bytes");
+        assert_eq!(fires.len(), 3);
+        for size in [0, 256, 5_000] {
+            let refused = fire_times_of(&"*".repeat(size)).expect_err("no pattern");
+            assert_eq!(refused.code, FireTimesInvalid::TextFormMalformed, "{size}");
+            assert_eq!(refused.field, "pattern");
+            let detail = refused.detail;
+            assert!(
+                detail.contains("255") && detail.contains(&size.to_string()),
+                "{detail}"
+            );
+        }
     }
 
     #[test]

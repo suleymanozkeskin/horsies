@@ -4,9 +4,11 @@
 
 use super::host::child_broker_config;
 use super::wake_up_seat::{open_wake_up_database, WakeUpDatabase};
+use crate::client::AttemptAppFacts;
 use crate::db::KeptOpen;
 use crate::feed::packed::{decode_group, FeedEventKind};
 use crate::feed::support::{feed_fixture, send_plain_on};
+use crate::operations::wire::operation::BuildFacts;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildFrame, ChildPool, NoticeForwarding, PoolMaxSize, PoolMinSize,
 };
@@ -28,6 +30,7 @@ async fn a_forwarding_child_sends_the_feed_events_that_its_pool_committed_as_not
         KeptOpen::NoConnections,
         false,
         NoticeForwarding::Forwarded,
+        AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
     )
     .unwrap() else {
         panic!("a child with a database opens its pool");
@@ -59,6 +62,7 @@ async fn a_child_that_does_not_forward_keeps_and_sends_nothing() {
         KeptOpen::NoConnections,
         false,
         NoticeForwarding::NotForwarded,
+        AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
     )
     .unwrap() else {
         panic!("a child with a database opens its pool");

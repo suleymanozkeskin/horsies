@@ -84,6 +84,7 @@ fn init_meta(child_kind: &Value) -> Value {
         "child_kind": child_kind,
         "start_hook": {"kind": "no_start_hook"},
         "stored_value_limit_bytes": 1_048_576,
+        "sends_and_starts": "allowed",
         "notice_forwarding": "not_forwarded",
         "ended_spans": {"kind": "no_spans"},
     })

@@ -24,6 +24,10 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
+The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. The app refuses another name when it is created (`NAME_INVALID`).
+
+A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
+
 The code examples on this page are Python.
 
 ## The Process Tree
@@ -40,6 +44,15 @@ worker process
 ```
 
 At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
+
+### The Files of a Running Worker
+
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+
+- A task whose body changed runs the new body.
+- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 
 ## What Runs Where
 
@@ -123,6 +136,8 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `worker: { cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } }` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 
 Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
+
+A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
 
 A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. The wake-up is due again at once, nobody is blamed, and `wake_up_crash_limit` does not count it. When the end of an inline step of that wake-up was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 

@@ -393,6 +393,13 @@ fn read_args(run: Uuid) -> Value {
     json!({"run": run.to_string(), "expected": null})
 }
 
+/// The arguments `args` of a read or a wait of a workflow run: they also name
+/// the form of the run.
+fn of_any_form(mut args: Value) -> Value {
+    args["form"] = json!("ANY");
+    args
+}
+
 fn page() -> Value {
     json!({"size": 10, "after": null})
 }
@@ -475,7 +482,7 @@ async fn args_of_reads(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
             with(read_args(fx.done_task().await))
         }
         "read_workflow_state" | "read_workflow_input" | "read_run_end_hooks" => {
-            with(read_args(fx.done_flow().await))
+            with(of_any_form(read_args(fx.done_flow().await)))
         }
         "read_task_published" => {
             let mut args = read_args(fx.done_task().await);
@@ -483,23 +490,23 @@ async fn args_of_reads(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
             with(args)
         }
         "read_workflow_published" => {
-            let mut args = read_args(fx.sleeper().await);
+            let mut args = of_any_form(read_args(fx.sleeper().await));
             args["value"] = json!(PUBLISHED_VALUE);
             with(args)
         }
         "read_steps" | "read_history" => {
-            let mut args = read_args(fx.done_flow().await);
+            let mut args = of_any_form(read_args(fx.done_flow().await));
             args["page"] = page();
             with(args)
         }
         "read_step" => {
-            let mut args = read_args(fx.done_flow().await);
+            let mut args = of_any_form(read_args(fx.done_flow().await));
             args["step"] = json!({"kind": "number", "number": 1});
             args["definition"] = json!({"kind": "task", "name": ECHO});
             with(args)
         }
         "read_step_end_hooks" => {
-            let mut args = read_args(fx.done_flow().await);
+            let mut args = of_any_form(read_args(fx.done_flow().await));
             args["step"] = json!({"kind": "number", "number": 1});
             with(args)
         }
@@ -512,20 +519,21 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
     let with = |args: Value| Some((args, Vec::new()));
     match op {
         "wait_task_run" => with(wait_args(fx.done_task().await)),
-        "wait_workflow_run" => with(wait_args(fx.done_flow().await)),
-        "wait_change" => with(wait_args(fx.sleeper().await)),
+        "wait_workflow_run" => with(of_any_form(wait_args(fx.done_flow().await))),
+        "wait_change" => with(of_any_form(wait_args(fx.sleeper().await))),
         "wait_change_after" => {
             let run = fx.sleeper().await;
-            let mut args = wait_args(run);
+            let mut args = of_any_form(wait_args(run));
             args["after"] = json!(Fx::state_token(run));
             with(args)
         }
-        "wait_task_published" | "wait_workflow_published" => {
-            let run = match op {
-                "wait_task_published" => fx.done_task().await,
-                _ => fx.sleeper().await,
-            };
-            let mut args = wait_args(run);
+        "wait_task_published" => {
+            let mut args = wait_args(fx.done_task().await);
+            args["value"] = json!(PUBLISHED_VALUE);
+            with(args)
+        }
+        "wait_workflow_published" => {
+            let mut args = of_any_form(wait_args(fx.sleeper().await));
             args["value"] = json!(PUBLISHED_VALUE);
             with(args)
         }
@@ -538,7 +546,7 @@ async fn args_of_waits(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         }
         "wait_workflow_published_after" => {
             let run = fx.sleeper().await;
-            let mut args = wait_args(run);
+            let mut args = of_any_form(wait_args(run));
             args["value"] = json!(PUBLISHED_VALUE);
             args["after"] = json!(fx.published_token(run, 2).await);
             with(args)
@@ -752,6 +760,64 @@ fn every_operation_of_the_client_wire_answers_its_lost_reply_form() {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         assert_eq!(covered.len(), client_schemas().len());
+        fx.runtime.close().await.expect("close");
+    });
+}
+
+/// The answer of a rerun `op` without the facts of its repeat.
+fn rerun_in<'a>(op: &str, answer: &'a Value) -> &'a Value {
+    match op {
+        "rerun_workflow_run" => &answer["answer"],
+        _ => answer,
+    }
+}
+
+/// The new run that the record of a lost rerun names.
+fn new_run_of(op: &str, record: &Value) -> Uuid {
+    let runs = record["lost_call"]["new_runs"].as_array();
+    let [run] = runs.expect("the new runs").as_slice() else {
+        panic!("{op}: a rerun makes one run: {record}");
+    };
+    Uuid::parse_str(run["id"].as_str().expect("a run id")).expect("a uuid")
+}
+
+/// A lost rerun names its new run. With a key its repair is the same call,
+/// which finds that run; with no key it is a repeat. A call that loses one
+/// reply repairs it itself and answers its own run.
+#[test]
+fn a_lost_rerun_names_its_new_run_and_the_repair_that_its_key_allows() {
+    if !OWN_PROCESS.runs_here() {
+        return;
+    }
+    on_big_stack(|| async {
+        let fx = Fx::new().await;
+        let task = fx.failed_task().await;
+        let flow = fx.failed_flow().await;
+        for (op, source) in [("rerun_task_run", task), ("rerun_workflow_run", flow)] {
+            let unkeyed = json!({"source": source.to_string(), "reason": REASON});
+            let with_key = |text: &str| {
+                let mut args = unkeyed.clone();
+                args["key"] = key(text);
+                args
+            };
+            let keyed = with_key("lost-until-give-up");
+            for (args, retry) in [(&unkeyed, "ONLY_AS_REPEAT"), (&keyed, "SAME_CALL_AGAIN")] {
+                fx.runtime.lose_reply_until_give_up(CallName::Rerun);
+                let record = refused(fx.call_giving_up_soon(op, args.clone(), b"").await);
+                assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}");
+                assert_eq!(record["retry"], retry, "{op}: {record}");
+                let lost_run = new_run_of(op, &record);
+                if retry == "SAME_CALL_AGAIN" {
+                    let (again, _) = answered(fx.call(op, args.clone(), b"").await);
+                    assert_eq!(run_of(rerun_in(op, &again)), lost_run, "{op}: {again}");
+                }
+            }
+            fx.runtime.lose_next_reply(CallName::Rerun);
+            let (repaired, _) = answered(fx.call(op, with_key("lost-once"), b"").await);
+            let repaired = rerun_in(op, &repaired);
+            assert_eq!(repaired["kind"], "already_applied", "{op}: {repaired}");
+            assert_eq!(repaired["replayed"], false, "{op}: {repaired}");
+        }
         fx.runtime.close().await.expect("close");
     });
 }

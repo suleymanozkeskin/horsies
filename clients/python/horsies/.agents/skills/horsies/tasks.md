@@ -112,6 +112,8 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
   or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`. At its `timeout` it is killed at once, with no stop request.
+- Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
+  An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
   The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
   After a crash, a retry and the next wake-up of a workflow run in an isolated child: they wait until a worker has an isolated group. Give at least one worker `isolated=IsolatedProcesses(count=1)`.

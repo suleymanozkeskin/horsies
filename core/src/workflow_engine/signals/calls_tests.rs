@@ -66,7 +66,11 @@ async fn calls_fixture() -> GraphTestHarness {
                 .with_signal("approval", 2)
                 .with_signal("ask", 4),
         )
-        .with_workflow(durable("dur.peer").with_signal("ask", 4))
+        .with_workflow(
+            durable("dur.peer")
+                .with_signal("ask", 4)
+                .with_published_value("stage"),
+        )
         .with_workflow(
             durable("dur.pub")
                 .with_signal("ask", 4)
@@ -1194,7 +1198,7 @@ async fn reads_then_waits(
         workflow_name: "dur.sig".to_owned(),
     };
     let unpublished = RecordedReadWhat::PublishedValue {
-        value_name_id: 424_242,
+        value_name: "stage".to_owned(),
     };
     let reads = vec![
         ctx.read_other_run(as_peer.clone(), RecordedReadWhat::State)

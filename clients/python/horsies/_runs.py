@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, cast, final
+from typing import TYPE_CHECKING, Any, Final, Literal, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -23,12 +23,10 @@ from horsies._catalog.catalog import (
 from horsies._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
 from horsies._reasons import (
     BuiltInCode as BuiltInCode,
-    CallName,
     CancelCause as CancelCause,
     DeadlineCause as DeadlineCause,
     HorsiesDefect,
     InvalidCall,
-    InvalidCallCode,
     Cancelled,
     ChildStepReleased,
     DeadlinePassed,
@@ -37,11 +35,11 @@ from horsies._reasons import (
     NodeSkipped,
     SystemFailure,
     QuarantineReason as QuarantineReason,
-    ReasonSubject,
     ReasonCode,
     DeployCode,
     WorkflowFailureCause as WorkflowFailureCause,
 )
+from horsies.core.text_refusal import stored_text_refusal
 
 if TYPE_CHECKING:
     from horsies._definitions import Retention, Task, WorkflowDefinition
@@ -55,27 +53,6 @@ if TYPE_CHECKING:
         ParseInvalid,
     )
     from horsies._reasons import ValueErased
-
-
-def _parse_refusal(err: ValueError, field: str = 'text') -> Err[InvalidCall[ParseInvalid]]:
-    msg = str(err)
-    code_text, _, detail = msg.partition('|')
-    if not detail:
-        code_text = InvalidCallCode.TEXT_FORM_MALFORMED.value
-        detail = msg
-    try:
-        code = InvalidCallCode(code_text)
-    except ValueError:
-        code = InvalidCallCode.TEXT_FORM_MALFORMED
-    return Err(
-        InvalidCall(
-            # SAFETY: `code` is parsed from the text that the core gave, and the core gives only the codes in `ParseInvalid`.
-            code=cast('ParseInvalid', code),
-            field=field,
-            subject=ReasonSubject(call=CallName.PARSE, target=None),
-            detail=detail,
-        )
-    )
 
 
 PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
@@ -135,7 +112,7 @@ class TaskRunId:
         try:
             parsed = _core.parse_task_run_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(TaskRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -171,7 +148,7 @@ class WorkflowRunId:
         try:
             parsed = _core.parse_workflow_run_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(WorkflowRunId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -207,23 +184,20 @@ NOT_KNOWN: Final = NotKnown()
 class TaskRunRef[In, T, E]:
     """Typed reference to a task run (`In`, `T`, `E`). Made by `task.ref(id)` or returned by a send."""
 
-    __slots__ = ('_id', '_task_name', '_definition', '_retention')
+    __slots__ = ('_id', '_task_name', '_definition')
     _id: TaskRunId
     _task_name: str | None
     _definition: Task[Any, Any, Any] | None
-    _retention: Retention | None
 
     def __init__(
         self,
         run_id: TaskRunId,
         task_name: str | None,
         definition: Task[Any, Any, Any] | None = None,
-        retention: Retention | None = None,
     ) -> None:
         self._id = run_id
         self._task_name = task_name
         self._definition = definition
-        self._retention = retention
 
     @property
     def id(self) -> TaskRunId:
@@ -254,12 +228,11 @@ class TaskRunRef[In, T, E]:
 class _WorkflowRunRefBase:
     """The data that a durable-function ref and a graph ref share: the id, the name, the version and the definition."""
 
-    __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition', '_retention')
+    __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition')
     _id: WorkflowRunId
     _workflow_name: str | None
     _workflow_version: int | None
     _definition: WorkflowDefinition | None
-    _retention: Retention | None
 
     def __init__(
         self,
@@ -267,13 +240,11 @@ class _WorkflowRunRefBase:
         workflow_name: str | None,
         workflow_version: int | None,
         definition: WorkflowDefinition | None = None,
-        retention: Retention | None = None,
     ) -> None:
         self._id = run_id
         self._workflow_name = workflow_name
         self._workflow_version = workflow_version
         self._definition = definition
-        self._retention = retention
 
     @property
     def id(self) -> WorkflowRunId:
@@ -315,8 +286,8 @@ class DurableRunRef[In, T, E](_WorkflowRunRefBase):
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
-        """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
-        `RunOfAnotherDefinition` at its first read."""
+        """A ref from an id alone, for a durable-function run: it names no workflow, and the stored values are left
+        encoded. A read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`."""
         return DurableRunRef(id, None, None, None)
 
     def _types(self) -> tuple[In, T, E]:
@@ -331,7 +302,8 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
-        """A ref from an id alone: no definition check, stored values left encoded."""
+        """A ref from an id alone, for a graph run: it names no workflow, and the stored values are left encoded. A
+        read, a wait or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`."""
         return GraphRunRef(id, None, None, None)
 
     def _types(self) -> tuple[In, T]:
@@ -524,7 +496,7 @@ class QuarantineId:
         try:
             event_seq, wf_id = _core.parse_quarantine_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(QuarantineId(event_seq, wf_id))
 
     def __eq__(self, other: object) -> bool:
@@ -780,7 +752,7 @@ class WorkerId:
         try:
             parsed = _core.parse_worker_id(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(WorkerId(parsed))
 
     def __eq__(self, other: object) -> bool:
@@ -826,7 +798,7 @@ class FeedPosition:
         try:
             kind, group, index = _core.parse_feed_position(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(FeedPosition(kind, group, index))
 
     def __eq__(self, other: object) -> bool:
@@ -866,7 +838,7 @@ class ChangeToken:
         try:
             canonical = _core.parse_change_token(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(ChangeToken(canonical))
 
     def __eq__(self, other: object) -> bool:
@@ -903,7 +875,7 @@ class PageCursor:
         try:
             canonical = _core.parse_page_cursor(text)
         except ValueError as err:
-            return _parse_refusal(err)
+            return Err(stored_text_refusal(err))
         return Ok(PageCursor(canonical))
 
     def __eq__(self, other: object) -> bool:
@@ -1864,10 +1836,18 @@ class CommandAppliedEvent:
 
 @final
 @dataclass(frozen=True)
+class EndRequestReasonErased:
+    """The reason of an end request was erased: the value codec of the app no longer has the key of the run."""
+
+
+@final
+@dataclass(frozen=True)
 class EndRequestedEvent:
+    """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
+
     run: WorkflowRunId
     window_ends_at: datetime
-    reason: str
+    reason: str | EndRequestReasonErased
 
 
 @final

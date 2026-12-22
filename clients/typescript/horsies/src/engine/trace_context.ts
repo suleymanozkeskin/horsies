@@ -55,6 +55,41 @@ function validTraceId(value: string | undefined): string | null {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
+/** One report of a failing propagator stands for this many failures: a program that sends often must not fill its log. The
+ * worker reports a failing notice handler in the same steps. */
+const PROPAGATOR_FAILURES_PER_REPORT = 1_000;
+
+let propagatorFailures = 0;
+
+/** Tells the program that its propagator threw, at the first failure and then once for each 1,000 failures. */
+function reportPropagatorFailure(cause: unknown): void {
+  if (propagatorFailures % PROPAGATOR_FAILURES_PER_REPORT === 0) {
+    const text = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
+
+    process.emitWarning(`the OpenTelemetry propagator failed, so the call goes on with no trace: ${text}`, {
+      type: "HorsiesWarning",
+    });
+  }
+
+  propagatorFailures += 1;
+}
+
+/** The keys and texts that the propagator of the program writes for the active context, or `null` when it throws: a
+ * trace never stops a send. */
+function injectedCarrier(api: OtelApi): Record<string, string> | null {
+  const carrier: Record<string, string> = {};
+
+  try {
+    api.propagation.inject(api.context.active(), carrier);
+  } catch (cause) {
+    reportPropagatorFailure(cause);
+
+    return null;
+  }
+
+  return carrier;
+}
+
 function carrierText(api: OtelApi): { traceId: string; text: string } | null {
   const span = api.trace.getActiveSpan();
 
@@ -68,8 +103,12 @@ function carrierText(api: OtelApi): { traceId: string; text: string } | null {
     return null;
   }
 
-  const carrier: Record<string, string> = {};
-  api.propagation.inject(api.context.active(), carrier);
+  const carrier = injectedCarrier(api);
+
+  if (carrier === null) {
+    return null;
+  }
+
   const keys = Object.keys(carrier).sort();
 
   if (keys.length === 0) {

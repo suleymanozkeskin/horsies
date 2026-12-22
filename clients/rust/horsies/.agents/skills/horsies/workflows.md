@@ -155,6 +155,8 @@ Rules of a graph:
 
 A durable function is a type with an `async fn run(ctx: WorkflowContext, input)` body. Every call on `ctx` is recorded. A replay returns the recorded answer.
 The body must be deterministic: read no clock, randomness, environment, file, network or database directly.
+The input of a step uses ordered collections: `BTreeSet` and `BTreeMap`, not `HashSet` and `HashMap`. A `HashSet` or a `HashMap` gives its entries in another order at each replay, so the replay quarantines the run with `STEP_INPUT_CHANGED`. The same holds for the value of a child, a send, a start, a signal, a publish and a reply.
+A keyed call compares the JSON text too: use ordered collections in the input of a keyed send or start, and in the payload of a signal with a dedup key. A task output and a value of `ctx.record` are not compared.
 `#[horsies::workflow]` scans the body at compile time and gives one compile error per finding (`DURABLE_BODY_READS_CLOCK`, `DURABLE_BODY_CALLS_NETWORK`, and others).
 The scan reads the written call paths. It does not follow an alias or a helper function. Put side effects in tasks.
 
@@ -220,7 +222,7 @@ Rules of a durable function:
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - When the body returns, horsies stops every step that is still open (a member that lost a `wait_first` too): waiting steps are cancelled, running steps get a stop request, and a child follows its `ChildAtParentEnd`. For work that goes on after the run, use `ctx.send` or `ctx.start`.
 - Use ordered collections (`Vec`, `BTreeMap`, `BTreeSet`) in the input of a call on `ctx`. A `HashMap` or a `HashSet` has another order in each process: the replay sees another input, and the run is quarantined (`STEP_INPUT_CHANGED` for a step).
-- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding. `Client::create` and the `check` command refuse a build with `panic = "abort"` (`PANIC_STRATEGY_IS_ABORT`), and each blocking durable function under it (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`): a panic of a body would end the process.
+- `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`. `Client::create` and the `check` command refuse a build with `panic = "abort"` (`PANIC_STRATEGY_IS_ABORT`), and each blocking durable function under it (`BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND`): a panic of a body would end the process.
 
 ### Steps, children and waits
 
@@ -467,6 +469,7 @@ impl Graph for WrappedOrder {
 A child outcome adds `EndJoinNotMet` when the child is a graph whose end join was not met (`GraphChildEndReason`, `GraphNodeEndReason`). A child runs the version of its type, and it has the retention of the root run of its tree.
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
 A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` does not report a missing one; the read or the wait quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 List every child, step and hook target in `Definitions` (`DEFINITION_REFERENCED_NOT_LISTED`).
 
 ## Start, command and wait

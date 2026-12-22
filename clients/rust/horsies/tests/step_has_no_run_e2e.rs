@@ -1,7 +1,7 @@
 //! End-to-end tests of the run of an ended step on the test runtime: a task step and a child step that their full run
 //! limit refused have no run and read as `StepHasNoRun`.
 //!
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3n_`) and drops it at the end.
+//! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -11,54 +11,13 @@ use horsies::{
     Task, TaskSpec, TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull,
     WorkflowContext,
 };
+use horsies_test_support::database::TestDatabase;
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const Q: Queue = Queue::new("norun_q", 1);
 const HELD_Q: Queue = Queue::new("norun_held_q", 1);
 const CHILD_Q: Queue = Queue::new("norun_child_q", 1);
 const TASK_LIMIT: RunLimit = RunLimit::new("norun_task_limit", 1, WhenFull::Refuse);
 const CHILD_LIMIT: RunLimit = RunLimit::new("norun_child_limit", 1, WhenFull::Refuse);
-
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| "horsies_l3n_".to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
 
 struct Limited;
 
@@ -182,10 +141,10 @@ async fn only_step(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run() {
-    let database = ScratchDatabase::create("norun_task");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             // A run of the limit that stays open (its queue is paused) holds the only place.
@@ -229,10 +188,10 @@ async fn a_task_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_step_that_its_full_run_limit_refused_reads_as_ended_with_no_run() {
-    let database = ScratchDatabase::create("norun_child");
+    let database = TestDatabase::create().await;
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions(),
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             assert_applied(app.queues().pause("norun_child_q", "hold the place").await);

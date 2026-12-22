@@ -26,7 +26,7 @@ use crate::broker::workflow_reads::{StepSelector, WorkflowRunLocation};
 use crate::broker::workflow_waits::{ChangeAfter, ChangeToken};
 use crate::catalog::InvalidCallCode;
 use crate::core::defaults::PAGE_MAXIMUM;
-use crate::operations::reads::{OutputPosition, OutputStart, PageAsked};
+use crate::operations::reads::{ExpectedForm, OutputPosition, OutputStart, PageAsked};
 use crate::operations::wire::read::{read_member, ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::{
     Int, IntegerOutsideRange, LengthRefused, Span, Text, TextAboveBound,
@@ -39,9 +39,9 @@ use crate::refusal::{
     CallField, ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, NameKind,
     NamedTarget, RegisteredName,
 };
-use crate::wire_request;
 use crate::workflow_engine::graph_runtime::GRAPH_NODE_ID_MAX_BYTES;
 use crate::workflow_engine::signals::SentSignalRef;
+use crate::{wire_choice, wire_request};
 
 use super::codes::{StoredInteger, StoredSmallint};
 
@@ -500,6 +500,12 @@ impl From<StepAddress> for StepSelector {
 const DEFINITION_TASK: &str = "task";
 /// The kind of the definition of a child workflow step.
 const DEFINITION_WORKFLOW: &str = "workflow";
+
+wire_choice!(ExpectedForm {
+    ExpectedForm::Any => "ANY",
+    ExpectedForm::Graph => "GRAPH",
+    ExpectedForm::DurableFunction => "DURABLE_FUNCTION",
+});
 
 /// The definition that a step read expects of its step: a task (or a
 /// database step task) or a workflow, by name. Only

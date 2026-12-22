@@ -19,6 +19,7 @@ import type { NativeEnvelope } from "../native/call/envelope.ts";
 import { getAddon } from "./bridge.ts";
 import type {
   NativeAttemptMeta,
+  NativeEndPathAnswer,
   NativeStopRequested,
   NativeTaskAnswer,
   NativeTaskInvocation,
@@ -150,6 +151,16 @@ function readAttemptMetadata(inv: NativeTaskInvocation): AttemptMetadataRead {
       return { kind: "FAILED", message: `the metadata of the attempt failed: ${JSON.stringify(envelope.thrown)}` };
     default:
       return envelope satisfies never;
+  }
+}
+
+/** Tells the bridge that the body of `inv` returned. Gives its answer; a call that throws is an envelope of its defect, so
+ * the seat ends the run with it. Never rejects. */
+async function enterEndPathOf(inv: NativeTaskInvocation): Promise<NativeEnvelope<NativeEndPathAnswer>> {
+  try {
+    return await inv.attempt.enterEndPath();
+  } catch (cause) {
+    return { kind: "thrown", thrown: { code: "CLIENT_DEFECT", subject: "CoreAttempt.enterEndPath", rule: seatFailureText(cause) } };
   }
 }
 
@@ -404,6 +415,17 @@ class SeatPool {
         this.#onReady(slot);
 
         return;
+      case "bodyReturned": {
+        const job = slot.current;
+
+        // The run of an ended job has its end already: its seat was lost, or the host ended.
+        if (job !== undefined && job.id === message.jobId) {
+          void this.#answerReturn(slot, job);
+        }
+
+        return;
+      }
+
       case "result": {
         const job = slot.current;
 
@@ -425,6 +447,14 @@ class SeatPool {
       default:
         return message satisfies never;
     }
+  }
+
+  /** The body of `job` returned: asks the core what came first, the return or a stop, and gives the seat the answer. The
+   * core is asked before the first `await`, so nothing of this thread runs between the message and the question. */
+  async #answerReturn(slot: SeatSlot, job: ActiveJob): Promise<void> {
+    const envelope = await enterEndPathOf(job.inv);
+
+    this.#post(slot, { kind: "endPath", protocol: SEAT_PROTOCOL_VERSION, jobId: job.id, envelope });
   }
 
   #onReady(slot: SeatSlot): void {

@@ -28,7 +28,7 @@ async fn a_workflow_wait_ends_at_its_bound_in_the_state_of_the_open_run() {
     let reply = world
         .call(
             "wait_workflow_run",
-            json!({"run": id_text(id), "expected": "dur.w", "max_wait": SHORT_WAIT_MICROS}),
+            json!({"run": id_text(id), "expected": "dur.w", "form": "DURABLE_FUNCTION", "max_wait": SHORT_WAIT_MICROS}),
         )
         .await;
     let (answer, _values) = answered(reply);
@@ -44,7 +44,7 @@ async fn a_workflow_wait_of_an_ended_run_crosses_its_detail_and_its_result_in_a_
     let reply = world
         .call(
             "wait_workflow_run",
-            json!({"run": id_text(id), "expected": null, "max_wait": LONG_WAIT_MICROS}),
+            json!({"run": id_text(id), "expected": null, "form": "ANY", "max_wait": LONG_WAIT_MICROS}),
         )
         .await;
     let (answer, values) = answered(reply);
@@ -69,7 +69,7 @@ async fn a_state_wait_crosses_the_detail_and_a_token_that_the_next_wait_passes()
         world
             .call(
                 "wait_change",
-                json!({"run": id_text(id), "expected": null, "max_wait": LONG_WAIT_MICROS}),
+                json!({"run": id_text(id), "expected": null, "form": "ANY", "max_wait": LONG_WAIT_MICROS}),
             )
             .await,
     );
@@ -81,7 +81,7 @@ async fn a_state_wait_crosses_the_detail_and_a_token_that_the_next_wait_passes()
     let reply = world
         .call(
             "wait_change_after",
-            json!({"run": id_text(id), "expected": null, "after": token, "max_wait": SHORT_WAIT_MICROS}),
+            json!({"run": id_text(id), "expected": null, "form": "ANY", "after": token, "max_wait": SHORT_WAIT_MICROS}),
         )
         .await;
     let (answer, _values) = answered(reply);
@@ -98,6 +98,7 @@ async fn a_workflow_published_wait_crosses_the_value_and_a_token_that_the_next_w
         let mut args = json!({
             "run": id_text(id),
             "expected": null,
+            "form": "ANY",
             "value": "status",
             "max_wait": max_wait,
         });
@@ -171,15 +172,15 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
         ),
         (
             "wait_workflow_run",
-            json!({"run": run, "expected": null, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "form": "ANY", "max_wait": max_wait}),
         ),
         (
             "wait_change",
-            json!({"run": run, "expected": null, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "form": "ANY", "max_wait": max_wait}),
         ),
         (
             "wait_change_after",
-            json!({"run": run, "expected": null, "after": token, "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "form": "ANY", "after": token, "max_wait": max_wait}),
         ),
         (
             "wait_task_published",
@@ -187,7 +188,7 @@ fn every_wait(max_wait: &Value) -> Vec<(&'static str, Value)> {
         ),
         (
             "wait_workflow_published",
-            json!({"run": run, "expected": null, "value": "v", "max_wait": max_wait}),
+            json!({"run": run, "expected": null, "form": "ANY", "value": "v", "max_wait": max_wait}),
         ),
         ("wait_reply", json!({"sent": sent, "max_wait": max_wait})),
         (
@@ -298,6 +299,7 @@ async fn a_token_with_a_valid_envelope_and_a_body_that_is_no_token_is_an_invalid
         let mut args = json!({
             "run": id_text(id),
             "expected": null,
+            "form": "ANY",
             "after": body_of_eight_bytes,
             "max_wait": SHORT_WAIT_MICROS,
         });

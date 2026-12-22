@@ -2,8 +2,9 @@
 //! expects of it.
 //!
 //! A typed ref of a client names the definition of its run (a task name, or a
-//! workflow name). A ref made from an id alone names none. The check of the
-//! name is one step, here, and its refusal is `RunOfAnotherDefinition`.
+//! workflow name). A ref made from an id alone names none, but a ref of a
+//! workflow run always names the form of its workflow. The check of the two
+//! facts is one step, here, and its refusal is `RunOfAnotherDefinition`.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,9 +16,9 @@
 )]
 
 use crate::broker::history_reads::{read_task_run_definition, read_task_run_detail};
-use crate::broker::workflow_reads::WorkflowRunDetail;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{
-    read_workflow_run, read_workflow_run_definition, WorkflowReadOutcome,
+    read_workflow_run, read_workflow_run_definition, WorkflowReadOutcome, WorkflowRunDetail,
 };
 use crate::client::Connected;
 use crate::core::history::reads::{TaskReadOutcome, TaskRunDetail};
@@ -46,24 +47,94 @@ impl ExpectedDefinition {
     /// Errors: `RunOfAnotherDefinition` (with the name found) for another
     /// definition; the defect `StoredValueCorrupt` for a stored name that is no
     /// registered name.
-    pub(super) fn check(&self, kind: NameKind, found: &str) -> Result<(), Failure> {
+    pub(crate) fn check(&self, kind: NameKind, found: &str) -> Result<(), Failure> {
         match self {
             Self::Any => Ok(()),
             Self::Named(expected) if expected.as_str() == found => Ok(()),
-            Self::Named(_) => match RegisteredName::new(found.to_owned()) {
-                Ok(name) => Err(Failure::refused(
-                    RefusalKind::RunOfAnotherDefinition {
-                        found: NamedTarget { kind, name },
-                    },
-                    "the run is a run of another definition than the ref names",
-                )),
-                Err(_) => Err(defect(
-                    DefectCause::StoredValueCorrupt {
-                        what: StoredWhat::RowShape,
-                    },
-                    CoreComponent::Conversion,
-                )),
+            Self::Named(_) => Err(run_of_another_definition(
+                kind,
+                found,
+                "the run is a run of another definition than the ref names",
+            )),
+        }
+    }
+}
+
+/// The failure of a call on a run of the definition `found`, which the ref of
+/// the call does not name: the refusal `RunOfAnotherDefinition` (with the name
+/// found), or the defect `StoredValueCorrupt` for a stored name that is no
+/// registered name.
+fn run_of_another_definition(kind: NameKind, found: &str, detail: &str) -> Failure {
+    match RegisteredName::new(found.to_owned()) {
+        Ok(name) => Failure::refused(
+            RefusalKind::RunOfAnotherDefinition {
+                found: NamedTarget { kind, name },
             },
+            detail,
+        ),
+        Err(_) => defect(
+            DefectCause::StoredValueCorrupt {
+                what: StoredWhat::RowShape,
+            },
+            CoreComponent::Conversion,
+        ),
+    }
+}
+
+/// The form that the ref of a call names for its workflow run. A client has
+/// one ref type for each form, so a ref made from an id alone names it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedForm {
+    /// The call takes a run of either form.
+    Any,
+    Graph,
+    DurableFunction,
+}
+
+impl ExpectedForm {
+    /// The form that a ref of the form `named` expects. `None`: the call names
+    /// no form. Pure.
+    pub(crate) const fn of(named: Option<WorkflowForm>) -> Self {
+        match named {
+            None => Self::Any,
+            Some(WorkflowForm::Graph) => Self::Graph,
+            Some(WorkflowForm::DurableFunction) => Self::DurableFunction,
+        }
+    }
+
+    /// Whether the call takes a run of the form `found`. Pure.
+    const fn takes(self, found: WorkflowForm) -> bool {
+        match (self, found) {
+            (Self::Any, WorkflowForm::Graph | WorkflowForm::DurableFunction)
+            | (Self::Graph, WorkflowForm::Graph)
+            | (Self::DurableFunction, WorkflowForm::DurableFunction) => true,
+            (Self::Graph, WorkflowForm::DurableFunction)
+            | (Self::DurableFunction, WorkflowForm::Graph) => false,
+        }
+    }
+}
+
+/// What the ref of a call names for its workflow run. The run must fit both.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExpectedWorkflow<'a> {
+    pub definition: &'a ExpectedDefinition,
+    pub form: ExpectedForm,
+}
+
+impl ExpectedWorkflow<'_> {
+    /// Checks that a run of the workflow `found_name`, of the form
+    /// `found_form`, is the run that the ref names. Pure.
+    ///
+    /// Errors: as [`ExpectedDefinition::check`].
+    pub(crate) fn check(self, found_name: &str, found_form: WorkflowForm) -> Result<(), Failure> {
+        self.definition.check(NameKind::Workflow, found_name)?;
+        match self.form.takes(found_form) {
+            true => Ok(()),
+            false => Err(run_of_another_definition(
+                NameKind::Workflow,
+                found_name,
+                "the run is a run of the other workflow form than the ref names",
+            )),
         }
     }
 }
@@ -119,14 +190,14 @@ pub(super) async fn workflow_detail(
     ctx: &ReadContext,
     call: CallName,
     run: WorkflowRunId,
-    expected: &ExpectedDefinition,
+    expected: ExpectedWorkflow<'_>,
 ) -> Result<WorkflowRunDetail, Failure> {
     let read = read_workflow_run(ctx.pool(), ctx.log(), run.uuid(), None, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
     match read {
         WorkflowReadOutcome::Found(detail) => {
-            expected.check(NameKind::Workflow, &detail.run.workflow_name)?;
+            expected.check(&detail.run.workflow_name, detail.run.form)?;
             Ok(detail)
         }
         WorkflowReadOutcome::Absent(reason) => {
@@ -164,28 +235,27 @@ pub(super) async fn check_task_definition(
 }
 
 /// Checks the definition of a workflow run before a read that gives no name.
-/// Reads nothing when the ref names no definition; otherwise reads the name
-/// of the definition of the run and no value of the run.
+/// Reads nothing when the call names neither a definition nor a form;
+/// otherwise reads the name and the form of the workflow of the run, and no
+/// value of the run.
 ///
 /// Errors: as [`check_task_definition`].
 pub(super) async fn check_workflow_definition(
     ctx: &ReadContext,
     call: CallName,
     run: WorkflowRunId,
-    expected: &ExpectedDefinition,
+    expected: ExpectedWorkflow<'_>,
 ) -> Result<(), Failure> {
-    match expected {
-        ExpectedDefinition::Any => Ok(()),
-        ExpectedDefinition::Named(_) => {
-            match read_workflow_run_definition(ctx.pool(), ctx.log(), run.uuid())
-                .await
-                .map_err(|error| read_failure(call, error))?
-            {
-                WorkflowReadOutcome::Found(found) => expected.check(NameKind::Workflow, &found),
-                WorkflowReadOutcome::Absent(reason) => {
-                    Err(workflow_absent_failure(reason, &run.uuid().to_string()))
-                }
-            }
+    if let (ExpectedDefinition::Any, ExpectedForm::Any) = (expected.definition, expected.form) {
+        return Ok(());
+    }
+    match read_workflow_run_definition(ctx.pool(), ctx.log(), run.uuid(), None)
+        .await
+        .map_err(|error| read_failure(call, error))?
+    {
+        WorkflowReadOutcome::Found(found) => expected.check(&found.workflow_name, found.form),
+        WorkflowReadOutcome::Absent(reason) => {
+            Err(workflow_absent_failure(reason, &run.uuid().to_string()))
         }
     }
 }
@@ -213,7 +283,7 @@ pub(crate) async fn check_task_run_target(
 
 /// Checks, before a command on a workflow run writes, that the run is a run
 /// of the definition that the ref of the call names. Reads nothing when the
-/// ref names no definition.
+/// ref names no definition: a command names no form.
 ///
 /// Errors: as [`check_task_run_target`].
 pub(crate) async fn check_workflow_run_target(
@@ -226,6 +296,10 @@ pub(crate) async fn check_workflow_run_target(
         ExpectedDefinition::Any => Ok(()),
         ExpectedDefinition::Named(_) => {
             let ctx = ReadContext::open(on, call)?;
+            let expected = ExpectedWorkflow {
+                definition: expected,
+                form: ExpectedForm::Any,
+            };
             check_workflow_definition(&ctx, call, run, expected).await
         }
     }

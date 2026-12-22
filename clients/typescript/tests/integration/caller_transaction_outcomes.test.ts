@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { inspect } from "node:util";
 
 import { Client } from "pg";
 
@@ -59,12 +60,37 @@ const FLOW = defineDurableFunction({
   signals: [PING],
 });
 
+/** One workflow in two versions: the first one fails, so its run can be rerun. */
+const REPORT_V1 = defineDurableFunction({
+  name: "txv10_report",
+  version: 1,
+  input: h.object({ tag: h.string() }),
+  output: h.object({ out: h.string() }),
+  errors: [BROKEN],
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+});
+
+const REPORT_V2 = defineDurableFunction({
+  name: "txv10_report",
+  version: 2,
+  input: h.object({ tag: h.string() }),
+  output: h.object({ out: h.string() }),
+  errors: [BROKEN],
+  execution: "SHARED_ASYNC",
+  deadline: Duration.minutes(5),
+});
+
 const DEFINITIONS = Definitions({
   tasks: [
     implement(WORK, async (_attempt, input) => ok({ done: input.label })),
     implement(FAILING, async () => err(BROKEN())),
   ],
-  workflows: [implement(FLOW, async (_ctx, input) => ok({ out: input.tag }))],
+  workflows: [
+    implement(FLOW, async (_ctx, input) => ok({ out: input.tag })),
+    implement(REPORT_V1, async () => err(BROKEN())),
+    implement(REPORT_V2, async (_ctx, input) => ok({ out: input.tag })),
+  ],
 });
 
 function unwrap<T>(result: { readonly kind: string; readonly value?: T }): T {
@@ -340,6 +366,47 @@ describe("app.inTransaction (v10)", () => {
       assert.deepEqual(kinds, ["SIGNAL_HELD", "SIGNAL_OR_START_HELD", "START_BATCH_HELD", "RERUN_HELD", "RERUN_ON_COMMIT"]);
     });
   });
+
+  // A program that has version 2 makes the ref of a stored run id with version 2, and the run keeps version 1.
+  for (const keyed of [false, true]) {
+    test(`${keyed ? "a keyed rerun" : "a rerun"} by a ref of a newer version is a run of the version of its source`, async () => {
+      await withRuntime(keyed ? "txv10_rerun_newer_keyed" : "txv10_rerun_newer", async (rt, pg) => {
+        const started = await rt.app.start(REPORT_V1, { tag: "r" });
+
+        assert.equal(started.kind, "STARTED");
+        unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+
+        const source = REPORT_V2.ref(started.run.id);
+
+        const done = await rt.app.inTransaction(pg, async (tx) =>
+          keyed
+            ? tx.rerunKeyed(source, { reason: "again", key: Once("txv10-newer", { keep: DAY_KEY_WINDOW }) })
+            : tx.rerun(source, { reason: "again" }),
+        );
+
+        assert.equal(done.kind, "COMMITTED", inspect(done));
+
+        const rerun = done.value;
+
+        assert.ok(rerun.kind === "RERUN_HELD" || rerun.kind === "RERUN_ON_COMMIT", inspect(rerun));
+        assert.deepEqual([rerun.run.workflowName, rerun.run.workflowVersion], ["txv10_report", 1]);
+        unwrap(await rt.runUntilIdle({ maxSteps: 200 }));
+
+        const state = await rt.app.state(rerun.run);
+
+        assert.equal(state.kind, "FOUND", inspect(state));
+        assert.deepEqual([state.value.workflowName, state.value.workflowVersion], ["txv10_report", 1]);
+
+        if (rerun.kind === "RERUN_HELD") {
+          const answer = await rt.app.callAnswer(rerun.call);
+
+          assert.equal(answer.kind, "RERUN", inspect(answer));
+          assert.equal(answer.run.id.toText(), rerun.run.id.toText());
+          assert.equal(answer.run.workflowVersion, 1);
+        }
+      });
+    });
+  }
 
   test("a call of a transaction on an unknown app database is refused, and the transaction rolls back", async () => {
     await withRuntime("txv10_outbox_unknown", async (rt, pg) => {

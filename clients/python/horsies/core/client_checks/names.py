@@ -4,6 +4,9 @@ The head name of a path (`t` in `t.time()`) resolves through the closure, the gl
 object. The path then becomes the qualified name of that object (`time.time`), so an alias or a `from` import does not
 hide a call. A name that the body binds itself (a parameter, an assignment, an import inside the body) is local and
 never matches. A head that does not resolve to a module, a class or a function keeps its text.
+
+Nothing here runs code of the app. A body reads the objects of the app when it runs. At the time of the check an object
+can be not ready (settings that are not loaded), and a read of it can have effects.
 """
 # pyright: reportPrivateUsage=false
 
@@ -12,9 +15,10 @@ from __future__ import annotations
 import ast
 import dataclasses
 import inspect
+import os
 import types
 from collections.abc import Callable, Mapping
-from typing import cast
+from typing import TypeIs, cast
 
 
 def dotted_name(node: ast.AST) -> str | None:
@@ -31,7 +35,8 @@ def dotted_name(node: ast.AST) -> str | None:
 
 
 def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
-    """The names that the body binds itself: parameters, stored names, imports, definitions, `except ... as` names."""
+    """The names that the body binds itself: parameters, stored names, imports, definitions, the captures of a `match`
+    and `except ... as` names. The own name of the function is none of them: its definition binds it outside the body."""
     bound: set[str] = set()
     for node in ast.walk(function_tree):
         match node:
@@ -42,6 +47,9 @@ def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 bound.update((alias.asname or alias.name).split('.')[0] for alias in aliases)
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+                if node is not function_tree:
+                    bound.add(name)
+            case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name) | ast.MatchMapping(rest=str() as name):
                 bound.add(name)
             case ast.ExceptHandler(name=str() as name):
                 bound.add(name)
@@ -70,8 +78,39 @@ def resolve_name(name: str, fn: Callable[..., object]) -> object:
     return None
 
 
+def is_of_type[Kind](value: object, kind: type[Kind]) -> TypeIs[Kind]:
+    """Whether the type of `value` is `kind` or a subclass of it.
+
+    `isinstance` also asks `value` for its `__class__`, and a lazy object of the app loads itself to answer.
+    """
+    return issubclass(type(value), kind)
+
+
+# SAFETY: the owner is an object of the app, of any kind; `getattr_static` reads it, and the checks below pick a module, a class or a slot.
+def _held_member(owner: object, name: str) -> object | None:
+    """What the module, the class or the object `owner` holds under `name`, or `None`.
+
+    It runs no property, no other descriptor and no `__getattr__`. A name that needs one of them to get its value is not
+    held. A method of an object is not held either: the class holds it.
+    """
+    member: object = inspect.getattr_static(owner, name, None)
+    if is_of_type(member, staticmethod):
+        return member.__func__
+    if is_of_type(owner, types.ModuleType) or is_of_type(owner, type):
+        return member
+    if is_of_type(member, types.MemberDescriptorType):
+        try:
+            return member.__get__(owner)
+        # kein-slop: ignore[no-swallowed-failure] -- Python reports an empty slot with this error: `None` is the named state "holds nothing"
+        except AttributeError:
+            return None
+    held_by_the_class = member is inspect.getattr_static(type(owner), name, None)
+    is_descriptor = inspect.getattr_static(type(member), '__get__', None) is not None
+    return None if held_by_the_class and is_descriptor else member
+
+
 def resolve_dotted_name(dotted: str | None, fn: Callable[..., object]) -> object | None:
-    """The object that a path means in `fn`, or `None`."""
+    """The object that a path means in `fn`, or `None` when no module, class or object on the path holds the next name."""
     if not dotted:
         return None
     parts = dotted.split('.')
@@ -79,8 +118,7 @@ def resolve_dotted_name(dotted: str | None, fn: Callable[..., object]) -> object
     for part in parts[1:]:
         if obj is None:
             return None
-        # kein-slop: ignore[no-dynamic-getattr] -- the path comes from the source of the checked function: each part names an attribute to follow
-        obj = getattr(obj, part, None)
+        obj = _held_member(obj, part)
     return obj
 
 
@@ -106,17 +144,43 @@ class UnresolvedPath:
 type CanonicalPath = LocalPath | ResolvedPath | UnresolvedPath
 
 
-# SAFETY: the value is what a name resolved to, of any kind; the isinstance checks below pick a module, a class or a routine and give `None` for the rest.
-def _qualified_head(head_object: object) -> str | None:
-    if isinstance(head_object, types.ModuleType):
-        return head_object.__name__
-    if isinstance(head_object, type) or inspect.isroutine(head_object):
-        module = getattr(head_object, '__module__', None)
-        qualname = getattr(head_object, '__qualname__', None)
-        if not isinstance(module, str) or not isinstance(qualname, str):
-            return None
-        return qualname if module == 'builtins' else f'{module}.{qualname}'
-    return None
+def _has_qualified_names(kind: type) -> bool:
+    """Whether the objects of `kind` have a qualified name: classes, methods and each kind of function, also those that
+    an extension module makes. An object of the app that only acts as a function has none."""
+    is_class_or_method = issubclass(kind, (type, types.MethodType, classmethod, staticmethod))
+    return is_class_or_method or any('__qualname__' in vars(entry) for entry in kind.__mro__)
+
+
+# SAFETY: the value is what a name resolved to, of any kind; the checks below pick a module, a class, a routine or the environment and give `None` for the rest.
+def own_name(value: object) -> str | None:
+    """The qualified name that an object has itself, or `None` for an object with no name.
+
+    It can differ from the path that a program writes: `os.listdir` is `posix.listdir`. A method of a C class names no
+    module, so its class gives one: `random.random` is `random.Random.random`. The environment of the process is an
+    object with no name; it goes by the one path that it has.
+    """
+    if is_of_type(value, types.ModuleType):
+        name = _held_member(value, '__name__')
+        return name if isinstance(name, str) else None
+    if value is os.environ:
+        return 'os.environ'
+    if os.supports_bytes_environ and value is os.environb:
+        return 'os.environb'
+    if not _has_qualified_names(type(value)):
+        return None
+    module = getattr(value, '__module__', None)
+    qualname = getattr(value, '__qualname__', None)
+    if module is None and is_of_type(value, types.ClassMethodDescriptorType):
+        return _name_in_class(value.__name__, value.__objclass__)
+    if module is None and is_of_type(value, types.BuiltinMethodType):
+        return _name_in_class(value.__name__, value.__self__ if is_of_type(value.__self__, type) else type(value.__self__))
+    if not isinstance(module, str) or not isinstance(qualname, str):
+        return None
+    return qualname if module == 'builtins' else f'{module}.{qualname}'
+
+
+def _name_in_class(name: str, owner: type) -> str:
+    return f'{owner.__module__}.{owner.__qualname__}.{name}'
 
 
 def canonical_path(dotted: str, function: Callable[..., object], local_names: frozenset[str]) -> CanonicalPath:
@@ -124,16 +188,20 @@ def canonical_path(dotted: str, function: Callable[..., object], local_names: fr
     head, _, rest = dotted.partition('.')
     if head in local_names:
         return LocalPath()
-    qualified_head = _qualified_head(resolve_name(head, function))
+    qualified_head = own_name(resolve_name(head, function))
     if qualified_head is None:
         return UnresolvedPath(dotted)
     return ResolvedPath(f'{qualified_head}.{rest}' if rest else qualified_head)
 
 
-def matching_text(path: CanonicalPath) -> str | None:
-    """The text to match against the floor lists, or `None` for a local name."""
-    match path:
+def names_of_path(dotted: str, function: Callable[..., object], local_names: frozenset[str]) -> tuple[str, ...]:
+    """The names of a written path for the floor lists: the path from its resolved head, and the own name of the object
+    at its end (`io.open` is `_io.open`). None for a path whose head the body binds."""
+    match canonical_path(dotted, function, local_names):
         case LocalPath():
-            return None
-        case ResolvedPath(text=text) | UnresolvedPath(text=text):
-            return text
+            return ()
+        case UnresolvedPath(text=text):
+            return (text,)
+        case ResolvedPath(text=text):
+            own = own_name(resolve_dotted_name(dotted, function))
+            return (text,) if own is None else (text, own)

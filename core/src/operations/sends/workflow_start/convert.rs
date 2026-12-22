@@ -130,8 +130,26 @@ fn key_conflict(site: &CallSite, item_index: usize, existing: Uuid, detail: &str
     }
 }
 
+/// The failure of a batch whose item `item_index` fails with `failure`: an
+/// argument of the item names the item; any other failure is the one of the
+/// batch.
+fn batch_item_failure(
+    site: &CallSite,
+    item_index: usize,
+    failure: Failure,
+    detail: &str,
+) -> Failure {
+    match failure {
+        Failure::Refused {
+            kind: RefusalKind::InvalidCall { code, field },
+            ..
+        } => item_invalid(site, item_index, code, field, detail),
+        of_batch @ (Failure::Refused { .. } | Failure::Defect(_)) => of_batch,
+    }
+}
+
 impl RefusalOf for WorkflowStartValidationError {
-    fn failure(self, _site: &CallSite) -> Failure {
+    fn failure(self, site: &CallSite) -> Failure {
         let detail = self.to_string();
         let detail = detail.as_str();
         match self {
@@ -197,6 +215,9 @@ impl RefusalOf for WorkflowStartValidationError {
             }
             Self::BatchTooLarge { .. } => deploy(DeployCode::BatchTooLarge, detail),
             Self::ValueCodecRefused { .. } => deploy(DeployCode::ValueCodecRefused, detail),
+            Self::BatchItemRefused { item_index, source } => {
+                batch_item_failure(site, item_index, source.failure(site), detail)
+            }
         }
     }
 }

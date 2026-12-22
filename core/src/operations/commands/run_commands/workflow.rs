@@ -262,7 +262,6 @@ impl CoreOperation for MoveWorkflowToVersion {
     const CALL: CallName = CallName::MoveWorkflowToVersion;
     const REFUSALS: &'static [RefusalCode] = workflow_refusals!(
         CommandNotAllowedInState,
-        VersionMoveOfGraphRun,
         VersionMoveChangesRunLimit,
         VersionMoveDropsBufferedSignal
     );
@@ -317,7 +316,6 @@ impl CoreOperation for MoveWorkflowToVersion {
 impl RunCommand for MoveWorkflowToVersion {
     const NO_WAIT_REFUSALS: &'static [RefusalCode] = workflow_refusals_no_wait!(
         CommandNotAllowedInState,
-        VersionMoveOfGraphRun,
         VersionMoveChangesRunLimit,
         VersionMoveDropsBufferedSignal
     );
@@ -343,8 +341,7 @@ impl sealed::Sealed for RequestWorkflowEnd {}
 
 impl CoreOperation for RequestWorkflowEnd {
     const CALL: CallName = CallName::RequestWorkflowEnd;
-    const REFUSALS: &'static [RefusalCode] =
-        workflow_refusals!(CommandNotAllowedInState, GraphRunRefusesEndRequest);
+    const REFUSALS: &'static [RefusalCode] = workflow_refusals!(CommandNotAllowedInState);
     type Answer = EndRequestRecorded;
 
     fn target(&self) -> SubjectTarget {
@@ -372,7 +369,7 @@ impl CoreOperation for RequestWorkflowEnd {
 
 impl RunCommand for RequestWorkflowEnd {
     const NO_WAIT_REFUSALS: &'static [RefusalCode] =
-        workflow_refusals_no_wait!(CommandNotAllowedInState, GraphRunRefusesEndRequest);
+        workflow_refusals_no_wait!(CommandNotAllowedInState);
 }
 
 impl RequestWorkflowEnd {

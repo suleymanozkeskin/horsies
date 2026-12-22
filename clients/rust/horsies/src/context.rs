@@ -29,7 +29,6 @@ use crate::outcomes::{
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
-use crate::registry::CallSpecs;
 use crate::runs::{
     AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
     RunEndKind, RunOutcome, RunRef, RunningSteps, Seen, StepEndKind, StopCause, StopRequested,
@@ -67,22 +66,33 @@ fn retention_class_not_given(call: &str) -> ! {
     )
 }
 
+/// The numbers of the output of one attempt.
+#[derive(Debug)]
+struct OutputNumbers {
+    /// The number of the next chunk.
+    next: i32,
+    /// The chunk of `next`, whose write the body dropped before its answer came: it may be stored or not.
+    unanswered: Option<horsies_core::operations::attempts::OutputChunk>,
+}
+
 /// The live output of one attempt: an ordered history of byte chunks (at most 65,536 bytes per chunk). Chunk
 /// numbers start again at 1 in every attempt. A write gives no outcome: horsies records a failed write (a lost claim,
 /// the output bound, an inline step), and the attempt goes on.
+///
+/// Writes that run at once are stored one after the other, in the order in which they started. A write that the body
+/// drops before it ends may be stored or not; the next write stores it first.
 #[derive(Debug, Clone)]
 pub struct OutputWriter {
     handle: crate::link::HeldAttempt,
     progress_run: ProgressRun,
-    next_seq: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    numbers: std::sync::Arc<tokio::sync::Mutex<OutputNumbers>>,
 }
 
 impl OutputWriter {
     /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
     /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
-        use horsies_core::operations::attempts::{OutputChunk, OutputSeq, WriteOutput};
-        use std::sync::atomic::Ordering;
+        use horsies_core::operations::attempts::OutputChunk;
 
         let run = match self.progress_run {
             ProgressRun::Claimed(run) => run,
@@ -97,18 +107,42 @@ impl OutputWriter {
                 format!("the chunk is refused: {refused}"),
             ),
         };
-        let seq_number = self.next_seq.load(Ordering::Acquire);
-        let seq = match OutputSeq::new(seq_number) {
+        let mut numbers = self.numbers.lock().await;
+        if let Some(earlier) = numbers.unanswered.clone() {
+            self.store_next(run, &mut numbers, earlier).await;
+        }
+        self.store_next(run, &mut numbers, chunk).await;
+    }
+}
+
+// The part of the writer that has no blocking form. It sits in a second block so that the generator of the blocking
+// forms (`scripts/gen_blocking.py`), which copies the first block, does not copy it.
+impl OutputWriter {
+    /// Stores `chunk` under the next number and moves the number on. A chunk that is stored under this number already
+    /// (the body dropped its first write) is not stored twice.
+    async fn store_next(
+        &self,
+        run: horsies_core::operations::attempts::AttemptRun,
+        numbers: &mut OutputNumbers,
+        chunk: horsies_core::operations::attempts::OutputChunk,
+    ) {
+        use horsies_core::operations::attempts::{OutputSeq, WriteOutput};
+
+        let seq = match OutputSeq::new(numbers.next) {
             Ok(seq) => seq,
             Err(refused) => crate::link::defect(
                 "OutputWriter::write".to_owned(),
                 format!("the chunk number is refused: {refused}"),
             ),
         };
+        numbers.unanswered = Some(chunk.clone());
         match self.handle.run_own(WriteOutput { run, seq, chunk }).await {
-            Ok(()) => self
-                .next_seq
-                .store(seq_number.saturating_add(1), Ordering::Release),
+            Ok(()) => {
+                *numbers = OutputNumbers {
+                    next: numbers.next.saturating_add(1),
+                    unanswered: None,
+                };
+            }
             Err(refused) => crate::link::defect(
                 "OutputWriter::write".to_owned(),
                 format!("the core refused the write as an invalid call: {refused:?}"),
@@ -310,6 +344,27 @@ struct AttemptFacts {
     progress_run: ProgressRun,
 }
 
+/// Where an attempt reads its stop request.
+#[derive(Debug)]
+enum StopSource {
+    /// The stop signal of the run of the attempt. The attempt holds it, so the work that the body starts (a spawned
+    /// task, a thread) reads the same stop request as the body.
+    OfRun(horsies_core::host::RunCancelSignal),
+    /// The attempt is of no run that a stop reaches: the stand-in of a queued task in the test runtime.
+    NoStop,
+}
+
+impl StopSource {
+    /// The stop signal of the run whose body runs on this task or thread. The stand-in of a task in an inline step runs
+    /// in the scope of its step, so it sees the stop of the step.
+    fn of_current_scope() -> StopSource {
+        match horsies_core::host::run_cancel_signal() {
+            Ok(signal) => StopSource::OfRun(signal),
+            Err(horsies_core::host::RunSignalRefused::NotInARun) => StopSource::NoStop,
+        }
+    }
+}
+
 /// One attempt of a task run, as its `async fn` body sees it.
 #[derive(Debug)]
 pub struct Attempt {
@@ -317,6 +372,7 @@ pub struct Attempt {
     output: OutputWriter,
     app: NoWaitApp,
     facts: AttemptFacts,
+    stop: StopSource,
 }
 
 /// The origin of a task attempt, as the client names it.
@@ -412,9 +468,14 @@ impl Attempt {
     pub fn root_origin(&self) -> &Origin {
         &self.facts.root_origin
     }
-    /// The stop request that reached the attempt, or none.
+    /// The stop request that reached the attempt, or none. The work that the body starts (a spawned task, a thread)
+    /// reads the same answer as the body.
     pub fn stop_request(&self) -> StopRequestAnswer {
-        match horsies_core::host::run_stop_request() {
+        let request = match &self.stop {
+            StopSource::OfRun(signal) => signal.stop_request(),
+            StopSource::NoStop => horsies_core::host::RunStopRequest::NotInARun,
+        };
+        match request {
             horsies_core::host::RunStopRequest::Requested {
                 cause,
                 requested_at,
@@ -446,7 +507,7 @@ impl Attempt {
                 format!("the value name is refused: {refused}"),
             ),
         };
-        let encoded = match serde_json::to_vec(&current) {
+        let encoded = match crate::json_values::json_bytes_of(&current) {
             Ok(encoded) => encoded,
             Err(cause) => crate::link::defect(
                 "Attempt::publish".to_owned(),
@@ -502,15 +563,12 @@ impl Attempt {
             .await
         {
             Ok(PublishedRead::NotPublishedYet) => Ok(PublishedAnswer::NotPublishedYet),
-            Ok(PublishedRead::Value(bytes)) => {
-                match serde_json::from_slice::<V>(bytes.as_bytes()) {
-                    Ok(decoded) => Ok(PublishedAnswer::Published(decoded)),
-                    Err(cause) => crate::link::defect(
-                        "Attempt::read_published".to_owned(),
-                        format!("a stored published value does not read as its type: {cause}"),
-                    ),
-                }
-            }
+            Ok(PublishedRead::Value(bytes)) => crate::reads::decoded(
+                CallName::ReadPublished,
+                RunId::Task(self.facts.run.clone()),
+                bytes.as_bytes(),
+            )
+            .map(PublishedAnswer::Published),
             Err(refusal) => Err(crate::refusal_map::refusal_of(refusal)),
         }
     }
@@ -521,12 +579,16 @@ impl Attempt {
         handle: crate::link::HeldAttempt,
         specs: std::sync::Arc<crate::registry::CallSpecs>,
         facts: AttemptFacts,
+        stop: StopSource,
     ) -> Attempt {
         Attempt {
             output: OutputWriter {
                 handle: handle.clone(),
                 progress_run: facts.progress_run,
-                next_seq: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(1)),
+                numbers: std::sync::Arc::new(tokio::sync::Mutex::new(OutputNumbers {
+                    next: 1,
+                    unanswered: None,
+                })),
             },
             app: NoWaitApp {
                 runner: crate::link::CallRunner::attempt(handle.clone()),
@@ -534,6 +596,7 @@ impl Attempt {
             },
             handle,
             facts,
+            stop,
         }
     }
 
@@ -610,7 +673,12 @@ impl Attempt {
                 ),
             ),
         };
-        Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
+        Attempt::from_parts(
+            crate::link::HeldAttempt(handle),
+            specs,
+            facts,
+            StopSource::of_current_scope(),
+        )
     }
 
     /// The attempt of a stand-in body of the test runtime: the facts are the ones of the run that the test runtime
@@ -637,7 +705,11 @@ impl Attempt {
                 ))),
                 ProgressRun::InlineStep,
             ),
-            _ => {
+            horsies_core::client::HeldFence::Here(
+                horsies_core::operations::CallOrigin::App
+                | horsies_core::operations::CallOrigin::Attempt(_),
+            )
+            | horsies_core::client::HeldFence::InWorkerParent => {
                 let retention_class = match RetentionClassId::new(view.retention_class_id) {
                     Ok(retention_class) => retention_class,
                     Err(refused) => crate::link::defect(
@@ -660,14 +732,19 @@ impl Attempt {
         let facts = AttemptFacts {
             run: TaskRunId::of_core(core_run),
             number,
-            fencing_token: u64::from(number),
+            fencing_token: view.fencing_token().value(),
             operation_key: view.operation_key.to_string(),
             worker,
             root_origin: root_origin_of(&view.root_origin),
             origin: attempt_origin_of(&view.origin),
             progress_run,
         };
-        Attempt::from_parts(crate::link::HeldAttempt(handle), specs, facts)
+        Attempt::from_parts(
+            crate::link::HeldAttempt(handle),
+            specs,
+            facts,
+            StopSource::of_current_scope(),
+        )
     }
 }
 
@@ -785,7 +862,14 @@ impl<A: 'static> WaitMember<A> {
                 WaitAllAnswer::EarlyEndRequest { requested, .. },
             ) => Ok(self.unerased(decode(requested))),
             (_, WaitAllAnswer::TimeReached { reached_at }) => Err(TimeReached { reached_at }),
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitAllAnswer::AllEnded { .. }
+                | WaitAllAnswer::EarlySignal { .. }
+                | WaitAllAnswer::EarlyEndRequest { .. }),
+            ) => crate::link::defect(
                 "wait_all_or_signal".to_owned(),
                 format!("the answer {other:?} does not fit the early member"),
             ),
@@ -807,7 +891,7 @@ impl WaitMember<EndRequested> {
 }
 
 fn decode_signal<P: Value, R>(signal: ReceivedSignal) -> SignalReceived<P, R> {
-    match serde_json::from_slice::<P>(&signal.payload) {
+    match crate::json_values::value_of_json::<P>(&signal.payload) {
         Ok(payload) => SignalReceived::of_core(payload, signal),
         Err(cause) => crate::link::unreadable_record(
             horsies_core::host::UnreadableRecord::WaitAnswer,
@@ -821,6 +905,16 @@ fn decode_pending_list<P: WaitAllMember>(
     pending: &[P],
     members: Vec<WaitAllMemberAnswer>,
 ) -> Vec<P::Answer> {
+    if members.len() != pending.len() {
+        crate::link::defect(
+            "wait_all_list".to_owned(),
+            format!(
+                "the core answered {} members, and the wait has {}",
+                members.len(),
+                pending.len()
+            ),
+        );
+    }
     pending
         .iter()
         .zip(members)
@@ -833,31 +927,26 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     answer: WaitFirstAnswer,
     codec: &dyn CoreValueCodec,
 ) -> FirstOfList<M::Answer> {
-    match answer {
+    let member = match &answer {
+        WaitFirstAnswer::StepEnded { member, .. }
+        | WaitFirstAnswer::SignalReceived { member, .. }
+        | WaitFirstAnswer::EndRequested { member, .. }
+        | WaitFirstAnswer::Changed { member, .. } => *member,
         WaitFirstAnswer::TimeReached { reached_at } => {
-            FirstOfList::TimeReached(TimeReached { reached_at })
-        }
-        other => {
-            let member = match &other {
-                WaitFirstAnswer::StepEnded { member, .. }
-                | WaitFirstAnswer::SignalReceived { member, .. }
-                | WaitFirstAnswer::EndRequested { member, .. }
-                | WaitFirstAnswer::Changed { member, .. } => *member,
-                WaitFirstAnswer::TimeReached { .. } => unreachable!("matched above"),
-            };
-            let chosen = members.get(member).unwrap_or_else(|| {
-                crate::link::defect(
-                    "wait_first_list".to_owned(),
-                    format!(
-                        "the member {member} that came first is outside the members of the wait"
-                    ),
-                )
+            return FirstOfList::TimeReached(TimeReached {
+                reached_at: *reached_at,
             });
-            FirstOfList::First {
-                member,
-                answer: chosen.decode_first(other, codec),
-            }
         }
+    };
+    let chosen = members.get(member).unwrap_or_else(|| {
+        crate::link::defect(
+            "wait_first_list".to_owned(),
+            format!("the member {member} that came first is outside the members of the wait"),
+        )
+    });
+    FirstOfList::First {
+        member,
+        answer: chosen.decode_first(answer, codec),
     }
 }
 
@@ -939,11 +1028,7 @@ pub(crate) mod ops {
 
     pub trait AnyWaitMemberOps {
         type MemberAnswer;
-        fn to_wait_member_wire(
-            &self,
-            call: CallName,
-            specs: &CallSpecs,
-        ) -> Result<WaitMemberWire, InvalidCall>;
+        fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall>;
         fn decode_first(
             &self,
             answer: WaitFirstAnswer,
@@ -959,11 +1044,7 @@ pub(crate) mod ops {
     pub trait WaitFirstMembersOps {
         type FirstAnswer;
         type AllTupleAnswers;
-        fn to_wait_wires(
-            &self,
-            call: CallName,
-            specs: &CallSpecs,
-        ) -> Result<Vec<WaitMemberWire>, InvalidCall>;
+        fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall>;
         fn decode_wait_first(
             &self,
             answer: WaitFirstAnswer,
@@ -1000,12 +1081,8 @@ impl<A> Sealed for WaitMember<A> {}
 impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
     type MemberAnswer = A;
 
-    fn to_wait_member_wire(
-        &self,
-        call: CallName,
-        specs: &CallSpecs,
-    ) -> Result<WaitMemberWire, InvalidCall> {
-        durable_calls::wait_member_wire_of(call, specs, &self.kind)
+    fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall> {
+        durable_calls::wait_member_wire_of(call, &self.kind)
     }
 
     fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
@@ -1020,7 +1097,16 @@ impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
             (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => {
                 self.unerased(decode(&self.kind, answer, codec))
             }
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitFirstAnswer::StepEnded { .. }
+                | WaitFirstAnswer::SignalReceived { .. }
+                | WaitFirstAnswer::EndRequested { .. }
+                | WaitFirstAnswer::Changed { .. }
+                | WaitFirstAnswer::TimeReached { .. }),
+            ) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("the answer {other:?} does not fit the kind of the member that came first"),
             ),
@@ -1032,7 +1118,12 @@ impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
             (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => {
                 self.unerased(decode(&self.kind, answer, codec))
             }
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitAllMemberAnswer::Step(_) | WaitAllMemberAnswer::Change(_)),
+            ) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!(
                     "a signal or end request member has no answer in a wait for all members: {other:?}"
@@ -1049,18 +1140,17 @@ impl<A> Sealed for Pending<A> {}
 impl<A> ops::AnyWaitMemberOps for Pending<A> {
     type MemberAnswer = A;
 
-    fn to_wait_member_wire(
-        &self,
-        _call: CallName,
-        _specs: &CallSpecs,
-    ) -> Result<WaitMemberWire, InvalidCall> {
+    fn to_wait_member_wire(&self, _call: CallName) -> Result<WaitMemberWire, InvalidCall> {
         Ok(durable_calls::pending_handle_wire(self))
     }
 
     fn decode_first(&self, answer: WaitFirstAnswer, _codec: &dyn CoreValueCodec) -> A {
         match answer {
             WaitFirstAnswer::StepEnded { outcome, .. } => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ (WaitFirstAnswer::SignalReceived { .. }
+            | WaitFirstAnswer::EndRequested { .. }
+            | WaitFirstAnswer::Changed { .. }
+            | WaitFirstAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1070,7 +1160,7 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
     fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
         match answer {
             WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ WaitAllMemberAnswer::Change(_) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1085,12 +1175,8 @@ impl<A, R> Sealed for ChildPending<A, R> {}
 impl<A, R> ops::AnyWaitMemberOps for ChildPending<A, R> {
     type MemberAnswer = A;
 
-    fn to_wait_member_wire(
-        &self,
-        call: CallName,
-        specs: &CallSpecs,
-    ) -> Result<WaitMemberWire, InvalidCall> {
-        ops::AnyWaitMemberOps::to_wait_member_wire(&self.pending, call, specs)
+    fn to_wait_member_wire(&self, call: CallName) -> Result<WaitMemberWire, InvalidCall> {
+        ops::AnyWaitMemberOps::to_wait_member_wire(&self.pending, call)
     }
 
     fn decode_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> A {
@@ -1119,7 +1205,7 @@ impl<A> ops::WaitAllPendingOps for Pending<A> {
     fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
         match answer {
             WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ WaitAllMemberAnswer::Change(_) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1255,7 +1341,8 @@ where
             (Self::RunEndedValueTooLarge(left), Self::RunEndedValueTooLarge(right)) => {
                 left == right
             }
-            _ => false,
+            (Self::Ended(_), Self::RunEndedValueTooLarge(_))
+            | (Self::RunEndedValueTooLarge(_), Self::Ended(_)) => false,
         }
     }
 }
@@ -1504,29 +1591,26 @@ macro_rules! first_of {
             type FirstAnswer = $name<$($param::Answer),+>;
             type AllTupleAnswers = ($($param::Answer,)+);
 
-            fn to_wait_wires(&self, call: CallName, specs: &CallSpecs) -> Result<Vec<WaitMemberWire>, InvalidCall> {
-                Ok(vec![$(self.$idx.to_wait_member_wire(call, specs)?,)+])
+            fn to_wait_wires(&self, call: CallName) -> Result<Vec<WaitMemberWire>, InvalidCall> {
+                Ok(vec![$(self.$idx.to_wait_member_wire(call)?,)+])
             }
 
             fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer {
-                match answer {
-                    WaitFirstAnswer::TimeReached { reached_at } => $name::TimeReached(TimeReached { reached_at }),
-                    other => {
-                        let member = match &other {
-                            WaitFirstAnswer::StepEnded { member, .. }
-                            | WaitFirstAnswer::SignalReceived { member, .. }
-                            | WaitFirstAnswer::EndRequested { member, .. }
-                            | WaitFirstAnswer::Changed { member, .. } => *member,
-                            WaitFirstAnswer::TimeReached { .. } => unreachable!("matched above"),
-                        };
-                        match member {
-                            $($idx => $name::$variant(self.$idx.decode_first(other, codec)),)+
-                            out_of_range => crate::link::defect(
-                                "wait_first".to_owned(),
-                                format!("the member {out_of_range} that came first is outside the members of the wait"),
-                            ),
-                        }
+                let member = match &answer {
+                    WaitFirstAnswer::StepEnded { member, .. }
+                    | WaitFirstAnswer::SignalReceived { member, .. }
+                    | WaitFirstAnswer::EndRequested { member, .. }
+                    | WaitFirstAnswer::Changed { member, .. } => *member,
+                    WaitFirstAnswer::TimeReached { reached_at } => {
+                        return $name::TimeReached(TimeReached { reached_at: *reached_at });
                     }
+                };
+                match member {
+                    $($idx => $name::$variant(self.$idx.decode_first(answer, codec)),)+
+                    out_of_range => crate::link::defect(
+                        "wait_first".to_owned(),
+                        format!("the member {out_of_range} that came first is outside the members of the wait"),
+                    ),
                 }
             }
 
@@ -2090,8 +2174,8 @@ impl WorkflowContext {
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
         crate::recorded_calls::published(&self.inner, run, value).await
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
-    /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
+    /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
+    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         durable_calls::publish(&self.inner, value, current).await;
     }
@@ -2108,7 +2192,7 @@ impl WorkflowContext {
         until: impl TimeBound,
     ) -> M::Answer {
         let wires = members
-            .to_wait_wires(CallName::Wait, &self.inner.specs)
+            .to_wait_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let answer = durable_calls::run_wait_first(
             &self.inner,
@@ -2116,7 +2200,9 @@ impl WorkflowContext {
             crate::sealed::BoundSource::to_bound(&until),
         )
         .await;
-        members.decode_wait_first(answer, self.inner.codec.as_ref())
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| members.decode_wait_first(answer, codec))
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
     /// instant). A wait never stops work: the other members stay as they are.
@@ -2127,7 +2213,7 @@ impl WorkflowContext {
     ) -> FirstOfList<M::Answer> {
         let wires = members
             .iter()
-            .map(|member| member.to_wait_member_wire(CallName::Wait, &self.inner.specs))
+            .map(|member| member.to_wait_member_wire(CallName::Wait))
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let answer = durable_calls::run_wait_first(
@@ -2136,18 +2222,23 @@ impl WorkflowContext {
             crate::sealed::BoundSource::to_bound(&until),
         )
         .await;
-        decode_wait_first_list(&members, answer, self.inner.codec.as_ref())
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| decode_wait_first_list(&members, answer, codec))
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
         let wires = pending.to_pending_wires();
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => pending.decode_pending_tuple(members),
-            other => crate::link::defect(
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("an unbounded wait_all got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// Waits for every member (1 to 8), or stops at `until`. Never stops the other work.
     pub async fn wait_all_until<M: WaitFirstMembers>(
@@ -2156,21 +2247,25 @@ impl WorkflowContext {
         until: impl TimeBound,
     ) -> FirstOf1<M::AllAnswers> {
         let wires = members
-            .to_wait_wires(CallName::Wait, &self.inner.specs)
+            .to_wait_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf1::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+                FirstOf1::First(members.decode_wait_all_tuple(answers, codec))
             }
             WaitAllAnswer::TimeReached { reached_at } => {
                 FirstOf1::TimeReached(TimeReached { reached_at })
             }
-            other => crate::link::defect(
-                "wait_all_until".to_owned(),
-                format!("wait_all_until got the answer {other:?}"),
-            ),
-        }
+            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
+                crate::link::defect(
+                    "wait_all_until".to_owned(),
+                    format!("wait_all_until got the answer {other:?}"),
+                )
+            }
+        })
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
     /// passes.
@@ -2181,34 +2276,43 @@ impl WorkflowContext {
         until: impl TimeBound,
     ) -> FirstOf2<M::AllAnswers, S> {
         let wires = members
-            .to_wait_wires(CallName::Wait, &self.inner.specs)
+            .to_wait_wires(CallName::Wait)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await {
+        let answer =
+            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members: answers } => {
-                FirstOf2::First(members.decode_wait_all_tuple(answers, self.inner.codec.as_ref()))
+                FirstOf2::First(members.decode_wait_all_tuple(answers, codec))
             }
-            other => match early.decode_early(other) {
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },
-        }
+        })
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
+    #[must_use = "each member of the list ended with its own outcome"]
     pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         let wires = pending
             .iter()
             .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
-            other => crate::link::defect(
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_all_list".to_owned(),
                 format!("an unbounded wait_all_list got the answer {other:?}"),
             ),
-        }
+        })
     }
     /// As `wait_all_list`, bounded by `until`.
     pub async fn wait_all_list_until<P: WaitAllMember>(
@@ -2221,18 +2325,21 @@ impl WorkflowContext {
             .map(ops::WaitAllPendingOps::pending_wire)
             .collect();
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await {
+        let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), Some(bound)).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => {
                 FirstOf1::First(decode_pending_list(&pending, members))
             }
             WaitAllAnswer::TimeReached { reached_at } => {
                 FirstOf1::TimeReached(TimeReached { reached_at })
             }
-            other => crate::link::defect(
-                "wait_all_list_until".to_owned(),
-                format!("wait_all_list_until got the answer {other:?}"),
-            ),
-        }
+            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
+                crate::link::defect(
+                    "wait_all_list_until".to_owned(),
+                    format!("wait_all_list_until got the answer {other:?}"),
+                )
+            }
+        })
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
     pub async fn wait_all_list_or_signal<P: WaitAllMember, S: 'static>(
@@ -2248,15 +2355,19 @@ impl WorkflowContext {
         let early_wire = durable_calls::early_signal_wire_of(CallName::Wait, &early.kind)
             .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
         let bound = crate::sealed::BoundSource::to_bound(&until);
-        match durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await {
+        let answer =
+            durable_calls::run_wait_all(&self.inner, wires, vec![early_wire], Some(bound)).await;
+        self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => {
                 FirstOf2::First(decode_pending_list(&pending, members))
             }
-            other => match early.decode_early(other) {
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },
-        }
+        })
     }
     /// Asks the open steps (`StoppedByWorkflowCode`) and child runs (`CancelledByParent`) to stop. An item that ended
     /// keeps its outcome. 1 to 8 members.

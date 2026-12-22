@@ -37,7 +37,7 @@ from horsies import HorsiesDefect
 from horsies._catalog import events as ev
 from horsies._catalog.catalog import QuarantineReason, WorkflowRunStateCode
 from horsies._outcomes import NotCompleted
-from horsies._reasons import SystemFailure
+from horsies._reasons import SystemFailure, WorkflowFailureCause
 from horsies._runs import EncodedError
 from horsies._outcomes import Err, Ok
 from horsies.core.codec import (
@@ -382,7 +382,13 @@ def test_step_end_envelope_code_message_and_data_decode(vector: Row) -> None:
         assert isinstance(outcome, EncodedError)
         assert outcome.code == code
         return
-    outcome = _unwrap(decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT))
+    decoded = decode_error_outcome(code, message, data, {}, ended_at=ENDED_AT)
+    if code == WorkflowFailureCause.END_JOIN_NOT_MET.value:
+        # An unmet end join reads the members from its stored detail (`EndJoinNotMetDetail` of the core). Data of another
+        # form, as in this vector, does not fit.
+        assert isinstance(decoded, Err), decoded
+        return
+    outcome = _unwrap(decoded)
     assert isinstance(outcome, NotCompleted), f'{code}: decoded {outcome!r}'
     reason = cast('Any', outcome).reason  # SAFETY: the decode gives a `NotCompleted` whose reason class has a `code` and, for a system failure, a `detail`; the assertions below read them
     assert reason.code.value == code, f'the client reads the code {code} as {reason.code!r}'

@@ -16,7 +16,7 @@ The package installs one command, `horsies`. It has five commands and the flag `
 | `horsies check <app> [--live]` | Checks the definitions of an app. With `--live`, it also checks the database. |
 | `horsies installation reset <app> --current <uuid>` | Gives a restored copy of a database a new installation id. |
 | `horsies skills install --target DIR [--force]` | Copies the packaged skill folder to `DIR/horsies/`. `--force` replaces a copy that differs. |
-| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. |
+| `horsies get-docs [--output DIR] [--ref main]` | Fetches the docs of the installed version. The default output is `.horsies-docs`. `--ref main` takes the docs of the `main` branch. It writes into a new or empty folder, or replaces a copy that it made before. It refuses each other folder and changes nothing there. |
 | `horsies --version` | Prints the version. |
 
 `skills install` and `get-docs` exit with 0 on success and 1 on any failure.
@@ -29,7 +29,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
 
 ## `horsies worker`
 
@@ -37,7 +37,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 horsies worker app:app
 ```
 
-The command sets the variable `HORSIES_APP_LOCATOR` to the locator. The child processes of the worker read it and import the same app. Then it runs `app.serve()`:
+The command gives the locator to each child process of the worker on its command line, and the child imports the same app. Then it runs `app.serve()`:
 
 1. The worker installs the schema if the database has none, and registers the definitions and the schedules.
 2. It starts its child processes and the scheduler, if the app has one.
@@ -64,6 +64,8 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | 6 | `MODULE_IMPORT_FAILED` | The import of the app failed. | `APP_IMPORT_RAISED: <cause>` on stderr. |
 | 64 | `USAGE_INVALID` | The arguments are wrong. | The reason on stderr. |
 
+A panic in a background thread of the core is a defect of horsies. The process then writes one line on stderr and ends with the signal `SIGABRT`, not with a code of this table.
+
 An example of exit 3:
 
 ```text
@@ -81,9 +83,9 @@ A child process of a worker exits with a code that the worker reads to name how 
 | 71 | The parent worker is gone. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
-| 74 | After a stop frame, executor threads were still running when the child left. |
+| 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |
 | 75 | The child start failed, after a report that names the cause. |
-| 76 | A child that the preload process forked did not reparent to the worker. |
+| 76 | A child that the preload process forked did not reparent to the worker. No worker of this version starts a preload process: each child is a new process that imports the app, so no child gives this code. |
 | 78 | The worker speaks another protocol version. The worker and its children come from different builds. |
 | 80 | The core of the child stopped. |
 | 81 | A shared thread child exceeded its memory limit and exited itself. |

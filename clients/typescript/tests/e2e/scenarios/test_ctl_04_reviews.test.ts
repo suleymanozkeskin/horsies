@@ -4,7 +4,6 @@
 // and a hook run cancelled before any worker claims it.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
@@ -26,12 +25,6 @@ import {
 
 const CASE = "R1";
 const OPERATOR_CANCEL: H.CancelCause = "TASK_RUN_CANCELLED_BY_OPERATOR";
-
-/** The text of the WARNING record of a call that a child process made for a run that its worker no longer holds. */
-const CALL_OF_AN_UNHELD_RUN = "a relayed call for a run that the worker does not hold; nothing ran";
-
-/** The horsies calls of the abandoned body after its attempt ended: a publish, an output chunk and a send. */
-const LATE_CALLS = 3;
 
 function reasonKind(reason: unknown): string {
   return (reason as { readonly kind: string }).kind;
@@ -411,15 +404,16 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         const cancelled = await app.cancel(run, { scope: "STOP_IF_RUNNING", reason: "abandon shared async body" });
 
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
-        await waitCancelled(app, run, "abandoned_writer");
-        const doneBeforeTheGate = await ledger.bodyStarts(url, "abandoned_late_done");
-
         // guarantee: X12
-        assert.deepEqual(doneBeforeTheGate, [], "the body ended with its run: it was not abandoned");
-
-        // Now let the abandoned promise resume on the still-living shared child and perform late writes.
+        // The body goes on after its grace and keeps its seat, so its child process is replaced at `maxDrainTime`: the
+        // run ends when the child is gone, and nothing of the body can write after that.
+        await waitCancelled(app, run, "abandoned_writer");
         await ledger.openGate(url, `abandoned_writer:${label}`);
-        await helpers.waitBodyKeys(url, "abandoned_late_done", new Set([label]));
+        await ledger.openGate(url, "score:NEIGHBOUR");
+
+        if (neighbourSent.kind === "SENT") {
+          await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
+        }
 
         assert.deepEqual(
           await app.published(run, ABANDONED_PUB),
@@ -429,33 +423,13 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         const output = await app.waitOutput(run, { maxWait: H.Duration.milliseconds(500) });
 
         assert.equal(output.kind, "OUTPUT_DONE", `an abandoned body wrote output: ${JSON.stringify(output)}`);
-        const lateSends = (await ledger.bodyStarts(url, "score")).filter((start) => start.key === `${label}-late-send`);
+        const starts = await ledger.bodyStarts(url);
+        const lateSends = starts.filter((start) => start.body === "score" && start.key === `${label}-late-send`);
 
         assert.deepEqual(lateSends, [], `an abandoned body started a sent task: ${JSON.stringify(lateSends)}`);
-        const seenStarts = (await ledger.bodyStarts(url)).map((start) => start.body);
+        const late = starts.filter((start) => start.body.startsWith("abandoned_") && start.body !== "abandoned_writer");
 
-        // Each late call reached the worker and was refused there: no call failed earlier, in the body itself.
-        await harness.waitUntil(
-          async () => {
-            const refused = readFileSync(worker.logPath, "utf8")
-              .split(/\r?\n/u)
-              .filter((line) => line.includes(CALL_OF_AN_UNHELD_RUN));
-
-            return refused.length === LATE_CALLS ? refused : undefined;
-          },
-          { bound: harness.STEP_BOUND, what: "one refusal in the worker log for each late call of the abandoned body" },
-        );
-        assert.ok(
-          seenStarts.includes("abandoned_send_NOT_SENT")
-          || seenStarts.some((body) => body.startsWith("abandoned_send_err_")),
-          `expected the abandoned body's late send to fail or be refused: ${JSON.stringify(seenStarts)}`,
-        );
-
-        await ledger.openGate(url, "score:NEIGHBOUR");
-
-        if (neighbourSent.kind === "SENT") {
-          await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
-        }
+        assert.deepEqual(late, [], `an abandoned body went on after the end of its run: ${JSON.stringify(late)}`);
       });
     });
   }, 180_000);

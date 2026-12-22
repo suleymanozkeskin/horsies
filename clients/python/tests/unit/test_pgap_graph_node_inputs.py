@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
+import pydantic
 import pytest
 
 import horsies
@@ -63,6 +64,24 @@ async def _wire_task(attempt: horsies.AsyncAttempt, value: Wire) -> horsies.Task
     retention=horsies.Retention.days(7),
 )
 async def _basket_task(attempt: horsies.AsyncAttempt, value: Basket) -> horsies.TaskResult[int]:
+    _ = (attempt, value)
+    return horsies.Ok(1)
+
+
+class OpenNote(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(extra='allow')
+    label: str
+
+
+@horsies.task(
+    'pgap_open',
+    execution=horsies.Execution.SHARED,
+    timeout=datetime.timedelta(seconds=10),
+    cancel_grace=datetime.timedelta(seconds=1),
+    retry=horsies.Retry.none(),
+    retention=horsies.Retention.days(7),
+)
+async def _open_task(attempt: horsies.AsyncAttempt, value: OpenNote) -> horsies.TaskResult[int]:
     _ = (attempt, value)
     return horsies.Ok(1)
 
@@ -162,6 +181,27 @@ def test_a_node_input_that_the_wire_cannot_hold_is_a_builder_refusal_of_the_chec
     problems = _problems(_check(_graph('pgap_bad_input', build)))
     assert [code for code, _subject, _detail in problems] == ['GRAPH_BUILDER_RAISED_ON_CHECK_INPUT']
     assert phrase in problems[0][2], problems
+
+
+def _open_note() -> OpenNote:
+    return OpenNote(label='x', note='kept by the model')  # pyright: ignore[reportCallIssue]  # SAFETY: the model allows a member that it does not declare; the test gives one on purpose
+
+
+def _basket_with_a_note() -> Basket:
+    basket = Basket()
+    basket.note = 'x'  # pyright: ignore[reportAttributeAccessIssue]  # SAFETY: the test sets a member that the class does not declare, to see that the builder refuses it
+    return basket
+
+
+@pytest.mark.parametrize('kind', ['pydantic', 'dataclass'])
+def test_a_node_input_with_a_member_that_its_type_does_not_name_is_a_builder_refusal_that_names_its_place(kind: str) -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        node = g.task('open', _open_task, _open_note()) if kind == 'pydantic' else g.task('open', _basket_task, _basket_with_a_note())
+        return g.end(output=node, completes_when=AllOf(node))
+
+    place = r'\[entry 1\]' if kind == 'pydantic' else r'\[entry 2\]'
+    with pytest.raises(horsies.HorsiesDefect, match=f'{place}: the member is not named by its type'):
+        _ = _build_graph_json(_graph('pgap_open_input', build), _StepIn(label='x', value=1))
 
 
 def test_a_node_id_with_a_lone_surrogate_is_a_builder_refusal_of_the_check_that_names_the_surrogate() -> None:

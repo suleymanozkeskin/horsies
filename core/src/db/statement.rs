@@ -373,13 +373,125 @@ impl LargestRow {
     }
 }
 
-/// Reads every row of `rows`, oldest first, and adds each to `read` when
-/// the driver hands it over. The deadline of the run bounds the read in
-/// time; the server decides the count of rows, as for `Client::query`.
+/// The rows of one run of a statement, and the count of its command.
+#[derive(Debug)]
+pub struct CountedRows {
+    pub rows: Vec<Row>,
+    pub count: CommandCount,
+}
+
+/// The count that the server gives at the end of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandCount {
+    /// The rows that the command read or wrote, also when it answers none of
+    /// them: an `UPDATE` with no `RETURNING` counts the rows that it changed.
+    Rows(u64),
+    /// The command has no count (`CREATE TABLE`, `SET`, `SHOW`), or the
+    /// statement is empty. A `CREATE TABLE ... AS` that stored no row is here
+    /// too: the driver gives zero for it as for a command with no count.
+    NoCount,
+}
+
+/// The first words of the commands that have a count. `WITH`, `VALUES` and
+/// `TABLE` start a query or a write, and `EXECUTE` runs a prepared one.
+const COUNTED_COMMAND_WORDS: [&str; 12] = [
+    "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "VALUES", "TABLE", "EXECUTE", "FETCH",
+    "MOVE", "COPY",
+];
+
+impl CommandCount {
+    /// The count of the command `sql`. `rows_affected` is what the driver read
+    /// at the end of its answer: nothing for an empty statement, and zero both
+    /// for a command that counted no row and for a command with no count. The
+    /// first word of `sql` tells the two apart. Pure.
+    fn of_command(sql: &str, rows_affected: Option<u64>) -> CommandCount {
+        match rows_affected {
+            None => CommandCount::NoCount,
+            Some(0) => {
+                let counted = COUNTED_COMMAND_WORDS
+                    .into_iter()
+                    .any(|word| starts_with_words(sql, word));
+                match counted {
+                    true => CommandCount::Rows(0),
+                    false => CommandCount::NoCount,
+                }
+            }
+            Some(count) => CommandCount::Rows(count),
+        }
+    }
+}
+
+/// Whether the command `sql` starts with `words`, one or more words with a
+/// space between them, in letters of any case. What [`next_word`] leaves out
+/// can stand before each word. Pure.
+pub(crate) fn starts_with_words(sql: &str, words: &str) -> bool {
+    let mut rest = sql;
+    words.split(' ').all(|word| {
+        let (found, after) = next_word(rest);
+        rest = after;
+        found.eq_ignore_ascii_case(word)
+    })
+}
+
+/// The first word of `sql` and the text after it. The word is empty when the
+/// text has none. White space, comments, empty statements (`;`) and opening
+/// parentheses before the word are left out. Pure.
+fn next_word(sql: &str) -> (&str, &str) {
+    let mut rest = sql;
+    // Each round but the last drops the two characters that open a comment.
+    let command = loop {
+        let text = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ';' | '('));
+        rest = match (text.strip_prefix("--"), text.strip_prefix("/*")) {
+            (Some(comment), _) => comment
+                .split_once(['\n', '\r'])
+                .map_or("", |(_comment, after)| after),
+            (None, Some(comment)) => after_block_comment(comment),
+            (None, None) => break text,
+        };
+    };
+    let end = command
+        .find(|c: char| !c.is_ascii_alphabetic())
+        .unwrap_or(command.len());
+    command.split_at(end)
+}
+
+/// The text after a block comment. `comment` is the text after its `/*`.
+/// Block comments nest, as in PostgreSQL. A comment that does not end has no
+/// text after it. Pure.
+fn after_block_comment(comment: &str) -> &str {
+    let mut open_comments = 1_usize;
+    let mut at = 0_usize;
+    while let Some(pair) = comment.as_bytes().get(at..at + 2) {
+        at += match pair {
+            b"/*" => {
+                open_comments += 1;
+                2
+            }
+            b"*/" => {
+                open_comments -= 1;
+                2
+            }
+            _ => 1,
+        };
+        if open_comments == 0 {
+            return comment.get(at..).unwrap_or_default();
+        }
+    }
+    ""
+}
+
+/// Reads every row of `rows`, the answer of the command `sql`, oldest first,
+/// and then the count of the command. Each row adds to `read` when the driver
+/// hands it over. The deadline of the run bounds the read in time; the server
+/// decides the count of rows, as for `Client::query`.
 ///
 /// Errors: the driver error that ended the stream; the rows before it are
 /// in `read`, not in the result.
-async fn read_rows(rows: RowStream, read: &LargestRow) -> Result<Vec<Row>, tokio_postgres::Error> {
+async fn read_rows(
+    rows: RowStream,
+    sql: &str,
+    read: &LargestRow,
+) -> Result<CountedRows, tokio_postgres::Error> {
     let mut rows = std::pin::pin!(rows);
     let mut collected = Vec::new();
     while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
@@ -389,7 +501,10 @@ async fn read_rows(rows: RowStream, read: &LargestRow) -> Result<Vec<Row>, tokio
         read.record(&row);
         collected.push(row);
     }
-    Ok(collected)
+    Ok(CountedRows {
+        rows: collected,
+        count: CommandCount::of_command(sql, rows.rows_affected()),
+    })
 }
 
 /// A SQL text of one or more statements with no parameters, such as a
@@ -498,13 +613,17 @@ pub(crate) async fn query_rows(
                 .map_err(at(Stage::Run))?
         }
     };
-    read_rows(rows, read).await.map_err(at(Stage::Run))
+    read_rows(rows, sql, read)
+        .await
+        .map(|answer| answer.rows)
+        .map_err(at(Stage::Run))
 }
 
 /// Runs a dynamically constructed query (such as a leaf-targeted statement
 /// naming a validated [`crate::db::SqlIdentifier`]) using the unnamed
 /// statement protocol so one-off leaf names do not accumulate in the
-/// connection's prepared statement cache.
+/// connection's prepared statement cache. Reads every row and the count of
+/// the command.
 pub(crate) async fn query_rows_unnamed(
     client: &ClientWrapper,
     sql: &str,
@@ -512,7 +631,7 @@ pub(crate) async fn query_rows_unnamed(
     values: &[&(dyn ToSql + Sync)],
     sent: &ParameterBytes,
     read: &LargestRow,
-) -> Result<Vec<Row>, AttemptError> {
+) -> Result<CountedRows, AttemptError> {
     assert_eq!(
         parameter_types.len(),
         values.len(),
@@ -535,7 +654,7 @@ pub(crate) async fn query_rows_unnamed(
         .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
         .await
         .map_err(at(Stage::Run))?;
-    read_rows(rows, read).await.map_err(at(Stage::Run))
+    read_rows(rows, sql, read).await.map_err(at(Stage::Run))
 }
 
 /// Runs a dynamically constructed statement using the unnamed statement
@@ -641,6 +760,86 @@ mod tests {
         let shown = format!("{SCRIPT:?}");
         assert!(shown.contains("two_statements"), "{shown}");
         assert!(!shown.contains("CREATE TABLE"), "{shown}");
+    }
+
+    #[test]
+    fn the_first_word_of_a_command_is_read_behind_comments_and_parentheses() {
+        for (sql, word) in [
+            ("SELECT 1", "SELECT"),
+            ("  \n\tupdate orders SET paid = true", "update"),
+            ("-- pay\nUPDATE orders SET paid = true", "UPDATE"),
+            ("/* pay */ UPDATE orders SET paid = true", "UPDATE"),
+            ("/* a /* b */ c */ -- d\r\n DELETE FROM orders", "DELETE"),
+            ("/* a /*/ b */ c */ DELETE FROM orders", "DELETE"),
+            ("/***/ /* \u{e9} */ SELECT 1", "SELECT"),
+            ("((SELECT 1) UNION (SELECT 2))", "SELECT"),
+            ("; ;COMMIT", "COMMIT"),
+            ("/* no end", ""),
+            ("-- no command", ""),
+            ("", ""),
+        ] {
+            assert_eq!(next_word(sql).0, word, "{sql}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_command_are_compared_one_by_one() {
+        for (sql, words, starts) in [
+            ("PREPARE TRANSACTION 'x'", "PREPARE TRANSACTION", true),
+            (
+                "prepare/* a */\n-- b\ntransaction 'x'",
+                "PREPARE TRANSACTION",
+                true,
+            ),
+            (
+                "PREPARE find_order AS SELECT 1",
+                "PREPARE TRANSACTION",
+                false,
+            ),
+            ("PREPARE", "PREPARE TRANSACTION", false),
+            ("PREPARE TRANSACTION 'x'", "PREPARE", true),
+            ("COMMITTED", "COMMIT", false),
+        ] {
+            assert_eq!(starts_with_words(sql, words), starts, "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_counted_no_row_has_the_count_zero() {
+        for sql in [
+            "UPDATE orders SET n = 1",
+            "/* pay */ update orders SET n = 1",
+            "WITH paid AS (SELECT 1) DELETE FROM orders",
+            "(SELECT 1) EXCEPT (SELECT 1)",
+        ] {
+            let count = CommandCount::of_command(sql, Some(0));
+            assert_eq!(count, CommandCount::Rows(0), "{sql}");
+        }
+    }
+
+    /// The driver gives zero for these commands too.
+    #[test]
+    fn a_command_with_no_count_is_not_a_count_of_zero() {
+        for sql in [
+            "CREATE TABLE orders (n bigint)",
+            "SHOW work_mem",
+            "SET jit = off",
+        ] {
+            let count = CommandCount::of_command(sql, Some(0));
+            assert_eq!(count, CommandCount::NoCount, "{sql}");
+        }
+        assert_eq!(CommandCount::of_command("", None), CommandCount::NoCount);
+    }
+
+    #[test]
+    fn a_number_above_zero_is_the_count_of_each_command() {
+        for sql in [
+            "UPDATE orders SET n = 1",
+            "CREATE TABLE copies AS TABLE orders",
+        ] {
+            let count = CommandCount::of_command(sql, Some(3));
+            assert_eq!(count, CommandCount::Rows(3), "{sql}");
+        }
     }
 
     #[test]

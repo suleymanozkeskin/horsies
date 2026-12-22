@@ -156,6 +156,22 @@ fn a_durable_function_with_an_unnameable_child_call_and_no_waits_on_is_refused()
 }
 
 #[test]
+fn the_refusal_of_an_unnameable_child_call_is_at_the_definition_of_the_durable_function() {
+    let Err(invalid) = crate::check(&programs::dynamic_parent()) else {
+        panic!("the check passed");
+    };
+    let places: Vec<&crate::ProblemLocation> = invalid
+        .problems
+        .iter()
+        .map(|problem| &problem.location)
+        .collect();
+    let [crate::ProblemLocation::AtSource(source)] = places.as_slice() else {
+        panic!("one problem with a place in the source was expected: {places:?}");
+    };
+    assert!(source.file.ends_with("wait_edge_programs.rs"), "{source:?}");
+}
+
+#[test]
 fn a_durable_function_with_an_unnameable_child_call_and_waits_on_passes_with_stable_edges() {
     let base = programs::dynamic_parent_with_waits_on();
     let with_extra = programs::dynamic_parent_with_waits_on_and_unrelated_task();

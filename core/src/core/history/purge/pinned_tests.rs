@@ -10,11 +10,17 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
+use uuid::Uuid;
+
 use super::test_fixture::PinnedLeaf;
 use super::{read_leaf_horizon, read_pinned_ranges, PinnedRangeAdmission, PurgeOptions};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::core::history::commands::{CloseOptions, CoverageOptions};
+use crate::workflow_engine::signals::{wait_for_reply, ReplyWaitError, SentSignalRef};
 
 /// The read names the open run that pins the range, as admitting before the
 /// seal and as sealed after it, and stops listing the range once the run
@@ -55,6 +61,32 @@ async fn the_pinned_range_read_names_the_run_that_pins_the_range_before_and_afte
     assert!(
         after.iter().all(|range| range.retention_class_id != class),
         "{after:?}"
+    );
+    leaf.h.teardown().await;
+}
+
+/// The purge removes an ended run from a leaf that an open run pins. A wait on a
+/// reply of that run names the retention, as a read of the run does.
+#[tokio::test]
+async fn a_reply_wait_on_a_receiver_that_the_purge_removed_names_the_retention() {
+    let leaf = PinnedLeaf::new(1).await;
+    let _ = leaf.purge(&PurgeOptions::default()).await;
+    let sent = SentSignalRef {
+        receiver: WorkflowRunLocation {
+            workflow_run_id: leaf.ended[0],
+            retention_class_id: leaf.h.workflow_class_id,
+        },
+        dedup_digest: Uuid::from_u128(1),
+    };
+    let waited = wait_for_reply(&leaf.pool, StatementLog::Off, None, sent, Duration::ZERO).await;
+    assert!(
+        matches!(
+            waited,
+            Err(ReplyWaitError::ReceiverAbsent(
+                WorkflowAbsenceReason::RunDroppedByRetention
+            ))
+        ),
+        "{waited:?}"
     );
     leaf.h.teardown().await;
 }

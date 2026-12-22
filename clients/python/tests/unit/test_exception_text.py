@@ -28,6 +28,16 @@ def test_a_validation_error_names_the_model_the_fields_and_the_rules_and_holds_n
     assert 'input_value' not in text
 
 
+class _NoText(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError('no text')
+
+
+def test_an_exception_whose_text_cannot_be_made_keeps_its_type_in_the_end() -> None:
+    assert exception_message(_NoText()) == '<exception __str__ failed: RuntimeError>'
+    assert exception_end_text(_NoText()) == '_NoText: <exception __str__ failed: RuntimeError>'
+
+
 def test_the_message_of_any_other_exception_is_its_own_text() -> None:
     assert exception_message(ValueError('bad value 7')) == 'bad value 7'
     assert exception_end_text(KeyError('k')) == "KeyError: 'k'"

@@ -18,8 +18,8 @@ use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
-    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, MessageText,
-    NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
+    name_text_of, AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText,
+    MessageText, NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
     StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
@@ -63,7 +63,7 @@ impl From<EndRequestAnswer> for EndRequestAnswerWire {
 context_union! {
     /// Why the target refused an end request.
     pub enum EndRequestRefusalWire, tag "kind" {
-        GraphRunRefusesEndRequest = "graph_run_refuses_end_request" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         NotAllowedInState = "not_allowed_in_state" { state: WorkflowRunStateWire },
         RunAlreadyEnded = "run_already_ended" {
             state: WorkflowRunStateWire,
@@ -79,7 +79,9 @@ context_union! {
 impl From<EndRequestRefusal> for EndRequestRefusalWire {
     fn from(refusal: EndRequestRefusal) -> Self {
         match refusal {
-            EndRequestRefusal::GraphRunRefusesEndRequest => Self::GraphRunRefusesEndRequest {},
+            EndRequestRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
             EndRequestRefusal::NotAllowedInState { state } => Self::NotAllowedInState {
                 state: state.into(),
             },
@@ -167,7 +169,7 @@ context_union! {
         RequestRecordLostToRetention = "request_record_lost_to_retention" {
             deleted_below: DateTime<Utc>,
         },
-        VersionMoveOfGraphRun = "version_move_of_graph_run" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         VersionNotRegistered = "version_not_registered" { version: Small },
         VersionMoveChangesRunLimit = "version_move_changes_run_limit" { version: Small },
         VersionMoveDropsBufferedSignal = "version_move_drops_buffered_signal" {
@@ -197,7 +199,9 @@ impl From<CommandRefusal> for CommandRefusalWire {
             CommandRefusal::RequestRecordLostToRetention { deleted_below } => {
                 Self::RequestRecordLostToRetention { deleted_below }
             }
-            CommandRefusal::VersionMoveOfGraphRun => Self::VersionMoveOfGraphRun {},
+            CommandRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
             CommandRefusal::VersionNotRegistered { version } => Self::VersionNotRegistered {
                 version: Small(version),
             },

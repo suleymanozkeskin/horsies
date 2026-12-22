@@ -666,7 +666,7 @@ export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENT
 /** No run has this id yet, and its id window is still open (a transaction can still commit it). */
 export interface RunNotFoundMayStillCommit
   extends FlatReason<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
-/** The typed ref names a run of another definition (or of the other workflow form). `found` names it. */
+/** The ref names a run of another definition, or of the other workflow form. `found` names it. */
 export interface RunOfAnotherDefinition extends FlatReason<"RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"> {
   readonly found: NamedTarget;
 }
@@ -1849,11 +1849,17 @@ export interface CommandAppliedEvent {
   readonly reason?: string | undefined;
   readonly issuedBy?: WorkflowRunId | TaskRunId | undefined;
 }
+/** The reason of an end request was erased: the value codec of the app no longer has the key of the run. */
+export interface EndRequestReasonErased {
+  readonly kind: "END_REQUEST_REASON_ERASED";
+}
+/** An end request was recorded. `reason`: the text of the request; only `app.history` can give it as
+ * `EndRequestReasonErased`. */
 export interface EndRequestedEvent {
   readonly kind: "END_REQUESTED_EVENT";
   readonly run: WorkflowRunId;
   readonly windowEndsAt: Date;
-  readonly reason: string;
+  readonly reason: string | EndRequestReasonErased;
 }
 /** An end hook did not start: the depth limit (> 32), a full `REFUSE` run limit, or a target task that a later deploy
  * made a database step task. `step`: 1-based step number for a step end hook (absent for a run end hook). `hook`:
@@ -4375,7 +4381,7 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   state(run: AnyWorkflowRunRef): Promise<Found<WorkflowRunState> | NotRead<RecordedStateReason>>;
   /** A recorded read of the latest value that another run published under this name. */
   published<V>(run: AnyRunRef, published: PublishedValue<V>): Promise<RecordedPublishedOutcome<V>>;
-  /** Publishes the latest value of a declared name. No outcome: horsies records a failure, and the run goes on. */
+  /** Publishes the latest value of a declared name. No outcome. A value over the registered limit quarantines the run. */
   publish<V>(published: PublishedValue<V>, value: NoInfer<V>): Promise<void>;
   /** Replies to a signal that a wait took. A second reply to one signal is a defect (`HorsiesDefect`). */
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;

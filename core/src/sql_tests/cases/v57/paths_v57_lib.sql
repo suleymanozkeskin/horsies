@@ -225,7 +225,7 @@ BEGIN
     SELECT answer INTO v_found FROM horsies_operator_commands WHERE command_id = p_command;
     IF FOUND THEN RETURN 'AlreadyApplied (answer ' || v_found || ')'; END IF;
     -- a graph run refuses request_end; nothing is written
-    IF r.form = 1 THEN RETURN 'refused: GRAPH_RUN_REFUSES_END_REQUEST'; END IF;
+    IF r.form = 1 THEN RETURN 'refused: RUN_OF_ANOTHER_DEFINITION'; END IF;
     IF r.state BETWEEN 7 AND 10 THEN RETURN 'refused: WORKFLOW_RUN_ALREADY_ENDED'; END IF;
     IF r.state <> 1 THEN RETURN 'refused: COMMAND_NOT_ALLOWED_IN_STATE (state ' || r.state || ')'; END IF;
     IF EXISTS (SELECT 1 FROM horsies_workflow_run_signals WHERE workflow_run_id = p_run AND retention_class_id = 3

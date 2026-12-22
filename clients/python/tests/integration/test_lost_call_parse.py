@@ -6,9 +6,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Never, cast
+from typing import Any, Never, cast
 
 import pytest
 
@@ -144,7 +145,7 @@ async def test_a_lost_send_of_another_task_is_refused_by_the_typed_parse(db_url:
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
         refused = _refuses.parse_lost_send(lost.to_text())
         assert isinstance(refused, horsies.Err)
-        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
 
 @pytest.mark.integration
@@ -199,7 +200,7 @@ async def test_a_lost_start_of_another_workflow_is_refused_by_the_typed_parse(db
         lost = _lost(await rt.app.start(_flow, 1), horsies.MaybeStarted)
         refused = _graph.parse_lost_start(lost.to_text())
         assert isinstance(refused, horsies.Err)
-        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_KIND
+        assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
 
 @pytest.mark.integration
@@ -236,6 +237,54 @@ async def test_a_lost_rerun_reads_back_with_the_name_of_its_task(db_url: str) ->
         read = _lost(_parsed(lost.to_text()), horsies.MaybeRerun)
         assert isinstance(read.run, horsies.TaskRunRef)
         assert (read.run.id, read.run.task_name) == (lost.run.id, 'lost_parse_refuses')
+
+
+def _already_facts(outcome: object) -> list[bool]:  # SAFETY: `outcome` is the outcome of any repeat; the match below names each class that it reads and refuses every other
+    """The `already_...` facts of a repaired write."""
+    match outcome:
+        case horsies.Sent(already_sent=already) | horsies.Started(already_started=already) | horsies.Rerun(already_rerun=already):
+            return [already]
+        case horsies.BatchSent():
+            # SAFETY: the class pattern leaves only the type of the run ref unknown, and no ref is read here
+            return [item.already_sent for item in cast('horsies.BatchSent[object]', outcome).answers]
+        case horsies.BatchStarted():
+            # SAFETY: as above
+            return [item.already_started for item in cast('horsies.BatchStarted[object]', outcome).answers]
+        case _:
+            raise AssertionError(f'the repeat did not repair the call: {outcome!r}')
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_repeat_of_a_committed_call_answers_what_the_first_call_answered(db_url: str) -> None:
+    """The first call committed and its reply was lost. No key named an earlier run, so no `already_...` fact is true:
+    neither for the lost outcome itself nor for the one that its text gives back."""
+    async with await _open_rt(db_url) as rt:
+        failed = _lost(await rt.app.send(_refuses, 'x'), horsies.Sent)
+        assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+        # SAFETY: `app.start` of the durable function gives a `Started` carrying its durable run ref
+        stopped = cast('horsies.Started[horsies.DurableRunRef[int, int, Never]]', _lost(await rt.app.start(_flow, 1), horsies.Started))
+        cancelled = await rt.app.cancel(stopped.run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='a source to rerun')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        assert isinstance(await rt.run_until_idle(max_steps=500), horsies.Ok)
+
+        calls: list[tuple[horsies.CallName, Callable[[], Awaitable[object]]]] = [
+            (horsies.CallName.SEND, lambda: rt.app.send(_echo, 'a')),
+            (horsies.CallName.SEND_BATCH, lambda: rt.app.send_batch(_echo, (horsies.SendItem('a'), horsies.SendItem('b')))),
+            (horsies.CallName.START, lambda: rt.app.start(_flow, 1)),
+            (horsies.CallName.START_BATCH, lambda: rt.app.start_batch(_graph, (horsies.StartItem(1), horsies.StartItem(2)))),
+            (horsies.CallName.RERUN, lambda: rt.app.rerun(failed.run, reason='again')),
+            (horsies.CallName.RERUN, lambda: rt.app.rerun(stopped.run, reason='again')),
+        ]
+        # SAFETY: `repeat` has one overload for each `Maybe...`; the loop holds each of them
+        repeat = cast('Callable[[object], Awaitable[object]]', rt.app.repeat)
+        for call, write in calls:
+            rt.lose_reply_until_give_up(call)
+            # SAFETY: a lost reply of an unkeyed write gives the `Maybe...` of its verb, which has `to_text` and which `app.repeat` takes
+            lost = cast('Any', await write())
+            for maybe in (lost, _parsed(lost.to_text())):
+                repaired = await repeat(maybe)
+                assert not any(_already_facts(repaired)), (call, repaired)
 
 
 @pytest.mark.integration

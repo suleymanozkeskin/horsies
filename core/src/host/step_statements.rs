@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{ParameterType, StatementFailure};
+use crate::db::{starts_with_words, CommandCount, ParameterType, StatementFailure};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -32,8 +32,10 @@ pub const STEP_STATEMENT_ROWS_MAXIMUM: usize = 10_000;
 const HOST_STATEMENT_LOG_NAME: &str = "host_database_step_statement";
 
 /// The words that start a statement of transaction control. The step's end
-/// owns the transaction and its savepoint.
-const TRANSACTION_CONTROL_WORDS: [&str; 8] = [
+/// owns the transaction and its savepoint. `PREPARE TRANSACTION` takes the
+/// transaction out of its session, with its rows and its locks; a `PREPARE` of
+/// a statement does not.
+const TRANSACTION_CONTROL_WORDS: [&str; 9] = [
     "COMMIT",
     "END",
     "ROLLBACK",
@@ -42,6 +44,7 @@ const TRANSACTION_CONTROL_WORDS: [&str; 8] = [
     "SAVEPOINT",
     "BEGIN",
     "START",
+    "PREPARE TRANSACTION",
 ];
 
 /// One parameter of a statement: a closed set.
@@ -127,24 +130,24 @@ pub enum StepStatementFailure {
 /// What a statement answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepStatementOutcome {
-    /// The statement ran. A statement with no result set answers no rows.
-    Rows(Vec<StepRow>),
+    /// The statement ran. A statement with no result set answers no rows;
+    /// `count` is the count of its command in each case.
+    Rows {
+        rows: Vec<StepRow>,
+        count: CommandCount,
+    },
     /// The statement failed.
     Failed(StepStatementFailure),
     /// The core did not run or answer the statement.
     Refused(StepStatementRefusal),
 }
 
-/// The transaction control word that `sql` starts with, if it has one. Pure.
+/// The words of transaction control that the command `sql` starts with, if it
+/// has them. A comment before or between the words does not hide them. Pure.
 pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
-    let first = sql
-        .trim_start()
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .next()
-        .unwrap_or_default();
     TRANSACTION_CONTROL_WORDS
         .into_iter()
-        .find(|word| word.eq_ignore_ascii_case(first))
+        .find(|words| starts_with_words(sql, words))
 }
 
 /// The declared types and the values of `params`, in order. Pure.
@@ -343,8 +346,11 @@ pub async fn run_step_statement(
         .query_sql(HOST_STATEMENT_LOG_NAME, &statement.sql, &types, &params)
         .await
     {
-        Ok(rows) => match step_rows(&rows) {
-            Ok(rows) => StepStatementOutcome::Rows(rows),
+        Ok(answer) => match step_rows(&answer.rows) {
+            Ok(rows) => StepStatementOutcome::Rows {
+                rows,
+                count: answer.count,
+            },
             Err(refusal) => StepStatementOutcome::Refused(refusal),
         },
         Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
@@ -356,13 +362,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_transaction_control_statement_is_named_by_its_first_word() {
+    fn a_transaction_control_statement_is_named_by_its_first_words() {
         for (sql, word) in [
             ("COMMIT", Some("COMMIT")),
             ("  rollback to savepoint x", Some("ROLLBACK")),
             ("release savepoint horsies_db_step_body", Some("RELEASE")),
             ("Begin", Some("BEGIN")),
             ("start transaction", Some("START")),
+            ("/* paid */ COMMIT", Some("COMMIT")),
+            ("-- paid\nCOMMIT", Some("COMMIT")),
+            (";COMMIT", Some("COMMIT")),
+            ("PREPARE TRANSACTION 'x'", Some("PREPARE TRANSACTION")),
+            (
+                "prepare /* it */ transaction 'x'",
+                Some("PREPARE TRANSACTION"),
+            ),
+            (
+                "PREPARE -- it\n TRANSACTION 'x'",
+                Some("PREPARE TRANSACTION"),
+            ),
+            ("PREPARE find_order AS SELECT 1", None),
+            ("/* COMMIT */ SELECT 1", None),
             ("SELECT 1", None),
             ("INSERT INTO t VALUES (1)", None),
             ("", None),

@@ -139,7 +139,6 @@ fn invalid_call_of(from: &Reader<'_>) -> Result<(InvalidCallCode, CallField), Re
 /// The class of a record that has no member besides the common ones.
 fn payloadless_kind(class: &str) -> Option<RefusalKind> {
     Some(match class {
-        "GraphRunRefusesEndRequest" => RefusalKind::GraphRunRefusesEndRequest,
         "ScheduleNameTaken" => RefusalKind::ScheduleNameTaken,
         "RunNotFound" => RefusalKind::RunNotFound,
         "RunDroppedByRetention" => RefusalKind::RunDroppedByRetention,
@@ -155,7 +154,6 @@ fn payloadless_kind(class: &str) -> Option<RefusalKind> {
         "TokenOfAnotherRun" => RefusalKind::TokenOfAnotherRun,
         "WaitTargetRunsInsideWakeUp" => RefusalKind::WaitTargetRunsInsideWakeUp,
         "CommandOnOwnRun" => RefusalKind::CommandOnOwnRun,
-        "VersionMoveOfGraphRun" => RefusalKind::VersionMoveOfGraphRun,
         "VersionMoveChangesRunLimit" => RefusalKind::VersionMoveChangesRunLimit,
         "FeedPositionAheadOfReader" => RefusalKind::FeedPositionAheadOfReader,
         "ScheduleOwnedByCode" => RefusalKind::ScheduleOwnedByCode,
@@ -217,7 +215,7 @@ fn run_payload_kind(class: &str, record: &Reader<'_>) -> Result<Option<RefusalKi
 }
 
 fn lost_call_of(from: &Reader<'_>) -> Result<LostCallRecord, ReadFailure> {
-    let call = call_name_of(from)?;
+    let call = call_name_at(&from.member("call")?)?;
     let runs = BoundedRunIds::new(runs_of(&from.member("new_runs")?)?)
         .map_err(|error| broken(from, &error.to_string()))?;
     let text = LostCallText::new(from.member("text")?.text()?.to_owned())
@@ -435,18 +433,20 @@ fn target_of(from: &Reader<'_>) -> Result<SubjectTarget, ReadFailure> {
     }
 }
 
-fn call_name_of(from: &Reader<'_>) -> Result<CallName, ReadFailure> {
-    let call_reader = from.member("call")?;
-    let call_text = call_reader.text()?;
+/// The call that the text at `from` names.
+///
+/// Errors: a shape failure for a value that is no text or names no call.
+pub(crate) fn call_name_at(from: &Reader<'_>) -> Result<CallName, ReadFailure> {
+    let text = from.text()?;
     CallName::ALL
         .into_iter()
-        .find(|call| call.wire_value() == call_text)
-        .ok_or_else(|| call_reader.shape(ShapeCause::VariantUnknown))
+        .find(|call| call.wire_value() == text)
+        .ok_or_else(|| from.shape(ShapeCause::VariantUnknown))
 }
 
 fn subject_of(from: &Reader<'_>) -> Result<RefusalSubject, ReadFailure> {
     Ok(RefusalSubject {
-        call: call_name_of(from)?,
+        call: call_name_at(&from.member("call")?)?,
         target: target_of(from)?,
     })
 }

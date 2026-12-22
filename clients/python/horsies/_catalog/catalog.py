@@ -710,9 +710,6 @@ class RefusalCode(Enum):
     TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = 'TASK_RUN_IS_STEP_OF_WORKFLOW_RUN'
     """The code of a domain or recovery class of refusal."""
 
-    GRAPH_RUN_REFUSES_END_REQUEST = 'GRAPH_RUN_REFUSES_END_REQUEST'
-    """The code of a domain or recovery class of refusal."""
-
     SIGNAL_DEDUP_KEY_CONFLICT = 'SIGNAL_DEDUP_KEY_CONFLICT'
     """The code of a domain or recovery class of refusal."""
 
@@ -780,9 +777,6 @@ class RefusalCode(Enum):
     """The code of a domain or recovery class of refusal."""
 
     NEW_SEGMENT_WITH_OPEN_STEPS = 'NEW_SEGMENT_WITH_OPEN_STEPS'
-    """The code of a domain or recovery class of refusal."""
-
-    VERSION_MOVE_OF_GRAPH_RUN = 'VERSION_MOVE_OF_GRAPH_RUN'
     """The code of a domain or recovery class of refusal."""
 
     VERSION_MOVE_CHANGES_RUN_LIMIT = 'VERSION_MOVE_CHANGES_RUN_LIMIT'
@@ -1420,6 +1414,9 @@ class CheckProblemCode(Enum):
     RECORD_UNION_MEMBERS_OVERLAP = 'RECORD_UNION_MEMBERS_OVERLAP'
     """A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes the first member."""
 
+    UNION_MEMBERS_SHARE_JSON_FORM = 'UNION_MEMBERS_SHARE_JSON_FORM'
+    """A union has two members with one JSON form: a value of one member reads back as another value, because the wire does not say which member wrote it."""
+
     SCHEDULE_LIMIT_KEY_INVALID = 'SCHEDULE_LIMIT_KEY_INVALID'
     """A code schedule whose input lacks its target's `InputField` run limit key field, or holds a value that is not a canonical key text (or is not a strict JSON object)."""
 
@@ -1833,7 +1830,7 @@ class SeatEndCode(Enum):
 
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (21 codes)."""
+    """How a workflow wake-up ended (22 codes)."""
 
     SUSPENDED = 'SUSPENDED'
     """The body waited; the run suspends until its next wake-up."""
@@ -1899,6 +1896,7 @@ class WakeUpEndCode(Enum):
     """The seat failed with a defect."""
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
 
 
 class StateChangeCause(Enum):

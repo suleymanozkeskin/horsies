@@ -4,9 +4,11 @@ the checks that `create` runs on a schedule: its catch-up, its target and its in
 
 from __future__ import annotations
 
+import io
+import struct
 from datetime import datetime, timedelta, timezone
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Never
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -34,10 +36,110 @@ def _refused(pattern: horsies.SchedulePattern) -> str:
     return result.error.detail
 
 
+@pytest.mark.parametrize('limit', [-1, 0, 10_001, 2**32, 2**70])
+def test_a_limit_out_of_its_range_is_refused_and_names_the_limit(limit: int) -> None:
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, limit)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'), result.error
+
+
+def test_a_refusal_of_the_window_names_its_end_and_a_refusal_of_the_pattern_names_the_pattern() -> None:
+    window = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
+    pattern = horsies.SchedulePattern.cron('no cron').fire_times(UTC, START, END, 8)
+    assert isinstance(window, horsies.Err) and isinstance(pattern, horsies.Err), (window, pattern)
+    assert (window.error.field, pattern.error.field) == ('end', 'pattern')
+
+
 def test_a_window_that_ends_before_it_starts_is_refused_with_its_own_code_and_not_a_duration_code() -> None:
     result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, END, START, 8)
     assert isinstance(result, horsies.Err) and isinstance(result.error, horsies.InvalidCall), result
     assert result.error.code is horsies.InvalidCallCode.WINDOW_ENDS_BEFORE_START, result.error
+
+
+def test_the_widest_window_of_utc_is_read_and_no_time_of_it_is_refused() -> None:
+    first, last = datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
+    hourly = horsies.SchedulePattern.hourly(minute=0)
+    begin = hourly.fire_times(UTC, first, last, 2)
+    end = hourly.fire_times(UTC, last.replace(hour=22), last, 8)
+    assert isinstance(begin, horsies.Ok) and isinstance(end, horsies.Ok), (begin, end)
+    assert [fire.isoformat() for fire in begin.value] == ['0001-01-01T00:00:00+00:00', '0001-01-01T01:00:00+00:00']
+    assert [fire.isoformat() for fire in end.value] == ['9999-12-31T23:00:00+00:00']
+
+
+@pytest.mark.parametrize(
+    ('field', 'start', 'end'),
+    [
+        pytest.param('end', START, datetime.max.replace(tzinfo=ZoneInfo('America/New_York')), id='after-the-year-9999'),
+        pytest.param('start', datetime.min.replace(tzinfo=ZoneInfo('Asia/Tokyo')), END, id='before-the-year-1'),
+    ],
+)
+def test_a_time_outside_the_years_of_utc_is_refused_and_names_its_argument(field: str, start: datetime, end: datetime) -> None:
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, start, end, 8)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.DURATION_OUT_OF_RANGE, field), result.error
+
+
+def test_a_cron_text_that_utf8_cannot_encode_is_a_malformed_pattern() -> None:
+    result = horsies.SchedulePattern.cron('\ud800 * * * *').fire_times(UTC, START, END, 8)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'), result.error
+
+
+def test_a_time_zone_whose_name_utf8_cannot_encode_has_no_iana_name() -> None:
+    header = struct.pack('>4sc15x6l', b'TZif', b'\0', 0, 0, 0, 0, 1, 4)
+    zone = ZoneInfo.from_file(io.BytesIO(header + struct.pack('>lbb', 0, 0, 0) + b'UTC\0'), key='\ud800')
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(zone, START, END, 8)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field) == (horsies.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'), result.error
+
+
+def _core_refuses(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """The core refuses each call of `fire_times` with `text`: the code, a bar and the detail."""
+
+    def refuse(*_arguments: object) -> Never:
+        raise ValueError(text)
+
+    monkeypatch.setattr('horsies._core.schedule_fire_times', refuse)
+
+
+@pytest.mark.parametrize(
+    ('code', 'field'),
+    [
+        (horsies.InvalidCallCode.TEXT_FORM_MALFORMED, 'pattern'),
+        (horsies.InvalidCallCode.TIME_ZONE_MISSING, 'timezone'),
+        (horsies.InvalidCallCode.COUNT_OUT_OF_RANGE, 'limit'),
+        (horsies.InvalidCallCode.WINDOW_ENDS_BEFORE_START, 'end'),
+    ],
+)
+def test_a_refusal_of_the_core_names_what_it_is_for(
+    monkeypatch: pytest.MonkeyPatch, code: horsies.InvalidCallCode, field: str
+) -> None:
+    _core_refuses(monkeypatch, f'{code.value}|the text of the core | with a bar')
+    result = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
+    assert isinstance(result, horsies.Err), result
+    assert (result.error.code, result.error.field, result.error.detail) == (code, field, 'the text of the core | with a bar')
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'DURATION_OUT_OF_RANGE',
+        'DURATION_OVER_MAXIMUM',
+        'DURATION_NOT_WHOLE_MICROSECONDS',
+        'TIME_BEFORE_MINIMUM',
+        'TIME_NOT_WHOLE_MICROSECONDS',
+        'TEXT_OF_ANOTHER_KIND',
+        'TEXT_FROM_NEWER_FORMAT',
+        pytest.param('NAME_INVALID', id='a-code-of-other-calls'),
+        pytest.param('SOMETHING_NEW', id='no-code'),
+    ],
+)
+def test_a_refusal_of_the_core_that_no_call_of_fire_times_gives_is_a_defect_that_names_its_code(
+    monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    _core_refuses(monkeypatch, f'{code}|the text of the core')
+    with pytest.raises(horsies.HorsiesDefect, match=code):
+        _ = horsies.SchedulePattern.daily(hour=1, minute=0).fire_times(UTC, START, END, 8)
 
 
 # --- cron -----------------------------------------------------------------------------------------------------------

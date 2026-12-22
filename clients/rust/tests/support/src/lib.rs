@@ -1,5 +1,6 @@
 //! Shared infrastructure of the horsies Rust end-to-end and parity tests.
 //!
+//! - [`checks`]: the checks of a test program that runs with no test harness.
 //! - [`database`]: one fresh database per test on the test server, dropped
 //!   at the end of the test. The server comes from the environment only;
 //!   no test falls back to a local default.
@@ -12,6 +13,7 @@
 //! Each failure of these helpers is a test failure: they panic with the
 //! subject and the cause.
 
+pub mod checks;
 pub mod database;
 pub mod poll;
 pub mod process;

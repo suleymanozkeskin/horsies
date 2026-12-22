@@ -232,6 +232,8 @@ def _event_raw(event: RawValue) -> RawRecord:
                 'event': 'CommandAppliedEvent', 'run': _to_text(run), 'command': command.value,
                 'reason': reason, 'issued_by': None if issued_by is None else _to_text(issued_by),
             }
+        case horsies.EndRequestedEvent(run=run, reason=horsies.EndRequestReasonErased()):
+            return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': {'kind': 'END_REQUEST_REASON_ERASED'}}
         case horsies.EndRequestedEvent(run=run, reason=reason):
             return {'event': 'EndRequestedEvent', 'run': _to_text(run), 'reason': reason}
         case horsies.EndHookNotStartedEvent(run=run, step=step, hook=hook, code=code):

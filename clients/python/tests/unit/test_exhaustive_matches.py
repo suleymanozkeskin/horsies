@@ -34,6 +34,10 @@ ALLOWED: dict[Key, str] = {
         'The subject is the `kind` member of a user dictionary that may be a graph outcome of the core. A dictionary of any '
         'other kind is a user value: the arm answers "not a graph outcome" and the caller reads it as a value.'
     ),
+    ('core/pydantic_rules.py', 'problem', "return f'Input should follow the rule {rule} of pydantic'"): (
+        'The subject is a problem of pydantic: another version can have more rules. The arm names a rule that this client does '
+        'not know, and leaves out its text, which can hold a part of the refused input.'
+    ),
     ('core/refusals.py', 'cls_name', 'return _decode_payload_refusal_part2(cls_name, payload, subject, detail)'): (
         'The subject is the class name text of a core refusal. The match is split in two functions for its length; the second '
         'raises `WireDecodeError` for a name that no arm holds.'

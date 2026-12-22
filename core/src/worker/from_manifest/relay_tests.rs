@@ -2,6 +2,9 @@
 //! body in a child of each kind writes output chunks, publishes a value and
 //! reads it back, and the worker parent runs each call with the fence that it
 //! holds for the run. The child opens no database connection.
+//!
+//! An inline step uses no relay: its child runs the calls of `attempt.app` on
+//! its own pool, also when that pool is one connection.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,20 +19,23 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::loss_tests::send_attempts_when_open;
-use super::test_child::app_relay_bodies::{APP_RELAY_BLOCKING_TASK, APP_RELAY_TASK};
+use super::test_child::app_relay_bodies::{
+    APP_RELAY_BLOCKING_TASK, APP_RELAY_FLOW, APP_RELAY_TASK,
+};
 use super::test_child::relay_bodies::{
     FIRST_CHUNK, PUBLISHED, RELAY_BLOCKING_TASK, RELAY_TASK, SECOND_CHUNK,
 };
 use super::test_child::LEAF_FLOW;
 use super::tests::{ended_run, registered_class};
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker, Workflow};
+use super::wake_up_tests::{ended_workflow_run, start_when_open, steps_of, STEP_SUCCEEDED};
 use super::AppDefinitions;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::output_chunks::{
     read_output_chunks, OutputChunkData, ReadOutputChunksRequest, ReadOutputOutcome,
 };
-use crate::broker::registries::{ExecutionMode, WorkflowForm};
-use crate::catalog::RunEndKind;
+use crate::broker::registries::{ExecutionMode, WaitTarget, WorkflowForm};
+use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientCore, SendsAndStarts};
 use crate::core::history::reads::detail::DecodedValue;
@@ -264,14 +270,14 @@ fn app_kinds() -> [Kind; 4] {
     ]
 }
 
-/// A client that registers `definitions` and serves the worker of the test:
-/// its connection settings are never used, because the calls of an attempt run
-/// on the pools of the worker.
-fn client_of_the_worker(definitions: &AppDefinitions) -> ClientCore {
+/// A client that registers `definitions` and serves the worker of the test,
+/// with the setting `sends`: its connection settings are never used, because
+/// the calls of an attempt run on the pools of the worker or of its child.
+fn client_of_the_worker(definitions: &AppDefinitions, sends: SendsAndStarts) -> ClientCore {
     use crate::client::client_core::tests::{checked_with_definitions, small_config};
     ClientCore::create(checked_with_definitions(
         small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
-        SendsAndStarts::Allowed,
+        sends,
         CheckedWorker::NoWorker,
         definitions.clone(),
     ))
@@ -288,7 +294,7 @@ async fn run_app_in(kind: Kind) -> Seen {
         steps: Vec::new(),
     }];
     let definitions = app_definitions(&tasks, workflows);
-    let client = client_of_the_worker(&definitions);
+    let client = client_of_the_worker(&definitions, SendsAndStarts::Allowed);
     let worker =
         TestWorker::start_serving_app(&kind.children, &tasks, definitions, client.attempt_app())
             .await;
@@ -309,6 +315,88 @@ async fn run_app_in(kind: Kind) -> Seen {
     }
 }
 
+/// The kind of an inline step in `horsies_workflow_run_steps`.
+const INLINE_STEP_KIND: i16 = 2;
+
+/// An inline step that runs the `attempt.app` script: the mode of the wake-ups
+/// that run it, its task with the mode that the task declares, and the children
+/// of the worker.
+struct InlineKind {
+    wake_ups: ExecutionMode,
+    task: &'static str,
+    task_mode: ExecutionMode,
+    children: Children,
+}
+
+/// An inline step in an isolated child, whose pool is one connection. A shared
+/// child serves the queued runs of the task.
+fn inline_in_isolated(task: &'static str, task_mode: ExecutionMode) -> InlineKind {
+    InlineKind {
+        wake_ups: ExecutionMode::Isolated,
+        task,
+        task_mode,
+        children: Children {
+            isolated: 1,
+            shared_async: u32::from(task_mode == ExecutionMode::SharedAsync),
+            shared_thread: u32::from(task_mode == ExecutionMode::SharedThread),
+        },
+    }
+}
+
+/// An inline step in a shared child of the mode `mode`.
+fn inline_in_shared(task: &'static str, mode: ExecutionMode) -> InlineKind {
+    InlineKind {
+        wake_ups: mode,
+        children: Children {
+            isolated: 0,
+            ..inline_in_isolated(task, mode).children
+        },
+        ..inline_in_isolated(task, mode)
+    }
+}
+
+/// Runs the `attempt.app` script as an inline step of a durable function, on a
+/// worker that a client with the setting `sends` serves, and reads what the
+/// step reported. The run is the task run of the step.
+async fn run_app_in_an_inline_step(kind: InlineKind, sends: SendsAndStarts) -> Seen {
+    let tasks = [(kind.task, kind.task_mode)];
+    let flow = |name: &'static str, steps: Vec<WaitTarget>| Workflow {
+        name,
+        form: WorkflowForm::DurableFunction,
+        mode: kind.wake_ups,
+        steps,
+    };
+    let workflows = vec![
+        flow(APP_RELAY_FLOW, vec![WaitTarget::Task(kind.task.to_owned())]),
+        flow(LEAF_FLOW, Vec::new()),
+    ];
+    let definitions = app_definitions(&tasks, workflows);
+    let client = client_of_the_worker(&definitions, sends);
+    let worker =
+        TestWorker::start_serving_app(&kind.children, &tasks, definitions, client.attempt_app())
+            .await;
+    let class = registered_class(&worker.database).await;
+    let input = json!({"step": kind.task, "target": kind.task}).to_string();
+    let flow_run =
+        start_when_open(&worker.pool, APP_RELAY_FLOW, worker.class, input.as_bytes()).await;
+    let detail = ended_workflow_run(&worker.pool, flow_run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed, "{detail:?}");
+    let Some(DecodedValue::Decoded(bytes)) = detail.result_or_error else {
+        panic!("the durable function returned the report of its step");
+    };
+    let report: Value = serde_json::from_slice(&bytes).expect("the report is JSON");
+    let steps = steps_of(&worker.database, flow_run).await;
+    let [(INLINE_STEP_KIND, STEP_SUCCEEDED, Some(step_run))] = steps.as_slice() else {
+        panic!("the durable function has one inline step, got {steps:?}");
+    };
+    Seen {
+        report,
+        run: *step_run,
+        class,
+        worker,
+    }
+}
+
 /// The count of the rows that `statement` selects with `parameter`.
 async fn count_of(worker: &TestWorker, statement: &str, parameter: &Uuid) -> i64 {
     worker
@@ -320,9 +408,20 @@ async fn count_of(worker: &TestWorker, statement: &str, parameter: &Uuid) -> i64
         .get(0)
 }
 
-/// The rows that the `attempt.app` calls of the body left: the send and the
-/// start committed once, and the command on the sent run is stored with the
-/// run that issued it.
+/// The workflow runs of a database.
+async fn workflow_runs_of(worker: &TestWorker) -> i64 {
+    worker
+        .database
+        .client()
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the workflow runs")
+        .get(0)
+}
+
+/// The rows that the `attempt.app` calls of the body left: the send committed
+/// once, and the command on the sent run is stored with the run that issued
+/// it.
 async fn assert_app_rows(seen: &Seen) {
     let report = &seen.report;
     let sent: Uuid = report["sent_run"]
@@ -340,15 +439,6 @@ async fn assert_app_rows(seen: &Seen) {
         1,
         "the send committed once"
     );
-    let workflow_runs: i64 = seen
-        .worker
-        .database
-        .client()
-        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
-        .await
-        .expect("count the workflow runs")
-        .get(0);
-    assert_eq!(workflow_runs, 1, "the start committed once");
     assert_eq!(
         count_of(
             &seen.worker,
@@ -387,11 +477,10 @@ async fn assert_app_rows(seen: &Seen) {
     );
 }
 
-/// Each `attempt.app` call of a body ran in the parent: the send and the start
-/// committed once, the state read answered, a command on the own run was
-/// refused, a command on the sent run was stored with the issuing run, and
-/// the child opened no database connection.
-async fn assert_app_relayed(seen: Seen) {
+/// Each `attempt.app` call of a body in a child process ran: the send and the
+/// start committed once, the state read answered, a command on the own run was
+/// refused, and a command on the sent run was stored with the issuing run.
+async fn assert_app_calls_ran(seen: &Seen) {
     let report = &seen.report;
     for call in ["send", "start", "state", "sent_cancel"] {
         assert_eq!(report[call]["Ok"], "answered", "{call}: {report}");
@@ -401,14 +490,41 @@ async fn assert_app_relayed(seen: Seen) {
         own_cancel.starts_with("CommandOnOwnRun:COMMAND_ON_OWN_RUN"),
         "a command on the own run is refused: {report}"
     );
-    assert_eq!(report["connections_opened"], 0, "{report}");
     assert_ne!(
         report["pid"].as_u64(),
         Some(u64::from(std::process::id())),
         "the body ran in a child process"
     );
-    assert_app_rows(&seen).await;
+    assert_app_rows(seen).await;
+}
+
+/// The parent ran the calls of a queued attempt: the child opened no database
+/// connection.
+async fn assert_app_relayed(seen: Seen) {
+    assert_app_calls_ran(&seen).await;
+    assert_eq!(seen.report["connections_opened"], 0, "{}", seen.report);
+    assert_eq!(
+        workflow_runs_of(&seen.worker).await,
+        1,
+        "the start committed once"
+    );
     let (_stopped, _children) = seen.worker.stop().await;
+}
+
+/// The child ran the calls of an inline step on its own pool. Gives the count
+/// of the connections that the child opened.
+async fn assert_app_ran_in_the_child(seen: Seen) -> u64 {
+    assert_app_calls_ran(&seen).await;
+    assert_eq!(
+        workflow_runs_of(&seen.worker).await,
+        2,
+        "the durable function, and the start, which committed once"
+    );
+    let opened = seen.report["connections_opened"]
+        .as_u64()
+        .expect("the body counts the connections of its process");
+    let (_stopped, _children) = seen.worker.stop().await;
+    opened
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -433,4 +549,60 @@ async fn attempt_app_calls_work_from_a_shared_async_child() {
 async fn attempt_app_calls_work_from_a_shared_thread_child() {
     let [_, _, _, kind] = app_kinds();
     assert_app_relayed(run_app_in(kind).await).await;
+}
+
+/// An inline step of an isolated child calls `attempt.app` on the one
+/// connection of the child. The wake-up holds no connection while the body
+/// runs: a call that found it taken would wait for the checkout and be
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempt_app_calls_work_from_an_async_inline_step_on_the_one_connection_of_its_child() {
+    let kind = inline_in_isolated(APP_RELAY_TASK, ExecutionMode::SharedAsync);
+    let seen = run_app_in_an_inline_step(kind, SendsAndStarts::Allowed).await;
+    assert_eq!(assert_app_ran_in_the_child(seen).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempt_app_calls_work_from_a_blocking_inline_step_on_the_one_connection_of_its_child() {
+    let kind = inline_in_isolated(APP_RELAY_BLOCKING_TASK, ExecutionMode::SharedThread);
+    let seen = run_app_in_an_inline_step(kind, SendsAndStarts::Allowed).await;
+    assert_eq!(assert_app_ran_in_the_child(seen).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempt_app_calls_work_from_an_inline_step_in_a_shared_async_child() {
+    let kind = inline_in_shared(APP_RELAY_TASK, ExecutionMode::SharedAsync);
+    let seen = run_app_in_an_inline_step(kind, SendsAndStarts::Allowed).await;
+    let _opened = assert_app_ran_in_the_child(seen).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempt_app_calls_work_from_an_inline_step_in_a_shared_thread_child() {
+    let kind = inline_in_shared(APP_RELAY_BLOCKING_TASK, ExecutionMode::SharedThread);
+    let seen = run_app_in_an_inline_step(kind, SendsAndStarts::Allowed).await;
+    let _opened = assert_app_ran_in_the_child(seen).await;
+}
+
+/// The child of a wake-up refuses by the setting of the client that serves its
+/// worker, which the init frame carries: the send and the start of an inline
+/// step are refused and make no run, and a read is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inline_step_in_a_child_makes_no_run_when_the_client_turned_the_sends_off() {
+    let kind = inline_in_isolated(APP_RELAY_TASK, ExecutionMode::SharedAsync);
+    let seen = run_app_in_an_inline_step(kind, SendsAndStarts::TurnedOff).await;
+    let report = &seen.report;
+    for call in ["send", "start"] {
+        let refused = report[call]["Err"].as_str().unwrap_or("answered");
+        assert!(
+            refused.contains("SENDS_AND_STARTS_TURNED_OFF"),
+            "{call}: {report}"
+        );
+    }
+    assert_eq!(report["state"]["Ok"], "answered", "{report}");
+    assert_eq!(
+        workflow_runs_of(&seen.worker).await,
+        1,
+        "the durable function only"
+    );
+    let (_stopped, _children) = seen.worker.stop().await;
 }

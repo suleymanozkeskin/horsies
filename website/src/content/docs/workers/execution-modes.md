@@ -217,7 +217,8 @@ hash_blocking: TASK_STUCK
 | A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A suspect runs again only when its retry policy lists this code in `on=`. Otherwise the run ends failed. |
 | A thread body runs past its timeout | `TASK_STUCK` or `TASK_TIMEOUT` | A thread cannot be cancelled. The child takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. A body that still runs then ends `TASK_STUCK`. A body that returns before that ends `TASK_TIMEOUT`. |
-| A shared async body runs past its timeout | `TASK_TIMEOUT` | The body gets a stop request at the timeout. When the cancel grace passes and the body has not ended, horsies stops it: Python cancels the coroutine, Rust drops the future, TypeScript abandons the body. |
+| An `async def` body on a shared seat ends after its timeout | `TASK_TIMEOUT` | The body can read the stop request for `cancel_grace`. Then Python cancels the coroutine, and Rust drops the future. |
+| An `async def` body on a shared seat goes on after that cancel | `TASK_STUCK` | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. |
 | An isolated body runs past its timeout | `TASK_TIMEOUT` | The worker kills the child process at the timeout. The body gets no stop request and no grace. |
 
 A retry of a lost run needs the code in the `on=` of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
@@ -235,6 +236,34 @@ After a crash, the next attempt of a shared task leaves the shared seats, so tha
 The wake-ups of a workflow run follow the same rule. They need no retry policy: the engine starts the next wake-up itself.
 
 **Give at least one worker an isolated group** that serves the queues of your shared tasks and workflows, for example `isolated=IsolatedProcesses(count=1)`. With no such worker, the next attempt or wake-up waits. `horsies check --live` reports waiting work that no worker serves as `WAITING_WORK_ON_UNSERVED_ROUTE`.
+
+## When a Seat Is Free Again
+
+A seat is free again when the body and the work that it started have ended, or when the child process is gone. Before that, no other run starts on the seat. No retry of the attempt starts on any seat, and no later wake-up runs the code of the workflow run.
+
+The work that a body started is:
+
+- Python: the asyncio tasks that an `async def` body creates, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). The tasks and the calls of such a task count too.
+- TypeScript: the timers that a body creates, but not on a `"SHARED_THREAD"` seat. See [Cancellation](/horsies/typescript/tasks/cancellation/#work-left-by-an-async-body).
+- Rust: none. A task that the body starts with `tokio::spawn` is not part of its run.
+
+A thread, an executor or a process that a body starts itself is not part of its run.
+
+A body can return, or raise, while work that it started goes on. The attempt then ends with what the body gave, but only after the work has ended or its child is gone. The work has the `cancel_grace` of the task (default 5 s). After that it is cancelled three times, 0.1 s apart.
+
+| The work that the body left | On a shared async seat | In an isolated child |
+|-----------------------------|------------------------|----------------------|
+| It ends within `cancel_grace`. | The child serves on. | A new child replaces the child. |
+| It ends when it is cancelled. | The child takes no new run, and a new child replaces it. | A new child replaces the child. |
+| It goes on after the last cancel. | The child takes no new run. The worker kills it when its other runs have ended, and after `max_drain_time` at the latest. | The worker kills the child. |
+
+A body on a shared async seat that goes on after a cancel or a timeout starts the same clock. In both cases, a run beside it that needs longer than `max_drain_time` is killed with the child and ends `NEIGHBOUR_STUCK`.
+
+- A body that awaits all its work leaves none, and costs no child.
+- Every isolated run that leaves work costs its child.
+- A thread cannot be cancelled. A body that gives up a call in a thread, as `asyncio.wait_for(asyncio.to_thread(call), timeout=5)` does, leaves that call.
+
+The body of a durable function follows the same rule in each wake-up. See [How a Run Executes](/horsies/concepts/workflows/durable-functions/#how-a-run-executes).
 
 ## Next Steps
 

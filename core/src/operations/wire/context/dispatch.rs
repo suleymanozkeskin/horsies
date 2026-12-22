@@ -24,7 +24,9 @@ use serde_json::{json, Value};
 
 use crate::host::context_calls::execute;
 use crate::host::context_handle::CallError;
-use crate::host::{ContextAnswer, ContextCall, ContextReply, DurableContextHandle};
+use crate::host::{
+    ContextAnswer, ContextCall, ContextCallName, ContextReply, DurableContextHandle,
+};
 use crate::operations::wire::context::answers::{RecordBegunWire, StatementOutcomeWire};
 use crate::operations::wire::context::calls::{
     read_context_call, CallUnread, ContextCallSchema, WireContextCall,
@@ -48,7 +50,7 @@ use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath,
 };
 use crate::workflow_engine::durable::recorded_calls::RecordedSignalOrStart;
-use crate::workflow_engine::durable::{DurableBodyError, InvalidDurableCall, RecordBegun};
+use crate::workflow_engine::durable::{InvalidDurableCall, RecordBegun};
 
 /// The path of the whole metadata in a shape failure.
 const META_PATH: &str = "meta";
@@ -92,7 +94,7 @@ impl DurableContextHandle {
         }
         let services = self.services();
         match self
-            .run_call(move |context| {
+            .run_call(call.name(), move |context| {
                 Box::pin(async move {
                     let typed = resolve_wire_call(context, call).await?;
                     execute(context, typed, services).await
@@ -115,7 +117,7 @@ impl DurableContextHandle {
     ) -> Result<(RecordedSignalOrStart, Option<RetentionWire>), ContextReply> {
         let services = self.services();
         match self
-            .run_call(move |context| {
+            .run_call(ContextCallName::SignalOrStart, move |context| {
                 Box::pin(async move {
                     let typed =
                         resolve_wire_call(context, WireContextCall::SignalOrStart(call)).await?;
@@ -153,7 +155,7 @@ impl DurableContextHandle {
     pub async fn dispatch_wire_bytes(&self, call: WireCall) -> WireReply {
         let wire_call = match read_call(self, &call) {
             Ok(wire_call) => wire_call,
-            Err(unread) => return unanswered_reply(reply_of_unread(unread)),
+            Err(unread) => return unanswered_reply(self.reply_of_unread(unread)),
         };
         if let WireContextCall::Direct(ContextCall::StepStatement { tx, statement }) = wire_call {
             let outcome = self.services().open_step.run_statement(tx, statement).await;
@@ -161,7 +163,7 @@ impl DurableContextHandle {
         }
         let services = self.services();
         let outcome = self
-            .run_call(move |context| {
+            .run_call(wire_call.name(), move |context| {
                 Box::pin(async move {
                     let typed = resolve_wire_call(context, wire_call).await?;
                     let answer = execute(context, typed, services).await?;
@@ -194,13 +196,24 @@ impl DurableContextHandle {
     pub fn new_segment_wire(&self, call: &WireCall) -> WireReply {
         let request = match read_new_segment(call) {
             Ok(request) => request,
-            Err(unread) => return unanswered_reply(reply_of_unread(unread)),
+            Err(unread) => return unanswered_reply(self.reply_of_unread(unread)),
         };
         let carry = request.carry.0;
         let target_version = request.target_version.map(|version| version.0);
         match self.new_segment_of(&request.target_workflow.0, carry, target_version) {
             Ok(result) => answered(encode_answer(&BodyResultWire::from(result))),
             Err(error) => unanswered_reply(ContextReply::of_body_error(error)),
+        }
+    }
+
+    /// The reply of a call that did not read: the defect of the client library,
+    /// or the refusal of the argument.
+    fn reply_of_unread(&self, unread: CallUnread) -> ContextReply {
+        match unread_call_of(unread) {
+            UnreadCall::Defect(defect) => ContextReply::Defect(defect),
+            UnreadCall::Refused { call, cause } => {
+                reply_of_call_error(self.refuse_call(call, cause))
+            }
         }
     }
 }
@@ -236,7 +249,8 @@ fn read_call(
 fn read_new_segment(call: &WireCall) -> Result<NewSegmentCall, CallUnread> {
     let document = parse_meta(&call.meta)?;
     let root = Reader::root(&document, ValueArea::new(&call.values));
-    NewSegmentCall::read(&root).map_err(CallUnread::from)
+    NewSegmentCall::read(&root)
+        .map_err(|failure| CallUnread::in_call(ContextCallName::NewSegment, failure))
 }
 
 /// The path or the text `text` of a reader, with the root named `meta`. Pure.
@@ -257,30 +271,43 @@ fn shape_defect(path_and_cause: &str) -> HorsiesDefect {
     }
 }
 
-/// The reply of a call that did not read. Pure.
-fn reply_of_unread(unread: CallUnread) -> ContextReply {
+/// What a call that did not read is.
+#[derive(Debug)]
+enum UnreadCall {
+    /// A defect of the client library.
+    Defect(HorsiesDefect),
+    /// The refusal of an argument of `call`.
+    Refused {
+        call: ContextCallName,
+        cause: InvalidDurableCall,
+    },
+}
+
+/// What a call that did not read is, with the paths of the metadata. Pure.
+fn unread_call_of(unread: CallUnread) -> UnreadCall {
     match unread {
-        CallUnread::Shape(shape) => ContextReply::Defect(shape_defect(&format!(
+        CallUnread::Shape(shape) => UnreadCall::Defect(shape_defect(&format!(
             "{} ({})",
             meta_path(&shape.path),
             shape.cause.words()
         ))),
-        CallUnread::Value(refused) => match refused.field {
-            Some(field) => ContextReply::Failed(DurableBodyError::InvalidCall(
-                InvalidDurableCall::WireValueRefused {
+        CallUnread::Value { call, refused } => match refused.field {
+            Some(field) => UnreadCall::Refused {
+                call,
+                cause: InvalidDurableCall::WireValueRefused {
                     code: refused.code,
                     field,
                     detail: meta_path(&refused.detail),
                 },
-            )),
-            None => ContextReply::Defect(HorsiesDefect {
+            },
+            None => UnreadCall::Defect(HorsiesDefect {
                 subject: DefectSubject::Component(CoreComponent::DurableContext),
                 cause: DefectCause::ContractBroken {
                     what: ContractDefect::WireValueRefusedWithoutField,
                 },
             }),
         },
-        CallUnread::RecordSlotNotHeld { number } => ContextReply::Defect(shape_defect(&format!(
+        CallUnread::RecordSlotNotHeld { number } => UnreadCall::Defect(shape_defect(&format!(
             "{META_PATH}.slot (no record begin of this body holds the slot {number})"
         ))),
     }
@@ -365,7 +392,7 @@ mod meta_bound_tests {
     fn shape_of(unread: CallUnread) -> ShapeRefused {
         match unread {
             CallUnread::Shape(shape) => shape,
-            CallUnread::Value(_) | CallUnread::RecordSlotNotHeld { .. } => {
+            CallUnread::Value { .. } | CallUnread::RecordSlotNotHeld { .. } => {
                 panic!("a metadata that cannot parse is a shape failure")
             }
         }
@@ -399,43 +426,43 @@ mod refused_value_tests {
     use crate::refusal::CallField;
 
     fn refused(field: Option<CallField>) -> CallUnread {
-        CallUnread::Value(ValueRefused {
-            code: InvalidCallCode::CountOutOfRange,
-            field,
-            detail: "args.until: 0 is outside 1..=9".to_owned(),
-        })
+        CallUnread::Value {
+            call: ContextCallName::Sleep,
+            refused: ValueRefused {
+                code: InvalidCallCode::CountOutOfRange,
+                field,
+                item: None,
+                detail: "args.until: 0 is outside 1..=9".to_owned(),
+            },
+        }
     }
 
     #[test]
     fn a_value_refused_at_a_named_argument_fails_the_call_with_that_argument() {
-        match reply_of_unread(refused(Some(CallField::Until))) {
-            ContextReply::Failed(DurableBodyError::InvalidCall(cause)) => {
+        match unread_call_of(refused(Some(CallField::Until))) {
+            UnreadCall::Refused { call, cause } => {
                 let argument = cause.coded_argument();
+                assert_eq!(call, ContextCallName::Sleep);
                 assert_eq!(argument.code, InvalidCallCode::CountOutOfRange);
                 assert_eq!(argument.field, CallField::Until);
             }
-            other @ (ContextReply::Answer(_)
-            | ContextReply::Suspended
-            | ContextReply::Stopped
-            | ContextReply::Failed(_)
-            | ContextReply::Defect(_)) => panic!("the call fails as an invalid call: {other:?}"),
+            UnreadCall::Defect(defect) => {
+                panic!("the call fails as an invalid call: {defect:?}")
+            }
         }
     }
 
     #[test]
     fn a_value_refused_at_no_argument_is_a_defect_of_the_client_library() {
-        match reply_of_unread(refused(None)) {
-            ContextReply::Defect(defect) => assert_eq!(
+        match unread_call_of(refused(None)) {
+            UnreadCall::Defect(defect) => assert_eq!(
                 defect.cause,
                 DefectCause::ContractBroken {
                     what: ContractDefect::WireValueRefusedWithoutField,
                 }
             ),
-            other @ (ContextReply::Answer(_)
-            | ContextReply::Suspended
-            | ContextReply::Stopped
-            | ContextReply::Failed(_)) => {
-                panic!("a refusal with no argument is a defect: {other:?}")
+            UnreadCall::Refused { cause, .. } => {
+                panic!("a refusal with no argument is a defect: {cause:?}")
             }
         }
     }

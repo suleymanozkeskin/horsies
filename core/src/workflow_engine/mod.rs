@@ -9,6 +9,7 @@ pub mod engine;
 pub(crate) mod engine_clock;
 pub mod error;
 pub mod graph_blueprint_data;
+pub(crate) mod graph_problem_text;
 pub mod graph_runtime;
 pub(crate) mod graph_step_definitions;
 pub mod hooks;

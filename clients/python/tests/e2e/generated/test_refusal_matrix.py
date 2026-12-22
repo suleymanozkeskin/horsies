@@ -291,6 +291,14 @@ async def test_a_misfit_start_is_refused_and_writes_nothing(database_url: str) -
         assert await _run_counts(database_url) == before
 
 
+def _assert_first_item_refused(reason: horsies.Reason) -> None:
+    """The batch names its item 0, and the check of that item is the refused input."""
+    assert isinstance(reason, horsies.BatchItemRefused), reason
+    assert reason.item == 0, reason
+    assert reason.cause.code is horsies.InvalidCallCode.INPUT_REFUSED, reason
+    assert reason.cause.field == 'input', reason
+
+
 @pytest.mark.asyncio
 async def test_a_misfit_send_batch_item_is_refused_and_writes_nothing(database_url: str) -> None:
     kind = rm.KINDS_BY_NAME['int']
@@ -300,8 +308,7 @@ async def test_a_misfit_send_batch_item_is_refused_and_writes_nothing(database_u
         before = await _run_counts(database_url)
         outcome = await runtime.app.send_batch(task, (horsies.SendItem(kind.misfits[0].value),))
         assert isinstance(outcome, horsies.NotSent), outcome
-        assert isinstance(outcome.reason, horsies.InvalidCall), outcome.reason
-        assert outcome.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, outcome.reason
+        _assert_first_item_refused(outcome.reason)
         assert await _run_counts(database_url) == before
 
 
@@ -315,8 +322,7 @@ async def test_a_misfit_start_batch_item_is_refused_and_writes_nothing(database_
         before = await _run_counts(database_url)
         outcome = await runtime.app.start_batch(flow, (horsies.StartItem(kind.misfits[0].value),))
         assert isinstance(outcome, horsies.NotStarted), outcome
-        assert isinstance(outcome.reason, horsies.InvalidCall), outcome.reason
-        assert outcome.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, outcome.reason
+        _assert_first_item_refused(outcome.reason)
         assert await _run_counts(database_url) == before
 
 
@@ -369,12 +375,10 @@ async def test_a_misfit_caller_transaction_call_is_refused_and_writes_nothing(da
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
                 sent_batch = await tx.send_batch(task, (horsies.SendItem(bad),))
                 assert isinstance(sent_batch, horsies.NotSent), sent_batch
-                assert isinstance(sent_batch.reason, horsies.InvalidCall), sent_batch.reason
-                assert sent_batch.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent_batch.reason
+                _assert_first_item_refused(sent_batch.reason)
                 started_batch = await tx.start_batch(flow, (horsies.StartItem(bad),))
                 assert isinstance(started_batch, horsies.NotStarted), started_batch
-                assert isinstance(started_batch.reason, horsies.InvalidCall), started_batch.reason
-                assert started_batch.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_batch.reason
+                _assert_first_item_refused(started_batch.reason)
                 signaled = await tx.signal(started.run, _bad_signal())
                 assert isinstance(signaled, horsies.NotSignaled), signaled
                 assert isinstance(signaled.reason, horsies.InvalidCall), signaled.reason

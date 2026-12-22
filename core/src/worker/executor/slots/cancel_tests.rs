@@ -33,8 +33,9 @@ use super::*;
 use crate::events::{AttemptStart, OperatorCancelEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
-    CancelGraceMicros, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, LeftoverName,
-    LoopHoldsTasks, NoLeftWork, ProcessId, RssReading, SeatEnd, SharedResultFrame,
+    CancelGraceMicros, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, ChildKind,
+    InitFrame, LeftoverName, LoopHoldsTasks, MaxDrainTimeMicros, NoLeftWork, ProcessId, RssReading,
+    SeatEnd, SharedResultFrame,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -422,8 +423,9 @@ async fn an_isolated_child_gets_the_cancel_and_ends_the_run_cancelled() {
     }
 }
 
-/// The run ended before the child read the cancel: its result is the end,
-/// as without a cancel (its write finds the row moved).
+/// The run ended before the child read the cancel: its result is the end of
+/// the slot, as without a cancel. The end statement finds the stop request on
+/// the row and ends the run as cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_sent_before_the_cancel_was_read_is_the_end() {
     let first = task(1, ExecutionMode::Isolated);
@@ -773,10 +775,10 @@ async fn a_cancelled_end_without_cancel_fired_is_a_violation() {
     stop_shared(pool, spawner).await;
 }
 
-/// A neighbour of a cancelled async run that does not stop is not killed
-/// before it ends: the child is killed only once no run in it has time
-/// left, and the stuck cancelled run then ends as a stuck occupant with its
-/// stop request (the end statement ends it cancelled).
+/// A neighbour of a cancelled async run that does not stop ends in its own
+/// time when that is before the `max_drain_time`: the child is killed only once
+/// no run in it has time left, and the stuck cancelled run then ends as a stuck
+/// occupant with its stop request (the end statement ends it cancelled).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     let stuck_task = task(1, ExecutionMode::SharedAsync);
@@ -823,6 +825,82 @@ async fn a_neighbour_of_a_stuck_cancelled_run_ends_in_its_own_time() {
     );
 
     assert_eq!(answer_of(neighbour_answer).await, reported(2));
+    let end = answer_of(stuck_answer).await;
+    let (_exit, occupant) = exit_of(&end, &stuck_task);
+    assert!(
+        occupant.is_stuck && occupant.is_stop_requested,
+        "{occupant:?}"
+    );
+    assert_eq!(
+        seat_end_of(&end, &stuck_task),
+        SeatEndCode::StuckChildKilled
+    );
+    stop_shared(pool, spawner).await;
+}
+
+/// The init frame of a shared async child with two seats and the
+/// `max_drain_time` `drain`.
+fn shared_async_init_that_drains_for(drain: Duration) -> InitFrame {
+    let mut init = shared_async_init(2);
+    let ChildKind::SharedAsync(child) = &mut init.child_kind else {
+        panic!("the init frame of a shared async child");
+    };
+    let micros = u64::try_from(drain.as_micros()).expect("a short drain time");
+    child.max_drain_time = MaxDrainTimeMicros::new(micros).expect("a drain time");
+    init
+}
+
+/// A neighbour that needs longer than the `max_drain_time`: a cancelled run that
+/// does not stop starts the drain clock of its child, as a run that is stuck after
+/// its deadline does. The child is killed at the end of that time, and the
+/// neighbour ends with it, not blamed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_neighbour_that_outlasts_the_drain_of_a_stuck_cancelled_run_is_killed_with_it() {
+    let drain = Duration::from_millis(500);
+    let stuck_task = task(1, ExecutionMode::SharedAsync);
+    let neighbour = task(2, ExecutionMode::SharedAsync);
+    let stuck = run_ref(&stuck_task, 1);
+    let init = shared_async_init_that_drains_for(drain);
+    let reports = on_cancel(&[
+        cancel_fired(stuck),
+        ChildFrame::SecondCancel(stuck),
+        run_stuck(stuck),
+    ]);
+    let script = format!(
+        "{}{}",
+        boot(&init),
+        act_on_runs(
+            &[
+                (&stuck_task, ":".to_owned()),
+                (&neighbour, format!("{reports}sleep 60")),
+            ],
+            2
+        )
+    );
+    let spawner = Spawner::start().unwrap();
+    let live = LiveDispatches::default();
+    let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
+    let config = shared_config(shell(&script), init);
+    let pool = start_shared_with_live(&spawner, &board, config, live.clone());
+
+    let stuck_answer = submit_shared(&pool, &stuck_task, work_of(ExecutionMode::SharedAsync));
+    let neighbour_answer = submit_shared(&pool, &neighbour, work_of(ExecutionMode::SharedAsync));
+    until("both runs are held", STATE_WAIT, &[], || {
+        live.held_task_ids().len() == 2
+    })
+    .await;
+    let cancelled_at = Instant::now();
+    route_cancel_when_held(&live, &stuck_task).await;
+
+    let end = answer_of(neighbour_answer).await;
+    assert!(
+        cancelled_at.elapsed() >= drain,
+        "the neighbour has the drain time"
+    );
+    assert_eq!(
+        seat_end_of(&end, &neighbour),
+        SeatEndCode::KilledAsNeighbourOfStuckOccupant
+    );
     let end = answer_of(stuck_answer).await;
     let (_exit, occupant) = exit_of(&end, &stuck_task);
     assert!(

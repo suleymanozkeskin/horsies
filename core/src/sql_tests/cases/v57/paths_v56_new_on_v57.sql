@@ -376,7 +376,7 @@ BEGIN
     END IF;
     -- a graph run refuses request_end; nothing is written
     IF (SELECT form FROM horsies_workflow_runs WHERE id = p_run) = 1 THEN
-        RETURN 'refused: GRAPH_RUN_REFUSES_END_REQUEST';
+        RETURN 'refused: RUN_OF_ANOTHER_DEFINITION';
     END IF;
     IF v_state BETWEEN 7 AND 10 THEN
         RETURN 'refused: command target ended';

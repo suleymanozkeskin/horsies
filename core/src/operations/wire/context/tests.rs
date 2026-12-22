@@ -660,6 +660,28 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
 }
 
 #[test]
+fn a_command_and_an_end_request_refused_by_a_graph_run_name_the_graph() {
+    use super::wait_answers::{CommandRefusalWire, EndRequestRefusalWire};
+    use crate::operations::wire::write::WriteWire;
+    use crate::refusal::RegisteredName;
+    use crate::workflow_engine::lifecycle::CommandRefusal;
+    use crate::workflow_engine::signals::EndRequestRefusal;
+
+    let found = || RegisteredName::new("wf.graph".to_owned()).expect("a name");
+    let mut out = WireOut::new();
+    let command =
+        CommandRefusalWire::from(CommandRefusal::RunOfAnotherDefinition { found: found() })
+            .write(&mut out);
+    assert_eq!(command["kind"], "run_of_another_definition");
+    assert_eq!(command["found"], "wf.graph");
+    let end_request =
+        EndRequestRefusalWire::from(EndRequestRefusal::RunOfAnotherDefinition { found: found() })
+            .write(&mut out);
+    assert_eq!(end_request["kind"], "run_of_another_definition");
+    assert_eq!(end_request["found"], "wf.graph");
+}
+
+#[test]
 fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
     use chrono::DateTime;
     use uuid::Uuid;

@@ -270,6 +270,8 @@ See [Stop Requests](/horsies/tasks/error-handling/#stop-requests).
 
 The worker must have a child process group for the mode of each task. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 
+An `async def` body must await the asyncio tasks and the calls in a thread (`asyncio.to_thread`) that it starts. The attempt ends only after they have ended. An isolated run that leaves such work costs its child process. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+
 ## The Body
 
 The body takes the attempt and one input value and returns a `TaskResult`.

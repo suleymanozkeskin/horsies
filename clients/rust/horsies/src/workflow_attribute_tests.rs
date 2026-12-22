@@ -26,6 +26,22 @@ impl Task for Charge {
     }
 }
 
+struct Quote;
+
+#[crate::task]
+impl Task for Quote {
+    const NAME: &'static str = "quote";
+    type Input = u32;
+    type Output = u32;
+    type Error = NoError;
+    fn spec() -> crate::TaskSpec<Self> {
+        unimplemented!("a test of the attribute never builds the spec")
+    }
+    async fn run(_attempt: crate::Attempt, input: u32) -> Result<u32, crate::AttemptStop<NoError>> {
+        Ok(input)
+    }
+}
+
 struct Billing;
 
 #[crate::workflow]
@@ -42,6 +58,7 @@ impl DurableFunction for Billing {
         if ctx.patch_applies(NEW_FLOW).await {
             let _ = ctx.run_step(Charge::call(input)).await;
         }
+        let _ = ctx.run_inline_step(Quote::inline_call(input)).await;
         let _ = ctx.patch_applies(Patch::new("inline")).await;
         Ok(input)
     }
@@ -54,8 +71,12 @@ fn the_attribute_writes_the_patches_and_the_step_targets_of_the_body() {
     assert_eq!(patches, ["new-flow", "inline"]);
     assert_eq!(
         facts.step_targets(),
-        [crate::registry::WaitTargetData::Task("charge")]
+        [
+            crate::registry::WaitTargetData::Task("charge"),
+            crate::registry::WaitTargetData::Task("quote"),
+        ]
     );
+    assert_eq!(facts.inline_targets(), ["quote"]);
 }
 
 #[test]

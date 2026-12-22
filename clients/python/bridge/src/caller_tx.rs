@@ -48,6 +48,20 @@ impl fmt::Display for PyDriverError {
 
 impl std::error::Error for PyDriverError {}
 
+impl PyDriverError {
+    /// The failure of a statement whose caller is gone: it left the call, or
+    /// its event loop or its interpreter ended. The statement did not run.
+    /// The core reads a lost connection, so the call ends with no statement
+    /// after it.
+    fn caller_gone(message: &str) -> Self {
+        Self {
+            sqlstate: None,
+            lost_connection: true,
+            message: message.to_owned(),
+        }
+    }
+}
+
 fn classify_sqlstate(error: &PyDriverError) -> SqlStateOf {
     if let Some(code_str) = &error.sqlstate {
         return SqlStateOf::of_database_error_code(Some(code_str.as_str()));
@@ -191,27 +205,18 @@ impl CallerTransaction for AsyncPyCallerTransaction {
         async move {
             match scheduled {
                 Some(Ok(())) => {}
-                Some(Err(message)) => {
-                    return Err(PyDriverError {
-                        sqlstate: None,
-                        lost_connection: false,
-                        message,
-                    });
-                }
+                // The loop takes no callback: it is closed.
+                Some(Err(message)) => return Err(PyDriverError::caller_gone(&message)),
                 None => {
-                    return Err(PyDriverError {
-                        sqlstate: None,
-                        lost_connection: false,
-                        message: "Python interpreter shutting down".to_owned(),
-                    });
+                    return Err(PyDriverError::caller_gone(
+                        "Python interpreter shutting down",
+                    ))
                 }
             }
             rx.await.unwrap_or_else(|_| {
-                Err(PyDriverError {
-                    sqlstate: None,
-                    lost_connection: false,
-                    message: "caller statement channel closed without answer".to_owned(),
-                })
+                Err(PyDriverError::caller_gone(
+                    "caller statement channel closed without answer",
+                ))
             })
         }
     }
@@ -255,18 +260,14 @@ impl CallerTransaction for BlockingPyCallerTransaction {
                 .await
                 .is_err()
             {
-                return Err(PyDriverError {
-                    sqlstate: None,
-                    lost_connection: false,
-                    message: "blocking caller thread left before statement ran".to_owned(),
-                });
+                return Err(PyDriverError::caller_gone(
+                    "blocking caller thread left before statement ran",
+                ));
             }
             rx.await.unwrap_or_else(|_| {
-                Err(PyDriverError {
-                    sqlstate: None,
-                    lost_connection: false,
-                    message: "blocking caller statement dropped without answer".to_owned(),
-                })
+                Err(PyDriverError::caller_gone(
+                    "blocking caller statement dropped without answer",
+                ))
             })
         }
     }
@@ -276,12 +277,18 @@ impl CallerTransaction for BlockingPyCallerTransaction {
     }
 }
 
-/// Execute one `BlockingStmtRequest` directly on the calling Python thread.
+/// Execute one `BlockingStmtRequest` directly on the calling Python thread,
+/// and answer it with the outcome of the driver.
+///
+/// Errors: the exception that `driver_runner` raised. The runner answers every
+/// failure of a statement as a value, so an exception that leaves it is the
+/// caller's own (`KeyboardInterrupt`, `SystemExit`) or a defect. The request
+/// then has no answer.
 pub fn run_blocking_statement_on_thread(
     py: Python<'_>,
     driver_runner: &Bound<'_, PyAny>,
     request: BlockingStmtRequest,
-) {
+) -> PyResult<()> {
     let stmt = request.statement;
     let outcome = match statement_to_py_dict(py, &stmt) {
         Err(err) => Err(PyDriverError {
@@ -289,18 +296,13 @@ pub fn run_blocking_statement_on_thread(
             lost_connection: false,
             message: format!("encode caller statement failed: {err}"),
         }),
-        Ok(dict) => match driver_runner.call1((dict,)) {
-            Ok(answer) => {
-                decode_driver_answer(py, &answer, stmt.name(), stmt.columns(), stmt.shape())
-            }
-            Err(err) => Err(PyDriverError {
-                sqlstate: None,
-                lost_connection: false,
-                message: format_py_err(py, &err),
-            }),
-        },
+        Ok(dict) => {
+            let answer = driver_runner.call1((dict,))?;
+            decode_driver_answer(py, &answer, stmt.name(), stmt.columns(), stmt.shape())
+        }
     };
     let _ignored = request.reply.send(outcome);
+    Ok(())
 }
 
 fn extract_task_outcome(
@@ -315,11 +317,9 @@ fn extract_task_outcome(
         .and_then(|v| v.is_truthy())
         .unwrap_or(false)
     {
-        return Err(PyDriverError {
-            sqlstate: None,
-            lost_connection: false,
-            message: "caller statement asyncio task was cancelled".to_owned(),
-        });
+        return Err(PyDriverError::caller_gone(
+            "caller statement asyncio task was cancelled",
+        ));
     }
     match task.call_method0("exception") {
         Ok(exc) if !exc.is_none() => {

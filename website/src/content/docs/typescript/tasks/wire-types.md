@@ -202,7 +202,7 @@ See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).
 | The body returns | The value against the output schema. A declared error against its data schema. | The attempt ends with `RETURN_TYPE_MISMATCH`. |
 | A stored value is read | The stored value against the schema. | The attempt ends with `STORED_INPUT_UNREADABLE`, or the read gives `NOT_READ`. |
 
-`Definitions` checks that every type can cross the wire. A schema that cannot is refused by `Horsies.create` with `TYPE_CANNOT_CROSS_WIRE`. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
+Each schema of `h` has a JSON form, so each type that a definition declares crosses the wire. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
 
 ## Next Steps
 

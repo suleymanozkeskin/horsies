@@ -1,12 +1,11 @@
 // End to end on live workers (real processes, real Postgres) on Node and on Bun: a shared async child whose only
 // occupants are second-cancelled stops at once, and the body of the second cancel does not go on running.
 //
-// A JavaScript body cannot be dropped as a Python coroutine is: after the cancel grace the child sends the second cancel
-// and the host abandons the body, but the promise of the body still runs on its event loop. The child host therefore
-// ends the process through the immediate exit of the bridge when it returns with an abandoned body
-// (`clients/typescript/bridge/src/child/exit.rs`, `spawn_host_thread`). The Python twin is
+// JavaScript cannot stop a running function: after the cancel grace the child sends the second cancel, and the promise of
+// the body still runs on its event loop. The body stays work of its run, so the child reports it as stuck, and the worker
+// kills the child when no run in it has time left. The Python twin is
 // `clients/python/tests/e2e/scenarios/test_closing_child.py` (a closed child retires after its last occupant); it holds a
-// neighbour, so it cannot show the stop. Here the second-cancelled run is the only occupant of its child:
+// neighbour, so it cannot show the stop. Here the second-cancelled runs are the only occupants of their child:
 //
 // - both runs end cancelled;
 // - the child process of the bodies is gone within `CHILD_STOP_BOUND_MS` of the run ends;
@@ -38,9 +37,8 @@ const EFFECT_DELAY_MS = 8_000;
 /** How long past the due time of the effect the test waits before it reads that no effect was written. */
 const EFFECT_MARGIN_MS = 2_000;
 
-/** The longest time from the end of the second-cancelled run to the end of its child process. The worker stops a closed
- * child with no occupant at once and the child ends through the immediate exit: a bound of the test, not of the
- * product. */
+/** The longest time from the end of the second-cancelled runs (at their cancel) to the end of their child process: the
+ * cancel grace (1 s), the cancel rounds and the kill. A bound of the test, not of the product. */
 const CHILD_STOP_BOUND_MS = 3_000;
 
 /** How long a run end or a body start may take on a loaded machine. */

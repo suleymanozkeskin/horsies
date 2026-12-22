@@ -24,7 +24,9 @@ from horsies.core.codec import (
     NodeBindingPlaceholder,
     encode_value,
     to_json_native,
+    undeclared_member,
 )
+from horsies.core.codec_failures import MemberNotInType
 
 if TYPE_CHECKING:
     from horsies._context import GraphChildNode, GraphEnd, Join, Node, WorkNode
@@ -124,6 +126,10 @@ def _encode_hooks(hooks: Sequence[EndHook]) -> list[BridgeDict]:
     return out
 
 
+_LARGEST_BLUEPRINT_QUORUM: Final[int] = 65_535
+"""The largest quorum that the blueprint holds: `min_met` is an unsigned number of 16 bits."""
+
+
 def _encode_join_rule(join: Join) -> object:
     from horsies._context import AllOf, AnyOf, QuorumOf
 
@@ -132,7 +138,8 @@ def _encode_join_rule(join: Join) -> object:
     if isinstance(join, AnyOf):
         return 'ANY_OF'
     if isinstance(join, QuorumOf):
-        return {'QUORUM_OF': {'min_met': join._min_completed}}
+        # A quorum outside the numbers of the blueprint is the nearest one: the check refuses it with the code of the quorum.
+        return {'QUORUM_OF': {'min_met': min(max(join._min_completed, 0), _LARGEST_BLUEPRINT_QUORUM)}}
     raise HorsiesDefect('GraphBuilder', f'unknown Join subclass {type(join).__name__}')
 
 
@@ -190,6 +197,9 @@ class NodeTarget:
     static_json: str | None
     input_value: object
     input_type: object
+    end_hooks: tuple[EndHook, ...]
+    site: SourceSite | None
+    """The call of the builder that made the node."""
 
 
 class GraphBuildState:
@@ -271,6 +281,11 @@ class GraphBuildState:
         keyed = run_limit if isinstance(run_limit, KeyedRunLimit) and run_limit._scope == 'INPUT_FIELD' else None
         key_field = limit_key_field(keyed, 'GraphBuilder') if keyed is not None else None
 
+        undeclared = undeclared_member(input_val)
+        if undeclared is not None:
+            raise HorsiesDefect(
+                'GraphBuilder', f'the input of a node cannot be encoded: {MemberNotInType(undeclared).message}'
+            )
         fields = _extract_top_level_fields(input_val)
         bindings: list[BridgeDict] = []
         bound_field_names: set[str] = set()
@@ -388,6 +403,8 @@ class GraphBuildState:
                 static_json=static_json,
                 input_value=input_val,
                 input_type=task._input_type,
+                end_hooks=tuple(end_hooks),
+                site=self.node_sites[seq],
             )
         )
         return seq
@@ -444,6 +461,8 @@ class GraphBuildState:
                 static_json=static_json,
                 input_value=input_val,
                 input_type=workflow._input_type,
+                end_hooks=tuple(end_hooks),
+                site=self.node_sites[seq],
             )
         )
         return seq

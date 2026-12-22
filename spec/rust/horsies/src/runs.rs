@@ -2,9 +2,9 @@
 //!
 //! A run is named by a ref. A ref holds no client and does no I/O. A task run, a durable-function run and a graph run
 //! have three ref types, so a call that only one kind takes (`request_end`, `wait_output`) refuses the others at build
-//! time. `of_id` makes a ref from the id alone: no definition check, values left encoded. A closed family of facts
-//! with different data per member is one enum with a variant per member (an origin, an attempt end, a fire, a run
-//! event).
+//! time. `of_id` makes a ref from the id alone: it names no definition, and its values are left encoded. A closed
+//! family of facts with different data per member is one enum with a variant per member (an origin, an attempt end, a
+//! fire, a run event).
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -283,14 +283,16 @@ impl<In, T> GraphRunRef<In, T> {
 // A ref by id names the form it expects; a call through a ref of the wrong form answers
 // `RunOfAnotherDefinition` (its `found` names the workflow).
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-    /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
+    /// A ref from the id alone, for a durable-function run: it names no workflow, and its values are left encoded. A
+    /// read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
         unimplemented!("API design crate")
     }
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
-    /// A ref from the id alone, for a graph run: no definition check, values left encoded.
+    /// A ref from the id alone, for a graph run: it names no workflow, and its values are left encoded. A read, a wait
+    /// or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
         unimplemented!("API design crate")
     }
@@ -1743,6 +1745,17 @@ pub enum WakeUpEndCode {
     DatabaseCallFailed,
 }
 
+/// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndRequestReasonErased;
+
+/// The reason of an end request: the text that the request gave, or erased. Only `history` can give an erased reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndRequestReason {
+    Given(String),
+    Erased(EndRequestReasonErased),
+}
+
 /// An event of a workflow run (its history; the feed holds the same events).
 #[derive(Debug, Clone)]
 pub enum WorkflowRunEvent {
@@ -1805,7 +1818,7 @@ pub enum WorkflowRunEvent {
     EndRequested {
         run: WorkflowRunId,
         window_ends_at: Timestamp,
-        reason: String,
+        reason: EndRequestReason,
     },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
     EndHookNotStarted {

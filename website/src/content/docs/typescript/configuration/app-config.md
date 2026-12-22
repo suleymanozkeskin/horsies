@@ -108,14 +108,14 @@ check passed: 1 definitions, 0 builders
 
 - `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
 - `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
-- The module exports `definitions` for `horsies check`, and `app` for `horsies worker`. See [CLI Reference](/horsies/typescript/cli/).
+- The module exports `app` for `horsies worker` and `horsies check`. A module that builds no app can export its `definitions` for `horsies check`. See [CLI Reference](/horsies/typescript/cli/).
 
 ## Options
 
 | Option | Meaning |
 |--------|---------|
 | `database` | The horsies database. Required. |
-| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more: 0 is one try. The default is 5 seconds. |
+| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
 | `scheduler` | Runs the scheduler in this worker. Absent: no scheduler. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
@@ -130,12 +130,12 @@ An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`
 `bad.ts`:
 
 ```ts title="bad.ts"
-import { Horsies } from "horsies";
+import { Duration, Horsies } from "horsies";
 import { definitions } from "./tasks.ts";
 
 const created = Horsies.create(definitions, {
-  database: { url: "not a url", poolSize: 0 },
-  worker: { name: "empty-worker" },
+  database: { url: "not a url" },
+  worker: { name: "my worker", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
 });
 if (created.kind === "ERR") {
   for (const problem of created.error.problems) {
@@ -145,10 +145,11 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] DATABASE_URL_MALFORMED (database): the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
+[PROBLEM] NAME_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
+[PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check runs in the core, with no I/O. `horsies check` runs the same checks without an app, and also runs each graph builder on its check inputs.
+The check runs with no I/O, and one answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 
@@ -161,6 +162,8 @@ The check runs in the core, with no I/O. `horsies check` runs the same checks wi
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
 | `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. The worker process and a process that only sends do not write INFO records to stderr: see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
+
+horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 A database belongs to one client family. The core refuses a database that another client installed (`DATABASE_OF_OTHER_CLIENT_FAMILY`).
 

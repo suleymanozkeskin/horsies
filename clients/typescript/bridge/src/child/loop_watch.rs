@@ -3,10 +3,11 @@
 //!
 //! - The package's timer calls `loopTurned()` every `HOST_LOOP_TURN_TICK`
 //!   (100 ms).
-//! - The body adapter calls `loopHold(taskId)` before the synchronous part of
-//!   each body call and of each spawned work's start, and `loopRelease()`
-//!   after it. On Node the culprit method of the package also marks the run
-//!   at each continuation after an `await`.
+//! - Before the synchronous part of each body call, the package marks the
+//!   [`LoopOccupant`] of the body: `loopHold(taskId)` for a task run,
+//!   `loopHoldWakeUp(workflowRunId)` for code of a wake-up. After it comes
+//!   `loopRelease()`. On Node the culprit method of the package also marks the
+//!   occupant at each continuation after an `await`.
 //! - The package brackets the end path of a returned result with
 //!   `endPathEnter()` and `endPathLeave()`: its time is not charged to the
 //!   block. A user callback inside it (a conversion, a check, a default
@@ -28,6 +29,22 @@ use napi_derive::napi;
 use crate::call::guard::sync_call;
 use crate::call::thrown::{Envelope, NativeThrown};
 use crate::values::boundary::uuid_of_text;
+
+/// Whose code a body is on the event loop. The core names it when that code
+/// blocks the loop.
+#[napi(
+    discriminant = "kind",
+    discriminant_case = "camelCase",
+    object_from_js = false
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoopOccupant {
+    /// The body of a task on a seat of its own.
+    TaskRun { task_run_id: String },
+    /// Code of a wake-up of this workflow run: its durable body or its graph
+    /// builder, or an inline step or a database step that runs inside it.
+    WakeUp { workflow_run_id: String },
+}
 
 /// The loop of this process, once the serve made it.
 static HOST_LOOP: OnceLock<Arc<HostLoop>> = OnceLock::new();
@@ -133,7 +150,22 @@ pub fn loop_hold(task_id: String) -> Envelope<()> {
     }
 }
 
-/// The loop runs code of no run now.
+/// The loop runs code of the wake-up of the workflow run `workflowRunId` now
+/// ([`LoopOccupant::WakeUp`]). An id that is not a UUID text is
+/// `CLIENT_DEFECT`: the bridge gave the package the id.
+#[napi(ts_return_type = "NativeEnvelope<undefined>")]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "napi-rs passes the arguments of a JavaScript call by value"
+)]
+pub fn loop_hold_wake_up(workflow_run_id: String) -> Envelope<()> {
+    match uuid_of_text("workflowRunId", &workflow_run_id) {
+        Ok(run) => with_loop("loop_hold_wake_up", |host_loop| host_loop.hold_wake_up(run)),
+        Err(refusal) => Envelope::Thrown(refusal.into()),
+    }
+}
+
+/// The loop runs code of no run and of no wake-up now.
 #[napi(ts_return_type = "NativeEnvelope<undefined>")]
 pub fn loop_release() -> Envelope<()> {
     with_loop("loop_release", HostLoop::release)

@@ -120,6 +120,7 @@ async fn query_rows(
 ) -> Result<Vec<Row>, BrokerError> {
     tx.query_unnamed(name, sql, types, values, deadline)
         .await
+        .map(|answer| answer.rows)
         .map_err(|cause| {
             let _ = name;
             BrokerError::Statement(cause)

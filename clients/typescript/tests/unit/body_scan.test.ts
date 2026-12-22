@@ -109,10 +109,44 @@ describe("body scan: the context calls", () => {
 
     if (outcome.kind === "SCANNED") {
       assert.deepEqual(outcome.facts.stepCalls.map((call) => [call.method, call.target]), [
-        ["runStep", "sendEmail"],
-        ["startChild", "sub.child"],
+        ["runStep", { kind: "PATH", path: "sendEmail" }],
+        ["startChild", { kind: "PATH", path: "sub.child" }],
       ]);
-      assert.deepEqual(outcome.facts.inlineStepCalls.map((call) => [call.method, call.target]), [["runDatabaseStep", "db"]]);
+      assert.deepEqual(outcome.facts.inlineStepCalls.map((call) => [call.method, call.target]), [
+        ["runDatabaseStep", { kind: "PATH", path: "db" }],
+      ]);
+    }
+  });
+
+  it("a target whose first name the body sets is not a name that the scan can follow", () => {
+    const targetOf = (source: string): unknown => {
+      const outcome = durable(source);
+
+      return outcome.kind === "SCANNED" ? outcome.facts.stepCalls.map((call) => call.target) : outcome.kind;
+    };
+
+    for (const source of [
+      "async (ctx, input) => { const sendEmail = input.urgent ? sendSms : sendLetter; await ctx.runStep(sendEmail, input); }",
+      "async (ctx, input) => { let sendEmail = sendSms; await ctx.runStep(sendEmail, input); }",
+      "async (ctx, input) => { const { sendEmail } = await load(); await ctx.runStep(sendEmail, input); }",
+      "async (ctx, input) => { for (const sendEmail of channels) { await ctx.runStep(sendEmail, input); } }",
+      "async (ctx, input) => { await Promise.all(channels.map((sendEmail) => ctx.runStep(sendEmail, input))); }",
+    ]) {
+      assert.deepEqual(targetOf(source), [{ kind: "SET_IN_BODY", path: "sendEmail" }], source);
+    }
+
+    assert.deepEqual(targetOf("async (ctx, input) => { const tasks = pick(input); await ctx.runStep(tasks.sendEmail, input); }"), [
+      { kind: "SET_IN_BODY", path: "tasks.sendEmail" },
+    ]);
+  });
+
+  it("an argument that is no path of names, and a call with no argument, name nothing", () => {
+    const outcome = durable("async (ctx, input) => { await ctx.runStep(input.urgent ? sendSms : sendLetter, input); await ctx.runStep(); }");
+
+    assert.equal(outcome.kind, "SCANNED");
+
+    if (outcome.kind === "SCANNED") {
+      assert.deepEqual(outcome.facts.stepCalls.map((call) => call.target), [{ kind: "EXPRESSION" }, { kind: "EXPRESSION" }]);
     }
   });
 });
@@ -135,6 +169,13 @@ describe("body scan: how the body uses its context", () => {
     assert.equal(contextUseOf("async (ctx) => { const c = ctx; await c.runStep(task, 1); }"), "PASSED_ON");
     assert.equal(contextUseOf("async (ctx) => { await ctx['runStep'](task, 1); }"), "PASSED_ON");
     assert.equal(contextUseOf("async ({ runStep }) => { await runStep(task, 1); }"), "PASSED_ON");
+  });
+
+  it("is PASSED_ON when a step or child method is taken without a call", () => {
+    assert.equal(contextUseOf("async (ctx) => { const run = ctx.runStep; await run(task, 1); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async (ctx) => { await (0, ctx.runChild)(child, 1); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async (ctx) => { await helper({ start: ctx.startStep }); }"), "PASSED_ON");
+    assert.equal(contextUseOf("async (ctx) => { await ctx?.runStep?.(task, 1); return ctx.run; }"), "METHOD_CALLS_ONLY");
   });
 });
 
@@ -200,26 +241,24 @@ describe("body scan: a body that cannot be read is a finding, never a pass", () 
 
 describe("body scan: the host problems", () => {
   const subject = { kind: "WORKFLOW_VERSION", name: "process_order", version: 2 } as const;
+  const site = { file: "orders.ts", line: 12, column: 3 };
 
-  it("one problem per finding, with the subject of the workflow version", () => {
-    const problems = problemsOfScan(durable("async (ctx) => { Date.now(); Math.random(); }"), subject);
+  it("one problem per finding, with the subject of the workflow version, the place of the body and the position in it", () => {
+    const problems = problemsOfScan(durable("async (ctx) => { Date.now(); Math.random(); }"), subject, site);
 
-    assert.deepEqual(
-      toHostProblemDtos(problems).map((dto) => [dto.code, dto.subject]),
-      [
-        ["DURABLE_BODY_READS_CLOCK", subject],
-        ["DURABLE_BODY_READS_RANDOMNESS", subject],
-      ],
-    );
+    assert.deepEqual(toHostProblemDtos(problems), [
+      { code: "DURABLE_BODY_READS_CLOCK", subject, detail: "Date.now at line 1, column 18 of the body", site },
+      { code: "DURABLE_BODY_READS_RANDOMNESS", subject, detail: "Math.random at line 1, column 30 of the body", site },
+    ]);
   });
 
   it("an unreadable body is one problem that names the cause", () => {
-    const problems = problemsOfScan(durable("function () { [native code] }"), subject);
+    const problems = problemsOfScan(durable("function () { [native code] }"), subject, undefined);
 
     assert.deepEqual(problems.map((problem) => problem.code), ["BODY_SOURCE_NOT_AVAILABLE"]);
   });
 
   it("a clean body gives no problem", () => {
-    assert.deepEqual(problemsOfScan(durable("async (ctx) => { await ctx.now(); }"), subject), []);
+    assert.deepEqual(problemsOfScan(durable("async (ctx) => { await ctx.now(); }"), subject, site), []);
   });
 });

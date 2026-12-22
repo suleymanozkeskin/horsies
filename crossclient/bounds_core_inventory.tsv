@@ -50,25 +50,18 @@ clients/rust/horsies/src/definitions.rs	SITE_LINE	u32	0	no
 clients/rust/horsies/src/error_codec.rs	END_HOOK_INPUT_VERSION	u8	2	no
 clients/rust/horsies/src/generated_defaults.rs	DEFAULT_RETENTION_DAYS	u32	7	yes
 clients/rust/horsies/src/graph_build.rs	NEXT_BUILDER_ID	AtomicU64	AtomicU64::new(1)	no
+clients/rust/horsies/src/input_shape.rs	WRAPPER_LAYERS_MAXIMUM	u8	100	yes
 clients/rust/horsies/src/step_connection.rs	CONNECTION_FAILURE_SQLSTATE	&str	"08006"	no
-clients/rust/horsies/src/step_connection.rs	LOCK_NOT_AVAILABLE_SQLSTATE	&str	"55P03"	no
-clients/rust/horsies/src/step_connection.rs	QUERY_CANCELED_SQLSTATE	&str	"57014"	no
+clients/rust/horsies/src/step_connection.rs	TRANSACTION_ABORTED_SQLSTATE	&str	"25P02"	no
 clients/rust/horsies/src/testing.rs	DEFAULT_GIVE_UP_AFTER	Duration	Duration::from_secs(5)	no
 clients/rust/macros/src/lib.rs	CODE_BYTES_MAXIMUM	usize	64	no
 clients/rust/macros/src/workflow.rs	NESTING_BOUND	usize	128	yes
-clients/typescript/bridge/src/app_code.rs	CHILD_HOOK_QUEUE	usize	32	no
-clients/typescript/bridge/src/app_code.rs	DB_STEP_QUEUE	usize	128	no
-clients/typescript/bridge/src/app_code.rs	DURABLE_BODY_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	GRAPH_BUILDER_QUEUE	usize	64	no
-clients/typescript/bridge/src/app_code.rs	NOTICE_QUEUE	usize	256	no
-clients/typescript/bridge/src/app_code.rs	TASK_BODY_QUEUE	usize	256	no
 clients/typescript/bridge/src/call/callback.rs	ABANDONED_CALLBACKS	AtomicU64	AtomicU64::new(0)	no
 clients/typescript/bridge/src/call/callback.rs	MAX_PENDING_CALLBACKS	usize	65_536	no
 clients/typescript/bridge/src/call/callback.rs	NEXT_CALL_ID	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/call/callback_probe.rs	PROBE_QUEUE_BOUND	usize	1	no
 clients/typescript/bridge/src/call/operation.rs	CALLS_IN_FLIGHT	AtomicU32	AtomicU32::new(0)	no
 clients/typescript/bridge/src/call/operation.rs	MAX_CALLS_IN_FLIGHT	u32	65_536	no
-clients/typescript/bridge/src/caller_tx.rs	CALLER_TX_QUEUE	usize	32	no
 clients/typescript/bridge/src/child/exit.rs	CHILD_EXIT_BACKSTOP_MARGIN	Duration	Duration::from_secs(1)	no
 clients/typescript/bridge/src/child/exit.rs	CHILD_READY_TIMEOUT	Duration	Duration::from_secs(120)	no
 clients/typescript/bridge/src/child/exit.rs	CHILD_STOP_TIMEOUT	Duration	Duration::from_secs(10)	no
@@ -99,9 +92,6 @@ clients/typescript/bridge/src/process_core/panic_rule.rs	ABORT_LOG_DRAIN_BOUND	D
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_MAX_BLOCKING_THREADS	NonZeroUsize	match NonZeroUsize::new(16) {	yes
 clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	NonZeroUsize	match NonZeroUsize::new(2) {	no
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
-clients/typescript/bridge/src/run_work.rs	STOP_QUEUE_BOUND	usize	1024	yes
-clients/typescript/bridge/src/value_codec.rs	CODEC_CALLBACK_QUEUE	usize	64	no
-clients/typescript/bridge/src/value_codec.rs	TYPE_CHECK_CALLBACK_QUEUE	usize	64	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
 core/src/broker/claims/fresh_rule_walk.rs	FRESH_RULE_PROBE_DEPTH	i16	8	no
@@ -763,6 +753,7 @@ core/src/worker/executor/child_host/run_work.rs	STATE_BITS	u32	8	no
 core/src/worker/executor/child_host/run_work.rs	STATE_MASK	u64	0xFF	no
 core/src/worker/executor/child_host/seats.rs	CANCEL_REPORT_WAIT	Duration	Duration::from_secs(5)	no
 core/src/worker/executor/child_host/seats.rs	POLL_WATCH_INTERVAL	Duration	Duration::from_millis(250)	no
+core/src/worker/executor/child_host/wake_up_body_scope.rs	END_WRITE_TIME	Duration	Duration::from_secs(1)	no
 core/src/worker/executor/child_host/wake_up_seat.rs	WAKE_UP_CONTROL_SIGNALS	usize	8	no
 core/src/worker/executor/handler_child/forward.rs	NOTICE_BATCH_QUEUE	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
 core/src/worker/executor/handler_child/spans.rs	SPAN_QUEUE_CAPACITY	NonZeroUsize	match NonZeroUsize::new(1_024) {	no
@@ -933,7 +924,6 @@ core/src/workflow_engine/durable/frontier/dry_replay.rs	DRY_REPLAY_TIME_LIMIT	st
 core/src/workflow_engine/durable/input_change.rs	COMPARED_INPUT_MAXIMUM	usize	1024 * 1024	no
 core/src/workflow_engine/durable/input_change.rs	NAMED_PLACES_MAXIMUM	usize	8	no
 core/src/workflow_engine/durable/input_change.rs	PLACE_NAME_MAXIMUM	usize	120	no
-core/src/workflow_engine/durable/linger.rs	READ_LINGER_CHECKOUT	TypedStatement	TypedStatement::new(READ_LINGER, "SELECT 1", &[])	no
 core/src/workflow_engine/durable/observed_definitions.rs	EDGE_KIND_OBSERVED	i16	2	no
 core/src/workflow_engine/durable/recorded_calls.rs	DOMAIN_RECORDED_COMMAND_ID	&[u8]	b"horsies:0.9:recorded_command_id"	no
 core/src/workflow_engine/durable/replay.rs	DURABLE_INPUT_DIGEST_DOMAIN	&[u8]	b"horsies:0.9:durable_input:v1"	no
@@ -982,7 +972,6 @@ core/src/workflow_engine/signals/end_request.rs	OPERATOR_COMMAND_SWEEP_MARK	i16	
 core/src/workflow_engine/signals/replies.rs	CHECKOUT_TAG	TypedStatement	TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[])	no
 core/src/workflow_engine/signals/replies.rs	REPLY_POLL_FIRST_PAUSE	Duration	Duration::from_millis(10)	no
 core/src/workflow_engine/signals/replies.rs	REPLY_POLL_LONGEST_PAUSE	Duration	Duration::from_secs(1)	no
-core/src/workflow_engine/start.rs	MAX_SUBWORKFLOW_DEPTH	i32	32	no
 core/src/workflow_engine/start_statement/resolve.rs	FOREVER_KIND	i16	2	no
 core/src/workflow_engine/start_statement/resolve.rs	PERIOD_KIND	i16	1	no
 core/src/workflow_engine/start_statement/resolve.rs	WORKFLOW_FAMILY	i16	2	no

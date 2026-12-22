@@ -4,7 +4,8 @@
 //! binary runs its `main`, creates a [`Client`](crate::Client), optionally registers notice handlers via
 //! `client.ops().on_notice(...)`, and calls `client.serve()` or `horsies::cli::run(client)`. `detect_child_mode` runs in
 //! `Client::create` so bad child arguments fail immediately while valid child processes retain their [`PendingChild`]
-//! until `serve()` or `cli::run` starts the child host with any registered notice handlers.
+//! until `serve()` or `cli::run` starts the child host with any registered notice handlers. A program that ends before
+//! that reports its failed boot ([`child_boot`](crate::child_boot)).
 
 use horsies_core::host::{
     AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
@@ -13,6 +14,7 @@ use horsies_core::host::{
 };
 use horsies_core::process_exit::ProcessExit;
 
+use crate::child_boot::HostStart;
 use crate::client::Config;
 use crate::compile::{PanicStrategy, compile};
 use crate::registry::Registry;
@@ -34,6 +36,7 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
     match child_mode(std::env::args_os()) {
         ChildMode::Worker => None,
         ChildMode::Child(args) => {
+            crate::child_boot::watch(args);
             let cluster = config.cluster();
             let child_start = config
                 .worker
@@ -82,12 +85,16 @@ pub(crate) fn serve_child(pending: PendingChild, handlers: EventHandlerSet) -> !
     let args = pending.args;
     let served = std::thread::Builder::new()
         .name("horsies-child-host".to_owned())
-        .spawn(move || run_child_host(app, args).exit_code());
+        .spawn(move || match crate::child_boot::start_host() {
+            HostStart::MayStart => run_child_host(app, args).exit_code(),
+            HostStart::ProcessEnds => CHILD_REFUSED_EXIT_CODE,
+        });
     let code = match served.map(std::thread::JoinHandle::join) {
         Ok(Ok(code)) => code,
         Ok(Err(_panicked)) => CHILD_REFUSED_EXIT_CODE,
         Err(spawn_failed) => {
             eprintln!("the child host does not start: {spawn_failed}");
+            crate::child_boot::note_host_thread_refused(&spawn_failed);
             CHILD_REFUSED_EXIT_CODE
         }
     };

@@ -201,12 +201,10 @@ impl CallerOperation for SignalWorkflowInCaller {
 
     /// The v9 caller transaction union (`CallerTransactionFailed`,
     /// `InvalidCall`, `DeployError`) and `TransientError` (the lazy connect
-    /// failed before the caller's statements ran).
+    /// failed before the caller's statements ran). An absent run is no
+    /// refusal: the signal is held, and `call_answer` names the absence.
     const REFUSALS: &'static [RefusalCode] = refusal_set![
-        &[
-            RefusalCode::CallerTransactionFailed,
-            RefusalCode::RunDroppedByRetention,
-        ],
+        &[RefusalCode::CallerTransactionFailed],
         INVALID_CALL_CODES,
         DEPLOY_CODES,
         TRANSIENT_CODES,

@@ -30,6 +30,7 @@ use crate::catalog::{CodeEnum, DeployCode, InvalidCallCode, TransientCode};
 use crate::operations::caller::task_send::{SendTaskBatchInCaller, SendTaskInCaller};
 use crate::operations::caller::CallerOperation;
 use crate::operations::operation::CoreOperation;
+use crate::operations::ops::InstallOutbox;
 use crate::operations::reads::{ReadAttempts, ReadHistory, ReadTaskState, ReadWorkflowState};
 use crate::operations::sends::keyed::TaskRunForKey;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
@@ -220,6 +221,7 @@ fn pinned_operations() -> Vec<PinnedOperation> {
         ),
         pin("app.history", refusals::<ReadHistory>(), [3, 47, 2]),
         pin("app.attempts", refusals::<ReadAttempts>(), [3, 47, 0]),
+        pin("ops.install_outbox", refusals::<InstallOutbox>(), [0, 0, 0]),
         pin(
             "caller_transaction.send",
             caller_refusals::<SendTaskInCaller>(),

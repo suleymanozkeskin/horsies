@@ -276,7 +276,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 ## Stop Requests
 
-`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The cause decides the end:
+`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The attempt of an inline step gets a request at its own timeout only. The cause decides the end:
 
 | `StopCause` | Who asks | End |
 |-------------|----------|-----|

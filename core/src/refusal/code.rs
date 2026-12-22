@@ -344,8 +344,6 @@ pub enum RefusalCode {
     /// The code of a domain or recovery class of refusal.
     TaskRunIsStepOfWorkflowRun,
     /// The code of a domain or recovery class of refusal.
-    GraphRunRefusesEndRequest,
-    /// The code of a domain or recovery class of refusal.
     SignalDedupKeyConflict,
     /// The code of a domain or recovery class of refusal.
     ScheduleNameTaken,
@@ -391,8 +389,6 @@ pub enum RefusalCode {
     CommandOnOwnRun,
     /// The code of a domain or recovery class of refusal.
     NewSegmentWithOpenSteps,
-    /// The code of a domain or recovery class of refusal.
-    VersionMoveOfGraphRun,
     /// The code of a domain or recovery class of refusal.
     VersionMoveChangesRunLimit,
     /// The code of a domain or recovery class of refusal.

@@ -4,12 +4,14 @@ and the workflow that `new_segment` continues."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, Never, cast
 
 import pytest
 
+import horsies
 from horsies import ChildStepReleased, HorsiesDefect, NameKind, NotCompleted, RunOfAnotherDefinition, WorkflowRunId
 from horsies._catalog import wire_context as wc
 from horsies.core.durable import DurableContextEngine, decode_step_outcome_fields
@@ -165,3 +167,31 @@ def test_signal_or_start_takes_receiver_retention_from_core_answer() -> None:
     assert isinstance(signaled_open, horsies.SignaledOpenRun), signaled_open
     # SAFETY: the test reads the stored retention of the signal receipt; no public reader exists
     assert signaled_open.sent._retention == Retention.forever()  # pyright: ignore[reportPrivateUsage]
+
+
+@horsies.signal('buffered_count_ping', buffer_limit=8)
+@dataclass(frozen=True)
+class _CountedPing(horsies.Signal[Never]):
+    value: str
+
+
+@pytest.mark.parametrize(('delivery', 'expected'), [('BUFFERED', 3), ('DELIVERED', None)])
+def test_a_signal_of_a_body_names_the_buffered_count_only_when_it_is_buffered(
+    delivery: Literal['DELIVERED', 'BUFFERED'], expected: int | None
+) -> None:
+    """The core counts the signals that wait in the buffer for each accepted signal, also for a delivered one."""
+    run = uuid.UUID('01930000-0000-7000-8000-0000000000aa')
+    answer = wc.CtxSignalAnsAccepted(
+        answer=wc.CtxSignalAnsAcceptedAnswerAccepted(signal_seq=1, delivery=delivery, buffered=3),
+        sent=wc.CtxSignalAnsAcceptedSent(
+            receiver=wc.CtxSignalAnsAcceptedSentReceiver(
+                workflow_run_id=run, retention=wc.CtxSignalAnsAcceptedSentReceiverRetentionForever()
+            ),
+            dedup_digest=uuid.UUID('01930000-0000-7000-8000-0000000000bb'),
+        ),
+    )
+    engine = object.__new__(DurableContextEngine)
+    target = horsies.DurableRunRef.of_id(WorkflowRunId(run))
+    signaled = engine.decode_signal_answer(answer, target, _CountedPing(value='a'))
+    assert isinstance(signaled, horsies.Signaled), signaled
+    assert signaled.sent.buffered == expected

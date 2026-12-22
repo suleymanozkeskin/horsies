@@ -14,6 +14,7 @@ import {
   Once,
   Retention,
   Retry,
+  type StopRequested,
 } from "../../horsies/src/index.ts";
 import { err, ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
@@ -41,6 +42,7 @@ const ThrowsNumber = defineTask({ name: "old_throws_number", ...TASK_OPTIONS });
 const ThrowsNull = defineTask({ name: "old_throws_null", ...TASK_OPTIONS });
 const NotAResult = defineTask({ name: "old_not_a_result", ...TASK_OPTIONS });
 const WrongOutput = defineTask({ name: "old_wrong_output", ...TASK_OPTIONS });
+const ReturnsAStop = defineTask({ name: "old_returns_a_stop", ...TASK_OPTIONS });
 const DeclaredFailure = defineTask({ name: "old_declared_failure", ...TASK_OPTIONS });
 const UndeclaredFailure = defineTask({ name: "old_undeclared_failure", ...TASK_OPTIONS });
 
@@ -84,6 +86,11 @@ const InstantInput = defineTask({ name: "old_instant_input", input: h.instant(),
 
 const SEEN_ATTEMPTS: string[] = [];
 
+/** A stop request that a program made itself: no stop request reached its run. */
+function stopOfNoRequest(): StopRequested {
+  return { kind: "STOP_REQUESTED", cause: "TASK_RUN_CANCEL", requestedAt: new Date(0) };
+}
+
 const BODIES = [
   implement(Echo, async (_attempt, input) => ok(input + 1)),
   implement(Throws, async () => {
@@ -103,6 +110,7 @@ const BODIES = [
   }),
   implement(NotAResult, async () => 5 as never),
   implement(WrongOutput, async () => ok("not a number") as never),
+  implement(ReturnsAStop, async () => stopOfNoRequest()),
   implement(DeclaredFailure, async (_attempt, input) => err(Again({ n: input }))),
   implement(UndeclaredFailure, async () => err({ kind: "NOT_DECLARED" }) as never),
   implement(Attempts, async (attempt) => {
@@ -198,6 +206,23 @@ describe("the end of a task body", () => {
   test("an ok value of the wrong type ends RETURN_TYPE_MISMATCH (it ends UNHANDLED_EXCEPTION)", async () => {
     await withRuntime("oldbody5", async (runtime) => {
       assert.equal(reasonOf(await endOf(runtime, WrongOutput, 1)).code, "RETURN_TYPE_MISMATCH");
+    });
+  });
+
+  test("a registered body and a stand-in that return a stop with no stop request fail with the same words", async () => {
+    await withRuntime("oldbody7", async (runtime) => {
+      const registered = reasonOf(await endOf(runtime, ReturnsAStop, 1));
+
+      runtime.withBody(ReturnsAStop, async () => stopOfNoRequest());
+
+      const standIn = reasonOf(await endOf(runtime, ReturnsAStop, 1));
+
+      const failed = {
+        code: "UNHANDLED_EXCEPTION",
+        detail: "the body returned StopRequested, and no stop request reached its run",
+      };
+
+      assert.deepEqual([registered, standIn], [failed, failed]);
     });
   });
 
@@ -409,12 +434,13 @@ describe("the values of an input", () => {
     });
   });
 
-  test("a text with a lone surrogate is refused as INPUT_NOT_JSON", async () => {
+  test("a text with a lone surrogate is refused as INPUT_REFUSED, with its place", async () => {
     await withRuntime("oldvalue2", async (runtime) => {
       const refused = await sendValue(runtime, TextInput, "a\ud800");
 
       assert.equal(refused.kind, "NOT_SENT");
-      assert.equal(refused.reason?.code, "INPUT_NOT_JSON");
+      assert.equal(refused.reason?.code, "INPUT_REFUSED");
+      assert.match(refused.reason?.detail ?? "", /^\$\S*: expected text that UTF-8 can encode/u);
     });
   });
 

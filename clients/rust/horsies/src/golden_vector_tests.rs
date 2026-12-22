@@ -3,7 +3,7 @@
 //! The fixtures are in `core/tests/fixtures/` (`stored_forms/`, `stored_forms_v57/`, `event_wire/`). The core's own
 //! tests write or check each vector; this module reads the same files and decodes each with the client's decoders:
 //!
-//! - a stored value text: `decode_value` of the Rust type of the vector's type;
+//! - a stored value text: `value_of_json` of the Rust type of the vector's type;
 //! - the class of a stored error code: `failure_cause_from_str`, `cancel_cause_from_str`, `deadline_cause_from_str`;
 //! - a feed event wire value: the core's `decode_event`, then `feed_event_of_notice`.
 //!
@@ -24,10 +24,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-use crate::error_codec::{
-    cancel_cause_from_str, deadline_cause_from_str, decode_value, failure_cause_from_str,
-};
+use crate::error_codec::{cancel_cause_from_str, deadline_cause_from_str, failure_cause_from_str};
 use crate::events_map::feed_event_of_notice;
+use crate::json_values::{json_text_of, value_of_json};
 
 /// The vector types that the client has no Rust type for: the uuid, decimal, bytes and integer-enum notations, and
 /// an integer above `u128::MAX`. A vector of one of these types names the type in this list.
@@ -107,43 +106,43 @@ fn decodes_to_value(type_name: &str, raw_text: &str, notation: &Value) -> Result
     let bytes = raw_text.as_bytes();
     let notation_text = notation.as_str().unwrap_or_default();
     Ok(match type_name {
-        "none" => decode_value::<()>(bytes).map(|()| notation.is_null())?,
-        "bool" => decode_value::<bool>(bytes)? == notation.as_bool().expect("a bool"),
-        "i64" => decode_value::<i64>(bytes)? == notation_text.parse::<i64>().expect("an i64"),
-        "u64" => decode_value::<u64>(bytes)? == notation_text.parse::<u64>().expect("a u64"),
-        "i128" => decode_value::<i128>(bytes)? == notation_text.parse::<i128>().expect("an i128"),
-        "u128" => decode_value::<u128>(bytes)? == notation_text.parse::<u128>().expect("a u128"),
+        "none" => value_of_json::<()>(bytes).map(|()| notation.is_null())?,
+        "bool" => value_of_json::<bool>(bytes)? == notation.as_bool().expect("a bool"),
+        "i64" => value_of_json::<i64>(bytes)? == notation_text.parse::<i64>().expect("an i64"),
+        "u64" => value_of_json::<u64>(bytes)? == notation_text.parse::<u64>().expect("a u64"),
+        "i128" => value_of_json::<i128>(bytes)? == notation_text.parse::<i128>().expect("an i128"),
+        "u128" => value_of_json::<u128>(bytes)? == notation_text.parse::<u128>().expect("a u128"),
         "f64" => {
-            let got = decode_value::<f64>(bytes)?;
+            let got = value_of_json::<f64>(bytes)?;
             let wanted = notation_text.parse::<f64>().expect("an f64");
             got.to_bits() == wanted.to_bits()
         }
-        "str" => decode_value::<String>(bytes)? == notation_text,
+        "str" => value_of_json::<String>(bytes)? == notation_text,
         "datetime_utc" => {
-            decode_value::<DateTime<Utc>>(bytes)?
+            value_of_json::<DateTime<Utc>>(bytes)?
                 == DateTime::parse_from_rfc3339(notation_text)
                     .expect("an instant")
                     .with_timezone(&Utc)
         }
         "datetime_offset" => {
-            decode_value::<DateTime<FixedOffset>>(bytes)?
+            value_of_json::<DateTime<FixedOffset>>(bytes)?
                 == DateTime::parse_from_rfc3339(notation_text).expect("an instant")
         }
         "datetime_naive" => {
-            decode_value::<NaiveDateTime>(bytes)?
+            value_of_json::<NaiveDateTime>(bytes)?
                 == NaiveDateTime::parse_from_str(notation_text, "%Y-%m-%dT%H:%M:%S%.f")
                     .expect("a naive instant")
         }
         "date" => {
-            decode_value::<NaiveDate>(bytes)?
+            value_of_json::<NaiveDate>(bytes)?
                 == NaiveDate::parse_from_str(notation_text, "%Y-%m-%d").expect("a date")
         }
         "time" => {
-            decode_value::<NaiveTime>(bytes)?
+            value_of_json::<NaiveTime>(bytes)?
                 == NaiveTime::parse_from_str(notation_text, "%H:%M:%S%.f").expect("a time")
         }
         "str_enum" => {
-            decode_value::<Color>(bytes)?
+            value_of_json::<Color>(bytes)?
                 == match notation_text {
                     "red" => Color::Red,
                     "green" => Color::Green,
@@ -151,13 +150,13 @@ fn decodes_to_value(type_name: &str, raw_text: &str, notation: &Value) -> Result
                 }
         }
         "optional_i64" => {
-            decode_value::<Option<i64>>(bytes)?
+            value_of_json::<Option<i64>>(bytes)?
                 == notation
                     .as_str()
                     .map(|item| item.parse::<i64>().expect("an i64"))
         }
         "list_i64" => {
-            decode_value::<Vec<i64>>(bytes)?
+            value_of_json::<Vec<i64>>(bytes)?
                 == notation
                     .as_array()
                     .expect("a list")
@@ -182,12 +181,12 @@ fn decodes_to_value(type_name: &str, raw_text: &str, notation: &Value) -> Result
                     )
                 })
                 .collect();
-            let got = decode_value::<BTreeMap<String, i64>>(bytes)?;
+            let got = value_of_json::<BTreeMap<String, i64>>(bytes)?;
             got.into_iter().collect::<Vec<_>>() == wanted
         }
-        "json" => decode_value::<Value>(bytes)? == *notation,
+        "json" => value_of_json::<Value>(bytes)? == *notation,
         "record_order" => {
-            decode_value::<Order>(bytes)?
+            value_of_json::<Order>(bytes)?
                 == Order {
                     id: text(notation, "id").parse().expect("an i64"),
                     amount: text(notation, "amount").parse().expect("an f64"),
@@ -248,6 +247,38 @@ fn each_task_input_member_decodes_to_its_value() {
             assert_vector(name, decodes, drift_of(name, parameter).as_deref());
         }
     }
+}
+
+/// The text that the client writes for the number of the text `raw_text`; `None`: the vector type is no number.
+fn written_number(type_name: &str, raw_text: &str) -> Option<Result<String, String>> {
+    let bytes = raw_text.as_bytes();
+    let written = match type_name {
+        "i64" => value_of_json::<i64>(bytes).and_then(|value| json_text_of(&value)),
+        "u64" => value_of_json::<u64>(bytes).and_then(|value| json_text_of(&value)),
+        "i128" => value_of_json::<i128>(bytes).and_then(|value| json_text_of(&value)),
+        "u128" => value_of_json::<u128>(bytes).and_then(|value| json_text_of(&value)),
+        "f64" => value_of_json::<f64>(bytes).and_then(|value| json_text_of(&value)),
+        _ => return None,
+    };
+    Some(written.map(|text| text.get().to_owned()))
+}
+
+#[test]
+fn each_number_of_a_task_input_is_written_with_the_text_of_its_vector() {
+    let form = fixture("stored_forms/task_input.json");
+    let mut numbers = 0_usize;
+    for vector in rows(&form, "vectors") {
+        let name = text(vector, "name");
+        let members = member_texts(text(vector, "text"));
+        for parameter in rows(vector, "parameters") {
+            let member = &members[text(parameter, "name")];
+            if let Some(written) = written_number(text(parameter, "type"), member.get()) {
+                assert_eq!(written.as_deref(), Ok(member.get()), "{name}");
+                numbers += 1;
+            }
+        }
+    }
+    assert!(numbers > 0, "the fixture holds number vectors");
 }
 
 #[test]

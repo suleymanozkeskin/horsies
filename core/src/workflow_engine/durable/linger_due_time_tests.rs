@@ -46,7 +46,7 @@ async fn wait_for_a_step(
 /// that the linger statement read.
 async fn next_due_of_linger(fx: &DurableFixture, begun: &BegunWakeUp, until: WaitUntil) -> NextDue {
     let options = DurableRunOptions {
-        linger: LingerWindow::Open,
+        linger: LingerWindow::open_for(Duration::from_secs(60)),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let report = run_durable_wake_up(

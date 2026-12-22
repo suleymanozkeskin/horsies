@@ -126,13 +126,13 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/json_text.ts",
-    function: "escape",
+    function: "skipEscape",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
   {
     file: "engine/json_text.ts",
-    function: "string",
+    function: "skipString",
     reason:
       "throws the private `JsonRefused` of the JSON reader: the reader has no recursion and no callback, so the refusal leaves its loop by a throw, and `parseJsonText` is the only caller that answers it as a result.",
   },
@@ -165,6 +165,30 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
     function: "parseJsonText",
     reason:
       "rethrows an error of the reader that is not a `JsonRefused`; it can only be a defect.",
+  },
+  {
+    file: "engine/schema.ts",
+    function: "parseStoredJson",
+    reason:
+      "rethrows an error of the text decoder that does not say that the bytes are no UTF-8 text; it can only be a defect.",
+  },
+  {
+    file: "tools/bin.ts",
+    function: "run",
+    reason:
+      "rethrows what a child host raised while it ran: the frame of a boot failure is only for a child that does not serve yet.",
+  },
+  {
+    file: "engine/caller_tx.ts",
+    function: "constructor",
+    reason:
+      "rethrows what the core raised in the middle of a call, after it marked the transaction as one that can only roll back.",
+  },
+  {
+    file: "engine/caller_tx.ts",
+    function: "commitTransaction",
+    reason:
+      "rethrows the error of the user's driver for a COMMIT that the database refused, after the rollback.",
   },
   {
     file: "engine/caller_tx.ts",
@@ -228,15 +252,15 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
   },
   {
     file: "engine/context.ts",
-    function: "decodeStepOutcome",
-    reason:
-      "throws `UnreadableRecordSignal`: it unwinds the durable body to the wrapper, which reports an unreadable recorded error data through the wake-up end as RECORD_UNREADABLE.",
-  },
-  {
-    file: "engine/context.ts",
     function: "decodedOrUnreadable",
     reason:
       "throws `UnreadableRecordSignal`: it unwinds the durable body to the wrapper, which reports an unreadable recorded value through the wake-up end as RECORD_UNREADABLE.",
+  },
+  {
+    file: "engine/context.ts",
+    function: "#requireReadableRecord",
+    reason:
+      "throws the kept `UnreadableRecordSignal` again: a body can catch the first throw, and no later call may reach the core.",
   },
   {
     file: "engine/context.ts",

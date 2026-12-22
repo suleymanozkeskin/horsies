@@ -211,11 +211,7 @@ impl NotKnownEnv {
             StatementLog::Off,
             &begun,
             &options,
-            HostedCode {
-                code,
-                database_app: super::database_step_app_database(),
-                ids: crate::client::IdClock::Wall,
-            },
+            HostedCode::of_test(code),
             body,
         );
         tokio::time::timeout(WAKE_UP_WAIT, run)

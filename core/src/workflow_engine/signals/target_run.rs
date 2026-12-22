@@ -25,6 +25,7 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     "signals_lock_run_exclusive",
@@ -398,6 +399,24 @@ pub(crate) fn decode_target_run_facts(
             false => RunBegin::NotBegun,
         },
     })
+}
+
+impl TargetRunFacts {
+    /// The definition that the run `workflow_run_id` is a run of, as a refusal
+    /// names it. Pure.
+    ///
+    /// Errors: a stored workflow name that is no registered name is a broken
+    /// contract of the history read.
+    pub(crate) fn definition_name(
+        &self,
+        workflow_run_id: Uuid,
+    ) -> Result<RegisteredName, BrokerError> {
+        RegisteredName::new(self.workflow_name.clone()).map_err(|cause| {
+            BrokerError::HistoryReadContract(format!(
+                "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
+            ))
+        })
+    }
 }
 
 fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(

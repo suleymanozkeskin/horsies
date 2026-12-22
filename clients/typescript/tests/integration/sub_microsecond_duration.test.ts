@@ -9,6 +9,7 @@ import { Client } from "pg";
 import {
   Definitions,
   Duration,
+  Once,
   Queue,
   SchedulePattern,
   TestRuntime,
@@ -17,6 +18,7 @@ import {
   h,
   implement,
   ok,
+  ignore,
 } from "horsies";
 
 import { assertOk } from "../support/outcomes.ts";
@@ -95,6 +97,35 @@ describe("a length with a part below one microsecond, in the other call families
       } finally {
         await pg.end();
       }
+    });
+  });
+
+  test("the keep of a key names its option, by the app and in a caller transaction", async () => {
+    await withRuntime("fraction_keep", async (rt, dbUrl) => {
+      const key = Once("a-key", { keep: FRACTION });
+      const refusals: unknown[] = [];
+
+      const note = (sent: { readonly kind: string; readonly reason?: { readonly code: string; readonly field?: string | undefined } }): void => {
+        refusals.push([sent.kind, sent.reason?.code, sent.reason?.field]);
+      };
+
+      note(await rt.app.sendKeyed(work, { tag: "a" }, { key }));
+
+      const pg = new Client({ connectionString: dbUrl });
+
+      await pg.connect();
+
+      try {
+        ignore(await rt.app.inTransaction(pg, async (tx) => {
+          note(await tx.sendKeyed(work, { tag: "a" }, { key }));
+        }));
+      } finally {
+        await pg.end();
+      }
+
+      const refused = ["NOT_SENT", "DURATION_NOT_WHOLE_MICROSECONDS", "key.keep"];
+
+      assert.deepEqual(refusals, [refused, refused]);
     });
   });
 

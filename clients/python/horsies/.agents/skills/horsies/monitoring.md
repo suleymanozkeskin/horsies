@@ -194,7 +194,7 @@ def serve_web(app: AsyncHorsies) -> None:
 
 ## Telemetry
 
-`Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318')` goes in `create(..., telemetry=...)`.
+`Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` goes in `create(..., telemetry=...)`.
 Logs are text by default: the core records go to Python `logging`, to the loggers `horsies.*`. A record is written when its level is at or above the effective level of its logger (WARNING when you set none). With `LogFormat.JSON` the worker and its child processes write the core records as JSON lines on stderr, and only the records of your code go to Python `logging`. A log field writes an id in the text form of `to_text()`: `wr_...` for a workflow run, `tr_...` for a task run, `wk_...` for a worker. The metrics port binds on localhost only: run the scraper and each probe (`curl http://localhost:9464/livez`) beside the worker, in the same container or pod. A task attempt runs inside a span; `trace_id` of a run is captured from the context of the send.
 `app.ops.on_notice(handler)` and the feed carry run events for your own metrics.
 

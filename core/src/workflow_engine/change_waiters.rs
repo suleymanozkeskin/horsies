@@ -47,6 +47,7 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
+use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::durable::journal_state::{
     StoredObservedFact, StoredTaskRunState, StoredWorkflowRunEnd,
 };
@@ -257,6 +258,8 @@ pub enum ObservedFact {
         deadline_cause: Option<DeadlineCause>,
         /// Held exactly when `state` is `Failed`.
         failure: Option<EndFailure>,
+        /// The output of a completed run, or the error data of a failed one: both codec-framed, under `codec_root`.
+        /// `None` for a run that stored neither.
         stored_result: Option<Vec<u8>>,
         codec_root: Uuid,
     },
@@ -674,6 +677,24 @@ struct EndedCauses {
     failure: Option<EndFailure>,
 }
 
+/// The codec-framed error data of a run that ended FAILED. Its result column holds an envelope (code, message, data)
+/// that no codec reads, so a reader of the end gets the data alone. `None` for a run that stored no error data, and for
+/// one that a fail command ended (its column is NULL). Pure.
+///
+/// Errors: a column that holds no such envelope.
+fn stored_error_data_of(result: Option<&[u8]>) -> Result<Option<Vec<u8>>, RowDecodeError> {
+    let Some(envelope) = result else {
+        return Ok(None);
+    };
+    match decode_step_error_envelope(envelope) {
+        Ok(read) => Ok(read.data_stored),
+        Err(cause) => Err(shape(
+            WORKFLOW_FACT,
+            format!("the error envelope of a failed workflow run does not read: {cause}"),
+        )),
+    }
+}
+
 /// Compares a workflow run's end or published-value fact with the member's
 /// token (`WorkflowRunFact::State` is handled directly in `read_workflow_fact`
 /// so the full state is loaded only past the token). Pure.
@@ -705,13 +726,17 @@ fn compare_workflow_fact(
                     "ended workflow run has NULL ended_at".to_owned(),
                 )
             })?;
+            let stored_result = match &failure {
+                Some(_) => stored_error_data_of(row.result.as_deref())?,
+                None => row.result.clone(),
+            };
             MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
                 state: row.state,
                 ended_at,
                 cancel_cause,
                 deadline_cause,
                 failure,
-                stored_result: row.result.clone(),
+                stored_result,
                 codec_root: row.root,
             })
         }
@@ -1592,6 +1617,10 @@ fn shape(statement: &'static str, reason: String) -> RowDecodeError {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+    use crate::core::value_codec::CODEC_HEADER_PLAIN;
+    use crate::workflow_engine::args_merge::{
+        encode_end_join_not_met_envelope, encode_step_error_envelope, EndJoinNotMetDetail,
+    };
 
     fn no_causes() -> EndedCauses {
         EndedCauses {
@@ -1724,5 +1753,87 @@ mod pure_tests {
             .is_err(),
             "a failed workflow run without its failure is a shape failure"
         );
+    }
+
+    /// The stored result in the end fact of a FAILED run whose result column holds `column`.
+    fn stored_result_of_failed_end(
+        column: Option<Vec<u8>>,
+        code: &str,
+        message: FailureMessage,
+    ) -> Option<Vec<u8>> {
+        let mut failed = row(WorkflowRunState::Failed, 3, None);
+        failed.result = column;
+        let causes = EndedCauses {
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: code.to_owned(),
+                message,
+            }),
+        };
+        let read =
+            compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet, causes)
+                .expect("compare");
+        let MemberFactRead::Changed(StoredObservedFact::WorkflowEnded { stored_result, .. }) =
+            &read
+        else {
+            panic!("a failed run gives no end fact: {read:?}");
+        };
+        stored_result.clone()
+    }
+
+    #[test]
+    fn the_end_of_a_run_that_failed_with_a_declared_error_gives_its_data_and_not_the_envelope() {
+        let data = b"\x00{\"why\":\"no funds\"}".to_vec();
+        let column = encode_step_error_envelope("MY_ERROR", Some("declined"), Some(&data));
+        let given = stored_result_of_failed_end(
+            Some(column),
+            "MY_ERROR",
+            FailureMessage::Given("declined".to_owned()),
+        );
+        assert_eq!(given, Some(data));
+    }
+
+    #[test]
+    fn the_end_of_a_graph_whose_end_join_cannot_hold_gives_the_open_nodes_and_their_total() {
+        let detail = EndJoinNotMetDetail::bounded(
+            vec!["pay".to_owned(), "ship".to_owned()],
+            Some("DECLINED".to_owned()),
+            None,
+        );
+        let given = stored_result_of_failed_end(
+            Some(encode_end_join_not_met_envelope(&detail)),
+            WorkflowFailureCause::EndJoinNotMet.as_str(),
+            FailureMessage::NotGiven,
+        )
+        .expect("the detail of the end join");
+        let (header, json) = given.split_first().expect("a codec header");
+        assert_eq!(*header, CODEC_HEADER_PLAIN);
+        let read: EndJoinNotMetDetail = serde_json::from_slice(json).expect("the detail");
+        assert_eq!(read, detail);
+        assert_eq!(read.total_not_completed, 2);
+    }
+
+    #[test]
+    fn the_end_of_a_run_that_an_operator_failed_gives_no_stored_result() {
+        let given = stored_result_of_failed_end(
+            None,
+            WorkflowFailureCause::FailedByOperator.as_str(),
+            FailureMessage::Given("the order is broken".to_owned()),
+        );
+        assert_eq!(given, None);
+    }
+
+    #[test]
+    fn the_end_of_a_failed_run_whose_error_envelope_does_not_read_is_a_shape_failure() {
+        let mut failed = row(WorkflowRunState::Failed, 3, None);
+        failed.result = Some(b"\x00{}".to_vec());
+        assert!(compare_workflow_fact(
+            &failed,
+            WorkflowRunFact::End,
+            SeenToken::NotSeenYet,
+            a_failure()
+        )
+        .is_err());
     }
 }

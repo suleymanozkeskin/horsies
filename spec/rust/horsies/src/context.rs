@@ -1068,8 +1068,8 @@ impl WorkflowContext {
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
         unimplemented!("API design crate")
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
-    /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
+    /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
+    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         unimplemented!("API design crate")
     }
@@ -1119,6 +1119,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
+    #[must_use = "each member of the list ended with its own outcome"]
     pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }

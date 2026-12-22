@@ -35,11 +35,16 @@ impl StatementLog {
 
     /// Logs one statement before it runs.
     pub(crate) fn log(self, statement: &TypedStatement) {
+        self.log_text(statement.name(), statement.sql());
+    }
+
+    /// Logs the statement `name` with the SQL text `sql` before it runs. Each
+    /// record of the statement log is written here.
+    pub(crate) fn log_text(self, name: &'static str, sql: &str) {
         match self {
             Self::Off => {}
             Self::Info => {
-                let sql = statement.sql();
-                tracing::info!(target: "horsies.sql", statement = statement.name(), "{sql}");
+                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
             }
         }
     }
@@ -48,22 +53,13 @@ impl StatementLog {
     pub(crate) fn log_ddl(self, ddl: &PartitionDdl) {
         match self {
             Self::Off => {}
-            Self::Info => {
-                let sql = ddl.sql();
-                tracing::info!(target: "horsies.sql", statement = ddl.name(), "{sql}");
-            }
+            Self::Info => self.log_text(ddl.name(), &ddl.sql()),
         }
     }
 
     /// Logs one SQL script before it runs.
     pub(crate) fn log_script(self, script: &SqlScript) {
-        match self {
-            Self::Off => {}
-            Self::Info => {
-                let sql = script.sql();
-                tracing::info!(target: "horsies.sql", statement = script.name(), "{sql}");
-            }
-        }
+        self.log_text(script.name(), script.sql());
     }
 }
 
@@ -235,15 +231,11 @@ pub(crate) fn query_unnamed_in<'a>(
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
-        match log {
-            StatementLog::Off => {}
-            StatementLog::Info => {
-                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
-            }
-        }
+        log.log_text(name, sql);
         transaction
             .query_unnamed(name, sql, parameter_types, values, deadline)
             .await
+            .map(|answer| answer.rows)
     })
 }
 
@@ -281,15 +273,11 @@ pub(crate) fn query_unnamed_on<'a>(
     deadline: WorkDeadline,
 ) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
     Box::pin(async move {
-        match log {
-            StatementLog::Off => {}
-            StatementLog::Info => {
-                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
-            }
-        }
+        log.log_text(name, sql);
         connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
             .await
+            .map(|answer| answer.rows)
     })
 }
 

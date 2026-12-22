@@ -1,9 +1,9 @@
 //! Building and executing caller-transaction operations inside a durable
 //! database step's open transaction ([`DatabaseStepTx`]).
 //!
-//! All registry lookups and writes for sends, starts and signals run directly
-//! on the open step transaction with no extra pool checkout, so isolated child
-//! processes with a single-connection pool never deadlock.
+//! All reads and writes of the sends, the starts, the signals and the reruns
+//! run directly on the open step transaction with no extra pool checkout, so
+//! isolated child processes with a single-connection pool never deadlock.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,19 +19,23 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use crate::broker::core_rows::{column, first_row, one_row, query_in, StatementLog};
+use crate::broker::history_reads::{read_task_run_detail_in, TaskRunRead};
 use crate::broker::ops::database_time::DATABASE_TIME;
+use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
 use crate::broker::workflow_reads::{
-    locate_workflow_run_in, WorkflowAbsenceReason, WorkflowReadOutcome, WorkflowRunLocation,
+    locate_workflow_run_in, read_workflow_run_definition_in, WorkflowAbsenceReason,
+    WorkflowReadOutcome, WorkflowRunLocation,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::IdClock;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::enqueue::{PrepareSendConfig, TaskSendBatch};
+use crate::core::history::reads::{TaskReadOutcome, TaskRunDetail};
 use crate::core::history::rerun::caller::OwnTransaction;
+use crate::core::history::rerun::steps::{end_kind_of, rerun_retention, RerunRetention};
 use crate::core::history::rerun::{
-    end_kind_of, retention_class_of_rerun, CallerCommit, RerunKey, TaskRerunRequest,
-    WorkflowRerunRequest,
+    CallerCommit, RerunKey, TaskRerunError, TaskRerunRequest, WorkflowRerunRequest,
 };
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
@@ -39,6 +43,7 @@ use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::signals::{
     SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
 };
+use crate::operations::caller::task_send::refusals::RERUN_TASK_IN_CALLER_REFUSALS;
 use crate::operations::caller::task_send::send::caller_site;
 use crate::operations::caller::task_send::{
     CallerBatchAnswer, CallerRerunAnswer, CallerSendAnswer, RerunTaskRunInCaller,
@@ -50,15 +55,16 @@ use crate::operations::caller::workflow_start::{
 use crate::operations::caller::CallerWorkflowRerunOutcome;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::prepare::refusal_at_prepare;
-use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
+use crate::operations::reads::ExpectedDefinition;
+use crate::operations::sends::task_send::convert::absent_source_failure;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::wire::families::caller::database::{
     horsies_record_name, CallerDatabaseWire,
 };
 use crate::operations::wire::families::caller::InCaller;
 use crate::operations::wire::families::sends::build::{
-    narrow, signal_keys, task_send_item, task_trace, workflow_start_item, workflow_target,
-    workflow_trace, CallContract,
+    check_rerun_workflow, narrow, signal_keys, task_send_item, task_trace, workflow_start_item,
+    workflow_target, workflow_trace, CallContract,
 };
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest,
@@ -66,17 +72,17 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    max_attempts_of_options, mint_failure, rerun_limit_in, task_default_retention_class_id,
-    IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY,
-    TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
+    definition_of_read, max_attempts_of_options, mint_failure, rerun_limit_in,
+    task_default_retention_class_id, IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS,
+    FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
 use crate::operations::wire::run::refusal_of_build;
 use crate::operations::{CallName, CallSite, CallerOperation};
 use crate::refusal::{
-    CallField, Failure, Refusal, RefusalKind, RefusalOf, RefusalSubject, RunId, SubjectTarget,
-    WorkflowRunId,
+    CallField, Failure, NameKind, Refusal, RefusalKind, RefusalOf, RefusalSubject, RunId,
+    SubjectTarget, TaskRunId, WorkflowRunId,
 };
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 use crate::workflow_engine::signals::{
@@ -472,7 +478,7 @@ pub(crate) async fn run_send(
         .await
         .map_err(|f| build_err::<SendTaskInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
     let call = SendTaskInCaller::CALL;
     let queues: Vec<&str> = request
         .call
@@ -530,7 +536,7 @@ pub(crate) async fn run_send_batch(
         .await
         .map_err(|f| build_err::<SendTaskBatchInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
     let call = SendTaskBatchInCaller::CALL;
     let queues: Vec<&str> = request
         .call
@@ -597,7 +603,7 @@ pub(crate) async fn run_start(
         .await
         .map_err(|f| build_err::<StartWorkflowInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
     let class = match request.call.item.retention {
@@ -660,7 +666,7 @@ pub(crate) async fn run_start_batch(
         .await
         .map_err(|f| build_err::<StartWorkflowBatchInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
     let contract = contract_of::<StartWorkflowBatchInCaller>();
     let definition = request.call.workflow.definition();
     let retentions: Vec<_> = request
@@ -719,14 +725,17 @@ pub(crate) async fn run_signal(
         .await
         .map_err(|f| build_err::<SignalWorkflowInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, _limit, _creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
     let contract = contract_of::<SignalWorkflowInCaller>();
     let run = request.call.run;
     let (location, knowledge) =
         match workflow_location_in(tx, log, deadline, contract.call, run).await {
             Ok(location) => (location, SignalTargetKnowledge::Located),
             Err(Failure::Refused {
-                kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
+                kind:
+                    RefusalKind::RunNotFound
+                    | RefusalKind::RunNotFoundMayStillCommit
+                    | RefusalKind::RunDroppedByRetention,
                 ..
             }) => {
                 let holding = holding_class_in(tx, log, deadline, contract.call)
@@ -784,7 +793,7 @@ pub(crate) async fn run_signal_or_start(
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, limit, creating_run, _pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, limit, creating_run) = step_tx.caller_parts();
     let contract = contract_of::<SignalOrStartWorkflowInCaller>();
     let definition = request.call.workflow.definition();
     let class = match request.call.item.retention {
@@ -846,6 +855,73 @@ pub(crate) async fn run_signal_or_start(
     settle_step::<SignalOrStartWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
 }
 
+/// The source of a task rerun that a step makes.
+///
+/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// `RunNotFoundMayStillCommit` for a run that the read does not find; the
+/// failure of the read.
+async fn task_rerun_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    codec: &dyn ValueCodec,
+    source: TaskRunId,
+) -> Result<TaskRunDetail, Failure> {
+    let read = TaskRunRead {
+        task_run_id: source.uuid(),
+        known_retention_class_id: None,
+        codec: Some(codec),
+        codec_root_override: None,
+    };
+    let found = read_task_run_detail_in(tx, log, read, deadline)
+        .await
+        .map_err(|error| TaskRerunError::Read(error).failure(&build_site(CallName::Rerun)))?;
+    match found {
+        TaskReadOutcome::Found(detail) => Ok(detail),
+        TaskReadOutcome::Absent { reason, .. } => Err(absent_source_failure(reason)),
+    }
+}
+
+/// The retention class of the new run of a rerun of `source`: the class of the
+/// source, or, for a step run and a hook run, the class of its task.
+///
+/// Errors: the refusals of a send of a task that is not registered or that has
+/// no queue; the failure of the read.
+async fn task_rerun_class_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    source: &TaskRunDetail,
+) -> Result<i16, Failure> {
+    match rerun_retention(&source.run, end_kind_of(&source.state)) {
+        RerunRetention::OfSource(class) => Ok(class),
+        RerunRetention::OfTask => {
+            let task = source.run.task_name.as_str();
+            let defaults =
+                task_send_defaults_in(tx, log, deadline, CallName::Rerun, task, &[]).await?;
+            task_default_retention_class_id(task, defaults.retention_class_id)
+        }
+    }
+}
+
+/// The workflow, version and form of the workflow run at `location`, as
+/// [`workflow_definition`](super::super::sends::resolve::workflow_definition)
+/// reads them on a pool.
+async fn workflow_definition_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    deadline: WorkDeadline,
+    call: CallName,
+    location: WorkflowRunLocation,
+) -> Result<WorkflowDefinition, Failure> {
+    let run = location.workflow_run_id;
+    let class = Some(location.retention_class_id);
+    let found = read_workflow_run_definition_in(tx, log, run, class, deadline)
+        .await
+        .map_err(|error| error.failure(&build_site(call)))?;
+    definition_of_read(found, run)
+}
+
 pub(crate) async fn run_task_rerun(
     request: InCaller<RerunTaskRunRequest>,
     step_tx: &mut DatabaseStepTx<'_, '_>,
@@ -856,7 +932,7 @@ pub(crate) async fn run_task_rerun(
         .await
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     let origin = step_tx.held_origin();
-    let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
     let call = RerunTaskRunInCaller::CALL;
     let site = build_site(call);
     let source_run = request.call.source;
@@ -865,34 +941,21 @@ pub(crate) async fn run_task_rerun(
             call,
             SubjectTarget::Run(RunId::Task(source_run)),
             failure,
-            RERUN_TASK_REFUSALS,
+            RERUN_TASK_IN_CALLER_REFUSALS,
         )
     };
-    let found = crate::broker::history_reads::read_task_run_detail(
-        pool,
-        log,
-        source_run.uuid(),
-        None,
-        Some(codec),
-        None,
-    )
-    .await
-    .map_err(|error| {
-        refused(crate::core::history::rerun::TaskRerunError::Read(error).failure(&site))
-    })?;
-    let detail = match found {
-        crate::core::history::reads::TaskReadOutcome::Found(detail) => detail,
-        crate::core::history::reads::TaskReadOutcome::Absent { reason, .. } => {
-            return Err(refused(
-                crate::operations::sends::task_send::convert::absent_source_failure(reason),
-            ))
-        }
-    };
-    let source = detail.run;
-    let class = retention_class_of_rerun(pool, log, &source, end_kind_of(&detail.state))
+    let source = task_rerun_source_in(tx, log, deadline, codec, source_run)
         .await
-        .map_err(|error| refused(error.failure(&site)))?;
-    let mut rerun = TaskRerunRequest::new(request.call.source.uuid(), class, request.call.reason.0);
+        .map_err(refused)?;
+    ExpectedDefinition::from(request.call.task)
+        .check(NameKind::Task, &source.run.task_name)
+        .map_err(refused)?;
+    let class = task_rerun_class_in(tx, log, deadline, &source)
+        .await
+        .map_err(refused)?;
+    let source = source.run;
+    let mut rerun = TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.0);
+    rerun.source_retention_class_id = Some(source.retention_class_id);
     rerun.declared_run_limit = rerun_limit_in(
         tx,
         log,
@@ -911,11 +974,7 @@ pub(crate) async fn run_task_rerun(
     let op = RerunTaskRunInCaller::new(prepared, CallerDatabase::Horsies, record_name)
         .with_origin(origin);
     let target = op.target();
-    let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<RerunTaskRunInCaller>(
-        target,
-        op.apply_with_pool(pool, log, codec, &mut own).await,
-    )
+    settle_step::<RerunTaskRunInCaller>(target, op.apply_in_tx(tx, log, codec, deadline).await)
 }
 
 pub(crate) async fn run_workflow_rerun(
@@ -928,14 +987,21 @@ pub(crate) async fn run_workflow_rerun(
     let ids = id_source_in(step_tx, RerunWorkflowRunInCaller::CALL)
         .await
         .map_err(|f| build_err::<RerunWorkflowRunInCaller>(f.into()))?;
-    let (tx, log, deadline, codec, _limit, _creating_run, pool) = step_tx.caller_parts();
+    let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
     let contract = contract_of::<RerunWorkflowRunInCaller>();
     let target_run = SubjectTarget::Run(RunId::Workflow(request.call.source));
+    let refused = |failure| {
+        build_err::<RerunWorkflowRunInCaller>(contract.refused(target_run.clone(), failure))
+    };
     let source = workflow_location_in(tx, log, deadline, contract.call, request.call.source)
         .await
-        .map_err(|failure| {
-            build_err::<RerunWorkflowRunInCaller>(contract.refused(target_run, failure))
-        })?;
+        .map_err(refused)?;
+    workflow_definition_in(tx, log, deadline, contract.call, source)
+        .await
+        .and_then(|found| {
+            check_rerun_workflow(request.call.workflow.as_ref(), request.call.form, &found)
+        })
+        .map_err(refused)?;
     let command_id = ids
         .required_id(request.call.run.map(|run| run.uuid()))
         .map_err(|error| {
@@ -955,9 +1021,5 @@ pub(crate) async fn run_workflow_rerun(
     let op = RerunWorkflowRunInCaller::new(rerun, CallerDatabase::Horsies, record_name)
         .with_origin(origin);
     let target = op.target();
-    let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<RerunWorkflowRunInCaller>(
-        target,
-        op.apply_with_pool(pool, log, codec, &mut own).await,
-    )
+    settle_step::<RerunWorkflowRunInCaller>(target, op.apply_in_tx(tx, log, codec, deadline).await)
 }

@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import {
   Definitions,
   Duration,
+  Once,
   Queue,
   TestRuntime,
   defineDurableFunction,
@@ -20,7 +21,7 @@ import {
   ok,
   parseLostCall,
 } from "../../horsies/src/index.ts";
-import type { Horsies as HorsiesApp } from "../../horsies/src/index.ts";
+import type { Horsies as HorsiesApp, Repeatable } from "../../horsies/src/index.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { assertDone } from "../support/outcomes.ts";
 
@@ -64,6 +65,18 @@ const flow = defineDurableFunction({
 });
 
 const flowBody = implement(flow, async (_ctx, input) => ok({ id: input.id }));
+
+/** The next version of `flow`, as a program with new code declares it. */
+const newerFlow = defineDurableFunction({
+  name: "lost_parse_flow",
+  version: 4,
+  input: h.object({ id: h.string() }),
+  output: h.object({ id: h.string() }),
+  execution: "SHARED_ASYNC",
+  deadline: null,
+  queue: QUEUE,
+  signals: [nudge],
+});
 
 const otherFlow = defineDurableFunction({
   name: "lost_parse_other_flow",
@@ -128,6 +141,26 @@ function parsed(text: string): { readonly kind: string; readonly run?: any; read
   return read.value as never;
 }
 
+/** The `already...` facts of a repaired write. */
+function alreadyFacts(outcome: unknown): readonly boolean[] {
+  // SAFETY: the outcome of a repeat; the switch below reads the fields of each kind that it names and refuses every other.
+  const repaired = outcome as { readonly kind: string; readonly alreadySent: boolean; readonly alreadyStarted: boolean; readonly alreadyRerun: boolean; readonly answers: readonly unknown[] };
+
+  switch (repaired.kind) {
+    case "SENT":
+      return [repaired.alreadySent];
+    case "STARTED":
+      return [repaired.alreadyStarted];
+    case "RERUN":
+      return [repaired.alreadyRerun];
+    case "BATCH_SENT":
+    case "BATCH_STARTED":
+      return repaired.answers.flatMap((answer) => alreadyFacts(answer));
+    default:
+      throw new Error(`the repeat did not repair the call: ${JSON.stringify(outcome)}`);
+  }
+}
+
 describe("a lost call read back from its text", () => {
   test("a lost send has the name of its task, typed and untyped", async () => {
     await withApp("send", async (app, rt) => {
@@ -163,7 +196,7 @@ describe("a lost call read back from its text", () => {
       assert.equal(another.kind, "ERR");
 
       if (another.kind === "ERR") {
-        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+        assert.equal(another.error.code, "TEXT_OF_ANOTHER_DEFINITION");
       }
     });
   });
@@ -213,12 +246,12 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(typed.kind, "OK");
 
-      const another = otherFlow.parseLostStart(lost.toText());
+      for (const another of [otherFlow.parseLostStart(lost.toText()), newerFlow.parseLostStart(lost.toText())]) {
+        assert.equal(another.kind, "ERR");
 
-      assert.equal(another.kind, "ERR");
-
-      if (another.kind === "ERR") {
-        assert.equal(another.error.code, "TEXT_OF_ANOTHER_KIND");
+        if (another.kind === "ERR") {
+          assert.equal(another.error.code, "TEXT_OF_ANOTHER_DEFINITION");
+        }
       }
     });
   });
@@ -250,6 +283,21 @@ describe("a lost call read back from its text", () => {
     });
   });
 
+  test("a lost signal-or-start is no lost call that a repeat takes", async () => {
+    await withApp("signal_or_start", async (app, rt) => {
+      rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
+
+      const lost = await app.signalOrStart(flow, { id: "1" }, nudge, { note: "x" }, { key: Once.forever("lost-parse") });
+
+      assert.equal(lost.kind, "MAYBE_SIGNALED_OR_STARTED");
+
+      const read = parseLostCall(lost.toText());
+
+      assert.equal(read.kind, "ERR");
+      assert.equal(read.error.code, "TEXT_OF_ANOTHER_KIND");
+    });
+  });
+
   test("a lost rerun has the name of its task", async () => {
     await withApp("rerun", async (app, rt) => {
       const sent = await app.send(refuses, { text: "a" });
@@ -275,6 +323,42 @@ describe("a lost call read back from its text", () => {
 
       assert.equal(read.run.id.toText(), lost.run.id.toText());
       assert.equal(read.run.taskName, "lost_parse_refuses");
+    });
+  });
+
+  test("a repeat of a committed call answers what the first call answered, for the lost outcome and for its text", async () => {
+    // The first call committed and its reply was lost. No key named an earlier run, so no `already...` fact is true.
+    await withApp("repeat", async (app, rt) => {
+      const failed = await app.send(refuses, { text: "a" });
+      const stopped = await app.start(flow, { id: "1" });
+
+      assert.ok(failed.kind === "SENT" && stopped.kind === "STARTED");
+      assert.equal((await app.cancel(stopped.run, { runningSteps: "STOP_RUNNING_STEPS", reason: "a source to rerun" })).kind, "APPLIED");
+      assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
+
+      const calls = [
+        ["SEND", () => app.send(echo, { text: "a" })],
+        ["SEND_BATCH", () => app.sendBatch(echo, [{ input: { text: "a" } }, { input: { text: "b" } }])],
+        ["START", () => app.start(flow, { id: "2" })],
+        ["START_BATCH", () => app.startBatch(flow, [{ input: { id: "3" } }, { input: { id: "4" } }])],
+        ["RERUN", () => app.rerun(failed.run, { reason: "again" })],
+        ["RERUN", () => app.rerun(stopped.run, { reason: "again" })],
+      ] as const;
+
+      for (const [call, write] of calls) {
+        rt.loseReplyUntilGiveUp(call);
+
+        const lost = await write();
+
+        assert.ok("toText" in lost, `${call}: ${lost.kind}`);
+
+        for (const maybe of [lost, parsed(lost.toText())]) {
+          // SAFETY: a lost reply of an unkeyed write gives the `MAYBE_...` outcome of its verb, which `repeat` takes.
+          const repaired = await app.repeat(maybe as Repeatable<object>);
+
+          assert.deepEqual(alreadyFacts(repaired), alreadyFacts(repaired).map(() => false), `${call}: ${JSON.stringify(repaired)}`);
+        }
+      }
     });
   });
 

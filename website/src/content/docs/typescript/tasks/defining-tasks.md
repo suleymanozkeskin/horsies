@@ -92,7 +92,7 @@ export const definitions = Definitions({
 });
 ```
 
-`app.ts` builds the app of the worker. The worker has one shared async group and one isolated group. `export const definitions` and `export const app` are the names that `horsies check` and `horsies worker` load.
+`app.ts` builds the app of the worker. The worker has one shared async group and one isolated group. `export const app` is the name that `horsies check` and `horsies worker` load.
 
 ```ts title="app.ts"
 import { Duration, Horsies } from "horsies";
@@ -227,7 +227,7 @@ A body reads a stop request with `attempt.stopRequest()`. What stops the body de
 
 | Kind | After a cancel | At the `timeout` | At a worker drain |
 |------|----------------|------------------|-------------------|
-| `"SHARED_ASYNC"` | When `cancelGrace` passes, horsies ends the attempt and abandons the body. JavaScript cannot cancel a running promise, so the body runs on, and horsies refuses its later writes. The child process takes no new run, and it stops when its other runs have ended. | As after a cancel. | The worker waits for the body, up to `shutdownWaitLimit`. |
+| `"SHARED_ASYNC"` | The body has `cancelGrace` to stop. JavaScript cannot stop a running function: a body that goes on keeps its seat until it settles or its child process is gone. The child process takes no new run, and a new one replaces it. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). | As after a cancel. | The worker waits for the body, up to `shutdownWaitLimit`. |
 | `"SHARED_THREAD"` | The body runs on. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. | The worker waits for the body, up to `shutdownWaitLimit`. |
 | `"ISOLATED"` | The child process is killed when `cancelGrace` passes. With `onStopRequest: "LEAVE_TO_BODY"` the body stops itself. | The child process is killed at once. The body gets **no** stop request. | The worker waits for the body, up to `shutdownWaitLimit`. |
 
