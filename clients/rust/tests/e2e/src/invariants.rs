@@ -4,7 +4,7 @@
 //! difference: a failed check fails the scenario. Expected values come from the scenario's own specification, never
 //! from the reads under test.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Debug;
 use std::time::{Duration, Instant};
 
@@ -1632,44 +1632,47 @@ pub async fn check_lost_wake_ups<W: WorkflowRef>(
     check_lost_wake_ups_with(app, run, worker, expectation).await
 }
 
-/// crash_traceable, for wake-ups: see [`check_lost_wake_ups`] and [`LostWakeUpExpectation`].
-pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
-    app: &Client,
-    run: &W,
-    worker: &WorkerId,
+fn format_killed_workers(workers: &HashSet<WorkerId>) -> String {
+    let mut names: Vec<String> = workers.iter().map(ToString::to_string).collect();
+    names.sort();
+    if names.len() == 1 {
+        format!("the killed worker is {}", names[0])
+    } else {
+        format!("the killed workers are [{}]", names.join(", "))
+    }
+}
+
+fn check_lost_wake_ups_in_events<'a>(
+    run_id: &impl std::fmt::Display,
+    events: impl IntoIterator<Item = &'a WorkflowRunEvent>,
+    workers: &HashSet<WorkerId>,
     expectation: LostWakeUpExpectation<'_>,
 ) -> usize {
     let expected_attempt_code = attempt_code_for_wake_up(expectation.expected_code);
+    let killed_desc = format_killed_workers(workers);
     let mut lost_wake_ups = 0;
-    for row in history(app, run).await {
+    for event in events {
         if let WorkflowRunEvent::WakeUpEnded {
             began_at,
             ended_at,
             ended_how,
             worker: on,
             ..
-        } = &row.event
+        } = event
             && is_wake_up_loss(*ended_how)
         {
             assert_eq!(
-                *ended_how,
-                expectation.expected_code,
-                "{}: wake-up ended {ended_how:?}, expected {:?}: {:?}",
-                run.id(),
-                expectation.expected_code,
-                row.event
+                *ended_how, expectation.expected_code,
+                "{run_id}: wake-up ended {ended_how:?}, expected {:?}: {event:?}",
+                expectation.expected_code
             );
-            assert_eq!(
-                on,
-                worker,
-                "{}: wake-up lost on {on}, the killed worker is {worker}",
-                run.id()
+            assert!(
+                workers.contains(on),
+                "{run_id}: wake-up lost on {on}, {killed_desc}"
             );
             assert!(
                 began_at <= ended_at,
-                "{}: wake-up ended before it began: {:?}",
-                run.id(),
-                row.event
+                "{run_id}: wake-up ended before it began: {event:?}"
             );
             lost_wake_ups += 1;
         }
@@ -1680,11 +1683,9 @@ pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
             if let (Some(code), AttemptRead::Ended(_)) = (expected_attempt_code, attempt)
                 && ended_by_code(attempt, code).is_some()
             {
-                assert_eq!(
-                    attempt.worker(),
-                    worker,
-                    "{}: attempt loss on {}, the killed worker is {worker}",
-                    run.id(),
+                assert!(
+                    workers.contains(attempt.worker()),
+                    "{run_id}: attempt loss on {}, {killed_desc}",
                     attempt.worker()
                 );
                 lost_attempts += 1;
@@ -1692,14 +1693,43 @@ pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
         }
     }
     if expectation.require_loss {
+        let mut names: Vec<String> = workers.iter().map(ToString::to_string).collect();
+        names.sort();
         assert!(
             lost_wake_ups + lost_attempts >= 1,
-            "{}: no lost attempt or wake-up with {:?} on worker {worker}",
-            run.id(),
-            expectation.expected_code
+            "{run_id}: no lost attempt or wake-up with {:?} on killed workers [{}]",
+            expectation.expected_code,
+            names.join(", ")
         );
     }
     lost_wake_ups
+}
+
+/// crash_traceable, for wake-ups across a set of killed workers: see [`check_lost_wake_ups`] and
+/// [`LostWakeUpExpectation`].
+pub async fn check_lost_wake_ups_on<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    workers: &HashSet<WorkerId>,
+    expectation: LostWakeUpExpectation<'_>,
+) -> usize {
+    let rows = history(app, run).await;
+    check_lost_wake_ups_in_events(
+        run.id(),
+        rows.iter().map(|row| &row.event),
+        workers,
+        expectation,
+    )
+}
+
+/// crash_traceable, for wake-ups on one killed worker: delegates to [`check_lost_wake_ups_on`] with a set of one.
+pub async fn check_lost_wake_ups_with<W: WorkflowRef>(
+    app: &Client,
+    run: &W,
+    worker: &WorkerId,
+    expectation: LostWakeUpExpectation<'_>,
+) -> usize {
+    check_lost_wake_ups_on(app, run, &HashSet::from([worker.clone()]), expectation).await
 }
 
 // --- Lineage
@@ -1997,4 +2027,129 @@ pub async fn check_completed_iff_effect<W, In, T, E>(
         "{}: completed={completed} but effect {effect}/{key} applied={applied}",
         run.id()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    use chrono::TimeZone;
+    use horsies::WorkflowRunId;
+    use horsies_core::text_forms::{WorkerIdText, WorkflowRunIdText};
+
+    fn worker_id(raw: i32) -> WorkerId {
+        let text = WorkerIdText(raw).to_text().expect("valid worker id text");
+        WorkerId::from_str(&text).expect("valid worker id")
+    }
+
+    fn run_id() -> WorkflowRunId {
+        let id = uuid::Uuid::from_u128(1);
+        let text = WorkflowRunIdText(id)
+            .to_text()
+            .expect("valid workflow run id text");
+        WorkflowRunId::from_str(&text).expect("valid workflow run id")
+    }
+
+    fn wake_up_loss(run: &WorkflowRunId, worker: &WorkerId, generation: u64) -> WorkflowRunEvent {
+        let sec = u32::try_from(generation).expect("small generation");
+        let began_at = Utc
+            .with_ymd_and_hms(2026, 12, 22, 8, 0, sec)
+            .single()
+            .expect("valid began_at");
+        let ended_at = Utc
+            .with_ymd_and_hms(2026, 12, 22, 8, 0, sec + 1)
+            .single()
+            .expect("valid ended_at");
+        WorkflowRunEvent::WakeUpEnded {
+            run: run.clone(),
+            began_at,
+            ended_at,
+            steps_recorded: 0,
+            ended_how: WakeUpEndCode::WorkerLost,
+            exit_kind: None,
+            exit_value: None,
+            generation,
+            worker: worker.clone(),
+        }
+    }
+
+    #[test]
+    fn lost_wake_ups_accepts_any_killed_worker_in_the_set() {
+        let run = run_id();
+        let worker_a = worker_id(1);
+        let worker_b = worker_id(2);
+        let events = vec![
+            wake_up_loss(&run, &worker_a, 1),
+            wake_up_loss(&run, &worker_b, 2),
+        ];
+        let killed = HashSet::from([worker_a, worker_b]);
+        let expectation = LostWakeUpExpectation {
+            expected_code: WakeUpEndCode::WorkerLost,
+            attempts: &[],
+            require_loss: true,
+        };
+        assert_eq!(
+            check_lost_wake_ups_in_events(&run, &events, &killed, expectation),
+            2
+        );
+        assert_eq!(
+            check_lost_wake_ups_in_events(
+                &run,
+                &events,
+                &killed,
+                LostWakeUpExpectation::allowing_no_loss()
+            ),
+            2
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the killed worker is")]
+    fn lost_wake_ups_single_worker_rejects_loss_on_another_worker() {
+        let run = run_id();
+        let worker_a = worker_id(1);
+        let worker_b = worker_id(2);
+        let events = vec![wake_up_loss(&run, &worker_a, 1)];
+        let killed = HashSet::from([worker_b]);
+        let _ = check_lost_wake_ups_in_events(
+            &run,
+            &events,
+            &killed,
+            LostWakeUpExpectation::allowing_no_loss(),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the killed workers are")]
+    fn lost_wake_ups_rejects_worker_outside_killed_set() {
+        let run = run_id();
+        let worker_a = worker_id(1);
+        let worker_b = worker_id(2);
+        let worker_c = worker_id(3);
+        let events = vec![
+            wake_up_loss(&run, &worker_a, 1),
+            wake_up_loss(&run, &worker_c, 2),
+        ];
+        let killed = HashSet::from([worker_a, worker_b]);
+        let _ = check_lost_wake_ups_in_events(
+            &run,
+            &events,
+            &killed,
+            LostWakeUpExpectation::allowing_no_loss(),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no lost attempt or wake-up")]
+    fn lost_wake_ups_require_loss_panics_when_empty() {
+        let run = run_id();
+        let killed = HashSet::from([worker_id(1), worker_id(2)]);
+        let expectation = LostWakeUpExpectation {
+            expected_code: WakeUpEndCode::WorkerLost,
+            attempts: &[],
+            require_loss: true,
+        };
+        let _ = check_lost_wake_ups_in_events(&run, &[], &killed, expectation);
+    }
 }

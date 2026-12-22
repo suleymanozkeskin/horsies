@@ -219,8 +219,7 @@ async def test_flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan
                 app, roots[label], [(delivery, inv.SignalResolution.CONSUMED) for delivery in deliveries[label]]
             )
             await inv.check_origin(app, roots[label], horsies.SentByCaller())
-            for killed in killed_ids:
-                await inv.check_lost_wake_ups(app, roots[label], killed, require_loss=False)
+            await inv.check_lost_wake_ups_on(app, roots[label], killed_ids, require_loss=False)
 
         # Every step task run: one body start per attempt, one effect, no lost attempt on another worker.
         all_refs: dict[tuple[str, str], horsies.TaskRunRef[fc.StepIn, fc.StepDone, Never]] = {}

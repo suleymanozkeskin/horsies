@@ -10,6 +10,7 @@ from datetime import timedelta
 
 import horsies
 from horsies import AllOf, CheckPassed, GraphBuilder, GraphEnd, InvalidConfig
+from tests.flow_support import ErrorText, Num, error_text_task, fail_task
 from tests.unit.test_graph_builder import (
     _RET,
     _WF_EXEC,
@@ -119,3 +120,49 @@ def test_a_lone_surrogate_in_the_input_of_a_node_is_a_builder_refusal_that_names
         ('GRAPH_BUILDER_RAISED_ON_CHECK_INPUT', 'workflow pt_surrogate_in_node version 1 check input 0')
     ]
     assert 'lone UTF-16 surrogate' in problems[0][2]
+
+
+def test_a_graph_node_with_a_node_outcome_check_input_passes_and_a_wrong_inner_value_fails() -> None:
+    @horsies.graph(
+        'pt_outcome_pass_through',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(ErrorText(outcome=horsies.Completed(1)),),
+    )
+    def pass_through(g: GraphBuilder, data: ErrorText) -> GraphEnd[str]:
+        text = g.task('text', error_text_task, data)
+        return g.end(output=text, completes_when=AllOf(text))
+
+    @horsies.graph(
+        'pt_outcome_wired',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(Num(n=1),),
+    )
+    def wired(g: GraphBuilder, data: Num) -> GraphEnd[str]:
+        failed = g.task('failed', fail_task, data)
+        text = g.task('text', error_text_task, ErrorText(outcome=failed.outcome()), waits_for=AllOf(failed.ended()))
+        return g.end(output=text, completes_when=AllOf(text, failed.ended()))
+
+    passed = horsies.check(horsies.Definitions(tasks=(error_text_task, fail_task), workflows=(pass_through, wired)))
+    assert isinstance(passed, horsies.Ok) and isinstance(passed.value, CheckPassed), passed
+
+    @horsies.graph(
+        'pt_outcome_wrong_inner',
+        version=1,
+        **_WF_EXEC,
+        deadline=timedelta(minutes=5),
+        retention=_RET,
+        check_inputs=(Num(n=1),),
+    )
+    def wrong_inner(g: GraphBuilder, data: Num) -> GraphEnd[str]:
+        _ = data
+        text = g.task('text', error_text_task, ErrorText(outcome=horsies.Completed('bad')))  # type: ignore[arg-type] -- intentional wrong inner type to verify NODE_INPUT_TYPE_MISMATCH
+        return g.end(output=text, completes_when=AllOf(text))
+
+    problems = _problems(horsies.check(horsies.Definitions(tasks=(error_text_task,), workflows=(wrong_inner,))))
+    assert [code for code, _, _ in problems] == ['NODE_INPUT_TYPE_MISMATCH'], problems

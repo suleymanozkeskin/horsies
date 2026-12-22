@@ -1,7 +1,7 @@
 //! Scenario FLT-10 fleet churn: ten durable runs each fan out twenty queued steps under a per-creating-run limit and
 //! a queue cap, wait for two signals, and survive three worker kills across a four-worker fleet.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Duration;
 
 use horsies::{
@@ -392,6 +392,7 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
             .await;
     }
 
+    let killed_set: HashSet<WorkerId> = killed_ids.iter().cloned().collect();
     for label in &labels {
         let root = &roots[label];
         let history = invariants::history(&app, root).await;
@@ -407,15 +408,13 @@ async fn flt_10_a_four_worker_fleet_loses_three_workers_while_ten_runs_fan_out_t
             .collect();
         invariants::check_signals_once(&app, root, &expected_signals).await;
         invariants::check_origin(&app, root, &horsies::Origin::SentByCaller).await;
-        for killed in &killed_ids {
-            invariants::check_lost_wake_ups_with(
-                &app,
-                root,
-                killed,
-                invariants::LostWakeUpExpectation::allowing_no_loss(),
-            )
-            .await;
-        }
+        invariants::check_lost_wake_ups_on(
+            &app,
+            root,
+            &killed_set,
+            invariants::LostWakeUpExpectation::allowing_no_loss(),
+        )
+        .await;
     }
 
     let mut all_runs: BTreeMap<(String, String), Vec<AttemptFacts>> = BTreeMap::new();

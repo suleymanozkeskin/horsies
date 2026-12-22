@@ -289,9 +289,7 @@ describe("FLT-10 fleet churn", () => {
           );
           await invariants.checkOrigin(app, root, { kind: "SENT_BY_CALLER" });
 
-          for (const killed of killedIds) {
-            await invariants.checkLostWakeUps(app, root, killed, { requireLoss: false });
-          }
+          await invariants.checkLostWakeUpsOn(app, root, killedIds, { requireLoss: false });
         }
 
         const allRefs = new Map<string, invariants.AnyTaskRunRef>();
