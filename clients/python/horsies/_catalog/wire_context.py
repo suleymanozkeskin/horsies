@@ -969,6 +969,7 @@ __all__ = [
     'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing',
+    'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused',
     'CtxUnansweredReplyFailedErrorCallDeferredCause',
     'CtxUnansweredReplyFailedErrorCallDeferred',
     'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch',
@@ -5724,7 +5725,12 @@ class CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing:
     task_run_id: uuid.UUID
 
 
-type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    pass
+
+
+type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -16728,6 +16734,11 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(raw
     )
 
 
+def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    _ = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused')
+    return CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused()
+
+
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCause:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCause')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxUnansweredReplyFailedErrorCallDeferredCause.kind')
@@ -16737,6 +16748,8 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(obj, dec)
     elif tag_val == 'task_run_end_leaf_missing':
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec)
+    elif tag_val == 'value_codec_refused':
+        return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorCallDeferredCause')
 
 

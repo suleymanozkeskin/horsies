@@ -4881,10 +4881,15 @@ export interface CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMis
   readonly taskRunId: string;
 }
 
+export interface CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused {
+  readonly kind: "value_codec_refused";
+}
+
 export type CtxUnansweredReplyFailedErrorCallDeferredCause =
   | CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall
   | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen
-  | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing;
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused;
 
 export interface CtxUnansweredReplyFailedErrorCallDeferred {
   readonly class: "call_deferred";
@@ -18908,6 +18913,12 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(
   };
 }
 
+function decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused {
+  dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused");
+
+  return { kind: "value_codec_refused" };
+}
+
 function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCause {
   const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCause");
   const tagVal = dec.expectStr(obj["kind"], "CtxUnansweredReplyFailedErrorCallDeferredCause.kind");
@@ -18919,6 +18930,8 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undef
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(obj, dec);
     case "task_run_end_leaf_missing":
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec);
+    case "value_codec_refused":
+      return decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxUnansweredReplyFailedErrorCallDeferredCause`);
   }

@@ -135,7 +135,7 @@ The engine quarantines a workflow run when it cannot go on while the run is acti
 | `SENT_RUN_NOT_IN_DEFINITIONS` | A recorded send or start names a definition that the worker does not have. |
 | `OBSERVED_RUN_NOT_IN_DEFINITIONS` | A wait or a read names a run whose definition the worker does not have. |
 | `SEGMENT_FULL` | The segment reached `maxStepsPerSegment`. |
-| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail names the record. The result or the error data of the run, the input or the output of a step, a recorded value, a published value or a reply that the value codec does not encode has this reason too: repair the codec, then unblock the run. |
+| `RECORD_UNREADABLE` | A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail names the record. The result or the error data of the run, the input of a graph node, the output of a step, a recorded value or a published value that the value codec does not encode has this reason too: repair the codec, then unblock the run. |
 | `GRAPH_BUILD_REFUSED` | The graph that the builder made was refused: it breaks a rule of a graph. |
 | `WAKE_UP_END_NOT_RECORDED` | A wake-up ended and its end was not recorded. |
 | `END_HOOK_TARGET_NOT_IN_DEFINITIONS` | An end hook names a target that the worker does not have. |

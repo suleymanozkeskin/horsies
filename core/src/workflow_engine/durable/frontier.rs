@@ -16,7 +16,9 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
+use crate::workflow_engine::durable::invalid_call::{
+    step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -127,11 +129,11 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
-    refuse_undeclarable_end_code, stored_error_code_of, DurableBodyError, DurableBodyResult,
-    DurableHandle, DurablePublishOutcome, DurablePublishWrite, DurableRecordSubtype,
-    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome, HeldRunNotActive,
-    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+    refuse_undeclarable_end_code, stored_error_code_of, DeferredCallCause, DurableBodyError,
+    DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
+    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
+    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
+    HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
     ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
@@ -141,6 +143,7 @@ use crate::workflow_engine::engine_failure::StoppedEngine;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
@@ -1493,7 +1496,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        .map_err(|err| step_input_not_encoded(step_seq, &err))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
@@ -2064,7 +2067,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+        .map_err(|err| step_input_not_encoded(step_seq, &err))?;
 
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
@@ -5660,8 +5663,26 @@ where
 
     // Decode active-segment input bytes through ValueCodec.
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
-        Ok(bytes) => bytes,
-        Err(err) => {
+        DurableRunInput::Decoded(bytes) => bytes,
+        DurableRunInput::CodecFailed(cause) => {
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                error = %cause,
+                "the input of a durable run did not decode ({cause})"
+            );
+            return Ok(DurableWakeUpReport {
+                outcome: end_wake_up_of_deferred_call(
+                    &pool,
+                    log,
+                    begun,
+                    DeferredCallCause::ValueCodecRefused,
+                    phase1_steps_recorded,
+                )
+                .await?,
+                segment: loaded_segment,
+            });
+        }
+        DurableRunInput::Unreadable(err) => {
             let detail = QuarantineDetail::record_unreadable(
                 UnreadableRecord::RunInput,
                 &format!("failed to decode durable run input: {err}"),
@@ -7062,19 +7083,30 @@ pub(super) async fn load_child_run_row_in(
         result_or_error: get_col(row, LOAD_CHILD_RUN_ROW, "result_or_error")?,
     }))
 }
+/// What the read of the input of a run gave.
+enum DurableRunInput {
+    /// The plain JSON of the input.
+    Decoded(Vec<u8>),
+    /// The codec of this worker failed or is not configured. The stored input
+    /// says nothing about it: a worker whose codec works can read it.
+    CodecFailed(ValueCodecError),
+    /// The stored input does not read, with any codec.
+    Unreadable(String),
+}
 
 /// The input that the body of `run` receives: the stored input decoded with
 /// `codec` under its context (a scheduled run's first segment: its schedule's
 /// synthetic root); for a hook workflow run (origin 6), the end hook input
 /// text that its stored reference resolves to, in a snapshot of its own (each
-/// wake-up resolves it again). Errors: a failed statement (outer); a value
-/// that cannot be read, with its cause (inner).
+/// wake-up resolves it again).
+///
+/// Errors: a failed statement.
 async fn durable_run_input(
     pool: &CorePool,
     log: StatementLog,
     run: &DurableRunRow,
     codec: &dyn ValueCodec,
-) -> Result<Result<Vec<u8>, String>, BrokerError> {
+) -> Result<DurableRunInput, BrokerError> {
     let owner = StoredInputOwner {
         workflow_run_id: run.id,
         root_workflow_run_id: run.root_workflow_run_id,
@@ -7089,12 +7121,28 @@ async fn durable_run_input(
                 reference: &run.input,
             };
             let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
-            Ok(text.map_err(|cause| cause.to_string()))
+            Ok(match text {
+                Ok(plain) => DurableRunInput::Decoded(plain),
+                Err(EndHookInputTextError::ValueNotDecoded { cause, .. })
+                    if cause.is_failure_of_the_codec() =>
+                {
+                    DurableRunInput::CodecFailed(cause)
+                }
+                Err(
+                    cause @ (EndHookInputTextError::ValueNotDecoded { .. }
+                    | EndHookInputTextError::ValueErased { .. }),
+                ) => DurableRunInput::Unreadable(cause.to_string()),
+            })
         }
-        StoredInputForm::Value(context) => {
-            Ok(decode_stored_bytes(Some(codec), &run.input, &context)
-                .map_err(|cause| cause.to_string()))
-        }
+        StoredInputForm::Value(context) => Ok(
+            match decode_stored_bytes(Some(codec), &run.input, &context) {
+                Ok(plain) => DurableRunInput::Decoded(plain),
+                Err(cause) if cause.is_failure_of_the_codec() => {
+                    DurableRunInput::CodecFailed(cause)
+                }
+                Err(cause) => DurableRunInput::Unreadable(cause.to_string()),
+            },
+        ),
     }
 }
 

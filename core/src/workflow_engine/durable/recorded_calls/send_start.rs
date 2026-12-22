@@ -296,12 +296,21 @@ fn keyed_digest(
     compute_durable_input_digest(kind, name, &bytes)
 }
 
-/// The quarantine of a call that meets a deployment cause: no step is written.
-pub(super) fn deployment_quarantine(
+/// The end of a call that meets a deployment cause: no step is written. A
+/// value codec that failed can work at the next try, so the call is deferred.
+/// Each other cause needs a deploy or an operator, so it quarantines the run.
+/// Pure.
+pub(super) fn deployment_cause_end(
     step_seq: i32,
     call: StepCallKind,
     deploy_code: DeployCode,
 ) -> DurableBodyError {
+    if deploy_code == DeployCode::ValueCodecRefused {
+        return DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::ValueCodecRefused,
+        };
+    }
     DurableBodyError::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
         step_seq,
         call,
@@ -312,7 +321,7 @@ pub(super) fn deployment_quarantine(
 /// What a refused input of a recorded call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecordedCallRefusal {
-    /// The deployment is not ready: the run is quarantined with the code.
+    /// The deployment is not ready: [`deployment_cause_end`] ends the call.
     DeploymentCause(DeployCode),
     /// The input is refused: the step records the refusal.
     InputRefused,
@@ -403,7 +412,7 @@ impl DurableContext {
                 if let RecordedCallRefusal::DeploymentCause(code) =
                     recorded_call_refusal_of(refused, CallName::Send)
                 {
-                    return Err(deployment_quarantine(step_seq, StepCallKind::Send, code));
+                    return Err(deployment_cause_end(step_seq, StepCallKind::Send, code));
                 }
                 let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;
@@ -443,7 +452,7 @@ impl DurableContext {
                 if let RecordedCallRefusal::DeploymentCause(code) =
                     recorded_call_refusal_of(refused, CallName::Start)
                 {
-                    return Err(deployment_quarantine(step_seq, StepCallKind::Start, code));
+                    return Err(deployment_cause_end(step_seq, StepCallKind::Start, code));
                 }
                 let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;
@@ -742,7 +751,7 @@ fn start_answer(
 }
 
 /// The recorded refusal of an input that the core refused before any
-/// statement: a deployment cause quarantines the run, any other cause is
+/// statement: a deployment cause ends the call unrecorded, any other cause is
 /// recorded as the refusal of the input. Pure.
 fn validation_refusal<E: RefusalOf + std::fmt::Display>(
     step_seq: i32,
@@ -753,7 +762,7 @@ fn validation_refusal<E: RefusalOf + std::fmt::Display>(
     let cause = refused.to_string();
     match recorded_call_refusal_of(refused, call) {
         RecordedCallRefusal::DeploymentCause(code) => {
-            Err(deployment_quarantine(step_seq, step_call, code))
+            Err(deployment_cause_end(step_seq, step_call, code))
         }
         RecordedCallRefusal::InputRefused => Ok(RecordedRunRefusal::InputRefused { cause }),
     }
@@ -853,7 +862,7 @@ fn send_refusal(
         | SendTaskError::TaskNotQueued { .. }
         | SendTaskError::QueueNotRegistered { .. }
         | SendTaskError::QueueNotServedForTaskMode { .. }
-        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_quarantine(
+        | SendTaskError::RunLimitOfDefinitionDiffers { .. }) => Err(deployment_cause_end(
             step_seq,
             StepCallKind::Send,
             deployment_code_of(step_seq, CallName::Send, deployment),
@@ -891,13 +900,13 @@ pub(super) const fn step_call_of(call: SentCall) -> StepCallKind {
     }
 }
 
-/// The quarantine of a recorded start that met another deployment cause. Pure.
-fn start_deployment_quarantine(
+/// The end of a recorded start that met another deployment cause. Pure.
+fn start_deployment_end(
     step_seq: i32,
     call: SentCall,
     deployment: StartWorkflowError,
 ) -> DurableBodyError {
-    deployment_quarantine(
+    deployment_cause_end(
         step_seq,
         step_call_of(call),
         deployment_code_of(step_seq, CallName::Start, deployment),
@@ -965,7 +974,7 @@ pub(super) fn start_refusal(
         | StartWorkflowError::RetentionClassNotRegistered { .. }
         | StartWorkflowError::WakeUpRouteNotRegistered { .. }
         | StartWorkflowError::RunLimitOfDefinitionDiffers { .. }) => {
-            Err(start_deployment_quarantine(step_seq, call, deployment))
+            Err(start_deployment_end(step_seq, call, deployment))
         }
         StartWorkflowError::OutcomeUnknown { source, .. } => Err(BrokerError::from(source).into()),
         StartWorkflowError::Broker(broker) => Err(broker.into()),

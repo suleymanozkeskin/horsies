@@ -76,7 +76,7 @@
 use crate::client::IdClock;
 use crate::core::length::millis_rounded_up;
 use crate::workflow_engine::durable::inline_step::step_attempt_claimed_at;
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{step_input_not_encoded, InvalidDurableCall};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -994,7 +994,7 @@ async fn prepare_step(
         &input_context,
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+    .map_err(|err| step_input_not_encoded(req.step_seq, &err))?;
     let deadline = call.target.pool.worker_parent_work_deadline();
     let classes =
         load_retention_classes_on(conn, call.log, &[req.retention_class_id], deadline).await?;

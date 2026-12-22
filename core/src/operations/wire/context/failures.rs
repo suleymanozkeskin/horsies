@@ -238,7 +238,7 @@ impl From<NewSegmentError> for NewSegmentRefusalWire {
 }
 
 context_union! {
-    /// Why a recorded call to another run is deferred to the next wake-up.
+    /// Why a call is deferred to the next wake-up.
     pub enum DeferredCauseWire, tag "kind" {
         KeyMovedDuringCall = "key_moved_during_call" { tries: Unsigned32 },
         IdRangeNotOpen = "id_range_not_open" {
@@ -246,6 +246,7 @@ context_union! {
             range_id: Option<Int32>,
         },
         TaskRunEndLeafMissing = "task_run_end_leaf_missing" { task_run_id: Uuid },
+        ValueCodecRefused = "value_codec_refused" {},
     }
 }
 
@@ -265,6 +266,7 @@ impl From<DeferredCallCause> for DeferredCauseWire {
             DeferredCallCause::TaskRunEndLeafMissing { task_run_id } => {
                 Self::TaskRunEndLeafMissing { task_run_id }
             }
+            DeferredCallCause::ValueCodecRefused => Self::ValueCodecRefused {},
         }
     }
 }
