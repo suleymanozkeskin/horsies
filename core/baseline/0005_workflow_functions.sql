@@ -821,10 +821,24 @@ BEGIN
         RETURN;
     END IF;
 
-    -- Defensive crash-limit gate before running body (covers a lowered worker crash limit).
+    -- Defensive crash-limit gate before running body (covers a lowered worker crash limit). An active or paused run
+    -- with a cancel of its parent in its inbox (command 3) passes: this wake-up applies the cancel before any code of
+    -- the run, and the run ends.
     IF p_crash_limit IS NOT NULL
        AND v_run.wake_up_crash_count >= p_crash_limit
-       AND v_run.state IN (1, 2, 4) THEN
+       AND (
+           v_run.state = 4
+           OR (
+               v_run.state IN (1, 2)
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM horsies_workflow_run_inbox i
+                   WHERE i.workflow_run_id = p_workflow_run_id
+                     AND i.kind = 4
+                     AND i.command = 3
+               )
+           )
+       ) THEN
         v_q_state := CASE v_run.state
             WHEN 1 THEN 3::smallint
             WHEN 2 THEN 6::smallint
@@ -2822,6 +2836,7 @@ BEGIN
              quarantine_event_seq = NULL,
              quarantined_at = NULL,
              pending_version_id = NULL,
+             wake_up_crash_count = 0::smallint,
              result_or_error = CASE WHEN $3 IN (7, 8) THEN coalesce($6, result_or_error) ELSE NULL::bytea END
          WHERE id = $1 AND retention_class_id = $2',
         v_run_leaf

@@ -42,8 +42,10 @@ use crate::broker::core_rows::{
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{ChildProcessExitKind, SeatEndCode, WorkflowRunState};
 use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
 
 /// Default cooperative cancel grace window for a wake-up turn (5 s).
 pub const DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS: u64 = 5_000_000;
@@ -691,10 +693,22 @@ async fn invoke_release_wake_up(
     let rows = query_in(&mut tx, log, &stmt, deadline).await?;
     let row = one_row(rows, &CALL_RELEASE_WAKE_UP)?;
     let status: String = column(&row, &CALL_RELEASE_WAKE_UP, "status")?;
+    let released = decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), &status)?;
+    if released == WakeUpReleaseOutcome::Quarantined {
+        // A cancel of its parent can have arrived while the last wake-up of the run crashed.
+        let run = WorkflowRunLocation {
+            workflow_run_id,
+            retention_class_id,
+        };
+        Box::pin(enter_ending_by_waiting_cancel_in(
+            &mut tx, log, run, deadline,
+        ))
+        .await?;
+    }
     crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
     crash_site(CrashPoint::AfterWakeUpSliceCommit);
-    decode_release_outcome(CALL_RELEASE_WAKE_UP.name(), &status)
+    Ok(released)
 }
 
 // ---------------------------------------------------------------------------

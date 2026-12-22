@@ -560,7 +560,7 @@ pub(crate) async fn apply_transition_in(
 
 /// The two notices that a state change owes: the change notice row for the durable runs that wait
 /// for the state, when a waiter exists, and `run_change` for the callers that wait for it (always).
-async fn notice_state_change_in(
+pub(crate) async fn notice_state_change_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     workflow_run_id: Uuid,

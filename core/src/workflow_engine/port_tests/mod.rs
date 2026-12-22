@@ -6,10 +6,12 @@
 
 pub(crate) mod support;
 
+mod child_cascades;
 mod codec_root;
 mod completion_path;
 mod dataflow;
 mod error_handling;
+mod gated_wake_ups;
 mod graph_inputs;
 mod handle_reads;
 mod joins_and_patterns;
@@ -22,6 +24,7 @@ mod run_end_rules;
 pub(crate) mod run_end_support;
 mod run_state_notices;
 mod step_events;
+mod stop_notices;
 mod stored_values;
 mod subworkflow_lifecycle;
 mod subworkflow_matrix;

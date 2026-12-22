@@ -63,7 +63,8 @@ pub(crate) use record::{
     OperatorCommandKind,
 };
 pub(crate) use transitions::{
-    insert_command_event_in, insert_inbox_follow_up_in, CommandTarget, InboxCommand, Swapped,
+    insert_command_event_in, insert_inbox_follow_up_in, notice_state_change_in, CommandTarget,
+    InboxCommand, Swapped,
 };
 
 /// Who issues a command on a run.

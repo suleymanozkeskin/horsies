@@ -944,7 +944,7 @@ Fillfactor: 100. CHECK constraints: 2.
 | `step_seq` | `integer` | yes | kinds 1, 3 |
 | `kind` | `smallint` | no | 1 step ended, 2 signal arrived, 3 child ended, 4 command; 5 another run changed, 6 a reply arrived |
 | `outcome_kind` | `smallint` | yes | kind 1: 1 succeeded, 2 failed, 3 cancelled; kind 3: 1 succeeded, 2 failed |
-| `command` | `smallint` | yes | kind 4: 1 pause, 2 resume, 3 cancel, 4 unblock, 5 fail (1 to 5: the follow-up of an operator command or, of a run's command that changed the state); 6 version move pending; 7 the parent's resume, 8 the parent's pause (a parent's cascade: the child's wake-up applies it; codes 10 and 9). |
+| `command` | `smallint` | yes | kind 4: 1 pause, 2 resume, 3 cancel, 4 unblock, 5 fail (1 to 5: the follow-up of an operator command or, of a run's command that changed the state); 6 version move pending; 7 the parent's resume, 8 the parent's pause (a parent's cascade: the child's wake-up applies it, and keeps it as 2 or 1 until it passed it on to its own children; codes 10 and 9). |
 | `fact_kind` | `smallint` | yes | kind 5: the fact that changed: 1 end, 2 state, 3 one published value (the waiter's wake-up reads the target's fact once and records it) |
 | `ending_task_policy` | `smallint` | yes | commands 3 and 5 (cancel, fail: the operator gives the policy): 1 waiting or claimed only, 2 include running |
 
