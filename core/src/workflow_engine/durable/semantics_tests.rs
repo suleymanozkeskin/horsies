@@ -1926,7 +1926,7 @@ async fn crash_inside_the_inline_step(fx: &DurableFixture) -> WakeUpReleaseOutco
                     WakeUpExitFacts::new(ChildProcessExitKind::OsSignal, Some(11))
                         .expect("an OS signal carries its number"),
                 ),
-                steps_recorded: 0,
+                steps_recorded: crate::workflow_engine::wake_up::StepsRecorded::Known(0),
                 next_due_at: None,
                 next_route_id: None,
             },
