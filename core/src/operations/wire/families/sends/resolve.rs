@@ -80,6 +80,30 @@ pub(crate) fn build_site(call: CallName) -> CallSite {
     }
 }
 
+/// The refusal of a task that no worker registered. Its text names who
+/// registers it: a program that starts its first worker and sends at once
+/// meets this refusal. Pure.
+pub(crate) fn task_not_registered(task_name: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::TaskNotRegistered),
+        &format!(
+            "no worker registered the task {task_name}; a worker registers its definitions when \
+             it starts"
+        ),
+    )
+}
+
+/// As [`task_not_registered`], for a version of a workflow. Pure.
+pub(crate) fn workflow_version_not_registered(workflow_name: &str, version: i16) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+        &format!(
+            "no worker registered version {version} of the workflow {workflow_name}; a worker \
+             registers its definitions when it starts"
+        ),
+    )
+}
+
 /// The id of the retention class of `family` that `retention` names, read
 /// from the registry.
 ///
@@ -243,10 +267,7 @@ pub(crate) async fn workflow_default_retention_class_id(
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(workflow_version_not_registered(workflow_name, version));
     };
     column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
         .map_err(|error| error.failure(&site))
@@ -345,12 +366,7 @@ pub(crate) async fn task_send_defaults(
     let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let row = first_row(rows).ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        )
-    })?;
+    let row = first_row(rows).ok_or_else(|| task_not_registered(task_name))?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
     let task_queue_priority = queue_priority.ok_or_else(|| {

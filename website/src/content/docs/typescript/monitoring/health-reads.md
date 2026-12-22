@@ -258,7 +258,7 @@ A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`. The or
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for too long. |
 
-`FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.
+`FUTURE_ID_RANGES` is the readiness check for sends. A send, a start or a fire by hand during a worker's first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is of kind `WORKER_FACTS`, and the check passes.
 
 ## `app.ops.replayTest({ maxRuns })`
 

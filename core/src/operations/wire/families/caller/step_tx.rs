@@ -258,10 +258,12 @@ async fn workflow_default_retention_class_id_in(
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(
+            crate::operations::wire::families::sends::resolve::workflow_version_not_registered(
+                workflow_name,
+                version,
+            ),
+        );
     };
     column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
         .map_err(|error| error.failure(&site))
@@ -364,10 +366,7 @@ async fn task_send_defaults_in(
         .await
         .map_err(|error| error.failure(&site))?;
     let row = first_row(rows).ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        )
+        crate::operations::wire::families::sends::resolve::task_not_registered(task_name)
     })?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;

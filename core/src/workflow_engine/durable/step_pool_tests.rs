@@ -221,10 +221,9 @@ async fn engine_under_its_host(
             stop.cancelled().await;
             WakeUpBodyDecision::Yield { steps_recorded }
         }
-        Err(error) if error.is_retryable() => WakeUpBodyDecision::TransientDbFailure {
-            steps_recorded: 0,
-            retry_due_at: None,
-        },
+        Err(error) if error.is_retryable() => {
+            WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 }
+        }
         other => panic!("the step got no connection: {other:?}"),
     }
 }

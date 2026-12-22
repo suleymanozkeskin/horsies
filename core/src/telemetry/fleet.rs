@@ -59,6 +59,7 @@ use crate::telemetry::registry::{
     Counter, Gauge, HandleRefused, Histogram, LabelSet, ProcessFacts, Registry, RegistryLabels,
     RegistryRefused, SeriesKey,
 };
+use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::worker_state::TelemetryState;
 
 const LOG: StatementLog = StatementLog::Off;
@@ -969,14 +970,14 @@ impl WorkerTotals {
                 );
             }
         }
+        let [isolated, shared_async, shared_thread] = per_class.map(|count| usize::from(count > 0));
+        let plan = ClaimPlan::for_children(isolated, shared_async, shared_thread);
         for queue in &facts.snapshot.queues {
-            for (index, count) in per_class.into_iter().enumerate() {
-                if count > 0 {
-                    self.served.push(ClassKey {
-                        queue: queue.clone(),
-                        execution: ExecutionMode::ALL[index],
-                    });
-                }
+            for execution in plan.served_classes() {
+                self.served.push(ClassKey {
+                    queue: queue.clone(),
+                    execution,
+                });
             }
         }
     }
@@ -1283,6 +1284,29 @@ mod tests {
         assert!(text.contains(
             "horsies_fleet_unserved_classes{queue=\"reports\",execution=\"ISOLATED\"} 1\n"
         ));
+    }
+
+    /// The worker of the reading has isolated children only: they run the
+    /// shared work of its queues too.
+    #[test]
+    fn a_shared_class_is_served_by_a_worker_with_isolated_children_only() {
+        let mut sample = reading();
+        sample.wake_up_backlog = answered(WakeUpBacklogRead {
+            waiting: vec![(
+                class("default", ExecutionMode::SharedAsync),
+                WaitingCount::Exactly(1),
+            )],
+            ..WakeUpBacklogRead::default()
+        });
+
+        let text = text_of(&sample);
+
+        assert!(
+            text.contains(
+                "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 0\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

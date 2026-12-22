@@ -1,10 +1,12 @@
 //! Execution classes across the fleet.
 //!
 //! A pending stream is the waiting (`state = 1`) rows of one queue and one
-//! execution mode in `horsies_attempt_queue`. A live worker serves a stream
+//! execution mode in `horsies_attempt_queue` and `horsies_wake_up_queue`: the
+//! attempts, and the wake-ups of workflow runs. A live worker serves a stream
 //! when the queue is in its `horsies_worker_states.queue_ids` and one of its
-//! seat budgets serves that execution mode. A worker is live while
-//! `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state snapshot is at most
+//! seat budgets serves that execution mode ([`ClaimPlan`]). A worker is live
+//! while `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest
+//! state snapshot is at most
 //! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old.
 
 use std::collections::BTreeSet;
@@ -13,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::core::task::ExecutionMode;
+use crate::worker::executor::slots::route::ClaimPlan;
 
 /// One execution-class seat budget reported by a live worker snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +49,13 @@ impl ExecutionClassBudgets {
     /// `seats_down` of all modes that are out of service, and the modes
     /// `serving_modes` with a child process that serves.
     ///
-    /// Each mode with declared seats gets a budget. When every declared seat
-    /// is down, every budget has `capacity = 0` (`NoCapacity`). The snapshot
-    /// does not say of which mode the seats are that are down: they are taken
-    /// from the modes with no serving child process first, and a mode with
-    /// one keeps a seat at the least. Pure.
+    /// Each mode with declared seats gets a budget, which serves the modes
+    /// that the claim plan of the worker gives it: an isolated child also runs
+    /// the work of a shared mode that the worker has no seats for. When every
+    /// declared seat is down, every budget has `capacity = 0` (`NoCapacity`).
+    /// The snapshot does not say of which mode the seats are that are down:
+    /// they are taken from the modes with no serving child process first, and a
+    /// mode with one keeps a seat at the least. Pure.
     pub fn from_seat_counts(
         seats_isolated: u64,
         seats_shared_async: u64,
@@ -58,6 +63,11 @@ impl ExecutionClassBudgets {
         seats_down: u64,
         serving_modes: &[ExecutionMode],
     ) -> Self {
+        let plan = ClaimPlan::for_children(
+            usize::from(seats_isolated > 0),
+            usize::from(seats_shared_async > 0),
+            usize::from(seats_shared_thread > 0),
+        );
         let mut budgets: Vec<ExecutionClassBudget> = [
             (ExecutionMode::Isolated, seats_isolated),
             (ExecutionMode::SharedAsync, seats_shared_async),
@@ -68,7 +78,7 @@ impl ExecutionClassBudgets {
         .map(|(mode, declared)| ExecutionClassBudget {
             budget: mode,
             capacity: declared,
-            serves: vec![mode],
+            serves: plan.served_by(mode),
         })
         .collect();
         let total = budgets
@@ -306,8 +316,36 @@ mod tests {
             StreamCoverageState::NoCapacity { workers: 1 }
         );
         assert_eq!(
-            stream_coverage("q1", ExecutionMode::SharedThread, &[w1, w2]).unwrap(),
+            stream_coverage("q2", ExecutionMode::Isolated, &[w1, w2]).unwrap(),
             StreamCoverageState::Unserved
+        );
+    }
+
+    /// A worker with isolated children runs the work of each shared mode that it
+    /// has no seats for, alone in its children. A worker with shared children
+    /// only runs no isolated work.
+    #[test]
+    fn isolated_seats_serve_the_shared_modes_that_the_worker_has_no_seats_for() {
+        let two_seats = StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        };
+        let coverage_of = |worker: &LiveWorker| {
+            ExecutionMode::ALL.map(|mode| {
+                stream_coverage("q1", mode, std::slice::from_ref(worker)).expect("a small count")
+            })
+        };
+        let isolated_only = worker("1", &["q1"], [2, 0, 0], 0);
+        let shared_only = worker("2", &["q1"], [0, 2, 0], 0);
+
+        assert_eq!(coverage_of(&isolated_only), [two_seats; 3]);
+        assert_eq!(
+            coverage_of(&shared_only),
+            [
+                StreamCoverageState::Unserved,
+                two_seats,
+                StreamCoverageState::Unserved
+            ]
         );
     }
 

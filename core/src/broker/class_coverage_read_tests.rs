@@ -89,7 +89,7 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
         .unwrap();
     }
 
-    // Worker 1 serves ONLY `default` with 2 isolated seats and 0 shared_async seats.
+    // Worker 1 serves ONLY `default`, with 2 isolated seats: they run its shared work too.
     insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
 
     let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
@@ -114,7 +114,10 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
     );
     assert_eq!(
         find("default", ExecutionMode::SharedAsync),
-        StreamCoverageState::Unserved
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
     );
     assert_eq!(
         find("capped", ExecutionMode::Isolated),

@@ -108,6 +108,8 @@ horsies worker app.ts
 
 The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and the process exits with the code 0.
 
+A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SENT`. A program that waits first reads `app.ops.health()`: the worker is ready for sends when its entry is of kind `WORKER_FACTS` and the check `FUTURE_ID_RANGES` passes. See [Health Reads](/horsies/typescript/monitoring/health-reads/).
+
 ## 5. Send the Task and Wait
 
 `producer.ts`:

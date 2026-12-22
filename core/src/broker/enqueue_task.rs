@@ -745,8 +745,11 @@ pub enum SendTaskError {
         retention_class_id: i16,
     },
     #[error(
-        "item {item_index} partition range {range_id:?} of retention class {retention_class_id} \
-         is not open"
+        "item {item_index}: {}",
+        crate::core::history::partitions::catalog::no_open_range_text(
+            *.retention_class_id,
+            *.range_id
+        )
     )]
     IdRangeNotOpen {
         item_index: usize,

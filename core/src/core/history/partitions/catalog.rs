@@ -265,6 +265,22 @@ pub(crate) fn decode_family(code: i16) -> Result<RetentionFamily, HistoryError> 
     }
 }
 
+/// Why a new run has no open id range in its retention class, as the text of a
+/// refusal. `closed_range` names the range that covers the run when that range
+/// exists and is not open. With none, no range covers the run: on a new
+/// database, the first worker opens the ranges while it starts. Pure.
+pub(crate) fn no_open_range_text(retention_class_id: i16, closed_range: Option<i32>) -> String {
+    match closed_range {
+        Some(range_id) => {
+            format!("id range {range_id} of retention class {retention_class_id} is not open")
+        }
+        None => format!(
+            "retention class {retention_class_id} has no open id range for the new run; a worker \
+             opens the ranges when it starts, and keeps them ahead while it runs"
+        ),
+    }
+}
+
 #[cfg(test)]
 /// Calls `horsies_id_range_admit($1::integer[])` inside `tx`.
 ///

@@ -574,6 +574,28 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     assert_eq!(caller_refused.subject.target, expected);
 }
 
+/// The first call of a program that starts its worker and sends at once can
+/// come before the registration. The text names the cause and who clears it.
+#[test]
+fn a_name_that_no_worker_registered_says_who_registers_it() {
+    use super::resolve::{task_not_registered, workflow_version_not_registered};
+    use crate::refusal::Failure;
+    let detail_of = |failure: Failure| match failure {
+        Failure::Refused { detail, .. } => detail.as_str().to_owned(),
+        Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
+    };
+
+    assert_eq!(
+        detail_of(task_not_registered("greet")),
+        "no worker registered the task greet; a worker registers its definitions when it starts"
+    );
+    assert_eq!(
+        detail_of(workflow_version_not_registered("orders", 2)),
+        "no worker registered version 2 of the workflow orders; a worker registers its \
+         definitions when it starts"
+    );
+}
+
 #[tokio::test]
 async fn a_rerun_keeps_the_retention_class_of_its_source() {
     let fixture = TaskSendFixture::new().await;

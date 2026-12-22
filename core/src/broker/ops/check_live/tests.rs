@@ -182,6 +182,21 @@ async fn run(
     }
 }
 
+/// The build of the check fits the open run. The run has an entry in the wake-up
+/// queue and no worker lives, so its route is the one finding.
+fn assert_only_the_run_waits_for_a_worker(findings: &[LiveFinding]) {
+    assert!(
+        matches!(
+            findings,
+            [LiveFinding::WaitingWorkOnUnservedRoute {
+                queue,
+                execution: ExecutionMode::SharedAsync,
+            }] if queue == "default"
+        ),
+        "{findings:?}"
+    );
+}
+
 /// The code of an app with no task, no workflow and no value type check.
 fn empty_host() -> AppCode {
     AppCode::new(AppCodeParts {
@@ -269,7 +284,7 @@ async fn check_live_dropped_version_with_open_runs() {
         &[],
     )
     .await;
-    assert!(declared_again.is_empty(), "{declared_again:?}");
+    assert_only_the_run_waits_for_a_worker(&declared_again);
     harness.teardown().await;
 }
 
@@ -380,7 +395,7 @@ async fn check_live_removed_awaited_signal() {
         &[],
     )
     .await;
-    assert!(kept.is_empty(), "{kept:?}");
+    assert_only_the_run_waits_for_a_worker(&kept);
     let without_signal = [
         ("wf.main", &[][..]),
         ("wf.child", &[][..]),
@@ -925,8 +940,28 @@ async fn route_findings_of(
     }
 }
 
+/// The seats of a worker in a snapshot of a test.
+struct SeatsOf {
+    isolated: i32,
+    shared_async: i32,
+}
+
 /// A snapshot of a live worker that serves `queue_id` with two isolated seats.
 async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, queue_id: i16) {
+    let seats = SeatsOf {
+        isolated: 2,
+        shared_async: 0,
+    };
+    insert_snapshot(client, worker_id, queue_id, &seats).await;
+}
+
+/// A snapshot of a live worker that serves `queue_id` with `seats`.
+async fn insert_snapshot(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    queue_id: i16,
+    seats: &SeatsOf,
+) {
     let queue_ids = vec![queue_id];
     let empty_i32: Vec<i32> = Vec::new();
     let empty_i16: Vec<i16> = Vec::new();
@@ -943,16 +978,93 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
-                 2, 0, 0, 0, \
+                 $5, $6, 0, 0, \
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
                  '{}', '{}', \
                  $3, 'test-worker-host', NULL \
              )",
-            &[&worker_id, &queue_ids, &empty_i32, &empty_i16],
+            &[
+                &worker_id,
+                &queue_ids,
+                &empty_i32,
+                &empty_i16,
+                &seats.isolated,
+                &seats.shared_async,
+            ],
         )
         .await
         .expect("insert the worker state snapshot");
+}
+
+/// The unserved routes that one live check of `harness` finds.
+async fn unserved_routes_of(harness: &GraphTestHarness) -> Vec<(String, ExecutionMode)> {
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    run(harness, &request, &config, None, &[])
+        .await
+        .into_iter()
+        .filter_map(|finding| {
+            let LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } = finding else {
+                return None;
+            };
+            Some((queue, execution))
+        })
+        .collect()
+}
+
+/// A workflow run waits on the route of its wake-ups. After a loss with a
+/// shared child, its next wake-up must run alone, on the `ISOLATED` route of its
+/// version: a worker with shared children only never claims it, and the live
+/// check says so. A worker with an isolated child serves that route.
+#[tokio::test]
+async fn check_live_a_waiting_wake_up_on_a_route_that_no_live_worker_serves() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+    let client = crate::test_support::connect(harness.db.url()).await;
+    let (worker_id, queue_id) = (harness.ids.worker_id, harness.ids.queues["default"]);
+    let shared_only = SeatsOf {
+        isolated: 0,
+        shared_async: 4,
+    };
+    let isolated_only = SeatsOf {
+        isolated: 1,
+        shared_async: 0,
+    };
+
+    let with_no_worker = unserved_routes_of(&harness).await;
+    insert_snapshot(&client, worker_id, queue_id, &shared_only).await;
+    let with_shared_children = unserved_routes_of(&harness).await;
+    let moved = client
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue w SET route_id = alone.route_id \
+             FROM horsies.horsies_claim_routes declared \
+             JOIN horsies.horsies_claim_routes alone \
+               ON alone.kind = 2 AND alone.execution_mode = 1 \
+              AND alone.workflow_version_id = declared.workflow_version_id \
+              AND alone.queue_id = declared.queue_id \
+             WHERE declared.route_id = w.route_id",
+            &[],
+        )
+        .await
+        .expect("the next wake-up of the run must run alone");
+    let alone_with_shared_children = unserved_routes_of(&harness).await;
+    insert_snapshot(&client, worker_id, queue_id, &isolated_only).await;
+    let alone_with_an_isolated_child = unserved_routes_of(&harness).await;
+
+    assert_eq!(moved, 1);
+    let on_the_queue = |mode: ExecutionMode| vec![("default".to_owned(), mode)];
+    assert_eq!(with_no_worker, on_the_queue(ExecutionMode::SharedAsync));
+    assert!(with_shared_children.is_empty(), "{with_shared_children:?}");
+    assert_eq!(
+        alone_with_shared_children,
+        on_the_queue(ExecutionMode::Isolated)
+    );
+    assert!(
+        alone_with_an_isolated_child.is_empty(),
+        "{alone_with_an_isolated_child:?}"
+    );
+    harness.teardown().await;
 }
 
 #[tokio::test]
