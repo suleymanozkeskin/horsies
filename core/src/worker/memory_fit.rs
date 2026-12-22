@@ -8,10 +8,11 @@
 //! - Usable memory: the cgroup limit of this process when it is below the
 //!   host RAM, else the host RAM. An unreadable cgroup falls back to the
 //!   host RAM; nothing readable is unreadable.
-//! - A shared slot holds at most two children: the one that it serves and a
-//!   draining child beside it, while the replacement boots. The sum of a
-//!   shared mode counts both ([`CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK`]):
-//!   the fit reports the worst case. An isolated child has no drain overlap.
+//! - A closed shared child drains beside the child that its slot serves. The sum
+//!   of a shared mode takes one draining child for each slot, while its
+//!   replacement boots ([`CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK`]). More closed
+//!   children drain at once when their runs are longer than the life of a child:
+//!   they come on top of the sum. An isolated child has no drain overlap.
 //! - At boot the worker logs the result and starts in every case: a
 //!   deployment can move between machine sizes.
 //!
@@ -73,8 +74,8 @@ const CGROUP_NO_LIMIT: &str = "max";
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
 
-/// The children that one shared slot holds at the drain peak: the child that
-/// it serves and the draining child beside it.
+/// The children that the sum takes for one shared slot: the child that it
+/// serves and one draining child beside it.
 pub const CHILDREN_PER_SHARED_SLOT_AT_DRAIN_PEAK: u64 = 2;
 
 /// The total RAM of the host, in bytes.
