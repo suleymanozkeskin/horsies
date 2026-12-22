@@ -254,10 +254,11 @@ def compile_app_definitions(
         Retention,
         RunLimit,
         Task,
-        resolved_retention,
+        default_retention_of,
         retention_of,
     )
 
+    default_retention = default_retention_of(definitions)
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
@@ -321,7 +322,7 @@ def compile_app_definitions(
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_task = cast('Task[Any, Any, Any]', t)
-            _add_ret('TASK', retention_of(typed_task))
+            _add_ret('TASK', retention_of(typed_task, default_retention))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             _add_error_codes(t._err_type)
@@ -378,7 +379,7 @@ def compile_app_definitions(
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
-        _add_ret('WORKFLOW', retention_of(wf_impl))
+        _add_ret('WORKFLOW', retention_of(wf_impl, default_retention))
         _add_run_limit(wf_impl._run_limit)
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
@@ -416,7 +417,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret, resolved_retention(definitions._default_retention))
+        code_schedule = _compile_code_schedule(sched, _add_ret, default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -520,7 +521,7 @@ def _compile_code_schedule(
     elif isinstance(target, DatabaseStepTask):
         ret = default_retention
     else:
-        ret = retention_of(target)
+        ret = retention_of(target, default_retention)
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: BridgeDict = {

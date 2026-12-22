@@ -687,35 +687,29 @@ class AnyTask:
         return self._name
 
 
+type DeclaredRetention = Retention | _NotSetType
+"""The retention that a task or a workflow names, or that it names none. The default is a fact of the `Definitions` that
+lists it (`default_retention_of`): one task can be part of two `Definitions` with two defaults."""
+
+
+def explicit_retention(declared: DeclaredRetention) -> Retention | None:
+    """The retention that the definition names, or `None` when it names none."""
+    return declared if isinstance(declared, Retention) else None
+
+
+def _declared_retention(retention: Retention | _NotSetType | None) -> DeclaredRetention:
+    return _NOT_SET if retention is None else retention
+
+
 @final
-class _DefaultRetention:
-    """Retention resolved from `Definitions.default_retention` (or 7 days) because the user did not set one."""
+class _BuiltInDefaultRetention:
+    """The default retention of a `Definitions` that names none: 7 days, with the site of that `Definitions`."""
 
     __slots__ = ('_retention',)
     _retention: Retention
 
-    def __init__(self, retention: Retention) -> None:
-        self._retention = retention
-
-
-type DeclaredRetention = Retention | _DefaultRetention
-"""Either a retention explicitly set by the user (`Retention`), or the resolved default (`_DefaultRetention`)."""
-
-
-def explicit_retention(declared: DeclaredRetention) -> Retention | None:
-    """The retention the user explicitly set, or `None` when it came from a default."""
-    return declared if isinstance(declared, Retention) else None
-
-
-def resolved_retention(declared: DeclaredRetention) -> Retention:
-    """The effective retention: the user's choice, or the resolved default."""
-    return declared if isinstance(declared, Retention) else declared._retention
-
-
-def _initial_declared_retention(retention: Retention | _DefaultRetention | _NotSetType | None) -> DeclaredRetention:
-    if isinstance(retention, Retention | _DefaultRetention):
-        return retention
-    return _DefaultRetention(Retention.days(DEFAULT_RETENTION_DAYS))
+    def __init__(self) -> None:
+        self._retention = Retention.days(DEFAULT_RETENTION_DAYS)
 
 
 @final
@@ -763,7 +757,7 @@ class Task[In, T, E](AnyTask):
         timeout: timedelta,
         retry: Retry,
         retry_is_set: bool = True,
-        retention: Retention | _DefaultRetention | _NotSetType | None,
+        retention: Retention | _NotSetType | None,
         published: tuple[AnyPublishedValue, ...],
         run_limit: RunLimit | KeyedRunLimit | None,
     ) -> None:
@@ -773,7 +767,7 @@ class Task[In, T, E](AnyTask):
         self._timeout = timeout
         self._retry = retry
         self._retry_is_set = retry_is_set
-        self._retention = _initial_declared_retention(retention)
+        self._retention = _declared_retention(retention)
         self._published = tuple(published)
         self._run_limit = run_limit
         in_tp, ok_tp, err_tp, is_async = extract_callable_types(body)
@@ -859,7 +853,7 @@ class _WorkflowBase(AnyWorkflow):
         version: int,
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | _DefaultRetention | _NotSetType | None,
+        retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -875,7 +869,7 @@ class _WorkflowBase(AnyWorkflow):
         super().__init__(name, version)
         self._execution = execution
         self._deadline = deadline
-        self._retention = _initial_declared_retention(retention)
+        self._retention = _declared_retention(retention)
         self._signals = tuple(signals)
         self._published = tuple(published)
         self._end_hooks = tuple(end_hooks)
@@ -906,7 +900,7 @@ class DurableFunction[In, T, E](_WorkflowBase):
         body: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | _DefaultRetention | _NotSetType | None,
+        retention: Retention | _NotSetType | None,
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
         end_hooks: tuple[EndHook, ...],
@@ -970,7 +964,7 @@ class Graph[In, T](_WorkflowBase):
         builder: Callable[..., Any],
         execution: ResolvedWorkflowExecution,
         deadline: timedelta | None,
-        retention: Retention | _DefaultRetention | _NotSetType | None,
+        retention: Retention | _NotSetType | None,
         check_inputs: tuple[In, ...],
         signals: tuple[type[AnySignal], ...],
         published: tuple[AnyPublishedValue, ...],
@@ -1014,9 +1008,11 @@ class Graph[In, T](_WorkflowBase):
         raise HorsiesDefect('Graph._types', 'a marker for the type checker; it has no value to give')
 
 
-def retention_of(definition: Task[Any, Any, Any] | WorkflowDefinition) -> Retention:
-    """The retention of a definition: the one it names, else the default of its `Definitions`, else 7 days."""
-    return resolved_retention(definition._retention)
+def retention_of(definition: Task[Any, Any, Any] | WorkflowDefinition, default_retention: Retention) -> Retention:
+    """The retention of a definition: the one it names, else `default_retention`, the default of the `Definitions` that
+    lists it."""
+    declared = definition._retention
+    return declared if isinstance(declared, Retention) else default_retention
 
 
 type WorkflowDefinition = DurableFunction[Any, Any, Any] | Graph[Any, Any]
@@ -1803,7 +1799,7 @@ class Definitions:
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
     _schedules: tuple[Schedule, ...]
-    _default_retention: DeclaredRetention
+    _default_retention: Retention | _BuiltInDefaultRetention
     _site: SourceSite | None
 
     def __init__(
@@ -1819,14 +1815,14 @@ class Definitions:
         self._schedules = tuple(schedules)
         self._site = caller_site()
         self._default_retention = (
-            _DefaultRetention(Retention.days(DEFAULT_RETENTION_DAYS))
-            if isinstance(default_retention, _NotSetType)
-            else default_retention
+            _BuiltInDefaultRetention() if isinstance(default_retention, _NotSetType) else default_retention
         )
-        resolved = resolved_retention(self._default_retention)
-        for item in (*self._tasks, *self._workflows):
-            if isinstance(item, (Task, _WorkflowBase)) and isinstance(item._retention, _DefaultRetention):
-                item._retention = _DefaultRetention(resolved)
+
+
+def default_retention_of(definitions: Definitions) -> Retention:
+    """The retention of a definition of `definitions` that names none: their `default_retention`, else 7 days."""
+    declared = definitions._default_retention
+    return declared if isinstance(declared, Retention) else declared._retention
 
 
 __all__ = [
