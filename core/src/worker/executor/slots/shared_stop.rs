@@ -1,17 +1,17 @@
-//! The named cause of a kill of a shared child by the worker, and the
-//! deadline state of each of its runs at the kill. Pure.
+//! The one record of the kill of a shared child by the worker, with its
+//! cause and its time ([`KillSent`]), and the deadline state of each run of
+//! the child at the kill. Pure.
 //!
-//! The worker kills a shared child for these causes ([`ChildKill`]):
+//! The worker kills a shared child for the causes of [`KillReason`]. Two of
+//! them say what stopped the child:
 //!
 //! - a blocked loop: the child reported that its loop has not turned for
-//!   the block limit, so no run of it can move;
+//!   the block limit, so no run of it can move, and what held the loop;
 //! - the backstop of a run: the first or the stuck backstop of this run came
 //!   due, and the child had reported neither the due step of the stop of the
-//!   run nor its end;
-//! - no named cause: the drain deadline of a stopping worker, a closed runner
-//!   heartbeat registry.
+//!   run nor its end.
 //!
-//! The end of each run at such a kill, once the exit is seen, is decided
+//! The end of each run at a kill, once the exit is seen, is decided
 //! once for every occupant of the exit by the one child exit path
 //! ([`super::child_exit`], the probation classification of the worker): the
 //! named culprit of a blocked loop is blamed, its neighbours end
@@ -21,8 +21,10 @@
 //! reported, ends with what it returned at every end of its child whose
 //! exit was seen; the slot decides that before the exit is settled.
 
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::seat_runs::CloseReason;
 use crate::worker::executor::protocol::{BlockedWhere, RunRef};
 
 /// What held a blocked event loop.
@@ -37,22 +39,49 @@ pub enum LoopHolder {
     Unknown,
 }
 
-/// The named cause of a kill that the worker sent to a shared child. It
-/// changes from `NoNamedKill` to one cause, and a blocked loop that the child
-/// reports after a backstop kill replaces `OwnBackstop`: the report names the
-/// holder.
+/// A blocked event loop of a shared child, as the child reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChildKill {
-    /// No kill with a named cause was sent to the child.
-    NoNamedKill,
-    /// The backstop of `run` killed the child.
-    OwnBackstop { run: RunRef },
-    /// The loop of the child did not turn for `blocked_micros`; `location` is
-    /// the source line it ran.
-    BlockedLoop {
-        holder: LoopHolder,
-        blocked_micros: u64,
-        location: BlockedWhere,
+pub struct BlockedLoop {
+    pub holder: LoopHolder,
+    /// How long the loop had not turned at the report.
+    pub blocked_micros: u64,
+    /// The source line that the loop ran.
+    pub location: BlockedWhere,
+}
+
+/// Why the worker killed a shared child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KillReason {
+    /// The event loop of the child did not turn.
+    BlockedLoop(BlockedLoop),
+    /// The backstop of this run found the child frozen.
+    Backstop {
+        run: RunRef,
+    },
+    DrainDeadline,
+    /// No run in the closing child had time left: only stuck runs remain.
+    /// The child had closed for this reason.
+    PastDeadlines(CloseReason),
+    /// The child drained for the `max_drain_time` of its pool.
+    MaxDrainTime,
+    RegistryClosed,
+    SendFailed,
+    /// The slot hit a defect.
+    SlotDefect,
+}
+
+/// The one record of the kill of a shared child by the worker. A child is
+/// killed once, and the first cause stays, with one exception: a blocked
+/// loop that the child reports after a backstop kill replaces
+/// [`KillReason::Backstop`], because the report names what held the loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KillSent {
+    NotSent,
+    /// The worker killed the child for `reason`. The spawner had answered
+    /// the kill at `at`: the wait for the exit of the child starts there.
+    Sent {
+        reason: KillReason,
+        at: Instant,
     },
 }
 

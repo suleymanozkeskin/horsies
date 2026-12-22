@@ -300,7 +300,10 @@ pub use reader::{
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
 pub use run_workflow::{NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex};
-pub use timing::{END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY};
+pub use timing::{
+    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER,
+    STUCK_REPORT_DELAY,
+};
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,

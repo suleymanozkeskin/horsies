@@ -16,12 +16,15 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{own_end_at_exit, slot_occupant, KillReason, KillSent, SharedLoss};
+use super::{
+    own_end_at_exit, slot_occupant, BlockedLoop, CloseReason, KillReason, KillSent, LoopHolder,
+    SharedLoss,
+};
 use crate::catalog::SeatEndCode;
 use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
+    BlockedWhere, BodyEnd, CancelGraceMicros, ProcessId, RunRef, TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::dispatch::{AttemptEnd, AttemptLog, BodyReturn};
 use crate::worker::executor::slots::scripted::{
@@ -30,7 +33,6 @@ use crate::worker::executor::slots::scripted::{
 use crate::worker::executor::slots::seat_runs::{
     CloseCulprit, RunStopReport, RunWork, SeatRun, SharedChildKind,
 };
-use crate::worker::executor::slots::shared_stop::ChildKill;
 use crate::worker::executor::slots::ExecutionMode;
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit,
@@ -47,19 +49,41 @@ fn a_run() -> RunRef {
     run_ref(&task(1, ExecutionMode::SharedAsync), 1)
 }
 
+/// The kill of the worker for `reason`.
+fn killed_for(reason: KillReason) -> KillSent {
+    KillSent::Sent {
+        reason,
+        at: Instant::now(),
+    }
+}
+
+/// The kill of a child whose event loop `run` held.
+fn blocked_by(run: RunRef) -> KillSent {
+    killed_for(KillReason::BlockedLoop(BlockedLoop {
+        holder: LoopHolder::Run(run),
+        blocked_micros: 5_200_000,
+        location: BlockedWhere::cut("app/tasks.py:12"),
+    }))
+}
+
+/// The kill of a closing child in which no run had time left.
+fn past_deadlines() -> KillSent {
+    killed_for(KillReason::PastDeadlines(CloseReason::SecondCancel))
+}
+
 /// Every way the worker sees the exit of a shared child: no kill sent, and
-/// each named kill.
+/// each kill.
 fn every_exit() -> [KillSent; 9] {
     [
         KillSent::NotSent,
-        KillSent::Sent(KillReason::BlockedLoop),
-        KillSent::Sent(KillReason::Backstop { run: a_run() }),
-        KillSent::Sent(KillReason::DrainDeadline),
-        KillSent::Sent(KillReason::PastDeadlines),
-        KillSent::Sent(KillReason::MaxDrainTime),
-        KillSent::Sent(KillReason::RegistryClosed),
-        KillSent::Sent(KillReason::SendFailed),
-        KillSent::Sent(KillReason::SlotDefect),
+        blocked_by(a_run()),
+        killed_for(KillReason::Backstop { run: a_run() }),
+        killed_for(KillReason::DrainDeadline),
+        past_deadlines(),
+        killed_for(KillReason::MaxDrainTime),
+        killed_for(KillReason::RegistryClosed),
+        killed_for(KillReason::SendFailed),
+        killed_for(KillReason::SlotDefect),
     ]
 }
 
@@ -77,7 +101,7 @@ fn a_run_that_returned_keeps_what_it_returned_at_every_exit() {
     ] {
         for killed in every_exit() {
             assert_eq!(
-                own_end_at_exit(&report, killed),
+                own_end_at_exit(&report, &killed),
                 Some(AttemptEnd::returned(returned()).into_attempt()),
                 "{report:?}, {killed:?}"
             );
@@ -100,10 +124,10 @@ fn a_run_stopped_for_its_lost_claim_ends_as_a_lost_claim_at_the_exit() {
         for killed in every_exit() {
             let expected = match killed {
                 KillSent::NotSent => AttemptEnd::ClaimLost(LostClaimEnd::ChildLost),
-                KillSent::Sent(_) => AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
+                KillSent::Sent { .. } => AttemptEnd::ClaimLost(LostClaimEnd::ChildKilled),
             };
             assert_eq!(
-                own_end_at_exit(&report, killed),
+                own_end_at_exit(&report, &killed),
                 Some(expected),
                 "{report:?}, {killed:?}"
             );
@@ -143,7 +167,6 @@ fn loss_at(lost_at: Instant, killed: KillSent) -> SharedLoss {
         kind: SharedChildKind::Async,
         closer: CloseCulprit::NotNamed,
         killed,
-        kill: ChildKill::NoNamedKill,
         occupants_done: 0,
         lost_at,
     }
@@ -155,7 +178,6 @@ fn loss_at(lost_at: Instant, killed: KillSent) -> SharedLoss {
 fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
     let sent_at = Instant::now();
     let run = a_run();
-    let past_deadlines = KillSent::Sent(KillReason::PastDeadlines);
     let occupant_at = |after: u64, report: RunStopReport, killed: KillSent| {
         let (_answer, seat) = seated(run, sent_at, report);
         slot_occupant(
@@ -164,24 +186,24 @@ fn slot_occupant_reports_time_left_stuck_and_stop_request_facts() {
         )
     };
 
-    let pending = occupant_at(1, RunStopReport::NotReported, past_deadlines);
+    let pending = occupant_at(1, RunStopReport::NotReported, past_deadlines());
     assert_eq!(pending.task_run_id, run.task_id);
     assert!(!pending.own_timeout_passed);
     assert!(!pending.is_stuck);
     assert!(!pending.is_stop_requested);
 
-    let past = occupant_at(15, RunStopReport::NotReported, past_deadlines);
+    let past = occupant_at(15, RunStopReport::NotReported, past_deadlines());
     assert!(past.own_timeout_passed);
     assert!(!past.is_stuck);
 
-    let backstop = KillSent::Sent(KillReason::Backstop { run });
+    let backstop = killed_for(KillReason::Backstop { run });
     let stuck = occupant_at(1, RunStopReport::NotReported, backstop);
     assert!(stuck.is_stuck);
 
     let cancelled = RunStopReport::CancelRequested {
         cause: StopCause::OperatorCancel,
     };
-    let stopped = occupant_at(1, cancelled, past_deadlines);
+    let stopped = occupant_at(1, cancelled, past_deadlines());
     assert!(stopped.is_stop_requested);
 }
 
@@ -225,6 +247,46 @@ fn a_run_beside_a_returned_run_is_not_alone_at_the_death_of_a_fresh_child() {
     );
 }
 
+/// A run whose body returned left work that blocked the event loop. The child
+/// named it, and the worker killed the child for it. The run keeps what it
+/// returned, so it is no occupant of the exit. The run beside it is still the
+/// neighbour of a known culprit: it is not lost in an unexplained death.
+#[test]
+fn a_run_beside_a_returned_run_that_blocked_the_loop_is_its_neighbour() {
+    let sent_at = Instant::now();
+    let running = task(2, ExecutionMode::SharedAsync);
+    let killed = ChildLost {
+        cause: LossCause::KilledByParent,
+        exit: ChildExit::Reaped(ReapedExit::KilledBySignal(9)),
+        partial: PartialFrame::NoneAtHand,
+        pid: ProcessId::new(42).expect("a pid"),
+    };
+    let leftover = RunStopReport::LeftoverCancelReported {
+        returned: returned(),
+    };
+    let (mut returned_answer, returned_seat) = seated(a_run(), sent_at, leftover);
+    let (mut running_answer, running_seat) =
+        seated(run_ref(&running, 2), sent_at, RunStopReport::NotReported);
+
+    super::end_with_exit(
+        loss_at(sent_at, blocked_by(a_run())),
+        vec![returned_seat, running_seat],
+        Vec::new(),
+        &killed,
+    );
+
+    assert_eq!(
+        returned_answer.try_recv().expect("the returned run ends"),
+        AttemptEnd::returned(returned()).into_attempt()
+    );
+    let end = running_answer.try_recv().expect("the running run ends");
+    assert_eq!(
+        seat_end_of(&end, &running),
+        SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+        "the child named the run that held its loop"
+    );
+}
+
 /// Every other run is an occupant of the report of the exit: a run with no
 /// stop, a run past its deadline, a stuck run, and a run that a stop
 /// request reached (its end carries the code of the exit, and the end
@@ -247,7 +309,7 @@ fn every_other_run_is_an_occupant_of_the_report_of_the_exit() {
     for report in reports.iter().chain(stop_requested.iter()) {
         for killed in every_exit() {
             assert_eq!(
-                own_end_at_exit(report, killed),
+                own_end_at_exit(report, &killed),
                 None,
                 "{report:?}, {killed:?}"
             );

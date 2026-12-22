@@ -78,7 +78,12 @@ pub const CHILD_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A frame with a body up to this size goes to the socket in one write.
 pub const JOINED_WRITE_BODY_BYTES: usize = 1 << 16;
 /// The longest write of one frame. A child that takes none of a frame's
-/// bytes for this long is frozen; the caller kills it.
+/// bytes for this long is frozen. A part of the frame can be on its socket
+/// then, and the child would read the next frame as the rest of it. So every
+/// writer of the socket of a child follows one rule: a write that passes this
+/// bound kills the child. The writers are the slot of the child (each send,
+/// also a notice: [`ChildChannel::send_notice`]), the renewal of its lease
+/// ([`LeaseRenewal::WriteStalled`]) and the reply of a relayed call.
 pub const FRAME_WRITE_BOUND: Duration = Duration::from_secs(30);
 
 /// The write half of the socket of one child. The slot that owns the child
@@ -750,6 +755,10 @@ pub struct ChildChannel {
     reader_task: JoinHandle<()>,
     exit: watch::Receiver<ExitState>,
     drain_deadline: DrainDeadline,
+    /// When the slot first saw that the channel closed while the child lived:
+    /// [`CHANNEL_LOST_GRACE`] counts from it, so a wait that is dropped and
+    /// started again does not start the grace again.
+    closed_seen_at: Option<Instant>,
     spawner: SpawnerHandle,
     kill_mark: WorkerKillMark,
     drop_kill: KillOnDrop,
@@ -906,6 +915,7 @@ impl ChildChannel {
             reader_task,
             exit: spawned.exit,
             drain_deadline: DrainDeadline::default(),
+            closed_seen_at: None,
             spawner,
             kill_mark: WorkerKillMark::default(),
             drop_kill,
@@ -970,6 +980,19 @@ impl ChildChannel {
         matches!(self.shared.lock().phase, ReaderPhase::Ended(_))
     }
 
+    /// Wait until the reader ended ([`Self::channel_closed`]). It takes no
+    /// frame. For a slot whose child runs nothing: no other wait reads the
+    /// channel then.
+    pub async fn closed(&self) {
+        loop {
+            let notified = self.shared.notify.notified();
+            if self.channel_closed() {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     /// Send one frame, bounded by [`FRAME_WRITE_BOUND`]. A body up to
     /// [`JOINED_WRITE_BODY_BYTES`] goes in one write with its header; a
     /// larger one in a write of its own, so it is not copied.
@@ -983,6 +1006,29 @@ impl ChildChannel {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => Err(SendFailure::Write(error.kind())),
             Err(_) => Err(SendFailure::TimedOut),
+        }
+    }
+
+    /// Send a frame that asks something of a child while it runs its
+    /// occupant: a cancel at the stop of the worker, or a linger signal. A child
+    /// that closed its socket is no failure here: the next wait gives the
+    /// frames that it wrote before, then its loss.
+    ///
+    /// Errors: [`SendFailure::TimedOut`] and [`SendFailure::Encode`], never
+    /// [`SendFailure::Write`]. The caller kills the child after each, as after
+    /// a run frame that was not sent.
+    pub async fn send_notice(&mut self, frame: &ParentFrame) -> Result<(), SendFailure> {
+        match self.send(frame).await {
+            Ok(()) => Ok(()),
+            Err(SendFailure::Write(kind)) => {
+                tracing::debug!(
+                    pid = self.pid.get(),
+                    error = ?kind,
+                    "a notice did not reach a child: its socket is closed",
+                );
+                Ok(())
+            }
+            Err(failure @ (SendFailure::TimedOut | SendFailure::Encode(_))) => Err(failure),
         }
     }
 
@@ -1093,7 +1139,10 @@ impl ChildChannel {
                 FrameWait::Lost(self.lost(violation.loss_cause(), exit))
             }
             ReaderEnd::Eof | ReaderEnd::ReadFailed(_) => {
-                let _ = self.wait_exit(CHANNEL_LOST_GRACE).await;
+                let seen_at = *self.closed_seen_at.get_or_insert_with(Instant::now);
+                let grace =
+                    (seen_at + CHANNEL_LOST_GRACE).saturating_duration_since(Instant::now());
+                let _ = self.wait_exit(grace).await;
                 if self.has_exited() {
                     self.drain_deadline.observed();
                     return self.verdict_after_exit().await;

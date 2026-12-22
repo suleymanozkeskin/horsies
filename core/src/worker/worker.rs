@@ -1694,6 +1694,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::worker::probation::BlockedLoopCulprit;
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still
@@ -2818,7 +2819,7 @@ mod tests {
                 execution_mode: ExecutionMode::SharedAsync,
                 occupants_done: 0,
                 trigger: ChildExitTrigger::BlockedEventLoop {
-                    culprit: Some(culprit_id),
+                    culprit: BlockedLoopCulprit::Named(culprit_id),
                     exit_facts: sigkill,
                 },
                 occupants: &occupants,
@@ -2929,7 +2930,7 @@ mod tests {
                 execution_mode: ExecutionMode::SharedAsync,
                 occupants_done: 0,
                 trigger: ChildExitTrigger::BlockedEventLoop {
-                    culprit: Some(culprit_id),
+                    culprit: BlockedLoopCulprit::Named(culprit_id),
                     exit_facts: sigkill,
                 },
                 occupants: &occupants,

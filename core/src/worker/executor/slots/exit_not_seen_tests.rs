@@ -20,11 +20,12 @@ use super::board::KilledChild;
 use super::held_exits::{ExitRelease, HeldExits};
 use super::scripted::{
     act_on_runs, async_work, boot, ended, exit_of, idle_child, input, isolated_config,
-    isolated_init, layout, leftover_cancel, ok_envelope, printf_bytes, read_frame, reported,
-    result_frame, run_ref, seat_end_of, send, serving, serving_pid, shared_async_init,
-    shared_config, shared_result, shared_thread_init, shell, start_isolated_from,
-    start_shared_from, submit_shared, task, thread_work, ticket, timeout_micros, until,
-    wake_up_frame, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT, STATE_WAIT,
+    isolated_init, keep_socket_open, layout, leftover_cancel, loop_blocked, ok_envelope,
+    printf_bytes, read_frame, reported, result_frame, run_ref, seat_end_of, send, serving,
+    serving_pid, shared_async_init, shared_config, shared_result, shared_thread_init, shell,
+    start_isolated_from, start_shared_from, submit_shared, task, thread_work, ticket,
+    timeout_micros, until, wake_up_frame, Shown, TestDir, ANSWER_WAIT, SPAWNER_STOP_WAIT,
+    STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -34,10 +35,10 @@ use crate::events::LostClaimEnd;
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     encode_child_frame, BodyEnd, BodyReturnedFrame, CancelGraceMicros, ChildFrame, InitFrame,
-    IsolatedWork, LeftoverName, LoopHoldsTasks, ShortageErrno,
+    IsolatedWork, LeftoverName, LoopCulprit, LoopHoldsTasks, ShortageErrno,
 };
 use crate::worker::executor::supervisor::{BootFailureCause, Spawner};
-use crate::worker::probation::ChildExitTrigger;
+use crate::worker::probation::{BlockedLoopCulprit, ChildExitTrigger};
 use crate::worker::retry::MIN_TASK_TIMEOUT_MICROS;
 
 /// The kill wait of the pools of these tests, in place of the one of a
@@ -730,18 +731,31 @@ struct HeldSharedPool {
 }
 
 impl HeldSharedPool {
+    /// A pool whose tests release the held exits: it never reaches its seat
+    /// lease bound.
     fn start(
         config: SharedPoolConfig,
         class: ExecutionMode,
         release: ExitRelease,
         live: LiveDispatches,
     ) -> Self {
+        Self::start_with_lease(config, class, release, live, LONG_LEASE)
+    }
+
+    fn start_with_lease(
+        config: SharedPoolConfig,
+        class: ExecutionMode,
+        release: ExitRelease,
+        live: LiveDispatches,
+        lease: Duration,
+    ) -> Self {
         let spawner = Spawner::start().unwrap();
         let source = HeldExits::new(spawner.handle(), release);
-        let board = Arc::new(match class {
+        let board = match class {
             ExecutionMode::SharedThread => PoolBoard::new(layout(0, 0, 1)),
             ExecutionMode::SharedAsync | ExecutionMode::Isolated => PoolBoard::new(layout(0, 1, 0)),
-        });
+        };
+        let board = Arc::new(board.with_seat_lease_bound(SeatLeaseBound::for_tests(lease)));
         let pool = start_shared_from(&spawner, &source, &board, config, live);
         Self {
             spawner,
@@ -801,6 +815,69 @@ async fn a_stuck_run_of_a_killed_thread_child_ends_only_once_the_exit_is_seen() 
         }
     );
     no_killed_child(&held.board, ExecutionMode::SharedThread).await;
+    held.stop().await;
+}
+
+/// A blocked event loop makes the worker kill a shared child, and neither its
+/// exit nor the end of its socket is ever seen. At the end of the kill wait
+/// the child leaves its slot, and the next child serves the next run. The run
+/// of the lost child ends at the seat lease bound, by the cause of the kill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_killed_shared_child_that_keeps_its_socket_open_leaves_its_slot_after_the_kill_wait() {
+    let dir = TestDir::new();
+    let (blocked, next) = (
+        task(1, ExecutionMode::SharedAsync),
+        task(2, ExecutionMode::SharedAsync),
+    );
+    let init = shared_async_init(1);
+    let answers = act_on_runs(
+        &[
+            (
+                &blocked,
+                format!(
+                    "{}{}exec sleep 60",
+                    keep_socket_open(&dir),
+                    send(&[loop_blocked(LoopCulprit::Run(run_ref(&blocked, 1)))]),
+                ),
+            ),
+            (&next, send(&[shared_result(run_ref(&next, 2), 2)])),
+        ],
+        1,
+    );
+    let held = HeldSharedPool::start_with_lease(
+        shared(&format!("{}{answers}", boot(&init)), init),
+        ExecutionMode::SharedAsync,
+        ExitRelease::Held,
+        LiveDispatches::default(),
+        SHORT_LEASE,
+    );
+    let child = serving(&held.board, 0).await;
+    let answer = submit_shared(&held.pool, &blocked, async_work(60_000_000, 1_000_000));
+
+    let killed = killed_child(&held.board, ExecutionMode::SharedAsync).await;
+    assert_eq!(
+        killed,
+        KilledChild {
+            pid: child,
+            runs: 1,
+            stuck: 0,
+        }
+    );
+    let next_answer = submit_shared(&held.pool, &next, async_work(60_000_000, 1_000_000));
+    assert_eq!(answer_within(next_answer).await, reported(2));
+    let end = answer_within(answer).await;
+    assert_eq!(
+        exit_of(&end, &blocked).0.trigger,
+        ChildExitTrigger::BlockedEventLoop {
+            culprit: BlockedLoopCulprit::Named(blocked.task_id),
+            exit_facts: NOT_SEEN,
+        }
+    );
+    assert_eq!(
+        seat_end_of(&end, &blocked),
+        SeatEndCode::BlockedSharedEventLoop
+    );
+    std::fs::write(dir.file("free"), b"").unwrap();
     held.stop().await;
 }
 

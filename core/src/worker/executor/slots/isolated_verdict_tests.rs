@@ -697,6 +697,52 @@ async fn a_retire_spares_a_background_process_of_a_task() {
     stop_pool(pool, spawner).await;
 }
 
+/// One of two idle children closes its socket and lives on: it can take no
+/// run. Its slot leaves the wait for work, and a run goes to the other child
+/// at once. It does not wait for the next child of the slot, which is never
+/// ready here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_goes_to_the_ready_child_when_another_idle_child_closed_its_socket() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionMode::Isolated);
+    let init = isolated_init();
+    let closes = format!(
+        r#"{}eval "exec $0>&-"; touch "{}"; exec sleep 60"#,
+        boot(&init),
+        dir.file("closed"),
+    );
+    let serves = format!(
+        r#"while [ ! -e "{}" ]; do sleep 0.05; done; {}echo $$ > "{}"; {}"#,
+        dir.file("closed"),
+        boot(&init),
+        dir.file("ready.pid"),
+        answer_runs(&[(&first, vec![result_frame(&first, 1)])], 1),
+    );
+    let script = format!(
+        "{}case $n in 1) {closes};; 2) {serves};; *) exec sleep 60;; esac",
+        ticket(&dir),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 2, isolated_config(shell(&script)));
+    let ready = pid_in(&dir, "ready.pid").await;
+    until(
+        "the second child serves",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            [0, 1]
+                .into_iter()
+                .any(|slot| serving_pid(&board, slot).is_some_and(|pid| pid.as_pid_t() == ready))
+        },
+    )
+    .await;
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+
+    assert_eq!(answer, reported(1));
+    stop_pool(pool, spawner).await;
+}
+
 /// Python `TestRecycle::test_lost_idle_child_is_replaced`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_idle_child_is_replaced() {

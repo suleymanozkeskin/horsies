@@ -36,7 +36,9 @@
 //! deadline and its end path works: its deadline no longer applies. Three
 //! frames move the first backstop later, never earlier: `end_progress`
 //! (`EndPathReported`), the `cancel_run` that the parent sends from it, and
-//! `cancel_fired` of an async run ([`FirstRearm`]).
+//! `cancel_fired` of an async run ([`FirstRearm`]). After this process stood
+//! still, each backstop has its whole window again
+//! ([`Backstop::after_stand_still`]).
 //!
 //! A stop (an operator cancel, or the loss of the claim) goes to a run only
 //! while its stop is not reported: a run that passed its deadline, or whose
@@ -61,7 +63,7 @@ use super::dispatch::{
 };
 use super::pool::{MemoryLimit, TaskLimit};
 use super::reception_hold::{hold_check, HoldVerdict, ReceptionHold};
-use super::shared_stop::{ChildKill, DeadlineState, LoopHolder};
+use super::shared_stop::{BlockedLoop, DeadlineState, LoopHolder};
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
@@ -402,15 +404,6 @@ pub enum StopStep {
     Recorded,
 }
 
-/// What the slot does after a valid blocked-loop report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopBlockStep {
-    /// Close the child and kill it now.
-    KillNow { holder: LoopHolder },
-    /// A blocked-loop kill was sent already.
-    AlreadyKilled,
-}
-
 /// What the result frame of a run of a shared child gave.
 #[derive(Debug)]
 pub enum RunResult<P> {
@@ -440,13 +433,11 @@ impl<P> RunResult<P> {
 }
 
 /// The runs in flight on one shared child, by dispatch number; at most
-/// `seats` of them. `kill` is the named cause of a kill that the worker
-/// sent to the child.
+/// `seats` of them.
 #[derive(Debug)]
 pub struct SeatRuns<P> {
     seats: NonZeroUsize,
     runs: BTreeMap<DispatchNumber, SeatRun<P>>,
-    kill: ChildKill,
 }
 
 impl<P> SeatRuns<P> {
@@ -454,7 +445,6 @@ impl<P> SeatRuns<P> {
         Self {
             seats,
             runs: BTreeMap::new(),
-            kill: ChildKill::NoNamedKill,
         }
     }
 
@@ -464,10 +454,6 @@ impl<P> SeatRuns<P> {
 
     pub fn has_free_seat(&self) -> bool {
         self.runs.len() < self.seats.get()
-    }
-
-    pub fn kill(&self) -> &ChildKill {
-        &self.kill
     }
 
     /// Hold a new run. A full table or a number in use is a defect of the
@@ -499,6 +485,13 @@ impl<P> SeatRuns<P> {
     /// change only through the frame rules.
     pub fn attached_mut(&mut self) -> impl Iterator<Item = &mut P> {
         self.runs.values_mut().map(|seat| &mut seat.attached)
+    }
+
+    /// The work of each run, and what the slot keeps with it, to change.
+    pub fn attached_with_work(&mut self) -> impl Iterator<Item = (RunWork, &mut P)> {
+        self.runs
+            .values_mut()
+            .map(|seat| (seat.work, &mut seat.attached))
     }
 
     /// What the slot keeps with run `dispatch`, to change.
@@ -737,15 +730,6 @@ impl<P> SeatRuns<P> {
         }
     }
 
-    /// Name the backstop of `run` as the cause of the kill that the worker
-    /// sends to the child. A named cause that is set already stays.
-    pub fn note_backstop_kill(&mut self, run: RunRef) {
-        match &self.kill {
-            ChildKill::NoNamedKill => self.kill = ChildKill::OwnBackstop { run },
-            ChildKill::OwnBackstop { .. } | ChildKill::BlockedLoop { .. } => {}
-        }
-    }
-
     /// Record a step of the stop of an async run (Python
     /// `_note_stop_report`).
     pub fn note_stop_report(
@@ -815,15 +799,12 @@ impl<P> SeatRuns<P> {
         Ok(step)
     }
 
-    /// Record a blocked loop (Python `_kill_for_blocked_loop`). The holder
-    /// is named when its run is still in flight; a report that names a run
-    /// in flight with another task is out of turn. A wake-up culprit is
-    /// named as it is: the caller checks it against the held wake-ups
-    /// (`SeatWakeUps::held_culprit`).
-    pub fn note_loop_blocked(
-        &mut self,
-        frame: &LoopBlockedFrame,
-    ) -> Result<LoopBlockStep, FrameOutOfTurn> {
+    /// The blocked loop that `frame` reports (Python
+    /// `_kill_for_blocked_loop`). The holder is named when its run is still
+    /// in flight; a report that names a run in flight with another task is
+    /// out of turn. A wake-up culprit is named as it is: the caller checks
+    /// it against the held wake-ups (`SeatWakeUps::held_culprit`). Pure.
+    pub fn blocked_loop(&self, frame: LoopBlockedFrame) -> Result<BlockedLoop, FrameOutOfTurn> {
         let holder = match frame.culprit {
             LoopCulprit::Run(run) => match self.runs.get(&run.dispatch) {
                 None => LoopHolder::Unknown,
@@ -837,17 +818,11 @@ impl<P> SeatRuns<P> {
             } => LoopHolder::WakeUp { workflow_run_id },
             LoopCulprit::Unknown => LoopHolder::Unknown,
         };
-        match self.kill {
-            ChildKill::BlockedLoop { .. } => Ok(LoopBlockStep::AlreadyKilled),
-            ChildKill::NoNamedKill | ChildKill::OwnBackstop { .. } => {
-                self.kill = ChildKill::BlockedLoop {
-                    holder,
-                    blocked_micros: frame.blocked_micros,
-                    location: frame.location.clone(),
-                };
-                Ok(LoopBlockStep::KillNow { holder })
-            }
-        }
+        Ok(BlockedLoop {
+            holder,
+            blocked_micros: frame.blocked_micros,
+            location: frame.location,
+        })
     }
 }
 
@@ -1264,6 +1239,30 @@ impl Backstop {
             },
             (Self::First { .. } | Self::Stuck { .. } | Self::Done, FirstRearm::Unchanged)
             | (Self::Stuck { .. } | Self::Done, FirstRearm::NoEarlierThan(_)) => self,
+        }
+    }
+
+    /// This backstop of a run with `work`, after this process stood still
+    /// until `now`. The child stood still too, and each step of a stop that
+    /// came due meanwhile starts now in it. So the backstop is due no earlier
+    /// than its whole window from now, and with no hold.
+    pub fn after_stand_still(self, work: RunWork, now: Instant) -> Self {
+        match self {
+            Self::First { at, .. } => {
+                let window = match FirstRearm::end_path_window(work) {
+                    FirstRearm::NoEarlierThan(window) => window,
+                    FirstRearm::Unchanged => SHARED_REFUSAL_BACKSTOP,
+                };
+                Self::First {
+                    at: at.max(now + window),
+                    hold: ReceptionHold::NotHeld,
+                }
+            }
+            Self::Stuck { at, .. } => Self::Stuck {
+                at: at.max(now + SHARED_STUCK_BACKSTOP),
+                hold: ReceptionHold::NotHeld,
+            },
+            Self::Done => Self::Done,
         }
     }
 

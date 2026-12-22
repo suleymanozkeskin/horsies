@@ -105,8 +105,8 @@ fn seen(cause: LossCause) -> SeenLoss {
     }
 }
 
-fn blocked_kill(holder: LoopHolder) -> ChildKill {
-    ChildKill::BlockedLoop {
+fn blocked_by(holder: LoopHolder) -> BlockedLoop {
+    BlockedLoop {
         holder,
         blocked_micros: 5200000,
         location: BlockedWhere::cut("app/tasks.py:12"),
@@ -298,9 +298,9 @@ fn a_thread_run_is_out_of_time_once_its_deadline_is_reported() {
 }
 
 #[test]
-fn a_blocked_loop_names_its_holder_once() {
+fn a_blocked_loop_names_its_holder_while_the_run_is_in_flight() {
     let now = Instant::now();
-    let mut runs = runs_with(2, vec![seat(1, async_work(), now)]);
+    let runs = runs_with(2, vec![seat(1, async_work(), now)]);
     let frame = |culprit| LoopBlockedFrame {
         culprit,
         blocked_micros: 5200000,
@@ -311,37 +311,29 @@ fn a_blocked_loop_names_its_holder_once() {
         task_id: Uuid::from_u128(77),
     };
     assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Run(other_task)))
+        runs.blocked_loop(frame(LoopCulprit::Run(other_task)))
             .unwrap_err()
             .why,
         OutOfTurn::AnotherTask
     );
-    assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Run(run_ref(1)))),
-        Ok(LoopBlockStep::KillNow {
-            holder: LoopHolder::Run(run_ref(1))
-        })
-    );
-    assert_eq!(runs.kill(), &blocked_kill(LoopHolder::Run(run_ref(1))));
-    assert_eq!(
-        runs.note_loop_blocked(&frame(LoopCulprit::Unknown)),
-        Ok(LoopBlockStep::AlreadyKilled)
-    );
-    let mut ended = runs_with(1, vec![seat(1, async_work(), now)]);
-    assert_eq!(
-        ended.note_loop_blocked(&frame(LoopCulprit::Run(run_ref(5)))),
-        Ok(LoopBlockStep::KillNow {
-            holder: LoopHolder::Unknown
-        })
-    );
+    for (culprit, holder) in [
+        (LoopCulprit::Run(run_ref(1)), LoopHolder::Run(run_ref(1))),
+        (LoopCulprit::Run(run_ref(5)), LoopHolder::Unknown),
+        (LoopCulprit::Unknown, LoopHolder::Unknown),
+    ] {
+        assert_eq!(
+            runs.blocked_loop(frame(culprit)),
+            Ok(blocked_by(holder)),
+            "{culprit:?}"
+        );
+    }
 }
 
-/// A blocked loop that names a wake-up has that wake-up as its holder, and
-/// the kill of the child names its workflow run as the culprit.
+/// A blocked loop that names a wake-up has that wake-up as its holder.
 #[test]
 fn a_blocked_loop_names_the_wake_up_that_held_it() {
     let now = Instant::now();
-    let mut runs = runs_with(2, vec![seat(1, async_work(), now)]);
+    let runs = runs_with(2, vec![seat(1, async_work(), now)]);
     let workflow_run_id = Uuid::from_u128(500);
     let frame = LoopBlockedFrame {
         culprit: LoopCulprit::WakeUp {
@@ -353,14 +345,8 @@ fn a_blocked_loop_names_the_wake_up_that_held_it() {
     };
 
     assert_eq!(
-        runs.note_loop_blocked(&frame),
-        Ok(LoopBlockStep::KillNow {
-            holder: LoopHolder::WakeUp { workflow_run_id }
-        })
-    );
-    assert_eq!(
-        runs.kill(),
-        &blocked_kill(LoopHolder::WakeUp { workflow_run_id })
+        runs.blocked_loop(frame),
+        Ok(blocked_by(LoopHolder::WakeUp { workflow_run_id }))
     );
 }
 

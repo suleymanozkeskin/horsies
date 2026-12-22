@@ -93,6 +93,13 @@ pub enum PoolFailure {
         slot: usize,
         detail: BootFailureDetail,
     },
+    /// The task of slot `slot` (its board index) ended by a panic outside the
+    /// code that serves a child: nothing boots a child for the slot any more.
+    /// `detail` names the panic.
+    SlotTaskPanicked {
+        slot: usize,
+        detail: BootFailureDetail,
+    },
 }
 
 impl std::fmt::Display for PoolFailure {
@@ -110,6 +117,9 @@ impl std::fmt::Display for PoolFailure {
                 "slot {slot} hit {} defects in a row: {detail}",
                 super::defects::SLOT_DEFECT_LIMIT
             ),
+            Self::SlotTaskPanicked { slot, detail } => {
+                write!(f, "slot {slot} is gone: {detail}")
+            }
         }
     }
 }

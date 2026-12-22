@@ -23,12 +23,10 @@ use super::seat_runs::{
     due_step_reported, stuck_step_reported, CloseCulprit, LossSight, OutOfTurn, RunStopReport,
     RunWork, SeatRun, SeatRuns, SeenLoss, StopReportFrame,
 };
-use super::shared_stop::{ChildKill, LoopHolder};
 use super::RetryPlacement;
 use super::*;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef,
-    SharedWork,
+    BodyEnd, CancelGraceMicros, ChildFrame, ProcessId, ReportedBootCause, RunRef, SharedWork,
 };
 use crate::worker::executor::supervisor::{
     BootFailureCause, ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Spawner,
@@ -145,14 +143,6 @@ fn seen(cause: LossCause) -> SeenLoss {
     }) {
         LossSight::Seen(seen) => seen,
         LossSight::NotSeen(lost) => panic!("a reaped exit is seen: {lost}"),
-    }
-}
-
-fn blocked_by(holder: LoopHolder) -> ChildKill {
-    ChildKill::BlockedLoop {
-        holder,
-        blocked_micros: 5000000,
-        location: BlockedWhere::cut("app/tasks.py:9"),
     }
 }
 

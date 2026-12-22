@@ -99,7 +99,7 @@ use super::body_scope::{BodyOutcome, OpenBody, SpanSource};
 use super::end_path::{
     AsyncProgress, BlockingLatch, EndPathEntry, IsolatedReports, ProgressTicker, ThreadEndPath,
 };
-use super::event_loop::{HostCulprit, HostLoopWatched, HostPass};
+use super::event_loop::{HostCulprit, HostLoopWatched, HostPass, WatchPasses};
 use super::host_core::{
     end_after_core_stop, CoreStopCause, CoreStopEnd, CoreStopMoment, HostCoreState, HostCoreStop,
 };
@@ -1663,12 +1663,13 @@ impl PollWatch {
             epoch: Instant::now(),
         };
         let thread_watch = watch.clone();
+        let mut passes = WatchPasses::starting_at(thread_watch.now_ms());
         let mut host_watch = host.start();
         thread::Builder::new()
             .name(POLL_WATCH_THREAD_NAME.to_owned())
             .spawn(move || loop {
                 thread::sleep(POLL_WATCH_INTERVAL);
-                for frame in thread_watch.blocked_reports() {
+                for frame in thread_watch.reports_of_pass(&mut passes) {
                     writer.send_blocking(frame);
                 }
                 match host_watch.pass() {
@@ -1738,18 +1739,45 @@ impl PollWatch {
         let _removed = lock_runs(&self.runs).remove(&dispatch);
     }
 
-    /// The `loop_blocked` frames of runs whose body or work has a poll in
-    /// progress past the limit, each run reported once. The location is the
-    /// task name for the body, the work's name for work.
+    /// The time now on the clock of the poll starts: milliseconds after the
+    /// epoch, plus 1.
+    fn now_ms(&self) -> u64 {
+        millis_since(self.epoch).saturating_add(1)
+    }
+
+    /// The `loop_blocked` frames of one pass of the watch thread, whose
+    /// earlier passes are in `passes`: no poll counts the time before the
+    /// last pass after this process stood still ([`WatchPasses`]).
+    pub(super) fn reports_of_pass(&self, passes: &mut WatchPasses) -> Vec<ChildFrame> {
+        let now = self.now_ms();
+        self.reports_counted_from(passes.count_from(now), now, LOOP_BLOCK_LIMIT)
+    }
+
+    /// The frames of a pass now, each poll counted from its start.
+    #[cfg(test)]
     pub(super) fn blocked_reports(&self) -> Vec<ChildFrame> {
         self.blocked_reports_after(LOOP_BLOCK_LIMIT)
     }
 
     /// [`Self::blocked_reports`] with `block_limit` in place of the limit of
-    /// the protocol (the seam of the tests).
+    /// the protocol.
+    #[cfg(test)]
     pub(super) fn blocked_reports_after(&self, block_limit: Duration) -> Vec<ChildFrame> {
-        let now = millis_since(self.epoch).saturating_add(1);
+        self.reports_counted_from(0, self.now_ms(), block_limit)
+    }
+
+    /// The `loop_blocked` frames of runs whose body or work has a poll in
+    /// progress past `block_limit` at `now`, each run reported once. The time
+    /// before `count_from` does not count. The location is the task name for
+    /// the body, the work's name for work.
+    pub(super) fn reports_counted_from(
+        &self,
+        count_from: u64,
+        now: u64,
+        block_limit: Duration,
+    ) -> Vec<ChildFrame> {
         let limit = u64::try_from(block_limit.as_millis()).unwrap_or(u64::MAX);
+        let counted_ms = now.saturating_sub(count_from);
         let mut runs = lock_runs(&self.runs);
         let mut frames = Vec::new();
         for (dispatch, watched) in runs.iter_mut() {
@@ -1758,7 +1786,7 @@ impl PollWatch {
                 PollsNow::Longest {
                     blocked_ms,
                     location,
-                } => (blocked_ms, location),
+                } => (blocked_ms.min(counted_ms), location),
             };
             if blocked_ms >= limit && watched.report == BlockReport::NotReported {
                 watched.report = BlockReport::Reported;

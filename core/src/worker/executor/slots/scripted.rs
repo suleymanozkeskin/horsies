@@ -39,7 +39,9 @@ use crate::worker::executor::protocol::{
     SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
     TaskInputText, TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
+use crate::worker::executor::supervisor::{
+    ChildChannel, ChildCommand, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
+};
 use crate::worker::retry::read_stored_options;
 
 /// The `max_drain_time` of every scripted shared child: longer than every
@@ -581,6 +583,26 @@ pub(super) fn boot(_template: &InitFrame) -> String {
         rss: RssReading::Unreadable,
     });
     format!("{}{}", take_init(), send(&[ready]))
+}
+
+/// A step of a child script: start a process in a session of its own (`perl`,
+/// `POSIX::setsid`) that keeps the child's socket open, so the end of the
+/// child does not end the stream. It is the parent's view of a child whose
+/// helper lives on, and of a child that stays in the kernel. The step ends
+/// once that process runs. The process ends once `free` exists in `dir`, after
+/// 30 s at the latest.
+pub(super) fn keep_socket_open(dir: &TestDir) -> String {
+    let keeper = dir.file("keeper.sh");
+    let keep_until_free = format!(
+        r#"touch "$1"; n=0; while [ ! -e "{free}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n + 1)); done"#,
+        free = dir.file("free"),
+    );
+    std::fs::write(&keeper, keep_until_free).unwrap();
+    format!(
+        r#"kept="{kept}-$$"; ( exec perl -MPOSIX -e 'defined POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' {shell} "{keeper}" "$kept" ) & while [ ! -e "$kept" ]; do sleep 0.05; done; "#,
+        kept = dir.file("kept"),
+        shell = crate::test_support::SCRIPT_SHELL,
+    )
 }
 
 /// Read the stop frame and exit 0.
@@ -1607,6 +1629,39 @@ async fn children_released_at_once_take_each_ticket_once() {
             .map(|number| format!("ticket-{number}"))
             .collect::<BTreeSet<_>>()
     );
+}
+
+// ---------------------------------------------------------------------------
+// A child that reads nothing
+// ---------------------------------------------------------------------------
+
+/// The channel of a child that reads nothing and whose socket is full: no
+/// byte of a later frame goes out.
+pub(super) async fn child_with_a_full_socket(spawner: &Spawner) -> ChildChannel {
+    let spawned = spawner
+        .handle()
+        .spawn(shell("exec sleep 60"))
+        .await
+        .expect("the child starts");
+    let mut channel = ChildChannel::attach(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+    )
+    .expect("the socket joins the runtime");
+    fill_socket(&mut channel).await;
+    channel
+}
+
+/// Fills the socket of `channel`, whose child reads nothing: it writes more
+/// bytes than the two ends can hold, and stops when none goes out.
+pub(super) async fn fill_socket(channel: &mut ChildChannel) {
+    let buffer_bytes = usize::try_from(SOCKET_BUFFER_BYTES).expect("a size");
+    let too_many = vec![0_u8; buffer_bytes * 16];
+    let written =
+        tokio::time::timeout(Duration::from_millis(500), channel.send_raw(&too_many)).await;
+    assert!(written.is_err(), "the socket took every byte: {written:?}");
 }
 
 // ---------------------------------------------------------------------------

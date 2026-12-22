@@ -429,14 +429,27 @@ fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
 /// A `SIGKILL` from outside says nothing about the code, so it does not stop
 /// a worker with healthy tasks. It still counts at the first start, and
 /// when no other child serves: then a worker that does no work must fail
-/// where its supervisor sees it.
+/// where its supervisor sees it. Only a child that died by itself was killed
+/// from outside: after every other loss the `SIGKILL` came from the worker,
+/// for a cause of its own (a broken protocol, a closed channel, an init frame
+/// that the child did not take), and that cause counts.
 fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
     match cause {
         BootFailureCause::LostBeforeReady {
+            loss: LossCause::ChildDied,
             exit: ChildExit::Reaped(exit),
-            ..
         } => exit.is_sigkill() && pool.first_generation_in && pool.another_child_serves,
         BootFailureCause::LostBeforeReady {
+            loss:
+                LossCause::ChannelLost
+                | LossCause::ProtocolViolation
+                | LossCause::ProtocolMismatch(_)
+                | LossCause::KilledByParent
+                | LossCause::SlotDefect
+                | LossCause::SpawnerStopped,
+            exit: ChildExit::Reaped(_),
+        }
+        | BootFailureCause::LostBeforeReady {
             exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
             ..
         }

@@ -24,6 +24,7 @@ use super::board::SlotPhase;
 use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
+use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::pool::{
     not_run_cause, stop_slots, Answer, DrainKills, MemoryLimit, PlacementWatch, PoolStopReport,
@@ -675,7 +676,9 @@ impl SharedPool {
         let count = shared.wakes.len();
         let mut slots = JoinSet::new();
         for local in 0..count {
-            slots.spawn(run_shared_slot(Arc::clone(&shared), local));
+            let slot = run_shared_slot(Arc::clone(&shared), local);
+            let index = shared.first + local;
+            slots.spawn(run_slot_task(Arc::clone(&shared.board), index, slot));
         }
         slots.spawn(answer_at_failure(Arc::clone(&shared)));
         Self {
@@ -817,8 +820,9 @@ impl SharedPool {
     /// Stop: waiting tasks get `NotDispatched(PoolStopping)`; each open
     /// child closes, drains and gets the stop frame; at `drain_timeout` the
     /// children that still run tasks are killed, and each run gets its
-    /// verdict; the slots get 30 s more, then are aborted. The report names
-    /// the tasks of the children that the deadline killed.
+    /// verdict; the slots get one kill wait more (`CHILD_KILL_WAIT`, 5 s), then
+    /// are aborted. The report names the tasks of the children that the
+    /// deadline killed.
     pub async fn stop(self, drain_timeout: Duration) -> PoolStopReport {
         self.shared.board.begin_stop();
         self.shared.answer_waiting(NotRunCause::PoolStopping);

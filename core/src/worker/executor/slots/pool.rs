@@ -20,6 +20,7 @@ use super::board::SlotPhase;
 use super::board::{PoolBoard, PoolHealth};
 #[cfg(test)]
 use super::budgets::SlotService;
+use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::isolated::run_slot;
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
@@ -389,9 +390,33 @@ pub enum ChildOfRun {
     AnyChild,
     /// A child that ran no task before: the run starts alone in a fresh
     /// child process (the fresh-process confirmation of a suspect of an
-    /// unexplained child death, or its last try). A slot whose child ran a
+    /// unexplained child death, or its last try). One slot whose child ran a
     /// task retires it and boots a fresh one for the run.
     FreshChild,
+}
+
+/// The child that a queued occupant waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WaitsFor {
+    /// Any child that waits for a task.
+    AnyChild,
+    /// A child that ran no task, and no slot boots one for it yet.
+    FreshChild,
+    /// A child that ran no task: a slot retired its used child for this
+    /// occupant and boots a fresh one. The occupant keeps its place in the
+    /// queue, and a fresh child of another slot may take it before.
+    BootingChild,
+}
+
+impl WaitsFor {
+    /// What an occupant that may start on `child` waits for when it is
+    /// queued. Pure.
+    fn of(child: ChildOfRun) -> Self {
+        match child {
+            ChildOfRun::AnyChild => Self::AnyChild,
+            ChildOfRun::FreshChild => Self::FreshChild,
+        }
+    }
 }
 
 /// How an isolated run is sent: its work, its deadline, the stop of an
@@ -413,12 +438,24 @@ pub(super) enum ChildHistory {
 
 /// What an idle slot found in the queue.
 pub(super) enum Taken {
-    /// The first occupant, now busy on this slot.
+    /// The first occupant that this slot's child may run, now busy on this
+    /// slot.
     Run(Box<QueuedOccupant>, BusySlot),
-    /// The first task needs a fresh child, and this slot's child ran a
-    /// task: the task stays first in the queue.
+    /// The first occupant that no slot serves yet needs a fresh child, and
+    /// this slot's child ran a task: this slot boots a fresh child for it. The
+    /// occupant stays in the queue, and no other used slot leaves for it.
     NeedsFreshChild,
-    /// No task waits.
+    /// No occupant waits that this slot's child may run.
+    Nothing,
+}
+
+/// What a slot does about the waiting occupants ([`SlotQueue::first_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstFor {
+    /// Run the occupant at this place of the queue.
+    Run(usize),
+    /// Boot a fresh child for the occupant at this place of the queue.
+    BootFreshChild(usize),
     Nothing,
 }
 
@@ -492,8 +529,8 @@ pub(super) struct QueuedRun {
     pub(super) work: AttemptWork,
     pub(super) deadline: IsolatedDeadline,
     pub(super) cancel_stop: IsolatedCancelStop,
-    /// The child the task may start on.
-    pub(super) child: ChildOfRun,
+    /// The child that the task waits for.
+    pub(super) waits_for: WaitsFor,
     pub(super) answer: Answer,
     /// The log fields of the attempt.
     pub(super) log: AttemptLog,
@@ -503,8 +540,8 @@ pub(super) struct QueuedRun {
 /// the pool runs it.
 pub(super) struct QueuedWakeUp {
     pub(super) work: WakeUpWork,
-    /// The child the wake-up may start on.
-    pub(super) child: ChildOfRun,
+    /// The child that the wake-up waits for.
+    pub(super) waits_for: WaitsFor,
     pub(super) answer: WakeUpAnswer,
 }
 
@@ -515,11 +552,19 @@ pub(super) enum QueuedOccupant {
 }
 
 impl QueuedOccupant {
-    /// The child the occupant may start on.
-    fn child(&self) -> ChildOfRun {
+    /// The child that the occupant waits for.
+    fn waits_for(&self) -> WaitsFor {
         match self {
-            Self::Attempt(run) => run.child,
-            Self::WakeUp(wake_up) => wake_up.child,
+            Self::Attempt(run) => run.waits_for,
+            Self::WakeUp(wake_up) => wake_up.waits_for,
+        }
+    }
+
+    /// A slot boots a fresh child for the occupant.
+    fn slot_boots_for_it(&mut self) {
+        match self {
+            Self::Attempt(run) => run.waits_for = WaitsFor::BootingChild,
+            Self::WakeUp(wake_up) => wake_up.waits_for = WaitsFor::BootingChild,
         }
     }
 
@@ -565,6 +610,36 @@ struct SlotQueue {
     busy: BTreeMap<u64, BusyOccupant>,
     /// The ticket of the next task that a slot takes.
     next_busy: u64,
+}
+
+impl SlotQueue {
+    /// What a slot whose child has `history` does about the waiting occupants:
+    /// it takes the first one that its child may run. A used child passes over
+    /// an occupant that another slot boots a fresh child for. Pure.
+    fn first_for(&self, history: ChildHistory) -> FirstFor {
+        for (at, occupant) in self.runs.iter().enumerate() {
+            match (occupant.waits_for(), history) {
+                (WaitsFor::AnyChild, _)
+                | (WaitsFor::FreshChild | WaitsFor::BootingChild, ChildHistory::NoTaskRun) => {
+                    return FirstFor::Run(at)
+                }
+                (WaitsFor::FreshChild, ChildHistory::RanTasks) => {
+                    return FirstFor::BootFreshChild(at)
+                }
+                (WaitsFor::BootingChild, ChildHistory::RanTasks) => {}
+            }
+        }
+        FirstFor::Nothing
+    }
+
+    /// The occupants that wait for an idle slot: a slot boots a fresh child
+    /// for each of the others. Pure.
+    fn waiting_for_idle(&self) -> usize {
+        self.runs
+            .iter()
+            .filter(|occupant| occupant.waits_for() != WaitsFor::BootingChild)
+            .count()
+    }
 }
 
 /// The tasks whose children the drain deadline killed, in the order of the
@@ -622,22 +697,22 @@ impl PoolShared {
     }
 
     /// The slots that take a task at once: the idle slots less the tasks
-    /// that wait for a slot. 0 once the pools stop or failed.
+    /// that wait for one. 0 once the pools stop or failed.
     fn free_slots(&self) -> u32 {
         let queue = lock(&self.queue);
         match self.board.not_serving() {
             true => 0,
             false => {
-                let free = queue.idle.saturating_sub(queue.runs.len());
+                let free = queue.idle.saturating_sub(queue.waiting_for_idle());
                 u32::try_from(free).unwrap_or(u32::MAX)
             }
         }
     }
 
-    /// The tasks that wait with no idle slot for them.
+    /// The tasks that wait for an idle slot, with none for them.
     fn waiting_past_idle(&self) -> u32 {
         let queue = lock(&self.queue);
-        let past = queue.runs.len().saturating_sub(queue.idle);
+        let past = queue.waiting_for_idle().saturating_sub(queue.idle);
         u32::try_from(past).unwrap_or(u32::MAX)
     }
 
@@ -658,32 +733,32 @@ enum IdleCount {
 
 /// One slot task in the idle count of its pool (Python: a slot in `Idle`).
 /// It leaves the count when it takes a task, in the step that takes it, or
-/// when it drops.
+/// when it drops. A slot that drops it with no task may have used the wake of
+/// a waiting task: it wakes another idle slot in its place.
 pub(super) struct IdleSlot<'a> {
     shared: &'a Arc<PoolShared>,
     counted: IdleCount,
 }
 
 impl IdleSlot<'_> {
-    /// Take the next waiting task, unless it needs a fresh child and this
-    /// slot's child (of `history`) ran a task. A slot that takes one leaves
+    /// Take the first waiting task that this slot's child (of `history`) may
+    /// run, or leave for the first one that needs a fresh child and has no
+    /// slot yet ([`SlotQueue::first_for`]). A slot that takes a task leaves
     /// the idle count and adds the task to the busy tasks under the same
     /// lock; the task stays busy until the returned [`BusySlot`] drops.
     pub(super) fn take(&mut self, history: ChildHistory) -> Taken {
         let mut queue = lock(&self.shared.queue);
-        let fresh_needed = match queue.runs.front() {
-            None => return Taken::Nothing,
-            Some(first) => match (first.child(), history) {
-                (ChildOfRun::FreshChild, ChildHistory::RanTasks) => true,
-                (ChildOfRun::FreshChild, ChildHistory::NoTaskRun) | (ChildOfRun::AnyChild, _) => {
-                    false
+        let at = match queue.first_for(history) {
+            FirstFor::Nothing => return Taken::Nothing,
+            FirstFor::BootFreshChild(at) => {
+                if let Some(occupant) = queue.runs.get_mut(at) {
+                    occupant.slot_boots_for_it();
                 }
-            },
+                return Taken::NeedsFreshChild;
+            }
+            FirstFor::Run(at) => at,
         };
-        if fresh_needed {
-            return Taken::NeedsFreshChild;
-        }
-        let Some(run) = queue.runs.pop_front() else {
+        let Some(run) = queue.runs.remove(at) else {
             return Taken::Nothing;
         };
         match self.counted {
@@ -756,8 +831,18 @@ async fn hold_until_exit(
 
 impl Drop for IdleSlot<'_> {
     fn drop(&mut self) {
-        if self.counted == IdleCount::Counted {
-            lock(&self.shared.queue).idle -= 1;
+        match self.counted {
+            IdleCount::Left => {}
+            IdleCount::Counted => {
+                let tasks_wait = {
+                    let mut queue = lock(&self.shared.queue);
+                    queue.idle -= 1;
+                    !queue.runs.is_empty()
+                };
+                if tasks_wait {
+                    self.shared.queued.notify_one();
+                }
+            }
         }
     }
 }
@@ -800,8 +885,8 @@ pub enum PoolStopReport {
     Drained,
     /// The drain deadline killed the busy children; every slot ended after.
     KilledAtDrainDeadline { killed: Vec<Uuid> },
-    /// Slot tasks still ran 30 s after the kills and were aborted. Their
-    /// tasks got the end their answer held.
+    /// Slot tasks still ran one kill wait (`CHILD_KILL_WAIT`, 5 s) after the
+    /// kills and were aborted. Their tasks got the end their answer held.
     AbortedAfterDrain { killed: Vec<Uuid> },
 }
 
@@ -870,7 +955,7 @@ impl IsolatedWakeUpSeats {
             }
             queue.runs.push_back(QueuedOccupant::WakeUp(QueuedWakeUp {
                 work,
-                child,
+                waits_for: WaitsFor::of(child),
                 answer: WakeUpAnswer::new(sender),
             }));
         }
@@ -964,13 +1049,21 @@ impl IsolatedPool {
         });
         let mut slots = JoinSet::new();
         for index in indices {
-            slots.spawn(run_slot(Arc::clone(&shared), index));
+            let slot = run_slot(Arc::clone(&shared), index);
+            slots.spawn(run_slot_task(Arc::clone(&shared.board), index, slot));
         }
         slots.spawn(answer_at_failure(Arc::clone(&shared)));
         Self {
             shared,
             slots: Arc::new(tokio::sync::Mutex::new(slots)),
         }
+    }
+
+    /// The state that the slots of the pool share, for the tests of one part
+    /// of a slot.
+    #[cfg(test)]
+    pub(super) fn shared(&self) -> &Arc<PoolShared> {
+        &self.shared
     }
 
     /// Queue one task for the next idle slot, with no kill for an operator
@@ -1110,7 +1203,7 @@ impl IsolatedPool {
                 work,
                 deadline,
                 cancel_stop,
-                child,
+                waits_for: WaitsFor::of(child),
                 answer: Answer::watched(sender, watch, ExecutionMode::Isolated),
                 log,
             }));
@@ -1160,9 +1253,10 @@ impl IsolatedPool {
     /// Stop: waiting tasks get `NotDispatched(PoolStopping)`, booting
     /// children are ended, idle children get the stop frame, busy children
     /// get until `drain_timeout`. Then the busy children are killed with
-    /// their sessions (their tasks take the crash path), and the slots get
-    /// 30 s more before they are aborted. The stop and the drain deadline
-    /// are those of the board, so every pool of the worker stops with them.
+    /// their sessions (their tasks take the crash path), and the slots get one
+    /// kill wait more (`CHILD_KILL_WAIT`, 5 s) before they are aborted. The stop
+    /// and the drain deadline are those of the board, so every pool of the
+    /// worker stops with them.
     /// The report names the tasks whose children the deadline killed.
     pub async fn stop(self, drain_timeout: Duration) -> PoolStopReport {
         self.shared.board.begin_stop();

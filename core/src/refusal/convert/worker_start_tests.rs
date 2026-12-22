@@ -472,6 +472,26 @@ fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_
     }
 }
 
+/// A slot task that panicked is a defect of horsies, as a service loop that
+/// died: no deploy code names it.
+#[test]
+fn a_panic_of_a_slot_task_is_a_defect_of_the_worker() {
+    use crate::worker::executor::supervisor::{BootFailure, BootFailureCause};
+    let panicked = ChildrenServeFailed::Pool(PoolFailure::SlotTaskPanicked {
+        slot: 1,
+        detail: BootFailure::new(BootFailureCause::SpawnFailed, "the slot is broken").detail,
+    });
+    match panicked.failure(&serve_site()) {
+        Failure::Defect(defect) => assert_eq!(
+            defect.cause,
+            DefectCause::ContractBroken {
+                what: ContractDefect::WorkerServiceLoopDied
+            }
+        ),
+        Failure::Refused { kind, .. } => panic!("a defect was expected, not {kind:?}"),
+    }
+}
+
 #[test]
 fn a_session_url_that_keeps_no_session_state_has_its_own_deploy_code() {
     use crate::broker::process_listener::SessionCheckFailure;

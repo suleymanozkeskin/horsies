@@ -568,8 +568,8 @@ enum IdleEnd {
     ChildEnded,
     /// The exit watch of the child closed: no exit of it can be seen.
     ExitWatchClosed,
-    /// The first waiting task needs a fresh child, and this child ran a
-    /// task: the slot retires it and boots a fresh one.
+    /// A waiting task needs a fresh child, no slot boots one for it yet,
+    /// and this child ran a task: the slot retires it and boots a fresh one.
     FreshChildAsked,
 }
 
@@ -760,7 +760,7 @@ async fn serve_attempt(
         work,
         deadline,
         cancel_stop,
-        child: _,
+        waits_for: _,
         answer,
         log,
     } = run;
@@ -944,6 +944,7 @@ async fn next_run(
                     return NextRun::NoRun(IdleEnd::ExitWatchClosed);
                 }
             }
+            () = channel.closed() => {}
         }
     }
 }
@@ -1125,6 +1126,10 @@ async fn run_one(
                 };
                 return end_after_stop(shared, channel, stop, held, answer).await;
             }
+            SentRunWait::NoticeNotSent(failure) => {
+                drop(held);
+                return end_at_send_failure(channel, task_id, log, failure, answer).await;
+            }
         },
         Err(failure) => {
             drop(held);
@@ -1201,6 +1206,8 @@ enum SentRunWait {
         cause: StopCause,
         until: Option<Instant>,
     },
+    /// The child did not take the notice that the worker drains.
+    NoticeNotSent(SendFailure),
 }
 
 /// Waits for the first answer of the sent run of `task_id`, bounded by its
@@ -1243,21 +1250,22 @@ async fn first_answer_of_sent_run(
             }
             RunWait::WorkerDraining => {
                 draining_notified = true;
-                let _ = channel
-                    .send(&ParentFrame::CancelRun {
-                        target: CancelTarget::Isolated { task_id },
-                        cause: CancelRunCause::WorkerDraining,
-                    })
-                    .await;
+                let notice = ParentFrame::CancelRun {
+                    target: CancelTarget::Isolated { task_id },
+                    cause: CancelRunCause::WorkerDraining,
+                };
+                if let Err(failure) = channel.send_notice(&notice).await {
+                    return SentRunWait::NoticeNotSent(failure);
+                }
             }
         }
     }
 }
 
-/// The end of a run whose frame could not be sent, after the slot dropped
-/// its hold. A frame that failed to encode never reached the child: it
-/// fails in the slot's own path, a defect (Python `_serve_slot`), and the
-/// child is killed. A write that failed or timed out loses the child.
+/// The end of a run whose frame, or a notice to it, could not be sent, after
+/// the slot dropped its hold. A frame that failed to encode never reached the
+/// child: it fails in the slot's own path, a defect (Python `_serve_slot`),
+/// and the child is killed. A write that failed or timed out loses the child.
 async fn end_at_send_failure(
     channel: &mut ChildChannel,
     task_id: uuid::Uuid,
@@ -1270,14 +1278,14 @@ async fn end_at_send_failure(
             tracing::error!(
                 task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
                 error = %error,
-                "the run frame could not be encoded: {error}",
+                "a frame of the run could not be encoded: {error}",
             );
             let lost = defect_kill(channel).await;
             answer.end_at_loss(channel, lost, EXIT_OF_THE_CHILD);
             AfterRun::Defect(SlotDefect::frame_not_encoded(&error))
         }
         failure @ (SendFailure::Write(_) | SendFailure::TimedOut) => {
-            tracing::warn!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), failure = %failure, "the run frame could not be sent");
+            tracing::warn!(task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(), failure = %failure, "a frame of the run could not be sent; its child is killed");
             let lost = lost_after_kill(channel).await;
             let end = EndAtLoss::WithChild {
                 trigger: LossTrigger::SocketNotRead,
@@ -1881,3 +1889,5 @@ async fn end_after_return(
 
 #[cfg(test)]
 mod answer_tests;
+#[cfg(test)]
+mod stalled_notice_tests;

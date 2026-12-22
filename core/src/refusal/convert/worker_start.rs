@@ -218,6 +218,10 @@ impl RefusalOf for PoolFailure {
             PoolFailure::SlotDefectsRepeated { .. } => {
                 deploy(DeployCode::ChildSlotDefectsRepeated, &detail)
             }
+            PoolFailure::SlotTaskPanicked { .. } => contract_defect(
+                ContractDefect::WorkerServiceLoopDied,
+                CoreComponent::Conversion,
+            ),
         }
     }
 }
