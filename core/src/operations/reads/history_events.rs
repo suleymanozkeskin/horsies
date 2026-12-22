@@ -23,8 +23,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::workflow_history::{
-    HistoryPosition, HistorySource, HistorySourceRows, SignalRow, StateEventRow, StoredEventRow,
-    WakeUpRow,
+    HistoryPosition, HistorySource, HistorySourceRows, SignalRow, StartedVersion, StateEventRow,
+    StoredEventRow, WakeUpRow,
 };
 use crate::broker::workflow_reads::{WorkflowRunDetail, WorkflowStepKind};
 use crate::catalog::{
@@ -281,8 +281,11 @@ fn step_of(step: i32, what: &str) -> Result<u32, HistoryBuildError> {
     u32::try_from(step).map_err(|_| HistoryBuildError::Shape(format!("{what} {step} is negative")))
 }
 
-/// The `Started` event of the run.
-fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, HistoryBuildError> {
+/// The `Started` event of the run, with the version that the run started with.
+fn started_event(
+    detail: &WorkflowRunDetail,
+    started_version: StartedVersion,
+) -> Result<WorkflowRunEvent, HistoryBuildError> {
     let run = &detail.run;
     let shape = |what: &str| HistoryBuildError::Shape(format!("the run row holds no {what}"));
     let known_step = |step: Option<i32>| -> Result<Option<u32>, HistoryBuildError> {
@@ -330,9 +333,12 @@ fn started_event(detail: &WorkflowRunDetail) -> Result<WorkflowRunEvent, History
             step: known_step(run.hook_of_step_seq)?,
         },
     };
-    let version = u16::try_from(run.version).map_err(|_| {
-        HistoryBuildError::Shape(format!("the version {} is negative", run.version))
-    })?;
+    let version = match started_version {
+        StartedVersion::InTheRunRow => run.version,
+        StartedVersion::ReplacedByFirstMove(version) => version,
+    };
+    let version = u16::try_from(version)
+        .map_err(|_| HistoryBuildError::Shape(format!("the version {version} is negative")))?;
     Ok(WorkflowRunEvent::Started {
         run: run.workflow_run_id,
         workflow_name: run.workflow_name.clone(),
@@ -509,7 +515,7 @@ pub(crate) fn place_events(
         placed.push(PlacedEvent {
             position: started,
             at: detail.run.started_at,
-            event: UndecodedEvent::Typed(started_event(detail)?),
+            event: UndecodedEvent::Typed(started_event(detail, rows.started_version)?),
         });
     }
     for row in &rows.events {
