@@ -121,7 +121,10 @@ export function program(): Program {
     runLimit: TURNS,
   });
 
-  const holdTurn = defineTask({
+  // The name of the constant has the form of the registered name, so the client finds the one step of `turnFlow`. With another
+  // name `scenarioDefinitions` gives the function every task as a possible step. One of them takes the run limit that the
+  // function holds, and the check refuses that as a wait cycle.
+  const grf02HoldTurn = defineTask({
     name: "grf02_hold_turn",
     input: turnSchema,
     output: turnSchema,
@@ -182,7 +185,7 @@ export function program(): Program {
     return ok(value);
   });
 
-  const holdTurnBody = implement(holdTurn, async (attempt: Attempt, value) => {
+  const holdTurnBody = implement(grf02HoldTurn, async (attempt: Attempt, value) => {
     await ledger.recordStart("turn", value.node, factsOf(attempt));
 
     const closed = await ledger.waitGate(TURNS_GATE);
@@ -197,7 +200,7 @@ export function program(): Program {
   });
 
   const turnFlowBody = implement(turnFlow, async (ctx, value) => {
-    const held = await ctx.runStep(holdTurn, value);
+    const held = await ctx.runStep(grf02HoldTurn, value);
 
     return held.kind === "COMPLETED" ? ok(held.value) : held;
   });
@@ -205,7 +208,7 @@ export function program(): Program {
   const turnGraphBody = implement(turnGraph, {
     checkInputs: [{ node: "check" }],
     build(g, value) {
-      const held = g.task("held", holdTurn, value);
+      const held = g.task("held", grf02HoldTurn, value);
 
       return g.end({ output: held, completesWhen: AllOf([held]) });
     },
