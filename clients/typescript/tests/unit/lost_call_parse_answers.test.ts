@@ -26,8 +26,8 @@ const OF_SIGNAL: Named = { form: "SIGNAL_TARGET" };
 /** What `parse` answers for a text that the core reads as the lost `operation` of a run of `named`: the kind of the lost
  * outcome, or the code of the refusal. */
 function answerFor(operation: string, named: Named, parse: (text: string) => { readonly kind: string }): string {
-  // SAFETY: the test gives two functions of the addon the answers for its text, and puts the functions back.
-  const addon = getAddon() as unknown as Record<"lostCallSubtag" | "lostCallRuns", unknown>;
+  // The test gives two functions of the addon the answers for its text, and puts the functions back.
+  const addon = getAddon();
   const { lostCallSubtag, lostCallRuns } = addon;
 
   addon.lostCallSubtag = () => ({ kind: "value", value: { ok: true, value: operation } });

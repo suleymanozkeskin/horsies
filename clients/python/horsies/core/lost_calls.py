@@ -51,7 +51,7 @@ from horsies._runs import (
 from horsies.core.text_refusal import refused_stored_text, stored_text_refusal
 from horsies.core.wire_sends import (
     LostWrite,
-    _decode_repeat_signal,
+    decode_repeat_signal,
     decode_repeat_task_send,
     decode_repeat_workflow_start,
     repaired_of_other_call,
@@ -133,7 +133,7 @@ def _signaled_run(runs: _LostRuns) -> uuid.UUID:
     return runs['runs'][0]
 
 
-def _encoded_task_decoder(
+def encoded_task_decoder(
     task_name: str,
 ) -> Callable[[object], Sent[AnyTaskRunRef] | BatchSent[AnyTaskRunRef] | Rerun[AnyTaskRunRef]]:
     # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; the match takes the repaired answers of a lost task call and refuses any other with `HorsiesDefect`.
@@ -154,7 +154,7 @@ def _encoded_task_decoder(
     return decode
 
 
-def _encoded_workflow_decoder(
+def encoded_workflow_decoder(
     runs: _core.LostWorkflowRuns,
 ) -> Callable[
     [object], Started[AnyWorkflowRunRef] | BatchStarted[AnyWorkflowRunRef] | Rerun[AnyWorkflowRunRef]
@@ -181,16 +181,16 @@ def _encoded_workflow_decoder(
 
 
 def _signal_decoder(run: uuid.UUID) -> Callable[[object], Signaled]:
-    # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; `_decode_repeat_signal` refuses every class but the repaired answer of a lost signal.
+    # SAFETY: `raw` is the `repaired` answer of the core for a repeat, of any class of its catalog; `decode_repeat_signal` refuses every class but the repaired answer of a lost signal.
     def decode(raw: object) -> Signaled:
-        return _decode_repeat_signal(raw, WorkflowRunId._from_uuid(run), typing.Never)
+        return decode_repeat_signal(raw, WorkflowRunId._from_uuid(run), typing.Never)
 
     return decode
 
 
 def _maybe_of_task_text(text: str, subtag: _core.LostTaskCallName, runs: _core.LostTaskRuns) -> LostWrite:
     refs = tuple(_task_ref(run, runs['task_name']) for run in runs['runs'])
-    decoder = _encoded_task_decoder(runs['task_name'])
+    decoder = encoded_task_decoder(runs['task_name'])
     match subtag:
         case 'TASK_SEND':
             return MaybeSent(_lost_reply(CallName.SEND), refs[0], text, decoder)
@@ -204,7 +204,7 @@ def _maybe_of_task_text(text: str, subtag: _core.LostTaskCallName, runs: _core.L
 
 def _maybe_of_workflow_text(text: str, subtag: _core.LostWorkflowCallName, runs: _core.LostWorkflowRuns) -> LostWrite:
     refs = tuple(_workflow_ref(run, runs) for run in runs['runs'])
-    decoder = _encoded_workflow_decoder(runs)
+    decoder = encoded_workflow_decoder(runs)
     match subtag:
         case 'WORKFLOW_START':
             return MaybeStarted(_lost_reply(CallName.START), refs[0], text, decoder)

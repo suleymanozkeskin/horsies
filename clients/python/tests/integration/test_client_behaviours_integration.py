@@ -252,14 +252,11 @@ async def _int_signal_flow(ctx: horsies.AsyncWorkflowContext, mode: str) -> hors
     match await ctx.wait_first(_PingSig.arrival(match_key='m1'), until=timedelta(minutes=10)):
         case horsies.First(horsies.SignalReceived(payload=_PingSig(tag=tag)) as sig):
             await ctx.reply(sig, f'first:{tag}')
-            match mode:
-                case 'double_reply':
+            if mode == 'double_reply':
+                await ctx.reply(sig, f'second:{tag}')
+            if mode == 'hidden_double_reply':
+                with pytest.raises(horsies.HorsiesDefect):
                     await ctx.reply(sig, f'second:{tag}')
-                case 'hidden_double_reply':
-                    with pytest.raises(horsies.HorsiesDefect):
-                        await ctx.reply(sig, f'second:{tag}')
-                case _:
-                    pass
             return horsies.Ok(f'replied:{tag}')
         case _:
             return horsies.Ok('timeout')

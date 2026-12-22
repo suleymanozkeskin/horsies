@@ -18,23 +18,29 @@ import { scriptedContext } from "../support/fake_durable_core.ts";
 const LONE = "a\ud800b";
 const PAIR = "a\u{1F600}b";
 
-/** The name of the case, the schema, the value, and the place that the refusal names. */
-const VALUES: readonly (readonly [string, Schema<never>, unknown, string])[] = [
-  ["a text", h.string() as Schema<never>, LONE, "$: "],
-  ["a low half alone", h.string() as Schema<never>, "\udc00", "$: "],
-  ["a member of an object", h.object({ note: h.string() }) as Schema<never>, { note: LONE }, "$.note: "],
-  ["an item of an array", h.array(h.string()) as Schema<never>, ["fits", LONE], "$[1]: "],
-  ["a text in a JSON value", h.json() as Schema<never>, { a: [1, LONE] }, "$[entry 0][1]: "],
-  ["a key in a JSON value", h.json() as Schema<never>, { a: { [LONE]: 1 } }, "$[entry 0]: "],
-  ["a value of a map", h.map(h.string()) as Schema<never>, new Map([["k", LONE]]), "$[entry 0]: "],
-  ["a key of a map", h.map(h.int()) as Schema<never>, new Map([[LONE, 1]]), "$: "],
+/** A refused case: its name, the encode of its value, and the place that the refusal names. */
+type Case = readonly [name: string, encode: () => ReturnType<typeof encodeSchemaBytes>, place: string];
+
+/** The case of a value that fits the type of its schema: only its text is refused. */
+function refusedCase<T>(name: string, schema: Schema<T>, value: NoInfer<T>, place: string): Case {
+  return [name, () => encodeSchemaBytes(schema, value), place];
+}
+
+const VALUES: readonly Case[] = [
+  refusedCase("a text", h.string(), LONE, "$: "),
+  refusedCase("a low half alone", h.string(), "\udc00", "$: "),
+  refusedCase("a member of an object", h.object({ note: h.string() }), { note: LONE }, "$.note: "),
+  refusedCase("an item of an array", h.array(h.string()), ["fits", LONE], "$[1]: "),
+  refusedCase("a text in a JSON value", h.json(), { a: [1, LONE] }, "$[entry 0][1]: "),
+  refusedCase("a key in a JSON value", h.json(), { a: { [LONE]: 1 } }, "$[entry 0]: "),
+  refusedCase("a value of a map", h.map(h.string()), new Map([["k", LONE]]), "$[entry 0]: "),
+  refusedCase("a key of a map", h.map(h.int()), new Map([[LONE, 1]]), "$: "),
 ];
 
 describe("a value with a text that UTF-8 cannot encode", () => {
-  for (const [name, schema, value, place] of VALUES) {
+  for (const [name, encode, place] of VALUES) {
     test(`${name}: the refusal names the place`, () => {
-      // SAFETY: each value fits the type of its schema; only its text is refused.
-      const encoded = encodeSchemaBytes(schema, value as never);
+      const encoded = encode();
 
       assert.equal(encoded.ok, false);
       assert.equal(!encoded.ok && encoded.error.kind, "VALUE_DOES_NOT_FIT");

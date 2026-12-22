@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 
 import { Definitions, Duration, DurableRunRef, NOT_KNOWN, Once, Retention, defineDurableFunction, h, ignore, implement, ok } from "../../horsies/src/index.ts";
 import type { CallerConnection } from "../../horsies/src/index.ts";
-import type { AnyWorkflowRunRef } from "../../horsies/src/api/types.ts";
+import type { TransactionRerunKeyedOutcome, TransactionRerunWorkflowOutcome } from "../../horsies/src/api/types.ts";
 import { createHorsiesApp } from "../../horsies/src/engine/app.ts";
 import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
 import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
@@ -61,21 +61,31 @@ function rerunAnswer(keyed: boolean, recorded: Recorded): object {
 
 /** A client whose core answers a rerun in a transaction with `inTransaction` and every other call with `answer`. */
 function appOf(inTransaction: object, answer: object = {}) {
-  const reply = (value: object) => (): Promise<unknown> =>
-    Promise.resolve({ kind: "value", value: { answered: true, meta: new TextEncoder().encode(JSON.stringify({ answer: value })), values: new Uint8Array() } });
+  const reply = (value: object): NativeCoreClient["runWire"] => {
+    const meta = new TextEncoder().encode(JSON.stringify({ answer: value }));
 
-  // SAFETY: the calls of this test use only the two run methods of the core client.
-  return createHorsiesApp({ runWire: reply(answer), runCallerWire: reply(inTransaction) } as unknown as NativeCoreClient, DEFINITIONS, {});
+    return () => Promise.resolve({ kind: "value", value: { answered: true, meta, values: new Uint8Array() } });
+  };
+
+  const core: NativeCoreClient = {
+    runWire: reply(answer),
+    runCallerWire: reply(inTransaction),
+    registerNoticeHandler: () => ({ kind: "value", value: undefined }),
+    serve: () => Promise.reject(new Error("the stand-in core serves no worker")),
+    close: () => Promise.resolve({ kind: "value", value: "" }),
+  };
+
+  return createHorsiesApp(core, DEFINITIONS, {});
 }
 
 /** The outcome of the rerun of `source` in a caller transaction of `app`. */
-async function rerunIn(app: ReturnType<typeof appOf>, source: AnyWorkflowRunRef, keyed: boolean) {
-  const outcomes: { readonly kind: string; readonly run: AnyWorkflowRunRef; readonly call?: never }[] = [];
+async function rerunIn<I, O, E>(app: ReturnType<typeof appOf>, source: DurableRunRef<I, O, E>, keyed: boolean) {
+  type Ref = DurableRunRef<I, O, E>;
+
+  const outcomes: (TransactionRerunWorkflowOutcome<Ref> | TransactionRerunKeyedOutcome<Ref>)[] = [];
 
   const transaction = await app.inTransaction(CONNECTION, async (tx) => {
-    const outcome = keyed ? await tx.rerunKeyed(source as never, { reason: "again", key: KEY }) : await tx.rerun(source as never, { reason: "again" });
-
-    outcomes.push(outcome as never);
+    outcomes.push(keyed ? await tx.rerunKeyed(source, { reason: "again", key: KEY }) : await tx.rerun(source, { reason: "again" }));
   });
 
   ignore(transaction);
@@ -83,6 +93,7 @@ async function rerunIn(app: ReturnType<typeof appOf>, source: AnyWorkflowRunRef,
   const [outcome] = outcomes;
 
   assert.ok(outcome !== undefined, `the transaction ended with ${transaction.kind}`);
+  assert.ok(outcome.kind !== "NOT_RERUN", outcome.kind);
 
   return outcome;
 }
@@ -122,12 +133,15 @@ describe("a held rerun by a ref of a newer version", () => {
     };
 
     const app = appOf(rerunAnswer(true, VERSION_1), applied);
-    const { call } = await rerunIn(app, REPORT_V2.ref(SOURCE), true);
-    const answer = await app.callAnswer(call as never);
+    const held = await rerunIn(app, REPORT_V2.ref(SOURCE), true);
 
-    assert.equal(answer.kind, "RERUN");
+    assert.ok(held.kind === "RERUN_HELD", held.kind);
 
-    const { run } = answer as unknown as { readonly run: AnyWorkflowRunRef };
+    const answer = await app.callAnswer(held.call);
+
+    assert.ok(answer.kind === "RERUN", answer.kind);
+
+    const { run } = answer;
 
     assert.deepEqual([run.workflowName, run.workflowVersion], ["report", 1]);
   });

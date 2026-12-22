@@ -13,6 +13,7 @@ import { h } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
+import type { WorkflowImplementation } from "../../horsies/src/index.ts";
 
 const parseProgram: ParseProgram = parseWithAcorn;
 
@@ -46,9 +47,9 @@ describe("a patch that the body names and the definition does not declare", () =
   const withoutPatches = defineDurableFunction({ name: "without_patches", ...FLOW });
   const withPatch = defineDurableFunction({ name: "with_patch", ...FLOW, patches: [NEW_TAX] });
 
-  function problemsOf(body: ReturnType<typeof implement>): readonly { readonly code: string; readonly detail: string }[] {
-    // SAFETY: the bundle is the JSON object that the serializer writes; the body is an implementation of a workflow.
-    const bundle = JSON.parse(serializeDefinitions(Definitions({ workflows: [body as never] }), { parseProgram }).bundleJson) as {
+  function problemsOf(body: WorkflowImplementation): readonly { readonly code: string; readonly detail: string }[] {
+    // SAFETY: the bundle is the JSON object that the serializer writes.
+    const bundle = JSON.parse(serializeDefinitions(Definitions({ workflows: [body] }), { parseProgram }).bundleJson) as {
       readonly host_problems: readonly { readonly code: string; readonly detail: string }[];
     };
 
