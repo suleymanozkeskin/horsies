@@ -53,7 +53,15 @@ import { program as endingPoisonProgram, worker as endingPoisonWorker } from "./
 import { program as deployRefusalsProgram, worker as deployRefusalsWorker } from "./programs/deploy_refusals.ts";
 import { program as retentionProgram, worker as retentionWorker } from "./programs/retention.ts";
 import { program as webUiProgram, worker as webUiWorker } from "./programs/web_ui.ts";
-import { METRICS_PORT_VARIABLE, program as observedMetricsProgram, profile as observedMetricsProfile, workerName as observedMetricsWorkerName } from "./programs/observed_metrics.ts";
+import {
+  METRICS_PORT_VARIABLE,
+  profile as observedMetricsProfile,
+  program as observedMetricsProgram,
+  receiverProfile as observedMetricsReceiverProfile,
+  receiverProgram as observedMetricsReceiverProgram,
+  receiverWorkerName as observedMetricsReceiverWorkerName,
+  workerName as observedMetricsWorkerName,
+} from "./programs/observed_metrics.ts";
 import {
   enableInfoLogs,
   heldProgram as observedLogsHeldProgram,
@@ -468,13 +476,20 @@ function build(locator: string): Built {
     }
 
     case "observed_metrics": {
-      const prog = observedMetricsProgram();
       const port = optionalIntegerEnvironment(METRICS_PORT_VARIABLE);
 
-      definitions = prog.definitions;
+      telemetry = port === undefined ? {} : { metricsPort: port };
+
+      if (mode === "isolated") {
+        definitions = observedMetricsReceiverProgram().definitions;
+        profile = observedMetricsReceiverProfile();
+        workerName = observedMetricsReceiverWorkerName();
+        break;
+      }
+
+      definitions = observedMetricsProgram().definitions;
       profile = observedMetricsProfile();
       workerName = observedMetricsWorkerName();
-      telemetry = port === undefined ? {} : { metricsPort: port };
       break;
     }
 

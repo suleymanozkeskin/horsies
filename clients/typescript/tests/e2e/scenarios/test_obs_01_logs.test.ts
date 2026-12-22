@@ -138,6 +138,7 @@ test("obs_01_the_log_line_of_a_wake_up_names_its_run_and_its_generation", async 
       assert.equal(wakeUp.endedHow, "TIME_LIMIT_ALONE_IN_OWN_CODE", wakeUp.endedHow);
 
       const runLines = linesWith(jsonLinesOf(worker), "workflow_run_id", run.id.toText());
+
       const stuckLines = runLines.filter((line) =>
         String(line["message"] ?? "").includes("did not stop within its cancel grace"));
 
