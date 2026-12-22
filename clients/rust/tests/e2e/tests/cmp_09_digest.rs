@@ -126,8 +126,10 @@ async fn scenario_detail(mode: Mode) -> String {
         day: DAY.to_owned(),
     };
     match end {
-        // guarantee: D19p
-        Ok(actual) => assert_eq!(actual, expected_digest, "nightly_digest end"),
+        Ok(actual) => {
+            // guarantee: D19p
+            assert_eq!(actual, expected_digest, "nightly_digest end")
+        }
         Err(failure) => panic!("nightly_digest end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -145,6 +147,7 @@ async fn scenario_detail(mode: Mode) -> String {
         .map(|step| (step.number(), step.kind()))
         .collect();
     // guarantee: T08p
+    // guarantee: D02p
     assert_eq!(
         shape,
         vec![

@@ -372,7 +372,6 @@ async fn scenario(mode: Mode) {
         };
         match ends.get(ticket_id) {
             Some(Ok(actual)) => {
-                // guarantee: D26p
                 assert_eq!(actual, &expected, "{ticket_id}: {actual:?}");
             }
             other => panic!("{ticket_id}: {other:?}"),

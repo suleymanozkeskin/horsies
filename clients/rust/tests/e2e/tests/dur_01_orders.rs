@@ -286,33 +286,39 @@ async fn scenario(mode: Mode) {
 
     // The outcomes, from the scenario's specification.
     match ends.remove("A") {
-        // guarantee: D25p
-        Some(Ok(shipment)) => assert_eq!(
-            shipment,
-            Shipment {
-                order_id: "A".to_owned()
-            }
-        ),
+        Some(Ok(shipment)) => {
+            // guarantee: D25p
+            assert_eq!(
+                shipment,
+                Shipment {
+                    order_id: "A".to_owned()
+                }
+            )
+        }
         other => panic!("order A: {other:?}"),
     }
     match ends.remove("B") {
-        // guarantee: D36p
-        Some(Err(WaitError::Failed(error))) => assert_eq!(
-            error,
-            OrderError::ShippingFailed {
-                order_id: "B".to_owned()
-            }
-        ),
+        Some(Err(WaitError::Failed(error))) => {
+            // guarantee: D36p
+            assert_eq!(
+                error,
+                OrderError::ShippingFailed {
+                    order_id: "B".to_owned()
+                }
+            )
+        }
         other => panic!("order B: {other:?}"),
     }
     match ends.remove("C") {
-        // guarantee: P8-2
-        Some(Err(WaitError::Failed(error))) => assert_eq!(
-            error,
-            OrderError::PaymentExpired {
-                order_id: "C".to_owned()
-            }
-        ),
+        Some(Err(WaitError::Failed(error))) => {
+            // guarantee: P8-2
+            assert_eq!(
+                error,
+                OrderError::PaymentExpired {
+                    order_id: "C".to_owned()
+                }
+            )
+        }
         other => panic!("order C: {other:?}"),
     }
     match ends.remove("D") {

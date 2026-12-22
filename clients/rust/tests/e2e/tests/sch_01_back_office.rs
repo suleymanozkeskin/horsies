@@ -239,13 +239,15 @@ async fn sch_01_a_scheduler_fires_a_graph_a_durable_and_a_limited_flow_with_catc
     }
     let held_end = app.wait(&held, STEP_BOUND).await;
     match held_end {
-        // guarantee: T08p
-        Ok(WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            Done {
-                label: "holder".to_owned()
-            }
-        ),
+        Ok(WaitAnswer::Completed(value)) => {
+            // guarantee: T08p
+            assert_eq!(
+                value,
+                Done {
+                    label: "holder".to_owned()
+                }
+            )
+        }
         other => panic!("the holder end: {other:?}"),
     }
     let quota_history = history_of(&app, "quota").await;

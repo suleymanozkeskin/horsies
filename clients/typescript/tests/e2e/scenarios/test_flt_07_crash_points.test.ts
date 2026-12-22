@@ -229,7 +229,6 @@ async function drive(
     assert.equal(advanced.kind, "OK", JSON.stringify(advanced));
   }
 
-  // guarantee: O09p
   assert.fail(`the batch is not ended after ${String(DRIVE_ROUNDS)} rounds`);
   throw new Error("unreachable");
 }

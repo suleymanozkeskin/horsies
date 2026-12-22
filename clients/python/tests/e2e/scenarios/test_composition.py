@@ -155,7 +155,6 @@ async def test_cmp_01_a_graph_of_durable_orders_packing_through_child_graphs_sur
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await worker_id_of(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.fulfil_batch, BATCH))
-        # guarantee: D26p
         assert isinstance(started, horsies.Started), started
         root = started.run
         orders = await order_runs(app, prog, root)

@@ -480,9 +480,11 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
               )
               .map((entry) => entry.event.state);
 
+            // guarantee: G04p
             assert.equal(waitStates.length, 1, `${label}: ${JSON.stringify(waitStates)}`);
 
             if (facts.state === "ENDED" && facts.end === "COMPLETED") {
+              // guarantee: G04p
               assert.ok(consumed.length === 1 && consumed[0]?.step === facts.number, `${label}: ${JSON.stringify(events)}`);
               assert.equal(targetAnswer.kind, "SIGNALED", `${label}: ${JSON.stringify(targetAnswer)}`);
               assert.equal(accepted.length, 1, `${label}: ${JSON.stringify(accepted)}`);
@@ -491,6 +493,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
               await invariants.checkSignalsOnce(app, targetRun, [[only.delivery, "CONSUMED"]]);
             } else {
               assert.ok(facts.state === "ENDED" && facts.end === "FAILED", `${label}: ${JSON.stringify(facts)}`);
+              // guarantee: G04p
               assert.deepEqual(consumed, [], `${label}: ${JSON.stringify(events)}`);
               const read = await app.step(targetRun, "wait", prog.signalRace);
 
@@ -503,6 +506,7 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
 
               assert.equal(outcome?.kind, "NOT_COMPLETED", `${label}: ${JSON.stringify(outcome)}`);
               assert.equal(outcome?.reason?.kind, "SYSTEM_FAILURE", `${label}: ${JSON.stringify(outcome)}`);
+              // guarantee: G04p
               assert.equal(outcome?.reason?.code, "SIGNAL_WAIT_TIMED_OUT", `${label}: ${JSON.stringify(outcome)}`);
 
               if (targetAnswer.kind === "SIGNALED") {
@@ -552,7 +556,6 @@ describe("SIG-03 signal wait nodes take buffered signals by match key and time o
           assert.equal(first.kind, "SIGNALED", JSON.stringify(first));
 
           if (first.kind === "SIGNALED") {
-            // guarantee: G04p
             assert.equal(first.sent.delivery, "BUFFERED", JSON.stringify(first));
           }
 

@@ -12,7 +12,7 @@ use horsies::{
     AllOf, Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionCall,
     DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder, GraphCall, GraphEnd,
     GraphSpec, NoError, RunLimit, RunStop, Signal, Task, TaskCall, TaskRunRef, TaskSpec, WhenFull,
-    Worker, WorkflowContext,
+    Worker, WorkflowContext, WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -219,8 +219,10 @@ pub type GraphRef = horsies::GraphRunRef<WorkIn, WorkOut>;
 pub type ChildRef = DurableRunRef<WorkIn, WorkOut, NoError>;
 pub type TaskRef = TaskRunRef<WorkIn, WorkOut, NoError>;
 
-pub fn graph_call(value: WorkIn) -> GraphCall<WorkIn, WorkOut> {
-    ObsGraph::call(value)
+pub fn graph_call(label: impl Into<String>) -> GraphCall<WorkIn, WorkOut> {
+    ObsGraph::call(WorkIn {
+        label: label.into(),
+    })
 }
 
 pub fn wait_bad_call(value: WorkIn) -> GraphCall<WorkIn, WorkOut> {
@@ -231,8 +233,14 @@ pub fn child_call(value: WorkIn) -> DurableFunctionCall<WorkIn, WorkOut, NoError
     ObsChild::call(value)
 }
 
-pub fn bad_call(value: WorkIn) -> DurableFunctionCall<WorkIn, WorkOut, NoError> {
-    ObsBad::call(value)
+pub fn bad_call(label: impl Into<String>) -> DurableFunctionCall<WorkIn, WorkOut, NoError> {
+    ObsBad::call(WorkIn {
+        label: label.into(),
+    })
+}
+
+pub fn child_ref(id: WorkflowRunId) -> ChildRef {
+    ObsChild::ref_of(id)
 }
 
 pub fn segment_call(value: WorkIn) -> DurableFunctionCall<WorkIn, WorkOut, NoError> {

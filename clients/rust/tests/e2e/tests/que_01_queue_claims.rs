@@ -378,6 +378,7 @@ async fn scenario_stale_release(mode: Mode) {
         other => panic!("quick end: {other:?}"),
     }
     let attempts = invariants::attempts(&app, &quick).await;
+    // guarantee: R7
     assert_eq!(attempts.len(), 1, "{attempts:?}");
     assert!(
         matches!(&attempts[0], AttemptFacts::Ended(ended)

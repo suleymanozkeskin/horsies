@@ -292,6 +292,53 @@ async fn describe_audit(app: &Client, root: &program::AuditRef) -> String {
     notes.join("; ")
 }
 
+async fn check_task_run_e5<W: horsies::WorkflowRef>(
+    app: &Client,
+    run: &W,
+    address: StepAddress<'_>,
+    expected_end: RunEndKind,
+    expected_error: Option<&str>,
+    name: &str,
+) {
+    let made = invariants::step_run_id(app, run, address)
+        .await
+        .unwrap_or_else(|| panic!("{name}: the step made no run"));
+    let id = invariants::task_id(made, name);
+    let task = horsies::EncodedTaskRunRef::of_id(id);
+    let attempts = invariants::attempts(app, &task).await;
+    assert_eq!(attempts.len(), 1, "{name}: {attempts:?}");
+    match &attempts[0] {
+        horsies::AttemptFacts::Ended(ended) => match (expected_error, &ended.end) {
+            (None, horsies::AttemptEnd::Completed { .. }) => {}
+            (Some("BAD_WORK"), horsies::AttemptEnd::Failed { error, .. }) => {
+                // guarantee: E5
+                assert_eq!(error.code, "BAD_WORK", "{name}: {ended:?}");
+            }
+            (Some("UNHANDLED_EXCEPTION"), horsies::AttemptEnd::EndedByHorsies { code, .. }) => {
+                // guarantee: E5
+                assert_eq!(
+                    code,
+                    &horsies::AttemptEndCode::BuiltIn(horsies::BuiltInCode::UnhandledException),
+                    "{name}: {ended:?}"
+                );
+            }
+            other => panic!("{name}: unexpected attempt end {other:?}"),
+        },
+        other => panic!("{name}: unexpected attempt {other:?}"),
+    }
+    let state = app
+        .state(&task)
+        .await
+        .unwrap_or_else(|reason| panic!("{name}: state: {reason}"));
+    match state.state {
+        horsies::TaskRunStatus::Ended(ended) => {
+            // guarantee: E5
+            assert_eq!(ended.end, expected_end, "{name}: state end");
+        }
+        other => panic!("{name}: unexpected state {other:?}"),
+    }
+}
+
 async fn scenario(mode: Mode) {
     let mut scenario = Scenario::start(WORKER, "cmp03")
         .await
@@ -369,8 +416,10 @@ async fn scenario(mode: Mode) {
 
     let end = wait_for_end(&app, &root, END_BOUND).await;
     match end {
-        // guarantee: W2
-        Ok(tally) => assert_eq!(tally, spec_tally(), "the tally of the audit"),
+        Ok(tally) => {
+            // guarantee: W2
+            assert_eq!(tally, spec_tally(), "the tally of the audit")
+        }
         Err(failure) => {
             panic!(
                 "the audit did not complete: {failure}; {}",
@@ -519,6 +568,45 @@ async fn scenario(mode: Mode) {
             spec.name
         );
     }
+    let g_ok = program::ok_graph_ref(child("g_ok").id().clone());
+    check_task_run_e5(
+        &app,
+        &g_ok,
+        StepAddress::Node("work"),
+        RunEndKind::Completed,
+        None,
+        "g_ok task",
+    )
+    .await;
+    let g_join = program::join_graph_ref(child("g_join").id().clone());
+    check_task_run_e5(
+        &app,
+        &g_join,
+        StepAddress::Node("bad"),
+        RunEndKind::Failed,
+        Some("BAD_WORK"),
+        "g_join task",
+    )
+    .await;
+    let d_failed = program::fail_durable_ref(child("d_failed").id().clone());
+    check_task_run_e5(
+        &app,
+        &d_failed,
+        StepAddress::Number(1),
+        RunEndKind::Failed,
+        Some("UNHANDLED_EXCEPTION"),
+        "d_failed task",
+    )
+    .await;
+    check_task_run_e5(
+        &app,
+        &root,
+        StepAddress::Node("tally"),
+        RunEndKind::Completed,
+        None,
+        "tally task",
+    )
+    .await;
     invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("no child process leaked");

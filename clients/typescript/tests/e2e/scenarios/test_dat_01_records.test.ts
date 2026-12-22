@@ -512,6 +512,7 @@ async function runRecords(app: H.Horsies, url: string): Promise<void> {
 
   const blobEnd = await app.wait(blobStarted.run, { maxWait: RUN_BOUND });
 
+  // guarantee: W9
   assert.equal(
     blobEnd.kind,
     "COMPLETED",

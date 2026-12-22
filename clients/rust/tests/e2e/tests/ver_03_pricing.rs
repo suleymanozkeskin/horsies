@@ -186,8 +186,10 @@ async fn scenario() {
 
     // move: recorded now; the version of the run changes when the next wake-up replays on version 2.
     match app.move_to_version(&p_run, 2, "P moves to version 2").await {
-        // guarantee: E08p
-        VersionMoveOutcome::VersionMoveRecorded(recorded) => assert_eq!(recorded.version, 2),
+        VersionMoveOutcome::VersionMoveRecorded(recorded) => {
+            // guarantee: E08p
+            assert_eq!(recorded.version, 2)
+        }
         other => panic!("move P: {other:?}"),
     }
     let p_state = app.state(&p_run).await.expect("state of P");

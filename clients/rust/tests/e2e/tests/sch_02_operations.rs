@@ -86,6 +86,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
     assert_eq!(tick_times.len(), ticks.len(), "a fire time listed twice");
     let tick_runs: BTreeSet<String> = ticks.iter().map(|fire| fire.run.to_string()).collect();
     // guarantee: SC10
+    // guarantee: T05p
     assert_eq!(tick_runs.len(), ticks.len(), "one run for two fire times");
 
     // Pause and resume of the graph schedule.
@@ -114,7 +115,6 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .state("nightly")
         .await
         .expect("nightly state");
-    // guarantee: SC13
     assert_eq!(state.state, ScheduleStateCode::Paused, "{state:?}");
     let resumed = app.schedules().resume("nightly", "scenario").await;
     // guarantee: SC3

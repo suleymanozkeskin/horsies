@@ -223,13 +223,17 @@ async def test_cmp_03_audit_graph_reads_every_end_of_child_graphs_and_child_dura
             assert len(attempts) == expected_count and isinstance(attempts[0], horsies.AttemptEnded), (name, attempts)
             attempt = attempts[0]
             if expected_code is None:
+                # guarantee: E5
                 assert isinstance(attempt.end, horsies.AttemptCompleted), (name, attempt)
             elif expected_code == 'BAD_WORK':
+                # guarantee: E5
                 assert isinstance(attempt.end, horsies.AttemptFailed) and attempt.end.error.code == 'BAD_WORK', (name, attempt)
             else:
                 assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
+                # guarantee: E5
                 assert attempt.end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, (name, attempt)
             state = await app.state(run)
+            # guarantee: E5
             assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(end=task_ends[name]), (
                 name, state,
             )

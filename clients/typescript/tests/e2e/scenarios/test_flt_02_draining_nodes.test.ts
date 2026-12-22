@@ -123,6 +123,7 @@ describe("FLT-02 draining nodes", () => {
           const retriedRead = await helpersI.nodeRead(app, retried, "node", prog.retriedNode);
           const defaultRead = await helpersI.nodeRead(app, fallback, "node", prog.defaultNode);
 
+          // guarantee: R32p
           assert.ok(isCancelledByEnding(retriedRead.outcome), JSON.stringify(retriedRead));
           assert.equal(retriedRead.facts.state, "ENDED", JSON.stringify(retriedRead.facts));
 

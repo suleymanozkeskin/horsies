@@ -143,6 +143,7 @@ async def test_dur_03_a_per_creating_run_limit_paces_forty_steps_through_a_worke
         applied = ledger.effect_times(scenario.url, 'price')
         assert set(starts) == ALL_SKUS and set(applied) == ALL_SKUS
         open_spans = [(starts[sku][0], applied[sku]) for sku in ALL_SKUS]
+        # guarantee: D20p
         assert max_overlap(open_spans) == LIMIT_MAX_OPEN, f'{max_overlap(open_spans)} price runs open at once'
         for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
             left = await app.limits.list_runs(LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)

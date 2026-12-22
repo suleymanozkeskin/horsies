@@ -164,17 +164,22 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_retried");
     match &retried_read.outcome {
-        // guarantee: G4
-        Some(outcome) => assert!(
-            is_cancelled_by_ending(outcome),
-            "{}: {retried_read:?}",
-            retried.id()
-        ),
+        Some(outcome) => {
+            // guarantee: G4
+            // guarantee: R32p
+            assert!(
+                is_cancelled_by_ending(outcome),
+                "{}: {retried_read:?}",
+                retried.id()
+            )
+        }
         None => panic!("the retried node has no outcome"),
     }
     match &retried_read.facts {
-        // guarantee: R10
-        StepFacts::Ended(ended) => assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}"),
+        StepFacts::Ended(ended) => {
+            // guarantee: R10
+            assert_eq!(ended.end, RunEndKind::Cancelled, "{ended:?}")
+        }
         other => panic!("{other}"),
     }
     let default_read = app
@@ -182,11 +187,13 @@ async fn scenario(mode: Mode) {
         .await
         .expect("node of drain_default");
     match &default_read.outcome {
-        // guarantee: R31p
-        Some(outcome) => assert!(
-            is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
-            "{default_read:?}"
-        ),
+        Some(outcome) => {
+            // guarantee: R31p
+            assert!(
+                is_lost_with_worker::<Done, NoError, horsies::NodeEndReason>(outcome),
+                "{default_read:?}"
+            )
+        }
         None => panic!("the default node has no outcome"),
     }
     match &default_read.facts {

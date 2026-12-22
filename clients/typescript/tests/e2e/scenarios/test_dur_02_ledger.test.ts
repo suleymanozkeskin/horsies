@@ -426,9 +426,9 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           }
 
           for (const body of ["compute_fee", "quote_fx", "check_limits", "stamp"]) {
-            // guarantee: D10p
             const operationKey = await invariants.checkOperationKeyStable(url, body, ENTRY);
 
+            // guarantee: D10p
             assert.ok(operationKey.length > 0, body);
           }
 
@@ -853,6 +853,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             assert.equal(state.kind, "FOUND", `inline step ${String(number)}: ${JSON.stringify(state)}`);
 
             if (state.kind === "FOUND") {
+              // guarantee: D02p
               assert.equal(
                 state.value.queue.kind,
                 "INLINE_STEP_RUN",
@@ -874,6 +875,7 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             assert.equal(state.kind, "FOUND", `database step ${String(number)}: ${JSON.stringify(state)}`);
 
             if (state.kind === "FOUND") {
+              // guarantee: D02p
               assert.equal(
                 state.value.queue.kind,
                 "DATABASE_STEP_RUN",

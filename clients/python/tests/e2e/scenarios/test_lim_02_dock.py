@@ -190,6 +190,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
         assert await place_of(app, unloads[4]) is horsies.LimitPlace.WAITS_FOR_PLACE
         ledger.open_gate(scenario.url, dock_gate('u2'))
         await wait_until(lambda: began('unload', 'u5'), bound=STEP_BOUND, what='u5 begins when u2 ends')
+        # guarantee: G08p
         assert not await began('session', 'pd') and not await began('session', 'pg')
         await wait_starts(scenario.url, 'unload', 5, 'u2 released and u5 holds')
         assert await place_of(app, unloads[1]) is horsies.LimitPlace.PLACE_RELEASED
@@ -209,6 +210,7 @@ async def test_lim_02_wait_limits_keep_arrival_order_and_honour_deadlines_bounds
             assert unload_end == horsies.Completed(Unloaded(ref=f'u{number}')), (number, unload_end)
             unload_ends.append(unload_end)
         session_starts = ledger.start_times(scenario.url, 'session')
+        # guarantee: G08p
         assert session_starts['pd'][0] < session_starts['pg'][0], session_starts
         assert await holders(app, DOCK_NAME, horsies.LimitPlace.HOLDS_PLACE) == []
 

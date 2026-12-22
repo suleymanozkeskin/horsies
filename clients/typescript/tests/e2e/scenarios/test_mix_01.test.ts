@@ -305,6 +305,7 @@ describe("MIX-01 claims intake across three seat kinds", () => {
         };
 
         await invariants.checkEndReads(app, root, "CANCELLED", cancelledByOperator, { subject: root.id.toText() });
+        // guarantee: R32p
         assert.ok(cancelledByOperator(end), JSON.stringify(end));
         await mix.checkThreadStepEndedBetween(app, url, root, scoreRun, "score", claimId, endingAt);
         await invariants.checkEffectsOnce(url, {

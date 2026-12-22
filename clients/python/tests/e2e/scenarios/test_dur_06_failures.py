@@ -105,6 +105,7 @@ async def check_steps(
                 # guarantee: C13
                 assert isinstance(attempt.end, horsies.AttemptEndedByHorsies), (name, attempt)
                 # guarantee: R1
+                # guarantee: R16
                 assert attempt.end.code == end_code, (name, attempt)
         starts[(name, 'step')] = EXPECTED_ATTEMPTS[name]
         found = await app.step(run, number, prog.tasks[name])

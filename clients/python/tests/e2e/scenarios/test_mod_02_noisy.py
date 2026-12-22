@@ -114,6 +114,7 @@ async def test_mod_02_a_spoiled_shared_child_kills_its_neighbours_and_the_durabl
             assert len(attempts) == 2, f'{name}: {attempts}'
             assert attempts[0].worker == worker_id, f'{name}: ended on {attempts[0].worker}'
             assert isinstance(attempts[1].end, horsies.AttemptCompleted), f'{name}: {attempts[1]}'
+            # guarantee: R16
             assert end_code(attempts[0]) is code, f'{name}: first attempt ended {end_code(attempts[0])}, expected {code}'
         events = await inv.history(app, root)
         ends = [e.ended_how for e in inv.events_of(events, horsies.WakeUpEndedEvent)]

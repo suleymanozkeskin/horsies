@@ -132,12 +132,14 @@ where
     R::EndReason: Reason,
 {
     match outcome {
-        // guarantee: R08p
-        Err(WaitError::NotCompleted(failure)) => assert_eq!(
-            Reason::code(&failure.reason),
-            code,
-            "{subject}: deadline reason"
-        ),
+        Err(WaitError::NotCompleted(failure)) => {
+            // guarantee: R08p
+            assert_eq!(
+                Reason::code(&failure.reason),
+                code,
+                "{subject}: deadline reason"
+            )
+        }
         other => panic!(
             "{subject}: not NotCompleted {code}: {}",
             match other {
@@ -357,6 +359,7 @@ async fn scenario(mode: Mode) {
     let waiting = holders(&app, DOCK_NAME, LimitRole::WaitsForPlace, None).await;
     let first_two: Vec<String> = waiting[..2].iter().map(ToString::to_string).collect();
     let expected_first: Vec<String> = unload_ids[3..].iter().map(ToString::to_string).collect();
+    // guarantee: G08p
     assert_eq!(
         first_two, expected_first,
         "the waiting unloads are first, in arrival order"
@@ -378,6 +381,7 @@ async fn scenario(mode: Mode) {
         "u5 begins when u2 ends",
     )
     .await;
+    // guarantee: G08p
     assert!(!began(&url, "session", "pd").await && !began(&url, "session", "pg").await);
     open_gate(&url, &dock_gate("u3")).await;
     wait_until(

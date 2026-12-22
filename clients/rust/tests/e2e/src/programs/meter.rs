@@ -26,6 +26,7 @@ pub const TOTAL_USAGES: u32 = 20;
 pub const V1_SEGMENT_STEPS: u32 = 12;
 pub const ROLL_BELOW: u32 = 5;
 pub const GREEDY_SEGMENT_STEPS: u32 = 5;
+pub const RAISED_GREEDY_SEGMENT_STEPS: u32 = 10;
 pub const GREEDY_STEPS: u32 = 8;
 pub const DEFAULT_SEGMENT_STEPS: u32 = 1_000;
 pub const PROBE_SLEEP: Duration = Duration::from_secs(2);
@@ -324,6 +325,34 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct GreedyRaised;
+
+            #[horsies::workflow]
+            impl DurableFunction for GreedyRaised {
+                const NAME: &'static str = "dur05_greedy";
+                const VERSION: u16 = 1;
+                type Input = GreedyIn;
+                type Output = GreedyOut;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE)
+                        .max_steps_per_segment(RAISED_GREEDY_SEGMENT_STEPS)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    _value: GreedyIn,
+                ) -> Result<GreedyOut, RunStop<NoError>> {
+                    for number in 0..GREEDY_STEPS {
+                        let _ignored = ctx.record(move || number).await;
+                    }
+                    Ok(GreedyOut {
+                        steps: GREEDY_STEPS,
+                    })
+                }
+            }
+
             pub struct StepsLeftProbe;
 
             #[horsies::workflow]
@@ -361,6 +390,16 @@ macro_rules! async_program {
                     .durable_function::<MeterV1>()
                     .durable_function::<MeterV2>()
                     .durable_function::<Greedy>()
+                    .durable_function::<StepsLeftProbe>()
+            }
+
+            pub fn definitions_large() -> Definitions {
+                Definitions::new()
+                    .task::<BillUsage>()
+                    .task::<Checkpoint>()
+                    .durable_function::<MeterV1>()
+                    .durable_function::<MeterV2>()
+                    .durable_function::<GreedyRaised>()
                     .durable_function::<StepsLeftProbe>()
             }
 
@@ -597,6 +636,34 @@ pub mod shared_thread {
         }
     }
 
+    pub struct GreedyRaised;
+
+    #[horsies::workflow]
+    impl BlockingDurableFunction for GreedyRaised {
+        const NAME: &'static str = "dur05_greedy";
+        const VERSION: u16 = 1;
+        type Input = GreedyIn;
+        type Output = GreedyOut;
+        type Error = NoError;
+
+        fn spec() -> BlockingDurableFunctionSpec<Self> {
+            BlockingDurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE)
+                .max_steps_per_segment(RAISED_GREEDY_SEGMENT_STEPS)
+        }
+
+        fn run(
+            ctx: blocking::WorkflowContext,
+            _value: GreedyIn,
+        ) -> Result<GreedyOut, RunStop<NoError>> {
+            for number in 0..GREEDY_STEPS {
+                let _ignored = ctx.record(move || number);
+            }
+            Ok(GreedyOut {
+                steps: GREEDY_STEPS,
+            })
+        }
+    }
+
     pub struct StepsLeftProbe;
 
     #[horsies::workflow]
@@ -637,6 +704,16 @@ pub mod shared_thread {
             .blocking_durable_function::<StepsLeftProbe>()
     }
 
+    pub fn definitions_large() -> Definitions {
+        Definitions::new()
+            .blocking_task::<BillUsage>()
+            .blocking_task::<Checkpoint>()
+            .blocking_durable_function::<MeterV1>()
+            .blocking_durable_function::<MeterV2>()
+            .blocking_durable_function::<GreedyRaised>()
+            .blocking_durable_function::<StepsLeftProbe>()
+    }
+
     pub fn meter_v1_call(input: MeterIn) -> DurableFunctionCall<MeterIn, MeterOut, NoError> {
         MeterV1::call(input)
     }
@@ -658,6 +735,14 @@ pub fn definitions(mode: Mode) -> Definitions {
     match mode {
         Mode::SharedAsync => shared_async::definitions(),
         Mode::SharedThread => shared_thread::definitions(),
+        Mode::Isolated => panic!("DUR-05 runs on shared bodies (shared_async and shared_thread)"),
+    }
+}
+
+pub fn definitions_large(mode: Mode) -> Definitions {
+    match mode {
+        Mode::SharedAsync => shared_async::definitions_large(),
+        Mode::SharedThread => shared_thread::definitions_large(),
         Mode::Isolated => panic!("DUR-05 runs on shared bodies (shared_async and shared_thread)"),
     }
 }

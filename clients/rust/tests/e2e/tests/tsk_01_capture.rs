@@ -80,13 +80,15 @@ async fn check_attempts(
         .collect();
     for (index, attempt) in ended.iter().take(busy).enumerate() {
         match &attempt.end {
-            // guarantee: R3
-            AttemptEnd::Failed { error, .. } => assert_eq!(
-                error.code,
-                BUSY_CODE,
-                "{case} attempt {}: {attempt:?}",
-                index + 1
-            ),
+            AttemptEnd::Failed { error, .. } => {
+                // guarantee: R3
+                assert_eq!(
+                    error.code,
+                    BUSY_CODE,
+                    "{case} attempt {}: {attempt:?}",
+                    index + 1
+                )
+            }
             other => panic!("{case} attempt {}: {other:?}", index + 1),
         }
     }
@@ -332,13 +334,15 @@ async fn scenario(mode: Mode) {
     }
     let held_end = app.wait(&held_run, STEP_BOUND).await;
     match held_end {
-        // guarantee: E19p
-        Ok(WaitAnswer::Completed(value)) => assert_eq!(
-            value,
-            Held {
-                r#ref: "open".to_owned()
-            }
-        ),
+        Ok(WaitAnswer::Completed(value)) => {
+            // guarantee: E19p
+            assert_eq!(
+                value,
+                Held {
+                    r#ref: "open".to_owned()
+                }
+            )
+        }
         other => panic!("the hold end: {other:?}"),
     }
 

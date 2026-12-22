@@ -160,8 +160,10 @@ async fn scenario(mode: Mode) {
         .expect("the drain gate opens");
     let a_exit = wait_exit(&mut scenario, worker_a, WORKER_STOP_BOUND).await;
     match a_exit {
-        // guarantee: D55p
-        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "worker A exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: D55p
+            assert_eq!(code, CLEAN_EXIT, "worker A exit code {code}")
+        }
         other => panic!("worker A exit {other:?}"),
     }
     wait_worker_state_pid(&app, pid_a, WorkerStateCode::Stopped, "A in STOPPED").await;
@@ -179,8 +181,10 @@ async fn scenario(mode: Mode) {
         .terminate()
         .expect("the exit status of worker B");
     match b_exit {
-        // guarantee: R10
-        WorkerExit::Code(code) => assert_eq!(code, CLEAN_EXIT, "worker B exit code {code}"),
+        WorkerExit::Code(code) => {
+            // guarantee: R10
+            assert_eq!(code, CLEAN_EXIT, "worker B exit code {code}")
+        }
         other => panic!("worker B exit {other:?}"),
     }
     let _starts = horsies_e2e::flt_helpers::wait_body_starts(&url, "held", LONG_KEY, 2).await;

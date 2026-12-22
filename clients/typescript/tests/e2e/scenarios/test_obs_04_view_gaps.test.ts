@@ -274,6 +274,7 @@ test("obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_diff
       }
 
       // guarantee: E04p
+      // guarantee: D31p
       assert.ok(
         detailText.includes("step 2") && detailText.includes("ver02_assess") && detailText.includes("ver02_review"),
         detailText,

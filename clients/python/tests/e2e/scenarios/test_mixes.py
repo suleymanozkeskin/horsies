@@ -224,6 +224,7 @@ async def check_thread_step_ended_between(
     )
     outcome = await app.wait(thread_run, max_wait=timedelta(0))
     assert isinstance(outcome, horsies.NotCompleted) and isinstance(outcome.reason, horsies.Cancelled), outcome
+    # guarantee: R32p
     assert outcome.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, outcome
 
 

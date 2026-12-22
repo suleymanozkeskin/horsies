@@ -85,7 +85,6 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
               // R3 stops in front of intake: its step is a task run that waits on the paused intake queue.
               const paused = await app.queues.pause(INTAKE_QUEUE_NAME, { reason: "hold R3 in front of intake" });
 
-              // guarantee: D31p
               assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
               runs.set(R3, await helpersH.startWorkflow(app, first.claimFlow, { claimId: R3 }));
               await helpersH.waitSuspendedIn(app, helpersH.must(runs.get(R3), `missing ${R3}`), "TASK", {
@@ -154,7 +153,9 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                   { what: `${claim} quarantined by build 2` },
                 );
 
+                // guarantee: D31p
                 assert.equal(quarantine.reason, "JOURNAL_MISMATCH", JSON.stringify(quarantine));
+                // guarantee: D31p
                 assert.ok(quarantine.detail.includes("step 2"), JSON.stringify(quarantine));
                 quarantines.set(claim, quarantine);
               }
@@ -332,6 +333,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
                 const events = await invariants.history(app, run);
                 const held = invariants.eventsOf(events, "WORKFLOW_RUN_QUARANTINED_EVENT");
 
+                // guarantee: G21
                 assert.equal(held.length, 1, `${claim}: ${JSON.stringify(held)}`);
                 const onlyHeld = helpersH.must(held[0], `missing quarantine event of ${claim}`);
 
@@ -347,6 +349,7 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
 
                 const causes = await invariants.stateCauses(app, run);
 
+                // guarantee: G21
                 assert.equal(causes.filter((cause) => cause === "UNBLOCKED_BY_OPERATOR").length, 1, `${claim}: ${JSON.stringify(causes)}`);
                 await invariants.checkSignalsOnce(
                   app,
@@ -615,6 +618,7 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
           });
 
           assert.equal(held.reason, "WORKFLOW_CODE_RAISED", JSON.stringify(held));
+          // guarantee: D38p
           assert.ok(held.detail.toLowerCase().includes("another context call"), held.detail);
           await cancelQuarantined(app, concurrent, "scenario end concurrent");
           await invariants.checkNoStuckRun(app);
@@ -635,7 +639,6 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
             what: "the swallowed suspend quarantined the run",
           });
 
-          // guarantee: D38p
           assert.equal(swallowHeld.reason, "DURABLE_SUSPEND_SWALLOWED", JSON.stringify(swallowHeld));
           await cancelQuarantined(app, swallow, "scenario end swallow");
           await invariants.checkNoStuckRun(app);
@@ -729,6 +732,8 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
             },
             { bound: harness.STEP_BOUND, what: "the cancelled run ENDING while its inline step runs" },
           );
+          // guarantee: R19p
+          // guarantee: D66p
           assert.deepEqual(await ledger.bodyStarts(url, "ending_hook"), [], "the run end hook started while the run was ending");
           await ledger.openGate(url, endingPoison.GATE);
 
@@ -780,6 +785,7 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
             { bound: harness.STEP_BOUND, what: "the run end hook after the final end" },
           );
 
+          // guarantee: D66p
           assert.deepEqual(starts.map((start) => start.key), [endingPoison.LABEL], JSON.stringify(starts));
           await harness.waitUntil(
             async () => {

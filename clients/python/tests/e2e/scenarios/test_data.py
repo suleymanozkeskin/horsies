@@ -296,6 +296,7 @@ async def test_dat_01_records_cross_every_edge_unchanged_and_a_value_over_the_li
         blob_started = await app.start(prog.blob_relay, BlobIn(blob=NEAR_LIMIT_BLOB))
         assert isinstance(blob_started, horsies.Started), blob_started
         blob_end = await app.wait(blob_started.run, max_wait=RUN_BOUND)
+        # guarantee: W9
         assert isinstance(blob_end, horsies.Completed), f'a value {NEAR_LIMIT_MARGIN_BYTES} bytes under the limit: {type(blob_end)}'
         assert blob_end.value.blob == NEAR_LIMIT_BLOB, (len(blob_end.value.blob), len(NEAR_LIMIT_BLOB))
         assert isinstance(blob_end.value, BlobOut)

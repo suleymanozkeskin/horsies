@@ -335,6 +335,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     const run = waiting[index];
     const wanted: H.TaskRunId = index === 0 ? u4.id : u5.id;
 
+    // guarantee: G08p
     assert.ok(run !== undefined && invariants.isSameId(run, wanted), `the waiting unloads are first, in arrival order: ${JSON.stringify(waiting)}`);
   }
 
@@ -358,6 +359,7 @@ async function runDock(app: H.Horsies, prog: Program, url: string): Promise<void
     bound: STEP_BOUND,
     what: "u5 begins when u2 ends",
   });
+  // guarantee: G08p
   assert.equal(await began("session", "pd"), false);
   assert.equal(await began("session", "pg"), false);
   await waitStarts(url, "unload", 5, "u2 released and u5 holds");

@@ -235,9 +235,11 @@ async fn scenario(plan: Plan) {
     // outcome_everywhere: the root, each order, and o3's child graph.
     let report = expected_report();
     match end {
-        // guarantee: RR1
-        // guarantee: W8
-        Ok(actual) => assert_eq!(actual, report, "fulfil_batch end"),
+        Ok(actual) => {
+            // guarantee: RR1
+            // guarantee: W8
+            assert_eq!(actual, report, "fulfil_batch end")
+        }
         Err(failure) => panic!("fulfil_batch end: {failure}"),
     }
     invariants::check_workflow_end(&app, &root, RunEndKind::Completed, &completed_text(&report))
@@ -284,7 +286,6 @@ async fn scenario(plan: Plan) {
         .step(&root, "order_o3", program::fulfil_order_definition())
         .await
         .expect("the o3 node");
-    // guarantee: D26p
     // guarantee: D62p
     assert!(
         matches!(

@@ -72,8 +72,10 @@ async fn signal_quote(app: &Client, run: &SellerRef, item: &str) -> Signaled<Off
 
 fn expect_replied(answer: ReplyWaitAnswer<Offer>, item: &str) {
     match answer {
-        // guarantee: R14p
-        ReplyWaitAnswer::Replied(offer) => assert_eq!(offer, offer_for(item)),
+        ReplyWaitAnswer::Replied(offer) => {
+            // guarantee: R14p
+            assert_eq!(offer, offer_for(item))
+        }
         other => panic!("expected Replied for {item}, got {other:?}"),
     }
 }
@@ -213,11 +215,13 @@ async fn scenario(mode: Mode) {
         )
         .await;
     match refused {
-        // guarantee: P8-6
-        SignalOutcome::NotSignaled(reason) => assert!(
-            matches!(reason, horsies::SignalReason::SignalBufferFull(_)),
-            "{reason:?}"
-        ),
+        SignalOutcome::NotSignaled(reason) => {
+            // guarantee: P8-6
+            assert!(
+                matches!(reason, horsies::SignalReason::SignalBufferFull(_)),
+                "{reason:?}"
+            )
+        }
         other => panic!("third Quote: {other:?}"),
     }
     let oversized_item = "x".repeat(

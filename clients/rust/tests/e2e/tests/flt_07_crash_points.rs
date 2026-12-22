@@ -240,7 +240,6 @@ async fn check_starts_after_crash_without_dbstep(
                 .iter()
                 .filter(|number| attempts.contains(number))
                 .count();
-            // guarantee: O09p
             assert_eq!(
                 found - count,
                 explained,

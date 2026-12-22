@@ -312,8 +312,10 @@ async fn scenario(mode: Mode) {
     let end = wait_for_end(&app, &run, RECOVERY_BOUND).await;
     let expected = expected_posted();
     match end {
-        // guarantee: O06p
-        Ok(actual) => assert_eq!(actual, expected, "post_ledger end"),
+        Ok(actual) => {
+            // guarantee: O06p
+            assert_eq!(actual, expected, "post_ledger end")
+        }
         Err(failure) => panic!("post_ledger end: {failure}"),
     }
     invariants::check_workflow_end(
@@ -387,6 +389,7 @@ async fn scenario(mode: Mode) {
     }
     for name in inline_names {
         let state = step_task_state(&app, name, task_ids[name].clone()).await;
+        // guarantee: D02p
         assert_eq!(
             state.queue,
             TaskRunQueue::InlineStepRun,
@@ -399,6 +402,7 @@ async fn scenario(mode: Mode) {
     }
     for name in db_names {
         let state = step_task_state(&app, name, task_ids[name].clone()).await;
+        // guarantee: D02p
         assert_eq!(
             state.queue,
             TaskRunQueue::DatabaseStepRun,
@@ -506,8 +510,8 @@ async fn scenario(mode: Mode) {
         invariants::check_tokens_grow(&url, body, &[]).await;
     }
     for body in ["compute_fee", "quote_fx", "check_limits", "stamp"] {
-        // guarantee: D10p
         let operation_key = invariants::check_operation_key_stable(&url, body, ENTRY).await;
+        // guarantee: D10p
         assert!(!operation_key.is_empty(), "{body}: empty operation key");
     }
 

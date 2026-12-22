@@ -118,8 +118,10 @@ async fn check_node_skipped(
 ) {
     let state = node_ok(app, run, node, definition).await;
     match &state.outcome {
-        // guarantee: G1
-        Some(outcome) => assert!(is_skipped(outcome), "{node}: {outcome:?}"),
+        Some(outcome) => {
+            // guarantee: G1
+            assert!(is_skipped(outcome), "{node}: {outcome:?}")
+        }
         None => panic!("{node}: no outcome"),
     }
     // guarantee: G2
@@ -153,19 +155,23 @@ async fn scenario(mode: Mode) {
     assert!(is_end_join_not_met(&late_end), "{late_end:?}");
     let blocker = node_ok(&app, &late_run, "blocker", program::blocker_definition()).await;
     match blocker.outcome {
-        // guarantee: C11
-        Some(Ok(NodeOut { node })) => assert_eq!(node, "blocker"),
+        Some(Ok(NodeOut { node })) => {
+            // guarantee: C11
+            assert_eq!(node, "blocker")
+        }
         other => panic!("blocker: {other:?}"),
     }
     let late = node_ok(&app, &late_run, "late", program::late_definition()).await;
     match &late.outcome {
-        // guarantee: C13
-        Some(Err(StepError::NotCompleted(not_completed))) => assert_eq!(
-            not_completed.reason.code().text(),
-            "DEADLINE_PASSED_BEFORE_ATTEMPT",
-            "{:?}",
-            not_completed.reason
-        ),
+        Some(Err(StepError::NotCompleted(not_completed))) => {
+            // guarantee: C13
+            assert_eq!(
+                not_completed.reason.code().text(),
+                "DEADLINE_PASSED_BEFORE_ATTEMPT",
+                "{:?}",
+                not_completed.reason
+            )
+        }
         other => panic!("late: {other:?}"),
     }
     match &late.facts {
@@ -238,11 +244,14 @@ async fn scenario(mode: Mode) {
         .outcome;
     match stopped {
         Some(Err(StepError::NotCompleted(not_completed))) => match &not_completed.reason {
-            NodeEndReason::Cancelled(cancelled) => assert_eq!(
-                cancelled.code.text(),
-                "CANCELLED_BY_WORKFLOW_ENDING",
-                "{cancelled:?}"
-            ),
+            NodeEndReason::Cancelled(cancelled) => {
+                // guarantee: R32p
+                assert_eq!(
+                    cancelled.code.text(),
+                    "CANCELLED_BY_WORKFLOW_ENDING",
+                    "{cancelled:?}"
+                )
+            }
             other => panic!("p3 stop reason: {other:?}"),
         },
         other => panic!("p3 outcome: {other:?}"),

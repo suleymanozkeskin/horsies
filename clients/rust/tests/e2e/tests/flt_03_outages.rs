@@ -285,11 +285,13 @@ async fn scenario(mode: Mode) {
         .terminate()
         .expect("the exit status of the stopped worker");
     match exit {
-        // guarantee: W8
-        WorkerExit::Code(code) => assert_eq!(
-            code, SELF_STOPPED_BY_LIVENESS_EXIT,
-            "worker exit code {code}"
-        ),
+        WorkerExit::Code(code) => {
+            // guarantee: W8
+            assert_eq!(
+                code, SELF_STOPPED_BY_LIVENESS_EXIT,
+                "worker exit code {code}"
+            )
+        }
         other => panic!("worker exit {other:?}, expected code {SELF_STOPPED_BY_LIVENESS_EXIT}"),
     }
     let elapsed = began.elapsed();

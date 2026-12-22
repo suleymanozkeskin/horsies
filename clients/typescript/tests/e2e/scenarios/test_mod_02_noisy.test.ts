@@ -168,6 +168,7 @@ describe("MOD-02 noisy neighbours", () => {
 
           assert.ok(invariants.isSameId(firstAttempt.worker, workerId), `${name}: ended on ${firstAttempt.worker.toText()}`);
           assert.equal(secondAttempt.end.kind, "ATTEMPT_COMPLETED", `${name}: ${JSON.stringify(secondAttempt)}`);
+          // guarantee: R16
           assert.equal(
             endCode(firstAttempt),
             code,

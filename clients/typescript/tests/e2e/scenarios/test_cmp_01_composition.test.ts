@@ -177,7 +177,6 @@ describe("CMP-01 a graph of durable orders packing through child graphs survives
           const killedWorker = await helpersH.liveWorkerId(app, first.pid);
           const started = await harness.whenRangeOpen(() => app.start(prog.fulfilBatch, BATCH));
 
-          // guarantee: D26p
           assert.equal(started.kind, "STARTED", JSON.stringify(started));
 
           if (started.kind !== "STARTED") {

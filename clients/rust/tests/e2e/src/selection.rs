@@ -52,6 +52,8 @@ pub enum Program {
     Digest,
     /// DUR-05: a meter rolls into a new segment on version 2.
     Meter,
+    /// DUR-05: the greedy run with a raised segment limit.
+    MeterLarge,
     /// DUR-02: ledger posting through inline and database steps.
     LedgerPosting,
     /// SIG-03: expense approval graph with signal-wait nodes.
@@ -150,6 +152,14 @@ pub enum Program {
     Loans,
     /// VER-02: claims.
     ClaimFlow,
+    /// VER-02: body guards.
+    BodyGuards,
+    /// VER-02: ending poison.
+    EndingPoison,
+    /// REF-01: deployment refusals with a subset worker.
+    DeployRefusalsSubset,
+    /// REF-01: deployment refusals with a conflicting worker.
+    DeployRefusalsConflict,
     /// VER-03: pricing.
     Pricing,
     /// VER-04: reports.
@@ -168,6 +178,16 @@ pub enum Program {
     Checkout,
     /// QUE-01: shared infrastructure queues.
     Queues,
+    /// QUE-01: queue wakes on a capped queue.
+    QueueWakes,
+    /// OBS-01: JSON worker log lines.
+    ObservedLogs,
+    /// OBS-01: the worker metrics endpoint.
+    ObservedMetrics,
+    /// OBS-02: the app database identity checks.
+    AppDatabaseIdentity,
+    /// RET-01: retention under a live worker.
+    Retention,
     /// SCH-01: back office schedules.
     BackOffice,
     /// SCH-02: schedule operations.
@@ -212,6 +232,7 @@ impl Program {
             Program::OrgChart => "org_chart",
             Program::Digest => "digest",
             Program::Meter => "dur05_meter",
+            Program::MeterLarge => "dur05_meter_large",
             Program::LedgerPosting => "ledger_posting",
             Program::Approvals => "approvals",
             Program::Quotes => "quotes",
@@ -261,6 +282,10 @@ impl Program {
             Program::ObservedFulfilment => "observed_fulfilment",
             Program::Loans => "loans",
             Program::ClaimFlow => "claim_flow",
+            Program::BodyGuards => "body_guards",
+            Program::EndingPoison => "ending_poison",
+            Program::DeployRefusalsSubset => "deploy_refusals_subset",
+            Program::DeployRefusalsConflict => "deploy_refusals_conflict",
             Program::Pricing => "pricing",
             Program::MonthlyReport => "monthly_report",
             Program::Claims => "claims",
@@ -270,6 +295,11 @@ impl Program {
             Program::Dock => "dock",
             Program::Checkout => "checkout",
             Program::Queues => "queues",
+            Program::QueueWakes => "queue_wakes",
+            Program::ObservedLogs => "observed_logs",
+            Program::ObservedMetrics => "observed_metrics",
+            Program::AppDatabaseIdentity => "app_database_identity",
+            Program::Retention => "retention",
             Program::BackOffice => "back_office",
             Program::SchedOps => "sched_ops",
             Program::Capture => "capture",
@@ -304,6 +334,7 @@ impl Program {
             "org_chart" => Ok(Program::OrgChart),
             "digest" => Ok(Program::Digest),
             "dur05_meter" => Ok(Program::Meter),
+            "dur05_meter_large" => Ok(Program::MeterLarge),
             "ledger_posting" => Ok(Program::LedgerPosting),
             "approvals" => Ok(Program::Approvals),
             "quotes" => Ok(Program::Quotes),
@@ -353,6 +384,10 @@ impl Program {
             "observed_fulfilment" => Ok(Program::ObservedFulfilment),
             "loans" => Ok(Program::Loans),
             "claim_flow" => Ok(Program::ClaimFlow),
+            "body_guards" => Ok(Program::BodyGuards),
+            "ending_poison" => Ok(Program::EndingPoison),
+            "deploy_refusals_subset" => Ok(Program::DeployRefusalsSubset),
+            "deploy_refusals_conflict" => Ok(Program::DeployRefusalsConflict),
             "pricing" => Ok(Program::Pricing),
             "monthly_report" => Ok(Program::MonthlyReport),
             "claims" => Ok(Program::Claims),
@@ -362,6 +397,11 @@ impl Program {
             "dock" => Ok(Program::Dock),
             "checkout" => Ok(Program::Checkout),
             "queues" => Ok(Program::Queues),
+            "queue_wakes" => Ok(Program::QueueWakes),
+            "observed_logs" => Ok(Program::ObservedLogs),
+            "observed_metrics" => Ok(Program::ObservedMetrics),
+            "app_database_identity" => Ok(Program::AppDatabaseIdentity),
+            "retention" => Ok(Program::Retention),
             "back_office" => Ok(Program::BackOffice),
             "sched_ops" => Ok(Program::SchedOps),
             "capture" => Ok(Program::Capture),

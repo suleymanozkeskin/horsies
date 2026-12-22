@@ -23,6 +23,7 @@ pub const MANAGER_APPROVAL: Signal<ManagerApproval, Infallible> =
     Signal::new("sig03_manager_approval", 2);
 pub const FINANCE_APPROVAL: Signal<FinanceApproval, Infallible> =
     Signal::new("sig03_finance_approval", 1);
+pub const RACE_SIGNAL: Signal<RaceSignal, Infallible> = Signal::new("sig03_race_signal", 1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagerApproval {
@@ -53,6 +54,22 @@ pub struct AuditIn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Audited {
     pub expense_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceSignal {
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceIn {
+    pub label: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceDone {
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -167,6 +184,56 @@ macro_rules! async_program {
                 spec = TaskSpec::new($execution, BODY_TIMEOUT),
             );
 
+            async_effect_task!(
+                RaceObserve,
+                name = "sig03_race_observe",
+                input = RaceDone,
+                output = RaceDone,
+                body = "race_observe",
+                key = |input: &RaceDone| input.label.clone(),
+                result = |input: RaceDone| input,
+                gate = None,
+                spec = TaskSpec::new($execution, BODY_TIMEOUT),
+            );
+
+            pub struct SignalRace;
+
+            #[horsies::workflow]
+            impl Graph for SignalRace {
+                const NAME: &'static str = "sig03_signal_race";
+                const VERSION: u16 = 1;
+                type Input = RaceIn;
+                type Output = RaceDone;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new(
+                        $execution,
+                        WORKFLOW_DEADLINE,
+                        RaceIn {
+                            label: "check".to_owned(),
+                            timeout_ms: 1000,
+                        },
+                    )
+                    .signal(RACE_SIGNAL)
+                }
+
+                fn build(g: &mut GraphBuilder, value: RaceIn) -> GraphEnd<RaceDone> {
+                    let wait = g.signal_wait(
+                        "wait",
+                        RACE_SIGNAL.arrival_matching(&value.label),
+                        Duration::from_millis(value.timeout_ms),
+                    );
+                    let observe = g.task_after(
+                        "observe",
+                        RaceObserve::call(RaceDone {
+                            label: value.label.clone(),
+                        }),
+                        AllOf::new().ended(&wait),
+                    );
+                    g.end(&observe, AllOf::new().completed(&observe))
+                }
+            }
+
             pub struct ExpenseApproval;
 
             #[horsies::workflow]
@@ -245,11 +312,17 @@ macro_rules! async_program {
                     .task::<Pay>()
                     .task::<Book>()
                     .task::<Audit>()
+                    .task::<RaceObserve>()
                     .graph::<ExpenseApproval>()
+                    .graph::<SignalRace>()
             }
 
             pub fn expense_call(value: Expense) -> GraphCall<Expense, Payment> {
                 ExpenseApproval::call(value)
+            }
+
+            pub fn race_call(value: RaceIn) -> GraphCall<RaceIn, RaceDone> {
+                SignalRace::call(value)
             }
         }
     };
@@ -284,6 +357,19 @@ pub fn expense_call(mode: Mode, input: Expense) -> GraphCall<Expense, Payment> {
 }
 
 pub type ExpenseRef = horsies::GraphRunRef<Expense, Payment>;
+pub type RaceRef = horsies::GraphRunRef<RaceIn, RaceDone>;
+
+pub fn signal_race_definition() -> horsies::DefinitionRef<RaceRef> {
+    isolated::SignalRace::definition()
+}
+
+pub fn race_call(mode: Mode, input: RaceIn) -> GraphCall<RaceIn, RaceDone> {
+    match mode {
+        Mode::Isolated => isolated::race_call(input),
+        Mode::SharedAsync => shared_async::race_call(input),
+        Mode::SharedThread => panic!("SIG-03 runs on isolated and shared_async seats"),
+    }
+}
 
 pub fn expense_ref(id: horsies::WorkflowRunId) -> ExpenseRef {
     isolated::ExpenseApproval::ref_of(id)

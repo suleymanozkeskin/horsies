@@ -127,6 +127,7 @@ describe("CMP-09 runs that runs make and never wait for survive a kill and a rep
           // exists.
           const steps = await invariants.steps(app, root);
 
+          // guarantee: D02p
           assert.deepEqual(
             steps.map((step) => [step.number, step.kind]),
             [

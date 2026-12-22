@@ -91,6 +91,7 @@ async def test_flt_02_a_cancelled_graph_with_a_draining_node_that_loses_its_work
         retried_read = await node_read(app, retried, 'node', prog.retried_node)
         default_read = await node_read(app, default, 'node', prog.default_node)
         # guarantee: R31p
+        # guarantee: R32p
         assert is_cancelled_by_ending(retried_read.outcome), retried_read
         assert isinstance(retried_read.facts, horsies.StepEnded) and retried_read.facts.end is horsies.RunEndKind.CANCELLED
         assert is_lost_with_worker(default_read.outcome), default_read

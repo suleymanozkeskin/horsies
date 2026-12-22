@@ -68,13 +68,15 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
         }
     };
     match &attempt.end {
-        // guarantee: R10
-        AttemptEnd::EndedByHorsies { code, .. } => assert_eq!(
-            *code,
-            horsies::AttemptEndCode::BuiltIn(expected),
-            "{}: ended {code}, expected {expected}",
-            key.1
-        ),
+        AttemptEnd::EndedByHorsies { code, .. } => {
+            // guarantee: R10
+            assert_eq!(
+                *code,
+                horsies::AttemptEndCode::BuiltIn(expected),
+                "{}: ended {code}, expected {expected}",
+                key.1
+            )
+        }
         other => panic!("{}: {other:?}", key.1),
     }
     // guarantee: X1
@@ -97,11 +99,13 @@ fn check_first_attempt_end(mode: Mode, key: &BodyKey, attempt: &AttemptEnded, wo
 
 fn check_lost_wake_up_codes(mode: Mode, codes: &[WakeUpEndCode], subject: &str) {
     match mode {
-        // guarantee: R15
-        Mode::Isolated => assert!(
-            codes.is_empty(),
-            "{subject}: an isolated wake-up was lost: {codes:?}"
-        ),
+        Mode::Isolated => {
+            // guarantee: R15
+            assert!(
+                codes.is_empty(),
+                "{subject}: an isolated wake-up was lost: {codes:?}"
+            )
+        }
         Mode::SharedAsync | Mode::SharedThread => assert!(
             codes
                 .iter()

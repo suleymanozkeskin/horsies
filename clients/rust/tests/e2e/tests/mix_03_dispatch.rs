@@ -176,8 +176,10 @@ async fn check_completed_dispatch(
         .expect("node order");
     let node_number = node.facts.number();
     match node.outcome {
-        // guarantee: X7
-        Some(Ok(value)) => assert_eq!(value, shipment),
+        Some(Ok(value)) => {
+            // guarantee: X7
+            assert_eq!(value, shipment)
+        }
         Some(Err(other)) => panic!("node order outcome: {other:?}"),
         None => panic!("node order has no outcome"),
     }
