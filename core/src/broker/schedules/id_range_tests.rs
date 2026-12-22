@@ -1,10 +1,11 @@
 //! Live PostgreSQL tests of a fire time whose id range does not take its run.
 //!
 //! The id of a run holds its fire time, so a run is written into the id range
-//! of the day of its fire time. A fire time of a day that is over is refused
-//! with `ID_RANGE_CLOSED`, by the scheduler and by a fire by hand, and the
-//! schedule goes on with its newer fire times. Only a fire time whose range is
-//! not open yet waits for it.
+//! of the day of its fire time. A fire time of a day that is over gets this range
+//! back, by the scheduler and by a fire by hand: a closed range opens again, and a
+//! missing one is made. A range that retention purges stays as it is: the fire
+//! time is refused with `ID_RANGE_CLOSED`, and the schedule goes on with its newer
+//! fire times. Only a fire time whose range is not open yet waits for it.
 
 #![deny(
     clippy::too_many_lines,
@@ -177,12 +178,45 @@ async fn refused_fire_events(fx: &TaskSendFixture) -> i64 {
 }
 
 #[tokio::test]
-async fn a_missed_fire_time_of_a_closed_day_is_refused_and_the_newer_fire_time_fires() {
+async fn a_missed_fire_time_of_a_closed_day_opens_the_day_again_and_fires() {
     let fx = TaskSendFixture::new().await;
     at_noon(&fx).await;
     let (schedule, first) = daily(&fx, "closed.day", fx.period_14d_class, 2).await;
     let _now = fx.advance_clock(2 * DAY + MINUTE).await;
     maintain_partitions(&fx).await;
+
+    let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
+
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
+    assert_eq!(times, vec![Some(first), Some(first + days(1))], "{slots:?}");
+    assert_eq!((next_fire_at, has_more_due), (first + days(2), false));
+    assert!(refusal_rows(&fx, schedule).await.is_empty());
+}
+
+/// Retention began to purge the range that holds `at`: the run of a fire time in
+/// it can be gone.
+async fn purge_began(fx: &TaskSendFixture, at: DateTime<Utc>) {
+    let marked = sql::query(
+        "UPDATE horsies.horsies_partition_ranges SET purged_at = horsies.horsies_now() \
+         WHERE retention_class_id = $1 AND horsies.horsies_uuid_time(lower_id) <= $2 \
+           AND horsies.horsies_uuid_time(upper_id) > $2 AND state = 2",
+    )
+    .bind(fx.period_14d_class)
+    .bind(at)
+    .execute(&fx.pool)
+    .await
+    .expect("mark the range of the day");
+    assert_eq!(marked.rows_affected(), 1);
+}
+
+#[tokio::test]
+async fn a_missed_fire_time_of_a_purged_day_is_refused_and_the_newer_fire_time_fires() {
+    let fx = TaskSendFixture::new().await;
+    at_noon(&fx).await;
+    let (schedule, first) = daily(&fx, "closed.day", fx.period_14d_class, 2).await;
+    let _now = fx.advance_clock(2 * DAY + MINUTE).await;
+    maintain_partitions(&fx).await;
+    purge_began(&fx, first).await;
 
     let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
 
@@ -238,7 +272,7 @@ async fn make_the_range_of_today(fx: &TaskSendFixture) {
 /// All workers stopped for five days, and no id range was made for the days
 /// between.
 #[tokio::test]
-async fn a_missed_fire_time_of_a_day_that_never_got_a_range_is_refused_and_the_newer_one_fires() {
+async fn a_missed_fire_time_of_a_day_that_never_got_a_range_gets_one_and_fires() {
     let fx = TaskSendFixture::new().await;
     at_noon(&fx).await;
     let (schedule, first) = daily(&fx, "stopped.days", fx.period_14d_class, 2).await;
@@ -247,25 +281,18 @@ async fn a_missed_fire_time_of_a_day_that_never_got_a_range_is_refused_and_the_n
 
     let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
 
-    let [yesterday, today] = slots.as_slice() else {
-        panic!("expected the two newest missed fire times, got {slots:?}")
-    };
-    let skipped = 3;
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
     assert_eq!(
-        refused_as_closed(yesterday),
-        Some((first + days(3), skipped)),
-        "{slots:?}"
+        times,
+        vec![Some(first + days(3)), Some(first + days(4))],
+        "the two newest missed fire times: {slots:?}"
     );
-    assert_eq!(fired_at(today), Some(first + days(4)), "{slots:?}");
     assert_eq!((next_fire_at, has_more_due), (first + days(5), false));
-    assert_eq!(
-        refusal_rows(&fx, schedule).await,
-        vec![(first + days(3), 1, skipped)]
-    );
+    assert!(refusal_rows(&fx, schedule).await.is_empty());
 }
 
 #[tokio::test]
-async fn a_daily_schedule_that_is_resumed_after_its_fire_day_ended_fires_on_the_next_day() {
+async fn a_daily_schedule_that_is_resumed_after_its_fire_day_ended_fires_the_missed_time() {
     let fx = TaskSendFixture::new().await;
     at_noon(&fx).await;
     let (schedule, first) = daily(&fx, "paused.day", fx.period_14d_class, 1).await;
@@ -289,10 +316,8 @@ async fn a_daily_schedule_that_is_resumed_after_its_fire_day_ended_fires_on_the_
         .expect("resume");
 
     let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
-    let [missed] = slots.as_slice() else {
-        panic!("expected the one fire time of the pause, got {slots:?}")
-    };
-    assert_eq!(refused_as_closed(missed), Some((first, 0)), "{slots:?}");
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
+    assert_eq!(times, vec![Some(first)], "the one fire time of the pause");
     assert_eq!((next_fire_at, has_more_due), (first + days(1), false));
 
     let _now = fx.advance_clock(11 * HOUR + MINUTE).await;
@@ -351,7 +376,7 @@ async fn a_missed_fire_time_of_yesterday_waits_when_the_range_of_today_will_hold
 }
 
 #[tokio::test]
-async fn a_deferred_fire_whose_day_ends_with_no_range_is_refused_and_the_next_one_fires() {
+async fn a_deferred_fire_whose_day_ends_with_no_range_gets_one_and_fires() {
     let fx = TaskSendFixture::new().await;
     at_noon(&fx).await;
     let (schedule, first) = daily(&fx, "deferred.day", fx.period_14d_class, 1).await;
@@ -371,15 +396,8 @@ async fn a_deferred_fire_whose_day_ends_with_no_range_is_refused_and_the_next_on
 
     let _now = fx.advance_clock(DAY).await;
     let (slots, next_fire_at, has_more_due) = fire(&fx.core, schedule).await;
-    let [day_over] = slots.as_slice() else {
-        panic!("expected the deferred fire time alone, got {slots:?}")
-    };
-    let skipped = 4;
-    assert_eq!(
-        refused_as_closed(day_over),
-        Some((deferred_at, skipped)),
-        "{slots:?}"
-    );
+    let times: Vec<_> = slots.iter().map(fired_at).collect();
+    assert_eq!(times, vec![Some(deferred_at)], "the deferred time alone");
     assert_eq!((next_fire_at, has_more_due), (deferred_at + days(1), true));
 
     fx.ensure_coverage_now().await;
@@ -513,12 +531,13 @@ async fn give_the_day_its_range(h: &GraphTestHarness, range: RangeOfTheDay, at: 
     }
 }
 
-/// A schedule `name` of `target` every 30 days whose one due fire time was ten
-/// days ago: its id and that fire time.
-async fn due_ten_days_ago(
+/// A schedule `name` of `target` every 30 days whose one due fire time was
+/// `days_ago` days ago: its id and that fire time.
+async fn due_days_ago(
     h: &GraphTestHarness,
     name: &str,
     target: Target,
+    days_ago: i64,
 ) -> (i32, DateTime<Utc>) {
     let request = CreateDataScheduleRequest {
         name: name.to_owned(),
@@ -542,63 +561,67 @@ async fn due_ten_days_ago(
     else {
         panic!("expected a new schedule, got {created:?}");
     };
-    let ten_days_ago = next_fire_at - days(40);
+    let due_at = next_fire_at - days(30 + days_ago);
     let moved = crate::test_support::connect(h.db.url())
         .await
         .execute(
             "UPDATE horsies.horsies_schedule_state SET next_fire_at = $2 WHERE schedule_name_id = $1",
-            &[&schedule_name_id, &ten_days_ago],
+            &[&schedule_name_id, &due_at],
         )
         .await
         .expect("make the fire time due");
     assert_eq!(moved, 1);
-    (schedule_name_id, ten_days_ago)
+    (schedule_name_id, due_at)
 }
 
-/// The answer of a fire by hand of `fire_time`, which must be a refusal.
-async fn refusal_by_hand(
+/// The answer of a fire by hand of `fire_time`.
+async fn fire_by_hand(
     h: &GraphTestHarness,
     name: &str,
     fire_time: DateTime<Utc>,
-) -> ScheduleError {
+) -> Result<FireScheduleNowOutcome, ScheduleError> {
     let request = FireScheduleNowRequest {
         name: name.to_owned(),
         fire_time: ScheduleFireTime::new(fire_time).expect("a fire time in whole microseconds"),
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "fire by hand".to_owned(),
     };
-    match fire_schedule_now(&h.pool, StatementLog::Off, None, &request).await {
-        Err(refused) => refused,
-        Ok(fired) => panic!("{name}: expected a refusal, got {fired:?}"),
-    }
+    fire_schedule_now(&h.pool, StatementLog::Off, None, &request).await
 }
 
 /// A task fire and a workflow fire, each by the scheduler and by hand, at a
 /// fire time of a day that is over: the day has a closed range, or it never
 /// got one.
 #[tokio::test]
-async fn a_fire_time_of_a_day_that_is_over_is_refused_for_both_targets_by_both_fires() {
+async fn a_fire_time_of_a_day_that_is_over_fires_for_both_targets_by_both_fires() {
     let h = harness().await;
+    // A day of its own for each fire: the run of one keeps its day open.
+    let mut day = 2;
     for (index, range) in [RangeOfTheDay::NeverMade, RangeOfTheDay::Closed]
         .into_iter()
         .enumerate()
     {
         for target in Target::BOTH {
+            day += 1;
             let name = format!("over.{index}.{target:?}");
-            let (schedule, fire_time) = due_ten_days_ago(&h, &name, target).await;
+            let (schedule, fire_time) = due_days_ago(&h, &name, target, day).await;
             give_the_day_its_range(&h, range, fire_time).await;
-            let by_hand = refusal_by_hand(&h, &name, fire_time).await;
-            assert!(
-                matches!(by_hand, ScheduleError::IdRangeClosed { fire_time: at, .. } if at == fire_time),
-                "{name}: by hand: {by_hand:?}"
-            );
             let (slots, next_fire_at, has_more_due) = fire(&h.pool, schedule).await;
-            let refused: Vec<_> = slots.iter().map(refused_as_closed).collect();
-            assert_eq!(refused, vec![Some((fire_time, 0))], "{name}: {slots:?}");
+            let times: Vec<_> = slots.iter().map(fired_at).collect();
+            assert_eq!(times, vec![Some(fire_time)], "{name}: {slots:?}");
             assert_eq!(
                 (next_fire_at, has_more_due),
                 (fire_time + days(30), false),
                 "{name}"
+            );
+            day += 1;
+            let name = format!("over.{index}.{target:?}.by.hand");
+            let (_schedule, fire_time) = due_days_ago(&h, &name, target, day).await;
+            give_the_day_its_range(&h, range, fire_time).await;
+            let by_hand = fire_by_hand(&h, &name, fire_time).await;
+            assert!(
+                matches!(by_hand, Ok(FireScheduleNowOutcome::Fired { fire_time: at, .. }) if at == fire_time),
+                "{name}: by hand: {by_hand:?}"
             );
         }
     }
@@ -612,11 +635,11 @@ async fn a_fire_by_hand_of_a_fire_time_whose_range_opens_later_says_that_it_is_n
     let h = harness().await;
     for target in Target::BOTH {
         let name = format!("ahead.{target:?}");
-        let (_schedule, ten_days_ago) = due_ten_days_ago(&h, &name, target).await;
+        let (_schedule, ten_days_ago) = due_days_ago(&h, &name, target, 10).await;
         let twenty_days_ahead = ten_days_ago + days(30);
-        let by_hand = refusal_by_hand(&h, &name, twenty_days_ahead).await;
+        let by_hand = fire_by_hand(&h, &name, twenty_days_ahead).await;
         assert!(
-            matches!(by_hand, ScheduleError::IdRangeNotOpen { fire_time, .. } if fire_time == twenty_days_ahead),
+            matches!(by_hand, Err(ScheduleError::IdRangeNotOpen { fire_time, .. }) if fire_time == twenty_days_ahead),
             "{name}: {by_hand:?}"
         );
     }
