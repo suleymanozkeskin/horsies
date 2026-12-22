@@ -28,7 +28,7 @@ fn the_child_host_writes_each_envelope_text() {
             Some(notation) => RawTaskResult::Err(task_error_of(name, notation, None)),
             None => match read_task_result_text(&vector.text) {
                 Ok(TaskResultText::Ok(raw)) => {
-                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.get().as_bytes().to_vec()))
+                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.as_bytes().to_vec()))
                 }
                 other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
             },
@@ -75,7 +75,7 @@ fn the_frame_bytes_from_blocks_equal_the_bytes_from_the_stored_text() {
             Some(notation) => RawTaskResult::Err(task_error_of(name, notation, None)),
             None => match read_task_result_text(&vector.text) {
                 Ok(TaskResultText::Ok(raw)) => {
-                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.get().as_bytes().to_vec()))
+                    RawTaskResult::Ok(ResultBlocks::from_vec(raw.as_bytes().to_vec()))
                 }
                 other => panic!("{name}: Python's ok envelope does not read: {other:?}"),
             },

@@ -22,7 +22,6 @@
 use std::time::Duration;
 
 use rand::RngExt;
-use serde_json::value::RawValue;
 
 mod stored_policy;
 
@@ -251,8 +250,9 @@ fn options_members(text: &str) -> Result<RawMembers<'_>, String> {
             "stored task_options do not parse: JSON parse failed: {refusal}"
         )),
         Ok(PythonType::Dict) => {
-            let members: RawMembers<'_> = serde_json::from_str(text)
-                .expect("a text that reads as a JSON object parses with its members kept raw");
+            let members = RawMembers::parse(text).map_err(|refusal| {
+                format!("stored task_options do not parse: JSON parse failed: {refusal}")
+            })?;
             refuse_millisecond_keys(&members)?;
             Ok(members)
         }
@@ -295,7 +295,7 @@ enum StoredInt {
     NotAnInt(NotAnInt),
 }
 
-fn stored_int(raw: Option<&RawValue>) -> StoredInt {
+fn stored_int(raw: Option<&str>) -> StoredInt {
     let Some(raw) = raw else {
         return StoredInt::Absent;
     };
@@ -312,7 +312,7 @@ fn stored_int(raw: Option<&RawValue>) -> StoredInt {
 
 /// Check the stored `timeout_micros` against the rule that wrote it (Python
 /// `_timeout_value`). An int of any size is compared with the bounds.
-fn read_timeout(raw: Option<&RawValue>) -> StoredTimeout {
+fn read_timeout(raw: Option<&str>) -> StoredTimeout {
     match stored_int(raw) {
         StoredInt::Absent => StoredTimeout::NoTimeout,
         StoredInt::NotAnInt(found) => {
@@ -335,7 +335,7 @@ fn read_timeout(raw: Option<&RawValue>) -> StoredTimeout {
 /// Check the stored `cancel_grace_micros` against the enqueue rule of a
 /// `SHARED_ASYNC` or an `ISOLATED` row (Python `shared_async_grace_error`).
 /// An int of any size is compared with the bounds.
-fn read_cancel_grace(raw: Option<&RawValue>) -> StoredCancelGrace {
+fn read_cancel_grace(raw: Option<&str>) -> StoredCancelGrace {
     match stored_int(raw) {
         StoredInt::Absent => StoredCancelGrace::NotStored,
         StoredInt::NotAnInt(found) => {
