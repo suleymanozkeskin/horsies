@@ -1,6 +1,8 @@
 //! The reads of the task run of an inline step: its live attempt while the
-//! body runs, its end values after, and what a read gives when the attempt ends
-//! while the read runs: the end, or the wait for the next attempt.
+//! body runs, and its end values after. A wait for its end sees the same
+//! states. A recorded read runs in a `READ COMMITTED` transaction: an attempt
+//! that ends between two of its reads gives the end, or the wait for the next
+//! attempt.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,10 +30,11 @@ use crate::broker::history_reads::{
     assert_reads_as_on_the_pool, detail_in_a_transaction, read_stored_task_run_state_in_tx,
     read_task_run_attempts, read_task_run_detail, END_READ, INLINE_ATTEMPT_STATEMENT,
 };
-use crate::catalog::RunEndKind;
+use crate::broker::task_waits::{wait_task_run_end, TaskWaitOptions, TaskWaitOutcome};
+use crate::catalog::{RunEndKind, TaskRunStateCode};
 use crate::core::history::reads::{
-    DecodedValue, TaskAttemptEntryStatus, TaskAttemptsRead, TaskReadOutcome, TaskRunDetail,
-    TaskRunLifecycleState,
+    DecodedValue, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead, TaskReadOutcome,
+    TaskRunDetail, TaskRunLifecycleState,
 };
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::step_gate::{with_step_gate, SessionIndex, StepGate};
@@ -44,6 +47,7 @@ use crate::workflow_engine::change_waiters::TaskRunLocation;
 struct SeenByBody {
     detail: Option<TaskRunDetail>,
     attempts: Option<TaskAttemptsRead>,
+    waited: Option<TaskWaitOutcome>,
     worker_id: Option<i32>,
 }
 
@@ -72,6 +76,19 @@ async fn attempts_of(pool: &Arc<CorePool>, run: Uuid) -> TaskAttemptsRead {
         TaskReadOutcome::Found(attempts) => attempts,
         TaskReadOutcome::Absent { reason, .. } => panic!("the task run is absent: {reason}"),
     }
+}
+
+/// A wait of zero for the end of `run`, a run of the task `expected` or of any
+/// task: it reads once.
+async fn wait_once(pool: &CorePool, run: Uuid, expected: Option<&str>) -> TaskWaitOutcome {
+    let options = TaskWaitOptions {
+        timeout: Some(Duration::ZERO),
+        expected_task_name: expected.map(str::to_owned),
+        ..TaskWaitOptions::default()
+    };
+    wait_task_run_end(pool, None, StatementLog::Off, run, &options, None)
+        .await
+        .expect("the wait reads")
 }
 
 /// Runs one wake-up of a durable run whose body runs the inline step
@@ -114,9 +131,11 @@ async fn run_inline_step(
                             async move {
                                 let detail = detail_of(&pool, facts.step_task_run_id).await;
                                 let attempts = attempts_of(&pool, facts.step_task_run_id).await;
+                                let waited = wait_once(&pool, facts.step_task_run_id, None).await;
                                 let mut seen = seen.lock().expect("the lock");
                                 seen.detail = Some(detail);
                                 seen.attempts = Some(attempts);
+                                seen.waited = Some(waited);
                                 seen.worker_id = Some(facts.worker_id);
                                 *task.lock().expect("the lock") = Some(facts.step_task_run_id);
                                 result
@@ -191,6 +210,87 @@ async fn the_end_of_a_step_task_run_that_succeeded_holds_the_result_of_its_step(
     assert_eq!(
         last.status,
         TaskAttemptEntryStatus::Final(RunEndKind::Completed)
+    );
+}
+
+/// The task run of an inline step has no entry in the attempt queue. A wait for
+/// its end finds it all the same: running while the body runs, then its end.
+#[tokio::test]
+async fn a_wait_for_the_task_run_of_an_inline_step_sees_its_attempt_and_its_end() {
+    let fx = DurableFixture::new().await;
+    let (task_run, seen) = run_inline_step(&fx, Ok(b"{\"y\":49}".to_vec())).await;
+    let during = seen.lock().expect("the lock").waited.take();
+    let after = wait_once(&fx.pool, task_run, Some("work.inline")).await;
+
+    assert_eq!(
+        during,
+        Some(TaskWaitOutcome::TimedOut {
+            task_run_id: task_run,
+            last_state: TaskRunStateCode::Running,
+        })
+    );
+    let TaskWaitOutcome::Ended(end) = after else {
+        panic!("the task run ended: {after:?}");
+    };
+    assert_eq!(end.outcome, RunEndKind::Completed);
+    assert_eq!(
+        end.result,
+        Some(DecodedValue::Decoded(b"{\"y\":49}".to_vec()))
+    );
+}
+
+/// Between two attempts the step holds no live attempt, and its task run is
+/// open. A wait for it waits, a wait for a run of another task is told the
+/// task, and the id of no run in the same leaf stays absent.
+#[tokio::test]
+async fn a_wait_for_the_task_run_of_an_inline_step_between_two_attempts_finds_it_open() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let failure = InlineStepBodyError::Declared {
+        error_code: "FLAKY".to_owned(),
+        error_message: None,
+        error_data: None,
+        retryable: true,
+    };
+    let _report = turn(&fx, fails_an_inline_step_with_a_retry(failure))
+        .await
+        .expect("the wake-up runs");
+    let task_run: Uuid = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT id FROM horsies.horsies_task_runs WHERE workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the task run of the step")
+        .get(0);
+    let no_run = Uuid::from_u128(task_run.as_u128() ^ 1);
+
+    let own_task = wait_once(&fx.pool, task_run, Some("work.inline")).await;
+    let other_task = wait_once(&fx.pool, task_run, Some("work.echo")).await;
+    let absent = wait_once(&fx.pool, no_run, None).await;
+
+    assert_eq!(
+        own_task,
+        TaskWaitOutcome::TimedOut {
+            task_run_id: task_run,
+            last_state: TaskRunStateCode::Waiting,
+        }
+    );
+    assert_eq!(
+        other_task,
+        TaskWaitOutcome::OfAnotherDefinition {
+            task_run_id: task_run,
+            found_name: "work.inline".to_owned(),
+        }
+    );
+    assert_eq!(
+        absent,
+        TaskWaitOutcome::Absent {
+            task_run_id: no_run,
+            reason: TaskAbsenceReason::RunNotFoundMayStillCommit,
+        }
     );
 }
 
