@@ -160,7 +160,7 @@ async def run_fire_times_example(url: str) -> None:
 
 | Argument | Purpose |
 |---|---|
-| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318')` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
+| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, a Prometheus port (bound on localhost), OTLP traces. Off by default. |
 | `value_codec=` | A `ValueCodec` with `encode(data, context)` and `decode(data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `None` when the key was destroyed: the value reads as `ValueErased`. |
 | `app_databases=(AppDatabase('billing', url=..., relay_wake=RelayWake.listen_on_database_url()),)` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `await app.ops.install_outbox('billing')`; the live check reports `APP_DATABASE_OUTBOX_MISSING` without it. `relay_wake` is required: `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`. |
 | `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. |

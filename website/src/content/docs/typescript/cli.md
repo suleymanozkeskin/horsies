@@ -131,7 +131,7 @@ The refusal codes are in the [Errors Reference](/horsies/tasks/errors/).
 
 ## Child Processes
 
-A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command, reads its `definitions` and serves the child until the worker stops it. A child that cannot read these arguments, or finds no `definitions` or `app` in the module, writes a message and exits with 2.
+A worker starts each child process with the command of its own process, then the marker `--horsies-child`, the descriptor of the control socket and the pid of the worker. The bin reads the marker first. It imports the module of the `worker` command, reads its `definitions` and serves the child until the worker stops it. A child whose module exports no `definitions` or no `app` tells it to the worker, and `serve` is refused with `CHILD_BOOT_ATTEMPTS_EXHAUSTED` after its last try.
 
 Every line of the module runs in each child process. Build the app in the module and start nothing else there.
 

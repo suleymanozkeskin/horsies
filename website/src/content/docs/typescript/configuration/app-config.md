@@ -113,7 +113,7 @@ check passed: 1 definitions, 0 builders
 | Option | Meaning |
 |--------|---------|
 | `database` | The horsies database. Required. |
-| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. More than 0. The default is 5 seconds. |
+| `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
 | `scheduler` | Runs the scheduler in this worker. Absent: no scheduler. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
@@ -128,12 +128,12 @@ An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`
 `bad.ts`:
 
 ```ts title="bad.ts"
-import { Horsies } from "horsies";
+import { Duration, Horsies } from "horsies";
 import { definitions } from "./tasks.ts";
 
 const created = Horsies.create(definitions, {
-  database: { url: "not a url", poolSize: 0 },
-  worker: { name: "empty-worker" },
+  database: { url: "not a url" },
+  worker: { name: "my worker", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
 });
 if (created.kind === "ERR") {
   for (const problem of created.error.problems) {
@@ -143,10 +143,11 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] DATABASE_URL_MALFORMED (database): the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
+[PROBLEM] NAME_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
+[PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
-The check runs in the core, with no I/O. `horsies check` runs the same checks without an app, and also runs each graph builder on its check inputs.
+The check runs with no I/O, and one answer can hold several problems. `horsies check` runs the checks of the definitions without an app, and also runs each graph builder on its check inputs.
 
 ## Database
 

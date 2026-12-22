@@ -162,7 +162,7 @@ export async function runFireTimesExample(_url: string): Promise<void> {
 
 | Option | Purpose |
 |---|---|
-| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
+| `telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` | Logs, a Prometheus-format metrics port, OTLP traces. Off by default (text logs). |
 | `valueCodec` | An object with `encode(data, context)` and `decode(data, context)` on `Uint8Array`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `undefined` when the key was destroyed: the value reads as `VALUE_ERASED`. A throw refuses the call with `DEPLOY_ERROR` (`VALUE_CODEC_REFUSED`). |
 | `appDatabases: [{ name: "billing", url, relayWake: { kind: "LISTEN_ON_DATABASE_URL" } }]` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `app.ops.installOutbox(name)` (idempotent). `relayWake` is required: `LISTEN_ON_DATABASE_URL`, `LISTEN_ON_SESSION_URL` (with `url`) or `POLL` (with `every`). |
 | `giveUpAfter: Duration.seconds(5)` | How long a call repeats a lost write or retries a passing fault before it gives `NOT_...` or `MAYBE_...`. |
