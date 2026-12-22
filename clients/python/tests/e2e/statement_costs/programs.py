@@ -142,6 +142,7 @@ def _app() -> horsies.AsyncHorsies:
         'cost',
         isolated=horsies.IsolatedProcesses(count=1),
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS, max_drain_time=timedelta(seconds=5)),
+        workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
         shutdown_wait_limit=timedelta(seconds=10),
     )
     created = horsies.AsyncHorsies.create(
