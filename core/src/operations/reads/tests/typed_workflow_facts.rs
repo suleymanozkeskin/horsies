@@ -350,6 +350,7 @@ async fn the_record_time_of_a_step_is_on_the_clock_of_the_engine() {
         ReadSteps {
             run: run_id(id),
             expected: ExpectedDefinition::Any,
+            form: ExpectedForm::Any,
             page: PageAsked {
                 size: PageSize(10),
                 after: None,
