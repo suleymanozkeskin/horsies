@@ -29,7 +29,7 @@ Each command takes the locator of an app: `module:attribute`. The attribute is a
 
 - The current directory is put first in the import path.
 - The variable is an `AsyncHorsies` or a `Horsies`. `check` also takes a `Definitions`, with no database check.
-- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
+- A module that raises on import, or a missing module or variable, gives the line `APP_IMPORT_RAISED: <cause>` on stderr. When the module raises, its traceback stands before that line. The exit code is 5 for `check` and `installation reset`, and 6 for `worker`.
 
 ## `horsies worker`
 

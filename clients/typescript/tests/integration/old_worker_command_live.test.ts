@@ -91,7 +91,7 @@ describe("the check command: the end of the command", () => {
     });
   }, LIVE_TEST_TIMEOUT_MS);
 
-  test("a module that throws an error writes its message, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
+  test("a module that throws an error writes its stack and then its message, and the command ends with 5 (APP_IMPORT_RAISED)", async () => {
     await inFolder("check-throw-error", (directory) => {
       const modulePath = path.join(directory, "throws_error.ts");
 
@@ -100,7 +100,11 @@ describe("the check command: the end of the command", () => {
       const result = runBin(["check", modulePath], UNREACHABLE_DATABASE);
 
       assert.equal(result.status, 5, result.stderr);
-      assert.equal(result.stderr, "APP_IMPORT_RAISED: out of range\n");
+      const lines = result.stderr.split("\n");
+
+      assert.equal(lines[0], "RangeError: out of range", result.stderr);
+      assert.match(lines[1] ?? "", /^ {4}at .*throws_error\.ts:1:\d+\)?$/u);
+      assert.deepEqual(lines.slice(2), ["APP_IMPORT_RAISED: out of range", ""]);
     });
   }, LIVE_TEST_TIMEOUT_MS);
 

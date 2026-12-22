@@ -42,6 +42,8 @@ Each command reads the export of the name above, and then the `default` export. 
 | `check --live` | `app` | `no Horsies 'app' export found` | 64 |
 | `worker` | `app` | `no Horsies 'app' export found` | 2 |
 
+A module that throws when it is imported writes its stack, and then the line `APP_IMPORT_RAISED: <message>`, on stderr. The exit code is 5 for `check` and 6 for `worker`.
+
 `tasks.ts` and `app.ts` of [Getting Started](/horsies/typescript/quick-start/getting-started/) show a module with both exports.
 
 ## `horsies check`
@@ -110,7 +112,13 @@ live check passed
 horsies worker app.ts
 ```
 
-The command calls `app.serve()` on the exported `app`. The worker runs until it gets `SIGINT` or `SIGTERM`. Then it drains. The first signal stops the worker. A later signal does not end the stop again.
+The command calls `app.serve()` on the exported `app`. The worker runs until it gets `SIGINT` or `SIGTERM`. Then it drains. The first signal stops the worker. A later signal does not end the stop again. A drain request (`app.ops.drainWorker`) stops it too. After the stop the command prints one line to stdout:
+
+```text
+worker stopped (STOP_SIGNAL) at 2026-12-18T13:27:15.785000+00:00
+```
+
+The cause is `STOP_SIGNAL` or `DRAIN_REQUEST`.
 
 | Exit code | Meaning |
 |-----------|---------|

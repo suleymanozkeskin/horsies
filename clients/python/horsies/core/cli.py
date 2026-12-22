@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib
 import sys
+import traceback
 import uuid
 from pathlib import Path
 from typing import Final, assert_never, cast
@@ -155,11 +157,32 @@ def _report_live_check(res: LiveCheckOutcome, static_findings: tuple[ConfigProbl
             assert_never(res)
 
 
+_FOLDERS_OF_THE_IMPORT: Final[tuple[Path, ...]] = (Path(horsies.__file__).parent, Path(importlib.__file__).parent)
+"""The folders of horsies and of `importlib`: a frame in them before the first frame of the user is a step of the import."""
+
+
+def _is_step_of_the_import(file_name: str) -> bool:
+    return file_name.startswith('<frozen importlib') or any(Path(file_name).is_relative_to(f) for f in _FOLDERS_OF_THE_IMPORT)
+
+
+def _write_import_error(error: BaseException) -> None:
+    """Writes the traceback of `error` from the first frame of the code of the user, then `APP_IMPORT_RAISED: <text>`.
+
+    An error with no place in the code of the user (the module or the variable of the locator does not exist) has only
+    the line. Effects: stderr only."""
+    first = error.__traceback__
+    while first is not None and _is_step_of_the_import(first.tb_frame.f_code.co_filename):
+        first = first.tb_next
+    if first is not None or isinstance(error, SyntaxError):
+        traceback.print_exception(type(error), error, first)
+    sys.stderr.write(f'APP_IMPORT_RAISED: {error}\n')
+
+
 def _cmd_check(locator: str, *, live: bool) -> int:
     try:
         obj = load_app_object(locator)
     except BaseException as exc:
-        sys.stderr.write(f'APP_IMPORT_RAISED: {exc}\n')
+        _write_import_error(exc)
         return EXIT_IMPORT_ERROR
 
     if isinstance(obj, Definitions):
@@ -214,7 +237,7 @@ def _import_and_serve(locator: str) -> int:
     try:
         obj = load_app_object(locator)
     except BaseException as exc:
-        sys.stderr.write(f'APP_IMPORT_RAISED: {exc}\n')
+        _write_import_error(exc)
         return WORKER_EXIT_MODULE_IMPORT_FAILED
 
     if isinstance(obj, Horsies):
@@ -267,7 +290,7 @@ def _cmd_installation_reset(locator: str, current_text: str) -> int:
     try:
         obj = load_app_object(locator)
     except BaseException as exc:
-        sys.stderr.write(f'APP_IMPORT_RAISED: {exc}\n')
+        _write_import_error(exc)
         return EXIT_IMPORT_ERROR
     if not isinstance(obj, (AsyncHorsies, Horsies)):
         sys.stderr.write(f'installation reset requires AsyncHorsies or Horsies app, got {type(obj).__name__}\n')

@@ -8,8 +8,10 @@ import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import { endProcess, LIMITS_OF_CHECK, LIMITS_WITHOUT_STOP, limitsOfWorker, moduleListensToStopSignals } from "../engine/process_end.ts";
 import type { EndLimits } from "../engine/process_end.ts";
 import type { NativeCheckProblem } from "../engine/bridge.ts";
+import type { ThrownValue } from "../engine/detached_failures.ts";
 import { nativeProblemOf } from "../engine/native_problems.ts";
 import { Duration, MICROS_PER_MILLISECOND } from "../engine/units.ts";
+import { importErrorText, stoppedWorkerLine } from "./command-texts.ts";
 import { appExportOf, definitionsExportOf } from "./module-exports.ts";
 import { processToolDeps, runTool } from "./run.ts";
 import type { serveChildProcess } from "../engine/child_host.ts";
@@ -337,8 +339,8 @@ async function run(): Promise<number | CommandEnd> {
   try {
     mod = await importUserModule(modulePath);
   } catch (error) {
-    // The Python command writes the text of the exception (`APP_IMPORT_RAISED: <message>`), without a traceback.
-    process.stderr.write(`APP_IMPORT_RAISED: ${error instanceof Error ? error.message : String(error)}\n`);
+    // SAFETY: a module can throw any value.
+    process.stderr.write(importErrorText(error as ThrownValue, import.meta.url));
 
     return command === "worker" ? MODULE_IMPORT_FAILED_EXIT_STATUS : exits.appImportRaised;
   }
@@ -407,6 +409,8 @@ async function run(): Promise<number | CommandEnd> {
 
       return workerExitStatusOf(result.error);
     case "OK":
+      process.stdout.write(stoppedWorkerLine(result.value));
+
       return endOfStoppedWorker(app, result.value.cause === "STOP_SIGNAL" && (listenedBefore || moduleListensToStopSignals()));
     default:
       return result satisfies never;
