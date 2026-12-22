@@ -14,7 +14,7 @@ import typing
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Literal, Never, cast, final, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast, final, overload
 from uuid import UUID
 
 import horsies._core as _core
@@ -105,12 +105,22 @@ def _td_us_ctx(td: timedelta) -> int:
     return max(-LENGTH_MICROSECONDS_MAXIMUM, min(microseconds, LENGTH_MICROSECONDS_MAXIMUM))
 
 
+_LATEST_INSTANT: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=LENGTH_MICROSECONDS_MAXIMUM)
+"""The last time that the wire carries, in the year 2255: a time is a count of microseconds from 1970."""
+
+
+def _instant_ctx(until: datetime) -> datetime:
+    """The time of a timer. A wait and a sleep have no maximum, so a time that is too late for the wire crosses as the last
+    one that it carries. A time with no time zone goes on as it is: the encoder refuses it."""
+    return until if until.utcoffset() is None else min(until, _LATEST_INSTANT)
+
+
 def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
     if isinstance(until, timedelta):
         return wc.CtxWaitFirstReqUntilBound(
             target=wc.CtxWaitFirstReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
-    return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=until))
+    return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -120,13 +130,13 @@ def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUnt
         return wc.CtxWaitAllReqUntilBound(
             target=wc.CtxWaitAllReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
-    return wc.CtxWaitAllReqUntilBound(target=wc.CtxWaitAllReqUntilBoundTargetUntil(instant=until))
+    return wc.CtxWaitAllReqUntilBound(target=wc.CtxWaitAllReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
 
 
 def _encode_sleep_target(until: timedelta | datetime) -> wc.CtxSleepReqTarget:
     if isinstance(until, timedelta):
         return wc.CtxSleepReqTargetAfterDuration(duration_micros=_td_us_ctx(until))
-    return wc.CtxSleepReqTargetUntil(instant=until)
+    return wc.CtxSleepReqTargetUntil(instant=_instant_ctx(until))
 
 
 def _record_return_type(compute: Callable[[], Any]) -> object:

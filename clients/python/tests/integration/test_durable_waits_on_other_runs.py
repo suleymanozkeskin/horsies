@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import timedelta
-from typing import Any, Never
+from datetime import datetime, timedelta, timezone
+from typing import Any, Final, Literal, Never
 
 import pytest
 
@@ -340,6 +340,20 @@ async def test_a_durable_wait_answers_a_token_of_another_run_or_value_when_no_ne
 # --- the longest bound
 
 
+type _LongBound = Literal['length', 'time']
+
+_LONGEST: Final[dict[_LongBound, timedelta | datetime]] = {
+    'length': timedelta.max,
+    'time': datetime.max.replace(tzinfo=timezone.utc),
+}
+
+
+@dataclass(frozen=True)
+class Patience:
+    how: Literal['wait_first', 'wait_all', 'sleep']
+    until: _LongBound
+
+
 @horsies.durable_function(
     'changes_patient',
     version=1,
@@ -349,30 +363,32 @@ async def test_a_durable_wait_answers_a_token_of_another_run_or_value_when_no_ne
     waits_on=(ok_task,),
     signals=(Go,),
 )
-async def patient(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.WorkflowResult[str]:
-    """Waits with `timedelta.max`: a wait and a sleep have no maximum."""
-    match how:
+async def patient(ctx: horsies.AsyncWorkflowContext, patience: Patience) -> horsies.WorkflowResult[str]:
+    """Waits with the largest bound of its type: a wait and a sleep have no maximum."""
+    longest = _LONGEST[patience.until]
+    match patience.how:
         case 'wait_first':
-            answer = await ctx.wait_first(Go.arrival(), until=timedelta.max)
+            answer = await ctx.wait_first(Go.arrival(), until=longest)
             return horsies.Ok(type(answer).__name__)
         case 'wait_all':
             handle = await ctx.start_step(ok_task, Num(n=1))
-            every = await ctx.wait_all(handle, on_signal=[Go.arrival()], until=timedelta.max)
+            every = await ctx.wait_all(handle, on_signal=[Go.arrival()], until=longest)
             assert isinstance(every, tuple), every
             horsies.ignore(every[0])
             return horsies.Ok(type(every[0]).__name__)
-        case _:
-            await ctx.sleep(timedelta.max)
+        case 'sleep':
+            await ctx.sleep(longest)
             return horsies.Ok('awake')
 
 
+@pytest.mark.parametrize('until', ['length', 'time'])
 @pytest.mark.parametrize(('how', 'expected'), [('wait_first', 'First'), ('wait_all', 'Completed'), ('sleep', None)])
-async def test_a_wait_and_a_sleep_of_a_durable_body_take_the_longest_length(
-    db_url: str, how: str, expected: str | None
+async def test_a_wait_and_a_sleep_of_a_durable_body_take_the_longest_bound(
+    db_url: str, how: Literal['wait_first', 'wait_all', 'sleep'], expected: str | None, until: _LongBound
 ) -> None:
     runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, workflows=(patient,)), db_url)
     async with runtime:
-        started = await runtime.app.start(patient, how)
+        started = await runtime.app.start(patient, Patience(how, until))
         assert isinstance(started, horsies.Started), started
         await run_idle(runtime)
         if how == 'wait_first':

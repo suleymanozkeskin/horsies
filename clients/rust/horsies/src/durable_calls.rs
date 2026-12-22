@@ -8,6 +8,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
@@ -30,6 +31,8 @@ use horsies_core::operations::wire::context::requests::{WaitAllCall, WaitFirstCa
 use horsies_core::operations::wire::context::scalars::EngineList;
 use horsies_core::operations::wire::context::scalars::SignedMicros;
 use horsies_core::operations::wire::context::scalars::TextSlot;
+use horsies_core::operations::wire::scalars::instant_of_micros;
+use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::values::ValueCodec as CoreValueCodec;
 use uuid::Uuid;
 
@@ -829,9 +832,26 @@ pub(crate) fn timer_of(call: CallName, bound: Bound) -> GraphTimerTarget {
     }
 }
 
-/// The timer of `bound`, or the refusal of a bound that the wire does not hold. Pure.
+/// The longest length that the wire carries: 285 years.
+const LONGEST_LENGTH: Duration = Duration::from_micros(JSON_INTEGER_MAXIMUM.unsigned_abs());
+
+/// `bound`, or the longest bound that the wire carries when `bound` is past it. A wait and a sleep have no maximum, so
+/// `Duration::MAX`, and an instant after the year 2255, wait until that one. Pure.
+fn at_most_the_longest(bound: Bound) -> Bound {
+    match bound {
+        Bound::After(length) => Bound::After(length.min(LONGEST_LENGTH)),
+        Bound::At(instant) => Bound::At(match instant_of_micros(JSON_INTEGER_MAXIMUM) {
+            Ok(latest) => instant.min(latest),
+            // The wire refuses `instant` then, with its own cause.
+            Err(_not_an_instant) => instant,
+        }),
+    }
+}
+
+/// The timer of `bound`, or the refusal of a bound that the wire does not hold: a part below one microsecond, or an
+/// instant before 1970. Pure.
 fn checked_timer_of(call: CallName, bound: Bound) -> Result<GraphTimerTarget, InvalidCall> {
-    let target = match crate::wire::wire_bound(call, "until", bound)? {
+    let target = match crate::wire::wire_bound(call, "until", at_most_the_longest(bound))? {
         Bound::After(duration) => GraphTimerTarget::AfterDuration {
             duration_micros: crate::link::narrowed::<u128, i64>("until", duration.as_micros()),
         },
@@ -1243,6 +1263,38 @@ mod tests {
             defect.cause,
             "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
         );
+    }
+
+    #[test]
+    fn a_wait_past_the_longest_bound_of_the_wire_waits_until_that_bound() {
+        let timer = |bound| checked_timer_of(CallName::Wait, bound).expect("a timer");
+        match timer(Bound::After(Duration::MAX)) {
+            GraphTimerTarget::AfterDuration { duration_micros } => {
+                assert_eq!(duration_micros, JSON_INTEGER_MAXIMUM);
+            }
+            other => panic!("a length gives a length: {other:?}"),
+        }
+        match timer(Bound::At(DateTime::<Utc>::MAX_UTC)) {
+            GraphTimerTarget::Until(instant) => {
+                assert_eq!(instant.timestamp_micros(), JSON_INTEGER_MAXIMUM);
+            }
+            other => panic!("an instant gives an instant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wait_within_the_bounds_of_the_wire_keeps_its_bound() {
+        let timer = |bound| checked_timer_of(CallName::Wait, bound).expect("a timer");
+        match timer(Bound::After(Duration::from_secs(3_600))) {
+            GraphTimerTarget::AfterDuration { duration_micros } => {
+                assert_eq!(duration_micros, 3_600_000_000);
+            }
+            other => panic!("a length gives a length: {other:?}"),
+        }
+        match timer(Bound::At(at())) {
+            GraphTimerTarget::Until(instant) => assert_eq!(instant, at()),
+            other => panic!("an instant gives an instant: {other:?}"),
+        }
     }
 
     fn at() -> DateTime<Utc> {
