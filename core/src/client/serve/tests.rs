@@ -252,10 +252,11 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the worker started");
     assert_eq!(ended.cause, WorkerStopCause::StopSignal);
     assert!(ended.stopped_at <= chrono::Utc::now());
-    assert!(
-        client.take_notice_handlers().is_none(),
-        "serve took the set"
-    );
+    let refused = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+        client.register_notice_handler(|_set| Ok(()))
+    }))
+    .await;
+    assert!(refused.is_err(), "serve ended the registration");
     database.drop().await;
 }
 

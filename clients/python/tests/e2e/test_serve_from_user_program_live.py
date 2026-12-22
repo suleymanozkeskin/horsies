@@ -13,10 +13,13 @@ import sys
 from collections.abc import AsyncGenerator, Sequence
 
 import psutil
+import psycopg
 import pytest
+from psycopg import sql
 
 import horsies
 import horsies._core as _core
+from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import test_task_processes_live as helpers
 from tests.e2e.serve_programs import serve_tasks
 from tests.e2e.test_six_programs_live_worker import _producer, _wait_for_live_worker
@@ -185,6 +188,44 @@ async def test_a_worker_started_with_dash_c_is_refused_when_serve_starts(db_url:
     out = (tmp_path / 'out.log').read_text(encoding='utf-8')
     assert code == 1, (code, out)
     assert "WORKER_ENTRY_NOT_RERUNNABLE" in out and "field=sys.orig_argv" in out and 'COMMAND_TEXT' in out, out
+
+
+def _rename_database(admin_url: str, name: str, new_name: str) -> None:
+    with psycopg.connect(admin_url, autocommit=True) as connection:
+        connection.execute(
+            sql.SQL('ALTER DATABASE {} RENAME TO {}').format(sql.Identifier(name), sql.Identifier(new_name))
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_program_that_serves_again_after_a_refusal_still_delivers_notices_to_its_handler(
+    tmp_path: pathlib.Path,
+) -> None:
+    admin_url, name, url = create_temp_database()
+    away = f'{name}_away'
+    notices = tmp_path / 'notices.log'
+    program = [str(_PROGRAMS / 'serve_again_script.py')]
+    extra_env = {'HORSIES_NOTICE_MARKER_FILE': str(notices)}
+
+    def was_refused() -> bool:
+        return 'refused: DATABASE_DROPPED' in (tmp_path / 'out.log').read_text(encoding='utf-8')
+
+    def has_notice() -> bool:
+        return notices.exists() and notices.read_text(encoding='utf-8') != ''
+
+    _rename_database(admin_url, name, away)
+    try:
+        async with _program_worker(program, url, tmp_path, extra_env=extra_env):
+            await helpers.until(was_refused, seconds=_BOOT_REFUSAL_SECONDS, what='the first serve was refused')
+            _rename_database(admin_url, away, name)
+            async with _producer(serve_tasks.DEFINITIONS, url) as app:
+                await _wait_for_live_worker(app, timeout_s=60)
+                await _facts_of_each_seat(app)
+                await helpers.until(has_notice, seconds=30, what='the handler of the program got a notice')
+    finally:
+        drop_temp_database(admin_url, name)
+        drop_temp_database(admin_url, away)
 
 
 async def helpers_wait_for_exit(proc: subprocess.Popen[str]) -> int:
