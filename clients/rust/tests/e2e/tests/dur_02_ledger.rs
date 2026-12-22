@@ -505,6 +505,11 @@ async fn scenario(mode: Mode) {
     for body in ["compute_fee", "quote_fx", "check_limits", "stamp"] {
         invariants::check_tokens_grow(&url, body, &[]).await;
     }
+    for body in ["compute_fee", "quote_fx", "check_limits", "stamp"] {
+        // guarantee: D10p
+        let operation_key = invariants::check_operation_key_stable(&url, body, ENTRY).await;
+        assert!(!operation_key.is_empty(), "{body}: empty operation key");
+    }
 
     // history_matches_effects: the attempts of each inline step against the ledger.
     let inline_runs: Vec<AttemptsOfBody> = inline_names

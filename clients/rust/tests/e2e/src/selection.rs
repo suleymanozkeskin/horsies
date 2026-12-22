@@ -62,6 +62,22 @@ pub enum Program {
     Imports,
     /// GRF-01: invoice graphs.
     Invoices,
+    /// GRF-01: a graph node that publishes its value with its node completion.
+    PublishNode,
+    /// CTL-05: parked steps with a prefetch buffer of one.
+    ParkedPrefetch,
+    /// CTL-05: parked steps without a prefetch buffer.
+    ParkedNoPrefetch,
+    /// QUE-01: queue claim tasks with one isolated child and no claim ahead.
+    QueueClaimOneSeat,
+    /// QUE-01: queue claim tasks with a prefetch buffer of one claimed task.
+    QueueClaimPrefetch,
+    /// FLT-10: fleet churn with a mixed worker.
+    FleetChurnMixed,
+    /// FLT-10: fleet churn with an isolated-only worker.
+    FleetChurnIsolated,
+    /// FLT-10: fleet churn with a shared-only worker.
+    FleetChurnShared,
     /// GRF-02: graph join edge cases.
     Joins,
     /// GRF-02: graph join edge cases on a worker with one seat.
@@ -195,6 +211,14 @@ impl Program {
             Program::Failures => "failures",
             Program::Imports => "imports",
             Program::Invoices => "invoices",
+            Program::PublishNode => "publish_node",
+            Program::ParkedPrefetch => "parked_prefetch",
+            Program::ParkedNoPrefetch => "parked_no_prefetch",
+            Program::QueueClaimOneSeat => "queue_claim_one_seat",
+            Program::QueueClaimPrefetch => "queue_claim_prefetch",
+            Program::FleetChurnMixed => "fleet_churn_mixed",
+            Program::FleetChurnIsolated => "fleet_churn_isolated",
+            Program::FleetChurnShared => "fleet_churn_shared",
             Program::Joins => "joins",
             Program::JoinsOneSeat => "joins_one_seat",
             Program::Pipeline => "pipeline",
@@ -276,6 +300,14 @@ impl Program {
             "failures" => Ok(Program::Failures),
             "imports" => Ok(Program::Imports),
             "invoices" => Ok(Program::Invoices),
+            "publish_node" => Ok(Program::PublishNode),
+            "parked_prefetch" => Ok(Program::ParkedPrefetch),
+            "parked_no_prefetch" => Ok(Program::ParkedNoPrefetch),
+            "queue_claim_one_seat" => Ok(Program::QueueClaimOneSeat),
+            "queue_claim_prefetch" => Ok(Program::QueueClaimPrefetch),
+            "fleet_churn_mixed" => Ok(Program::FleetChurnMixed),
+            "fleet_churn_isolated" => Ok(Program::FleetChurnIsolated),
+            "fleet_churn_shared" => Ok(Program::FleetChurnShared),
             "joins" => Ok(Program::Joins),
             "joins_one_seat" => Ok(Program::JoinsOneSeat),
             "pipeline" => Ok(Program::Pipeline),
@@ -396,6 +428,7 @@ pub enum Build {
     ClaimReordered,
     ClaimFixed,
     ClaimChangedInput,
+    ClaimEarlyReturn,
     PricingVersions1,
     PricingVersions12,
     PricingVersions123,
@@ -421,6 +454,7 @@ impl Build {
             Build::ClaimReordered => "claim_reordered",
             Build::ClaimFixed => "claim_fixed",
             Build::ClaimChangedInput => "claim_changed_input",
+            Build::ClaimEarlyReturn => "claim_early_return",
             Build::PricingVersions1 => "pricing_versions_1",
             Build::PricingVersions12 => "pricing_versions_12",
             Build::PricingVersions123 => "pricing_versions_123",
@@ -446,6 +480,7 @@ impl Build {
             "claim_reordered" => Ok(Build::ClaimReordered),
             "claim_fixed" => Ok(Build::ClaimFixed),
             "claim_changed_input" => Ok(Build::ClaimChangedInput),
+            "claim_early_return" => Ok(Build::ClaimEarlyReturn),
             "pricing_versions_1" => Ok(Build::PricingVersions1),
             "pricing_versions_12" => Ok(Build::PricingVersions12),
             "pricing_versions_123" => Ok(Build::PricingVersions123),

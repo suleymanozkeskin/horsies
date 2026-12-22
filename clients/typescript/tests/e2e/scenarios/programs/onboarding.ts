@@ -46,6 +46,7 @@ import {
 } from "./common.ts";
 
 export const SERVICE_GATE = "svc";
+export const MIGRATE_GATE = "migrate";
 
 /** The gate that the bodies of create_schema and seed_data wait at. */
 export const NOTIFY_SLEEP = Duration.seconds(2);
@@ -340,12 +341,12 @@ export function program(mode: Mode): Program {
   const migrateUpBody = implement(migrateUp, effectBody<
     { readonly tenantId: string; readonly name: string },
     { readonly tenantId: string; readonly name: string }
-  >("migrate_up", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name })));
+  >("migrate_up", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name }), MIGRATE_GATE));
 
   const verifyBody = implement(verify, effectBody<
     { readonly tenantId: string; readonly name: string },
     { readonly tenantId: string; readonly name: string }
-  >("verify", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name })));
+  >("verify", serviceKey, (value) => ({ tenantId: value.tenantId, name: value.name }), MIGRATE_GATE));
 
   const smokeBody = implement(smokeTest, effectBody<
     {

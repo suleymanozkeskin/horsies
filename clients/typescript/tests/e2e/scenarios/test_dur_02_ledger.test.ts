@@ -425,6 +425,13 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
             await invariants.checkTokensGrow(url, body);
           }
 
+          for (const body of ["compute_fee", "quote_fx", "check_limits", "stamp"]) {
+            // guarantee: D10p
+            const operationKey = await invariants.checkOperationKeyStable(url, body, ENTRY);
+
+            assert.ok(operationKey.length > 0, body);
+          }
+
           // compute_fee and quote_fx apply the effects `fee` and `fx` (the program's names).
           await helpers.checkAttemptsMatchLedger(app, url, taskRuns, new Map([["compute_fee", "fee"], ["quote_fx", "fx"]]));
 

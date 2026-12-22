@@ -286,6 +286,45 @@ macro_rules! async_program {
                 }
             }
 
+            pub struct ClaimFlowEarlyReturn;
+
+            #[horsies::workflow]
+            impl DurableFunction for ClaimFlowEarlyReturn {
+                const NAME: &'static str = WORKFLOW_NAME;
+                const VERSION: u16 = 1;
+                type Input = Claim;
+                type Output = Paid;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(DECISION)
+                }
+
+                async fn run(ctx: WorkflowContext, value: Claim) -> Result<Paid, RunStop<NoError>> {
+                    let claim_id = value.claim_id.clone();
+                    ctx.run_step(Intake::call(value.clone())).await?;
+                    if claim_id.is_empty() {
+                        let _ = ctx
+                            .run_step(Assess::call(Assessment {
+                                claim_id: claim_id.clone(),
+                                rules: ASSESSMENT_RULES.to_owned(),
+                            }))
+                            .await;
+                        let _ = ctx.run_step(Review::call(value)).await;
+                        let _ = ctx
+                            .run_step(Pay::call(PayIn {
+                                claim_id: claim_id.clone(),
+                                adjuster: String::new(),
+                            }))
+                            .await;
+                    }
+                    Ok(Paid {
+                        claim_id,
+                        adjuster: "returned-early".to_owned(),
+                    })
+                }
+            }
+
             pub fn definitions(build: Build) -> Definitions {
                 let base = Definitions::new()
                     .task::<Intake>()
@@ -297,6 +336,7 @@ macro_rules! async_program {
                     Build::ClaimReordered => base.durable_function::<ClaimFlowReordered>(),
                     Build::ClaimFixed => base.durable_function::<ClaimFlowFixed>(),
                     Build::ClaimChangedInput => base.durable_function::<ClaimFlowChangedInput>(),
+                    Build::ClaimEarlyReturn => base.durable_function::<ClaimFlowEarlyReturn>(),
                     other => panic!("VER-02 has no claim build {other:?}"),
                 }
             }
@@ -310,6 +350,7 @@ macro_rules! async_program {
                     Build::ClaimReordered => ClaimFlowReordered::call(input),
                     Build::ClaimFixed => ClaimFlowFixed::call(input),
                     Build::ClaimChangedInput => ClaimFlowChangedInput::call(input),
+                    Build::ClaimEarlyReturn => ClaimFlowEarlyReturn::call(input),
                     other => panic!("VER-02 has no claim build {other:?}"),
                 }
             }

@@ -88,6 +88,7 @@ pub mod dock;
 pub mod draining_nodes;
 pub mod failures;
 pub mod fleet;
+pub mod fleet_churn;
 pub mod fulfilment;
 pub mod imports;
 pub mod intake;
@@ -109,11 +110,14 @@ pub mod one_key;
 pub mod one_seat;
 pub mod orders;
 pub mod org_chart;
+pub mod parked_step;
 pub mod payouts;
 pub mod pipeline;
 pub mod poison_wake_up;
 pub mod price_watch;
 pub mod pricing;
+pub mod publish_node;
+pub mod queue_claims;
 pub mod queues;
 pub mod quotes;
 pub mod records;
@@ -268,6 +272,29 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             invoices::definitions(selection.mode),
             invoices::worker(selection.mode),
         ),
+        Program::PublishNode => (
+            publish_node::definitions(selection.mode),
+            publish_node::worker(selection.mode),
+        ),
+        Program::ParkedPrefetch => (
+            parked_step::definitions(),
+            parked_step::worker("parked-prefetch", true),
+        ),
+        Program::ParkedNoPrefetch => (
+            parked_step::definitions(),
+            parked_step::worker("parked-no-prefetch", false),
+        ),
+        Program::QueueClaimOneSeat => (
+            queue_claims::definitions(),
+            queue_claims::worker("qc-one-seat", false),
+        ),
+        Program::QueueClaimPrefetch => (
+            queue_claims::definitions(),
+            queue_claims::worker("qc-prefetch", true),
+        ),
+        Program::FleetChurnMixed => (fleet_churn::definitions(), fleet_churn::worker_mixed()),
+        Program::FleetChurnIsolated => (fleet_churn::definitions(), fleet_churn::worker_isolated()),
+        Program::FleetChurnShared => (fleet_churn::definitions(), fleet_churn::worker_shared()),
         Program::Joins => (
             joins::definitions(selection.mode),
             joins::worker(selection.mode),

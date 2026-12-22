@@ -18,6 +18,7 @@ import {
   BUILD_VARIABLE,
   CHANGED_INPUT_BUILD,
   Decision,
+  EARLY_RETURN_BUILD,
   FIRST_BUILD,
   FIXED_BUILD,
   INTAKE_QUEUE_NAME,
@@ -446,6 +447,79 @@ describe("VER-02 a reorder quarantines the runs past it and a fixed build and an
         });
       });
     }, 360_000);
+  }
+});
+
+describe("VER-02 a body that returns over recorded steps quarantines with JOURNAL_MISMATCH", () => {
+  for (const mode of MODES) {
+    test(`ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_journal_mismatch [${mode}]`, async () => {
+      await harness.withScenario("ver02_early_return", async ({ url, workers: manager }) => {
+        const first = program(mode, FIRST_BUILD);
+        const early = program(mode, EARLY_RETURN_BUILD);
+        const locator = `claim_flow:${mode}`;
+
+        const worker = (name: string, build: number): harness.WorkerProcess =>
+          manager.start(locator, { name, env: { [BUILD_VARIABLE]: String(build) } });
+
+        await harness.openApp(first.definitions, url, async (app) => {
+          await harness.openApp(early.definitions, url, async (appEarly) => {
+            const w1 = worker("build1", FIRST_BUILD);
+
+            await helpersH.liveWorkerId(app, w1.pid);
+            const started = await harness.whenRangeOpen(() => app.start(first.claimFlow, { claimId: "R6" }));
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              throw new Error(JSON.stringify(started));
+            }
+
+            const run = started.run;
+
+            await helpersH.waitSuspendedIn(app, run, "WAIT_FOR_FIRST", { what: "R6 waiting for its decision" });
+            await helpersH.waitBodyKeys(url, "review", new Set(["R6"]));
+            await w1.terminate();
+            const w2 = worker("build5", EARLY_RETURN_BUILD);
+
+            await helpersH.liveWorkerId(app, w2.pid);
+            const sent = await app.signal(run, Decision, { adjuster: "early" }, { matchKey: "R6" });
+
+            assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+
+            const held = await helpersH.waitQuarantined(app, run, {
+              what: "R6 quarantined by the body that returns early",
+            });
+
+            // guarantee: D37p
+            assert.equal(held.reason, "JOURNAL_MISMATCH", JSON.stringify(held));
+            assert.ok(held.detail.toLowerCase().includes("returned"), held.detail);
+
+            const cancelled = await app.cancel(run, {
+              runningSteps: "STOP_RUNNING_STEPS",
+              reason: "scenario end",
+            });
+
+            assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+            const end = await helpersH.waitForEnd(app, run, { bound: END_BOUND });
+
+            assert.equal(end.kind, "NOT_COMPLETED", JSON.stringify(end));
+            await invariants.checkWorkflowNotCompleted(app, run, "CANCELLED", "CANCELLED", "CANCELLED_BY_OPERATOR");
+            await invariants.checkEffectsOnce(url, {
+              intake: new Set(["R6"]),
+              assess: new Set(["R6"]),
+              review: new Set(["R6"]),
+            });
+            await invariants.checkBodyStarts(url, {
+              [invariants.pairKey("intake", "R6")]: 1,
+              [invariants.pairKey("assess", "R6")]: 1,
+              [invariants.pairKey("review", "R6")]: 1,
+            });
+            await invariants.checkNoStuckRun(app);
+            void appEarly;
+          });
+        });
+      });
+    }, 180_000);
   }
 });
 

@@ -162,7 +162,7 @@ async def test_ctl_07_reruns_of_a_failed_graph_and_a_cancelled_durable_run(scena
             fresh_reads.append((run, await app.wait(run, max_wait=timedelta(0))))
 
         # history_matches_effects: the task runs of every graph and flow, their attempts and their origins.
-        attempt_origins: dict[str, object] = {}
+        attempt_origins: dict[str, horsies.SentByRun] = {}
         for label, run, node_id, task, expected in (
             ('graph_source', graph_source, 'pay', prog.refund_node, 'failed'),
             ('graph_rerun1', graph_rerun1, 'pay', prog.refund_node, 'failed'),
