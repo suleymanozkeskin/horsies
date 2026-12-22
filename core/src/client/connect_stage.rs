@@ -6,9 +6,9 @@
 //! runtimes, and the connect goes on when the runtime of its first caller
 //! ends or stands still. Every call that comes meanwhile waits for its result
 //! on a watch channel. A caller that drops its future does not stop the
-//! connect. A failed connect is not kept: the stage goes back to
-//! `NotConnected`, and the next call starts a new attempt. `close` stops a
-//! connect that runs and closes what it built.
+//! connect. A connect that failed, or whose task panicked, is not kept: the
+//! stage goes back to `NotConnected`, and the next call starts a new attempt.
+//! `close` stops a connect that runs and closes what it built.
 
 #![deny(
     clippy::too_many_lines,
@@ -127,7 +127,8 @@ pub(crate) enum NotConnected {
     BoundPassed,
     /// `close` ended the call's wait, or the client was closed already.
     Closed,
-    /// The task of the attempt ended with no result: it panicked.
+    /// The task of the attempt ended with no result: it panicked. The stage
+    /// is `NotConnected` again, so a later call connects.
     AttemptLost,
     /// The client connected earlier, and a migration since raised the
     /// minimum of the schema chain above the version of this build. Every
@@ -232,6 +233,31 @@ fn start_attempt(shared: &Arc<ClientShared>, call: CallName) -> Result<ConnectAt
     })
 }
 
+/// An attempt that runs. Its drop puts the stage back to `NotConnected` when
+/// the stage still holds the attempt: its task ended before it settled the
+/// stage.
+///
+/// The task makes it at its first poll, never before the spawn: a refused
+/// spawn drops the attempt under the stage lock, and this drop takes that lock.
+struct RunningAttempt {
+    stage: Arc<StageCell>,
+    /// The channel of the attempt: each attempt has its own.
+    result: watch::Receiver<ConnectResult>,
+}
+
+impl Drop for RunningAttempt {
+    fn drop(&mut self) {
+        let mut stage = self.stage.lock();
+        let holds_this_attempt = match &*stage {
+            ClientStage::Connecting(attempt) => attempt.result.same_channel(&self.result),
+            ClientStage::NotConnected | ClientStage::Connected(_) | ClientStage::Closed => false,
+        };
+        if holds_this_attempt {
+            *stage = ClientStage::NotConnected;
+        }
+    }
+}
+
 /// The task of one attempt: connect, then settle the stage and tell the
 /// waiting calls.
 async fn run_attempt(
@@ -240,6 +266,12 @@ async fn run_attempt(
     stop: CancellationToken,
     sender: watch::Sender<ConnectResult>,
 ) -> AttemptEnd {
+    // Dropped before `sender`: a call that sees the attempt lost finds the
+    // stage `NotConnected`.
+    let _running = RunningAttempt {
+        stage: Arc::clone(&shared.stage),
+        result: sender.subscribe(),
+    };
     let connect = shared.checked.config().connect();
     let ended = connect_until_stopped(
         connect,

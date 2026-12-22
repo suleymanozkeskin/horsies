@@ -537,6 +537,46 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     database.drop().await;
 }
 
+/// The connect panics for a recorded family that the CHECK of its row refuses.
+/// The call that waited for this connect gets the defect. A later call connects
+/// when the row is right again.
+#[tokio::test]
+async fn a_connect_that_panicked_is_not_kept() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_client_family \
+                 DROP CONSTRAINT horsies_client_family_family_known; \
+             UPDATE horsies.horsies_client_family SET family = 'UNKNOWN'",
+        )
+        .await
+        .expect("break the family row");
+    let client = client_on(database.url());
+
+    let lost = defect_of(client.run(ProbeWait, CallForm::Async))
+        .await
+        .expect("the connect panics");
+    assert!(
+        matches!(lost.cause, DefectCause::CorePanicked { .. }),
+        "{lost:?}"
+    );
+    assert!(is_not_connected(&client), "a lost connect is not kept");
+
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_client_family SET family = 'RUST'",
+            &[],
+        )
+        .await
+        .expect("repair the family row");
+    let answer = client.run(ProbeWait, CallForm::Async).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
 #[tokio::test]
 async fn a_call_with_its_own_bound_shorter_than_the_connect_answers_pool_wait_timed_out_at_its_bound(
 ) {
