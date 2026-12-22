@@ -355,6 +355,8 @@ An end hook starts a task or a workflow when a run or a step ends. It runs for e
 - `EndHook.task(task, { deadline })` starts a task run. `deadline` is more than 0, or absent for none.
 - `EndHook.workflow(definition)` starts a run of a durable function or a graph.
 - The input of the target is `RunEndHookInput` for a run (`run`, `input`, `end`, `endKind`) or `StepEndHookInput` for a step or a node (`run`, `step`, `input`, `end`, `endKind`). Declare the input of the target with `h.runEndHookInput(definition)` or `h.stepEndHookInput(definition)`.
+- A graph that an end hook starts takes a sample of this input in its `checkInputs`, as a plain object with these members.
+- A durable function that an end hook starts can go on in a new segment with the input that it got: `ctx.newSegment(definition, input)`. A copy that the body builds itself is refused.
 - A hook whose target meets the depth limit or a full `REFUSE` run limit starts no run. The event `END_HOOK_NOT_STARTED_EVENT` records the cause.
 - `app.endHooks(run)` lists the runs that the end hooks of a run started. `app.endHooks(run, { step })` and `app.endHooks(run, { node })` do the same for one step of a durable function or one node of a graph.
 

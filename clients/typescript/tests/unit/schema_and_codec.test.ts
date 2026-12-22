@@ -18,6 +18,7 @@ import {
   decodeEncodedValue,
   decodeSchemaBytes as decodeSchemaBytesResult,
   encodeSchemaBytes as encodeSchemaBytesResult,
+  encodeSegmentInput,
   fromWireJsonValue as fromWireJsonValueResult,
   toWireJsonValue as toWireJsonValueResult,
 } from "../../horsies/src/engine/schema.ts";
@@ -443,6 +444,36 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
         }),
       { name: "HorsiesDefect", subject: "h.nodeOutcome" },
     );
+  });
+
+  it("carries the input of an end hook into the next segment as it was stored", () => {
+    const text = JSON.stringify({
+      end_hook_input: 2,
+      subject: "RUN_END",
+      run_id: SAMPLE_WF_UUID,
+      workflow_name: "order_wf",
+      workflow_version: 1,
+      form: "DURABLE_FUNCTION",
+      input: { orderId: "ord-99" },
+      end_kind: "COMPLETED",
+      end_cause: { kind: "NONE" },
+      outcome: { kind: "VALUE", value: { receiptId: "rcpt-99" } },
+      ended_at: "2026-06-15T10:05:00.123456Z",
+    });
+
+    const schema = h.runEndHookInput(orderWf);
+    const read = decodeSchemaBytesResult(schema, new TextEncoder().encode(text));
+
+    assert.ok(read.ok);
+
+    const carried = encodeSegmentInput(schema, read.value);
+
+    assert.ok(carried.ok);
+    assert.equal(new TextDecoder().decode(carried.value), text);
+    // A schema of another version that the stored form does not fit, and a value that the program built itself.
+    assert.ok(!encodeSegmentInput(h.stepEndHookInput(orderWf) as never, read.value).ok);
+    assert.ok(!encodeSegmentInput(schema, { ...read.value }).ok);
+    assert.deepEqual(encodeSegmentInput(h.string(), "next"), encodeSchemaBytesResult(h.string(), "next"));
   });
 
   it("decodes h.runEndHookInput and h.stepEndHookInput from the end hook input text of format version 2", () => {

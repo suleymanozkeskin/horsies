@@ -135,6 +135,7 @@ from horsies.core.codec import (
     is_never_type,
     log_codec_failure,
     require_ended_at,
+    stored_text_of_hook_input,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.telemetry import context_trace_of
@@ -2348,7 +2349,7 @@ class DurableContextEngine:
                 'ctx.new_segment',
                 f'new_segment names the workflow `{workflow.name}`; a segment continues the workflow `{self._wf_name}` only',
             )
-        carry = encoded_or_defect(input_val, 'ctx.new_segment', 'the carried input', declared=workflow._input_type)
+        carry = _carried_input(input_val, workflow._input_type)
         meta, values = wc.encode_ctx_new_segment(
             wc.CtxNewSegmentReq(carry=carry, target_workflow=workflow.name, target_version=workflow.version)
         )
@@ -2373,6 +2374,20 @@ class DurableContextEngine:
                 return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
             case _:
                 assert_never(ans)
+
+
+# SAFETY: `value` is the input that the caller gives to its next segment, and `declared` is a type expression; the codec checks both.
+def _carried_input(value: object, declared: object) -> bytes:
+    """The bytes of the input of the next segment. A run that an end hook started carries the input of the hook on as it was
+    stored. An input that does not fit `declared` is a defect."""
+    stored = stored_text_of_hook_input(value)
+    if stored is None:
+        return encoded_or_defect(value, 'ctx.new_segment', 'the carried input', declared=declared)
+    read = decode_bytes(stored, declared)
+    if isinstance(read, Err):
+        raise HorsiesDefect('ctx.new_segment', f'the carried input does not fit the input type: {read.error.message}')
+    return stored
+
 
 class _SentReceiverMeta(Protocol):
     """The receiver record of the `sent` metadata that each signal answer of the core carries."""

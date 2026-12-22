@@ -1708,7 +1708,7 @@ mod tests {
     // ---- the input of an end hook
 
     use crate::context::{GraphRunEndHookInput, RunEndHookInput, StepEnd, StepEndHookInput};
-    use crate::runs::{DurableRunRef, GraphRunRef};
+    use crate::runs::{DurableRunRef, GraphRunRef, RunEndKind, StepEndKind};
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct OrderInput {
@@ -1761,6 +1761,39 @@ mod tests {
         );
         assert_eq!(back.run.id().to_string(), run_id().to_string());
         assert_eq!(back.input, OrderInput { order: 9 });
+    }
+
+    /// The check of a graph writes its check input and gives the builder what it reads back.
+    #[test]
+    fn a_sample_of_an_end_hook_input_for_a_check_writes_and_reads_back() {
+        register_error::<Declined>();
+        let order = || OrderInput { order: 7 };
+        let run = RunHook::for_check(order(), Ok(12));
+        let read = run_round_trip(&run);
+        assert_eq!(
+            (&read.input, read.end_kind()),
+            (&order(), RunEndKind::Completed)
+        );
+        assert_eq!(read, run);
+        let failed = RunHook::for_check(
+            order(),
+            Err(StepError::Failed(Declined::CardDeclined {
+                reason: "no funds".to_owned(),
+            })),
+        );
+        assert_eq!(run_round_trip(&failed).end_kind(), RunEndKind::Failed);
+
+        let graph = GraphRunEndHookInput::<OrderInput, u32>::for_check(order(), Ok(12));
+        let text = serde_json::to_string(&graph).expect("writes");
+        let read: GraphRunEndHookInput<OrderInput, u32> =
+            serde_json::from_str(&text).expect("reads");
+        assert_eq!(read, graph);
+
+        let step = StepHook::for_check(order(), StepEnd::Ended(Ok(12)));
+        let text = serde_json::to_string(&step).expect("writes");
+        let read: StepHook = serde_json::from_str(&text).expect("reads");
+        assert_eq!((read.step, read.end_kind()), (1, StepEndKind::Completed));
+        assert_eq!(read, step);
     }
 
     #[test]

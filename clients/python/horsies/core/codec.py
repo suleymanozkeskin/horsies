@@ -787,9 +787,31 @@ def decode_bytes(
     if isinstance(parsed, Err):
         return parsed
     try:
-        return decode_parsed(parsed.value, unwrapped, error_map=error_map)
+        decoded = decode_parsed(parsed.value, unwrapped, error_map=error_map)
     except RecursionError:
         return Err(ValueRefused('value', 'the value nests too deep for the stack of this thread'))
+    if isinstance(decoded, Ok):
+        _keep_text_of_hook_input(decoded.value, raw)
+    return decoded
+
+
+# SAFETY: `value` is a decoded value of any type: the function reads its class and changes only the input of an end hook.
+def _keep_text_of_hook_input(value: object, text: bytes) -> None:
+    """Keeps with the input of an end hook the JSON text that it was read from. horsies writes that form itself, and a new
+    segment of a run carries it on (`stored_text_of_hook_input`)."""
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    if isinstance(value, (RunEndHookInput, StepEndHookInput)):
+        value._stored_text = text
+
+
+# SAFETY: `value` is a value that a caller gives, of any type: the function reads its class.
+def stored_text_of_hook_input(value: object) -> bytes | None:
+    """The JSON text that the input of an end hook was read from, or `None` for a sample (`for_check`) and for a value of
+    another class. Pure."""
+    from horsies._context import RunEndHookInput, StepEndHookInput
+
+    return value._stored_text if isinstance(value, (RunEndHookInput, StepEndHookInput)) else None
 
 
 # SAFETY: `value` is parsed JSON of unknown shape and `target_type` is a Python type expression, which the standard library has no type for: the reader of the type checks the value before it uses a part of it.
