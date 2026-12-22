@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::feed_sequencer::{count_heads, FeedSequencerLoop, StallClock};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::{
     open_pools_with_held_pump_for_test_url, session_core_pool_for_test_url,
 };
@@ -26,6 +27,7 @@ use crate::telemetry::catalog::MetricId;
 use crate::telemetry::labels::{RunFamily, SignalOutcome};
 use crate::telemetry::registry::SampleValue;
 use crate::test_support::telemetry::WatchedTelemetry;
+use crate::test_support::LogCapture;
 
 fn pending(oldest: Option<i64>) -> PendingSnapshot {
     PendingSnapshot {
@@ -302,8 +304,18 @@ async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_s
         async move { sequencer.run(&stop).await }
     });
 
+    // The gauge holds the last look: the look after the move finds nothing.
+    let nothing_pending = || {
+        watched
+            .series(MetricId::FeedPendingGroups)
+            .iter()
+            .any(|(_, value)| *value == SampleValue::Gauge(0.0))
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
-    while pending_groups(&observer).await > 0 || counter_total(&watched, MetricId::FeedEvents) < 8 {
+    while pending_groups(&observer).await > 0
+        || counter_total(&watched, MetricId::FeedEvents) < 8
+        || !nothing_pending()
+    {
         assert!(
             Instant::now() < deadline,
             "the loop did not move the groups"
@@ -324,12 +336,81 @@ async fn the_loop_moves_the_pending_groups_counts_their_kinds_and_stops_at_its_s
             (vec!["TASK_RUN_SENT".to_owned()], SampleValue::Counter(4)),
         ]
     );
-    assert!(
-        watched
-            .series(MetricId::FeedPendingGroups)
-            .iter()
-            .any(|(_, value)| *value == SampleValue::Gauge(0.0)),
-        "the loop read the pending groups: {:?}",
-        watched.series(MetricId::FeedPendingGroups)
-    );
+}
+
+/// How often each statement of the feed loop ran, by name.
+fn times_run(capture: &LogCapture, statement: &str) -> usize {
+    capture
+        .events()
+        .iter()
+        .filter(|event| event.target == "horsies.sql")
+        .filter(|event| event.field("statement") == Some(statement))
+        .count()
+}
+
+/// The statement of one look at the pending groups.
+const LOOK: &str = "feed_health_read_pending";
+/// The statement of one sequencer transaction.
+const SEQUENCE: &str = "feed_sequencer_sequence";
+
+/// With nothing pending, the loop only looks: it makes no sequencer
+/// transaction, also after a poke. A group that no poke follows still moves,
+/// and one transaction moves it: none follows to find nothing.
+#[tokio::test]
+async fn an_idle_loop_makes_no_transaction_and_a_group_without_a_poke_moves_in_one() {
+    let fx = feed_fixture().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let capture = LogCapture::new();
+    let _installed = capture.set_default();
+    let pools = open_pools_with_held_pump_for_test_url(fx.pool.url());
+    let sequencer = FeedSequencerLoop {
+        pool: Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4)),
+        log: StatementLog::Info,
+        pump: Arc::clone(&pools),
+        telemetry: WatchedTelemetry::new().telemetry.clone(),
+    };
+    let stop = CancellationToken::new();
+    let turns = sequencer.run_turns(stop.clone());
+    let watched = async {
+        let bound = Instant::now() + Duration::from_secs(30);
+        let wait = async |what: &str, reached: &dyn Fn() -> bool| {
+            while !reached() {
+                assert!(Instant::now() < bound, "not reached: {what}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        wait("two looks with nothing pending", &|| {
+            times_run(&capture, LOOK) >= 2
+        })
+        .await;
+        let looks = times_run(&capture, LOOK);
+        NoticePump::poke(&pools);
+        wait("the look after the poke", &|| {
+            times_run(&capture, LOOK) > looks
+        })
+        .await;
+        assert_eq!(times_run(&capture, SEQUENCE), 0);
+
+        write_group(
+            &observer,
+            &[event_of(
+                FeedEventKind::TaskRunSent,
+                Uuid::new_v4(),
+                Utc::now(),
+            )],
+        )
+        .await;
+        while pending_groups(&observer).await > 0 {
+            assert!(Instant::now() < bound, "the group did not move");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let looks = times_run(&capture, LOOK);
+        wait("two looks after the move", &|| {
+            times_run(&capture, LOOK) >= looks + 2
+        })
+        .await;
+        assert_eq!(times_run(&capture, SEQUENCE), 1);
+        stop.cancel();
+    };
+    tokio::join!(turns, watched);
 }
