@@ -29,7 +29,7 @@ use crate::refusal::{
     CallField, ContractDefect, DefectCause, DefectSubject, Failure, HorsiesDefect, Refusal,
     RefusalCode, RefusalKind, RefusalOf, SubjectTarget,
 };
-use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart};
+use crate::worker::from_manifest::{run_worker, WorkerRunEnd, WorkerStart, WorkerStartRefused};
 use crate::worker::runner_beats::ProcessExitSelfStopHook;
 use crate::worker_manifest::EventHandlers;
 
@@ -110,6 +110,21 @@ fn stopped_answer(end: WorkerRunEnd, stop: &CancellationToken) -> Result<ServeSt
     }
 }
 
+/// The answer of a worker start that `refused` ended, or its defect, raised. The
+/// payload of a defect has no room for the text of its cause (which definition,
+/// which limits), so a log record writes that text first.
+fn start_refusal(refused: WorkerStartRefused) -> Refusal {
+    let cause = refused.to_string();
+    let failure = refused.failure(&SERVE_SITE);
+    match &failure {
+        Failure::Defect(_) => {
+            tracing::error!(cause = %cause, "the worker did not start: {cause}");
+        }
+        Failure::Refused { .. } => {}
+    }
+    serve_refusal(failure)
+}
+
 /// The refusal that `failure` is for `serve`, or its defect, raised.
 fn serve_refusal(failure: Failure) -> Refusal {
     refusal_at_prepare(
@@ -177,7 +192,7 @@ impl ClientCore {
         };
         match run_worker(start, stop.clone()).await {
             Ok(end) => stopped_answer(end, &stop),
-            Err(refused) => Err(serve_refusal(refused.failure(&SERVE_SITE))),
+            Err(refused) => Err(start_refusal(refused)),
         }
     }
 }
