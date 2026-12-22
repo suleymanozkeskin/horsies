@@ -29,11 +29,12 @@ use super::super::seat_runs::{
 };
 use super::super::shared_stop::{KillReason, KillSent};
 use super::{mode_of, own_end_at_exit, slot_occupant, trigger_of_shared_exit, SharedLoss};
+use crate::events::AttemptNumber;
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::child_host::FromChild;
 use crate::worker::executor::protocol::{
-    AttemptNumber, CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, RunLease, RunRef,
-    SharedResultFrame, SharedRunFrame,
+    CancelTarget, ChildAfterFrame, ChildFrame, ParentFrame, RunLease, RunRef, SharedResultFrame,
+    SharedRunFrame,
 };
 use crate::worker::executor::supervisor::{ChildLost, LossCause, Reception};
 
