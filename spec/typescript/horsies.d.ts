@@ -1571,7 +1571,7 @@ export interface FiredRun {
   readonly run: TaskRunId | WorkflowRunId;
   readonly skippedBefore: number;
 }
-/** A fire time made no run, and why: one of seven causes. The same type is the feed event payload and the schedule fire
+/** A fire time made no run, and why: one of eight causes. The same type is the feed event payload and the schedule fire
  * history entry. */
 export interface FireRefused {
   readonly kind: "FIRE_REFUSED";
@@ -1583,7 +1583,8 @@ export interface FireRefused {
     | "VALUE_OVER_REGISTERED_LIMIT"
     | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
     | "LIMIT_KEY_INVALID"
-    | "STORED_INPUT_UNREADABLE";
+    | "STORED_INPUT_UNREADABLE"
+    | "TARGET_IS_NOT_A_QUEUED_TASK";
   readonly skippedBefore: number;
 }
 export type Fire = FiredRun | FireRefused;

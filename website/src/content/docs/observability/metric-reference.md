@@ -392,7 +392,7 @@ Fire times of schedules that the scheduler of this worker refused, by schedule a
 | Label and attribute | Values |
 | ------------------- | ------ |
 | `schedule` / `horsies.schedule` | the declared schedule names; any other value is `(unknown)`; the fixed value `(data_schedule)` follows the fallback |
-| `cause` / `horsies.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE` |
+| `cause` / `horsies.schedule.refusal.cause` | `ID_RANGE_CLOSED`, `RUN_LIMIT_FULL`, `QUEUE_NOT_SERVED_FOR_TASK_MODE`, `VALUE_OVER_REGISTERED_LIMIT`, `FIRE_TIME_TAKEN_BY_ANOTHER_RUN`, `LIMIT_KEY_INVALID`, `STORED_INPUT_UNREADABLE`, `TARGET_IS_NOT_A_QUEUED_TASK` |
 
 ### horsies.relay.commands
 

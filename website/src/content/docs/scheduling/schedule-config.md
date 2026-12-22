@@ -392,4 +392,5 @@ Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost giv
 | `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |

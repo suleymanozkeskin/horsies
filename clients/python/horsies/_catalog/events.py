@@ -184,7 +184,7 @@ class IncidentSuspectsNoticeDroppedByRetention:
 type IncidentSuspectsNotice = IncidentSuspectsNoticeGroups | IncidentSuspectsNoticeDroppedByRetention
 
 
-type FireRefusalNotice = Literal['ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE']
+type FireRefusalNotice = Literal['ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE', 'TARGET_IS_NOT_A_QUEUED_TASK']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -1236,6 +1236,8 @@ def _read_fire_refusal_notice(value: object, at: _At) -> FireRefusalNotice | Mal
         return 'LIMIT_KEY_INVALID'
     elif value == 'STORED_INPUT_UNREADABLE':
         return 'STORED_INPUT_UNREADABLE'
+    elif value == 'TARGET_IS_NOT_A_QUEUED_TASK':
+        return 'TARGET_IS_NOT_A_QUEUED_TASK'
     if isinstance(value, str):
         return at.refuse(f'FireRefusalNotice has no value {value[:_MAX_REFUSED_NAME_CHARS]!r}')
     return at.refuse('expected a JSON string')

@@ -466,6 +466,7 @@ pub enum FireRefusalNotice {
     FireTimeTakenByAnotherRun,
     LimitKeyInvalid,
     StoredInputUnreadable,
+    TargetIsNotAQueuedTask,
 }
 
 /// Who issued a command.

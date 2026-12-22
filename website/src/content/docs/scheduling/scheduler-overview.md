@@ -104,6 +104,7 @@ A due fire time can produce no run. The fire record then holds the cause.
 | `FIRE_TIME_TAKEN_BY_ANOTHER_RUN` | Another run holds the id of this fire time with different content. |
 | `LIMIT_KEY_INVALID` | The stored input lacks the run limit key field of the target, or holds a key text that is not in its canonical form. |
 | `STORED_INPUT_UNREADABLE` | The stored input cannot be read. |
+| `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. A schedule can fire only a queued task or a workflow. |
 
 A worker opens each day ahead of time. A fire time of a day that is not over and not open yet is deferred, for example at the first start of a worker: no refused row is written, the worker logs one warning, the schedule stays due, and a later tick fires it. A refused fire time is not fired again later. The schedule moves to its next fire time. The refusal is visible in three places:
 

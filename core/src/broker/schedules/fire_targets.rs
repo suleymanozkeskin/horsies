@@ -388,8 +388,8 @@ async fn load_probe_scope_in_tx(
 /// Reads what a fire of `def` makes runs of: the task's fire metadata, or
 /// the workflow's declared version with its run limit.
 ///
-/// Errors: `ScheduleTargetNotRegistered` (no queued task of the id, no
-/// version of the workflow); `InputFieldRunLimitNotSupported` (the target's
+/// Errors: `ScheduleTargetNotQueued` (the task is a database step task now);
+/// `ScheduleTargetNotRegistered` (no version of the workflow); `InputFieldRunLimitNotSupported` (the target's
 /// run limit keys on an input field, which the scheduler cannot read); a
 /// failed statement; a definition whose target id does not match its kind (its
 /// CHECK pairs them).

@@ -492,6 +492,9 @@ pub(crate) async fn schedule_fires(
                                 ScheduleRefusalCause::StoredInputUnreadable => {
                                     FireRefusalCode::StoredInputUnreadable
                                 }
+                                ScheduleRefusalCause::TargetIsNotAQueuedTask => {
+                                    FireRefusalCode::TargetIsNotAQueuedTask
+                                }
                             },
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",

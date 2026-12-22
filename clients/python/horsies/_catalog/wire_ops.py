@@ -13207,7 +13207,7 @@ class ListScheduleFiresAnsEntriesItemKindFiredWorkflowRun:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ListScheduleFiresAnsEntriesItemKindRefused:
-    cause: Literal['ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE']
+    cause: Literal['ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE', 'TARGET_IS_NOT_A_QUEUED_TASK']
     refused_at: datetime
     skipped_before: int
 
@@ -36977,7 +36977,7 @@ def _dec_ListScheduleFiresAnsEntriesItemKindRefused(raw: object, dec: WireDecode
     if 'cause' not in obj:
         raise WireDecodeError(f'missing member ListScheduleFiresAnsEntriesItemKindRefused.cause')
     raw_v = obj['cause']
-    f_cause = cast('Literal[\'ID_RANGE_CLOSED\', \'RUN_LIMIT_FULL\', \'QUEUE_NOT_SERVED_FOR_TASK_MODE\', \'VALUE_OVER_REGISTERED_LIMIT\', \'FIRE_TIME_TAKEN_BY_ANOTHER_RUN\', \'LIMIT_KEY_INVALID\', \'STORED_INPUT_UNREADABLE\']', dec.expect_choice(raw_v, ('ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE',), 'ListScheduleFiresAnsEntriesItemKindRefused.cause'))
+    f_cause = cast('Literal[\'ID_RANGE_CLOSED\', \'RUN_LIMIT_FULL\', \'QUEUE_NOT_SERVED_FOR_TASK_MODE\', \'VALUE_OVER_REGISTERED_LIMIT\', \'FIRE_TIME_TAKEN_BY_ANOTHER_RUN\', \'LIMIT_KEY_INVALID\', \'STORED_INPUT_UNREADABLE\', \'TARGET_IS_NOT_A_QUEUED_TASK\']', dec.expect_choice(raw_v, ('ID_RANGE_CLOSED', 'RUN_LIMIT_FULL', 'QUEUE_NOT_SERVED_FOR_TASK_MODE', 'VALUE_OVER_REGISTERED_LIMIT', 'FIRE_TIME_TAKEN_BY_ANOTHER_RUN', 'LIMIT_KEY_INVALID', 'STORED_INPUT_UNREADABLE', 'TARGET_IS_NOT_A_QUEUED_TASK',), 'ListScheduleFiresAnsEntriesItemKindRefused.cause'))
     if 'refused_at' not in obj:
         raise WireDecodeError(f'missing member ListScheduleFiresAnsEntriesItemKindRefused.refused_at')
     raw_v = obj['refused_at']
