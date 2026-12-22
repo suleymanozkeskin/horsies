@@ -33,7 +33,8 @@ use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{AttemptPlace, RawTaskResult, RegisteredTask, ResultBlocks};
-use crate::db::{CommandCount, StatementFailure};
+use crate::db::{CommandCount, ParameterType, StatementFailure, ToSql};
+use crate::host::step_statements::run_step_statement;
 use crate::host::{
     current_attempt, AppCode, AppCodeParts, ContextAnswer, ContextCall, ContextReply,
     DatabaseStepBody, DatabaseStepCall, DatabaseStepFuture, DurableBody, DurableBodyFuture,
@@ -46,6 +47,7 @@ use crate::operations::commands::types::{CommandId, OperatorReason};
 use crate::operations::sends::task_send::SendTask;
 use crate::operations::CallOrigin;
 use crate::refusal::{CallerStatementCause, RefusalKind, RegisteredName, TaskRunId};
+use crate::test_support::{CapturedEvent, LogCapture};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
@@ -815,6 +817,98 @@ async fn a_statement_of_the_host_answers_the_count_of_its_command() {
         };
         assert_eq!((rows.len(), count), (*rows_answered, expected), "{sql}");
     }
+}
+
+/// The value of the parameter of each statement of [`EachWayToRunAStatement`].
+const PARAMETER_VALUE: &str = "a value of the app";
+
+/// A body that runs one statement in each way that a body has.
+struct EachWayToRunAStatement;
+
+impl DatabaseStepBody for EachWayToRunAStatement {
+    fn run<'a, 'tx>(
+        &self,
+        mut tx: DatabaseStepTx<'a, 'tx>,
+        _input: Vec<u8>,
+    ) -> DatabaseStepFuture<'a> {
+        Box::pin(async move {
+            let types = [ParameterType::Text];
+            let values: [&(dyn ToSql + Sync); 1] = [&PARAMETER_VALUE];
+            tx.execute_sql("first", "SELECT $1 AS way_1", &types, &values)
+                .await?;
+            let _count = tx
+                .execute_count_sql("second", "SELECT $1 AS way_2", &types, &values)
+                .await?;
+            let _answer = tx
+                .query_sql("third", "SELECT $1 AS way_3", &types, &values)
+                .await?;
+            let of_a_host = statement(
+                "SELECT $1 AS way_4",
+                vec![StepParam::Text(PARAMETER_VALUE.to_owned())],
+            );
+            let answer = run_step_statement(&mut tx, &of_a_host).await;
+            assert!(
+                matches!(answer, StepStatementOutcome::Rows { .. }),
+                "{answer:?}"
+            );
+            Ok(b"{}".to_vec())
+        })
+    }
+}
+
+/// With the statement log on, each statement of a database step has one
+/// record: its name and its SQL text, and no value of a parameter. A Rust body
+/// runs `execute_count_sql` and `query_sql`; a statement of a Python or a
+/// TypeScript body runs as `run_step_statement`.
+#[tokio::test]
+async fn each_statement_of_a_database_step_has_one_record_in_the_statement_log() {
+    let fx = DurableFixture::new().await;
+    let mut steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>> = BTreeMap::new();
+    steps.insert(
+        RegisteredName::new(DATABASE_TASK.to_owned()).expect("a name"),
+        Arc::new(EachWayToRunAStatement),
+    );
+    let _run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let capture = LogCapture::new();
+    let report = {
+        let _capturing = capture.set_default();
+        run_hosted_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Info,
+            &begun,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            HostedCode::of_test(app_with(TaskRegistry::new(), steps)),
+            &database_body(&Arc::new(HostScript::default())),
+        )
+        .await
+        .expect("the wake-up runs")
+    };
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let events = capture.events();
+    let records: Vec<(Option<&str>, &str)> = events
+        .iter()
+        .filter(|event| event.target == "horsies.sql" && event.message.contains(" AS way_"))
+        .map(|event| (event.field("statement"), event.message.as_str()))
+        .collect();
+    assert_eq!(
+        records,
+        vec![
+            (Some("first"), "SELECT $1 AS way_1"),
+            (Some("second"), "SELECT $1 AS way_2"),
+            (Some("third"), "SELECT $1 AS way_3"),
+            (Some("host_database_step_statement"), "SELECT $1 AS way_4"),
+        ]
+    );
+    let with_the_value: Vec<&CapturedEvent> = events
+        .iter()
+        .filter(|event| format!("{event:?}").contains(PARAMETER_VALUE))
+        .collect();
+    assert!(with_the_value.is_empty(), "{with_the_value:?}");
 }
 
 /// A statement that the server refuses answers its SQLSTATE; the body that

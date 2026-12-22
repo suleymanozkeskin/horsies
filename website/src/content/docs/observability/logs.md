@@ -54,7 +54,7 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 A record goes to the logger of its component. The loggers are `horsies.app`, `horsies.bridge`, `horsies.broker`, `horsies.cli`, `horsies.codec`, `horsies.core`, `horsies.db`, `horsies.lifecycle`, `horsies.listener`, `horsies.monitoring`, `horsies.scheduler`, `horsies.scheduler.state`, `horsies.sql`, `horsies.web`, `horsies.worker`, `horsies.workflow.engine`, `horsies.workflow.handle` and `horsies.workflow.recovery`.
 
 - A level set on `horsies` applies to all of them. A level set on one of them applies to its records.
-- `horsies.sql` logs one record per statement with its name and SQL text, never its bound values. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`).
+- `horsies.sql` logs one record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`).
 
 ## The Fields of a Record
 
