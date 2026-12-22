@@ -97,6 +97,14 @@ pub(crate) fn optional_utc<S: Serializer>(
     }
 }
 
+/// Serialize each time as [`utc`] writes it.
+pub(crate) fn utc_list<S: Serializer>(
+    times: &[DateTime<Utc>],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(times.iter().map(|time| PydanticTime(*time)))
+}
+
 /// A time that serializes as [`utc`] writes it.
 struct PydanticTime(DateTime<Utc>);
 

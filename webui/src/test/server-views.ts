@@ -5,6 +5,7 @@
 // an error of the type check in this file.
 
 import type {
+  ChildExits,
   CommandAnswer,
   DataSchedule,
   ErrorBody,
@@ -18,6 +19,7 @@ import type {
   Quarantine,
   RunLimit,
   RunPage,
+  ScheduleFire,
   TaskDetail,
   TaskEntry,
   WorkerFactsRead,
@@ -474,6 +476,10 @@ export const schedulePage = {
       "catch_up": 1,
       "retention_class_id": 1,
       "next_fire_at": "2026-12-23T06:26:40Z",
+      "next_fires": [
+        "2026-12-23T06:26:40Z",
+        "2026-12-24T06:26:40Z"
+      ],
       "last_fire_at": null,
       "last_fire_subject_id": null,
       "paused_at": null,
@@ -489,6 +495,7 @@ export const schedulePage = {
       "catch_up": 1,
       "retention_class_id": 1,
       "next_fire_at": "2026-12-23T06:26:40Z",
+      "next_fires": [],
       "last_fire_at": "2026-12-23T04:26:40Z",
       "last_fire_subject_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
       "paused_at": "2026-12-23T04:27:40Z",
@@ -499,6 +506,44 @@ export const schedulePage = {
   "next_cursor": "next",
   "has_more": true
 } satisfies Page<DataSchedule>;
+
+export const scheduleFires = {
+  "entries": [
+    {
+      "kind": "FIRED",
+      "fire_time": "2026-12-23T04:26:40Z",
+      "run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ",
+      "target_name": "nightly_report",
+      "fired_by": "SCHEDULER",
+      "run": {
+        "kind": "OPEN",
+        "state": "RUNNING"
+      },
+      "skipped_before": 0
+    },
+    {
+      "kind": "FIRED",
+      "fire_time": "2026-12-23T04:26:40Z",
+      "run_id": "wr_AQIBkKPAAABwAIAAAAAAAAACQWMe2g",
+      "target_name": "nightly_report",
+      "fired_by": "SCHEDULER",
+      "run": {
+        "kind": "ENDED",
+        "end_kind": "FAILED",
+        "ended_at": "2026-12-23T04:26:49Z"
+      },
+      "skipped_before": 0
+    },
+    {
+      "kind": "REFUSED",
+      "fire_time": "2026-12-23T04:26:40Z",
+      "cause": "RUN_LIMIT_FULL",
+      "skipped_before": 2
+    }
+  ],
+  "next_cursor": "next",
+  "has_more": true
+} satisfies Page<ScheduleFire>;
 
 export const workflowPage = {
   "entries": [
@@ -1236,6 +1281,25 @@ export const health = {
     }
   ]
 } satisfies Health;
+
+export const childExits = {
+  "groups": [
+    {
+      "worker_id": 7,
+      "exit_kind": "OS_SIGNAL",
+      "latest_exit_value": 9,
+      "incidents": 3,
+      "latest_at": "2026-12-23T04:27:40Z"
+    },
+    {
+      "worker_id": 7,
+      "exit_kind": "NOT_SEEN",
+      "latest_exit_value": null,
+      "incidents": 3,
+      "latest_at": "2026-12-23T04:27:40Z"
+    }
+  ]
+} satisfies ChildExits;
 
 export const names = {
   "names": [
