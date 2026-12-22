@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 
 use horsies::{
     BatchSendOutcome, BatchStartOutcome, BatchStartReason, Client, Config, Database, Definitions,
-    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, SendBatchKeyedTransient,
-    SendOutcome, SendReason, SendTransient, SignalOrStartOutcome, SignalOrStartReason,
-    SignalOrStartTransient, StartBatchKeyedTransient, StartBatchTransient, StartOutcome,
-    StartReason, StartTransient, WorkerEntry, WorkerId, WorkerStateCode,
+    InvalidConfig, KeyedBatchSendReason, KeyedBatchStartReason, KeyedStartOutcome,
+    KeyedStartReason, SendBatchKeyedTransient, SendOutcome, SendReason, SendTransient,
+    SignalOrStartOutcome, SignalOrStartReason, SignalOrStartTransient, StartBatchKeyedTransient,
+    StartBatchTransient, StartKeyedTransient, StartOutcome, StartReason, StartTransient,
+    WorkerEntry, WorkerId, WorkerStateCode,
 };
 use horsies_program_test_support::database::ScratchDatabase;
 use horsies_program_test_support::error::SupportError;
@@ -239,6 +240,10 @@ impl WorkerProcess {
         let found = ProcessTable::read()?.descendants(self.pid());
         self.children_seen.extend(found.iter().copied());
         Ok(found)
+    }
+
+    pub fn log_path(&self) -> &Path {
+        &self.log_path
     }
 
     pub fn log_tail(&self) -> String {
@@ -747,6 +752,20 @@ impl<R> RangeOutcome for SendOutcome<R> {
                 reason.code == SendTransient::IdRangeNotOpen
             }
             SendOutcome::NotSent(_) | SendOutcome::Sent(_) | SendOutcome::MaybeSent(_) => false,
+        }
+    }
+}
+
+impl<R> RangeOutcome for KeyedStartOutcome<R> {
+    fn is_id_range_not_open(&self) -> bool {
+        match self {
+            KeyedStartOutcome::NotStarted(KeyedStartReason::TransientError(reason)) => {
+                reason.code == StartKeyedTransient::IdRangeNotOpen
+            }
+            KeyedStartOutcome::NotStarted(_)
+            | KeyedStartOutcome::Started(_)
+            | KeyedStartOutcome::KeyConflict(_)
+            | KeyedStartOutcome::MaybeStarted(_) => false,
         }
     }
 }

@@ -482,6 +482,7 @@ async fn signal_scenario(mode: Mode) {
         note: "forwarded:for-parent".to_owned(),
     });
     assert_eq!(invariants::read_text(&app, &root).await, expected);
+    // guarantee: R16b
     assert_eq!(invariants::read_text(&app, &child).await, expected);
     let parent_events = invariants::history(&app, &root).await;
     let child_events = invariants::history(&app, &child).await;
