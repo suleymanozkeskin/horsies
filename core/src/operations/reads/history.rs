@@ -33,7 +33,9 @@ use crate::operations::reads::history_events::{
 };
 use crate::operations::reads::paging::{history_cursor_at, history_window, PageAsked};
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
-use crate::operations::reads::target::{check_workflow_definition, ExpectedDefinition};
+use crate::operations::reads::target::{
+    check_workflow_definition, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -45,6 +47,7 @@ use crate::refusal::{Failure, RefusalCode, RefusalKind, RunId, SubjectTarget, Wo
 pub struct ReadHistory {
     pub run: WorkflowRunId,
     pub expected: ExpectedDefinition,
+    pub form: ExpectedForm,
     pub page: PageAsked,
 }
 
@@ -56,16 +59,12 @@ const HISTORY_REFUSALS: &[RefusalCode] = refusal_set![
         RefusalCode::CursorOfAnotherList,
         RefusalCode::TextFormMalformed,
         RefusalCode::TextFromNewerFormat,
-        RefusalCode::ValueErased,
     ]
 ];
 
 /// The failure of a history that could not be built.
 fn build_failure(error: &HistoryBuildError) -> Failure {
     match error {
-        HistoryBuildError::EndRequestErased(erased) => {
-            Failure::refused(RefusalKind::ValueErased, &erased.to_string())
-        }
         HistoryBuildError::EndRequestCodecRefused(detail) => {
             Failure::refused(RefusalKind::Deploy(DeployCode::ValueCodecRefused), detail)
         }
@@ -162,7 +161,11 @@ async fn read_history(on: &Connected, op: ReadHistory) -> Result<HistoryPage, Fa
     let call = CallName::History;
     let window = history_window(&op.page)?;
     let ctx = ReadContext::open(on, call)?;
-    check_workflow_definition(&ctx, call, op.run, &op.expected).await?;
+    let expected = ExpectedWorkflow {
+        definition: &op.expected,
+        form: op.form,
+    };
+    check_workflow_definition(&ctx, call, op.run, expected).await?;
     let detail = found_run(on, &ctx, &op).await?;
     let location = WorkflowRunLocation {
         workflow_run_id: op.run.uuid(),

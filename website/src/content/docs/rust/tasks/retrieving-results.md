@@ -112,6 +112,8 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `pause`, `resume`, `unblock`, `fail`, `cancel`, `move_to_version` (on the client and on `ctx`)
 - **Rerun:** `rerun`, `rerun_keyed` (on the client, on the horsies database in `transaction`, and in an app outbox via `transaction_in`, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
+
 Inside a durable body, a call on an id-only ref lets the core resolve the real retention class of the run. Replays of recorded reads check the journal before locating the target.
 
 ```rust

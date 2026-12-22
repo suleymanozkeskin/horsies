@@ -45,6 +45,7 @@ fn wait_for_end(id: WorkflowRunId, max_wait: Duration) -> WaitWorkflowRun {
     WaitWorkflowRun {
         run: id,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         max_wait: MaxWait(max_wait),
     }
 }
@@ -53,6 +54,7 @@ fn wait_state(id: WorkflowRunId, max_wait: Duration) -> WaitChange {
     WaitChange {
         run: id,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         max_wait: MaxWait(max_wait),
     }
 }
@@ -61,6 +63,7 @@ fn wait_state_after(id: WorkflowRunId, after: ChangeToken, max_wait: Duration) -
     WaitChangeAfter {
         run: id,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         after,
         max_wait: MaxWait(max_wait),
     }
@@ -70,6 +73,7 @@ fn wait_status(id: WorkflowRunId, max_wait: Duration) -> WaitWorkflowPublished {
     WaitWorkflowPublished {
         run: id,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         value: name_of("status"),
         max_wait: MaxWait(max_wait),
     }
@@ -83,6 +87,7 @@ fn wait_status_after(
     WaitWorkflowPublishedAfter {
         run: id,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         value: name_of("status"),
         after,
         max_wait: MaxWait(max_wait),
@@ -151,6 +156,7 @@ async fn a_wait_for_the_end_times_out_in_the_open_state_and_reads_zero_once_and_
     let wrong = WaitWorkflowRun {
         run: run_id(id),
         expected: named("wf.main"),
+        form: ExpectedForm::Any,
         max_wait: MaxWait(LONG_WAIT),
     };
     assert!(matches!(

@@ -821,7 +821,7 @@ macro_rules! domain_reasons {
 }
 
 domain_reasons! {
-    /// A typed ref names a run of another definition.
+    /// The ref names a run of another definition, or of the other workflow form.
     RunOfAnotherDefinition { found: NamedTarget } => AfterCallChange;
     /// (task run cancel) The task run is a step of a workflow run; command the workflow run.
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId } => AfterCallChange;
