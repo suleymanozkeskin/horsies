@@ -1,6 +1,6 @@
 // The body of a failed task run that is rerun, on the test runtime, reads the same origin as the state of the run:
-// the run that it reruns, and the first run of its chain as its root origin. Needs the addon
-// (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
+// the run that it reruns. A rerun starts a new tree, so its root origin is that same run and not the first run of its
+// chain. Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -34,7 +34,7 @@ const Probe = defineTask({
 });
 
 describe("the origin that the body of a rerun reads", () => {
-  test("a rerun names its source as its origin and as the origin of its own tree, and so does a rerun of a rerun", async () => {
+  test("a rerun names its direct source as its origin and as its root origin, and so does a rerun of a rerun", async () => {
     const seen: SeenOrigin[] = [];
 
     const body = implement(Probe, async (attempt) => {
@@ -82,10 +82,13 @@ describe("the origin that the body of a rerun reads", () => {
         assert.equal(second.kind, "RERUN");
         assertDone(await rt.runUntilIdle({ maxSteps: 200 }));
 
+        const ofSent = `RERUN_OF:${sent.run.id.toText()}`;
+        const ofFirst = `RERUN_OF:${first.run.id.toText()}`;
+
         assert.deepEqual(seen, [
           { origin: "SENT_BY_CALLER", rootOrigin: "SENT_BY_CALLER" },
-          { origin: `RERUN_OF:${sent.run.id.toText()}`, rootOrigin: `RERUN_OF:${sent.run.id.toText()}` },
-          { origin: `RERUN_OF:${first.run.id.toText()}`, rootOrigin: `RERUN_OF:${first.run.id.toText()}` },
+          { origin: ofSent, rootOrigin: ofSent },
+          { origin: ofFirst, rootOrigin: ofFirst },
         ]);
       } finally {
         await rt.close();

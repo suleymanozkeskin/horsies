@@ -15,7 +15,7 @@ tags: [web ui, mount, asgi, fastapi, authentication]
 | `False` | The page and the read routes. A command route answers 403 `NOT_AUTHORIZED`. |
 | `True` | The same, and the command routes of [Action Semantics](/horsies/monitoring/action-semantics/). |
 
-The UI app does **no authentication**. A request that reaches it can read every run, value and worker of the database that the app is connected to. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
+The UI app does **no authentication**. A request that reaches it can read the facts of every run and worker of the database that the app is connected to: names, keys, times, codes and error messages. The API gives the size of a stored value (an output, error data, a published value), never the value. Put your own authentication in front of it: an ASGI middleware, a reverse proxy, or both. Only the page and its assets are public to the UI app itself. The data routes are not.
 
 ## A FastAPI Site with a Bearer Token
 
@@ -154,4 +154,4 @@ The UI app reads the mount path from the `root_path` of the ASGI scope. A site t
 | `/metrics` | GET | read, the [fleet metrics](/horsies/observability/fleet-collector/) of the cluster in the Prometheus text format |
 | `/api/tasks/{id}/cancel`, `/api/workflows/{id}/commands/{command}`, `/api/queues/{name}/{command}`, `/api/schedules/{name}/{command}`, `/api/workers/{id}/drain` | POST | command |
 
-`{id}` of a run is the text of its id (`run.id.to_text()`), as the page shows it. The API paths take its UUID too.
+The API writes the id of a run in the text form of the client: `tr_...` for a task run, `wr_...` for a workflow run, as `to_text()` of the id gives it. A path takes that text or the UUID of the run. The [address of a run](/horsies/monitoring/web-ui-overview/#the-address-of-a-run) in the page has the same text.

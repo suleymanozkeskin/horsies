@@ -70,6 +70,29 @@ async def wait_worker_state(
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
+BEATS_THAT_PROVE_A_READ_DRAIN: Final = 3
+"""How many different beats of a worker prove that it has read a drain request that is already committed. The first beat
+may be older than the request. The worker reads the request from the answer of the second beat, and it sends the third
+beat only when it has handled that answer. So the third beat proves that its claim gate is closed."""
+
+
+async def wait_drain_read(app: horsies.AsyncHorsies, pid: int) -> None:
+    """Wait until the worker `pid` has read a drain request that is already committed. `DRAIN_REQUESTED` in
+    `ops.health()` proves only the commit: until its next beat the worker may still claim."""
+    beats: set[datetime] = set()
+
+    async def read() -> bool | None:
+        health = await app.ops.health()
+        if not isinstance(health, horsies.Found):
+            return None
+        for facts in health.value.workers:
+            if isinstance(facts, horsies.WorkerFacts) and facts.pid == pid:
+                beats.add(facts.last_beat_at)
+        return True if len(beats) >= BEATS_THAT_PROVE_A_READ_DRAIN else None
+
+    await wait_until(read, bound=STEP_BOUND, what=f'the beats of worker {pid} that read its drain request')
+
+
 async def step_refs(app: horsies.AsyncHorsies, prog: Program, run: Any) -> dict[str, Any]:  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     """The task run ref of each step of the batch, by key: the steps of the run in the order of its code."""
     tasks = sorted((s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.TASK), key=lambda s: s.number)
@@ -107,6 +130,7 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
         worker_b = scenario.workers.start(locator, name='wB')
         id_b = await live_worker_id(app, worker_b.pid)
         await wait_worker_state(app, worker_a.pid, horsies.WorkerStateCode.DRAIN_REQUESTED, what='A in DRAIN_REQUESTED')
+        await wait_drain_read(app, worker_a.pid)
         # guarantee: P4
         assert not any(e.effect == 'held' for e in ledger.effects(scenario.url)), 'the step of A ended before its gate opened'
         ledger.open_gate(scenario.url, hold_gate(DRAIN_KEY))

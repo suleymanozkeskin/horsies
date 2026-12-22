@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doc_texts  # noqa: E402
 import context_bodies  # noqa: E402
 import gen_class_from_stub as gen  # noqa: E402
 
@@ -132,6 +133,7 @@ def main(argv: list[str]) -> int:
     (package / '_context_calls.py').write_text(
         context_bodies.PRELUDE + '\n' + imports + '\n\n\n' + context_bodies.POSTLUDE + '\n\n\n' + async_text + '\n\n' + blocking_text
     )
+    doc_texts.apply_texts(package / '_context_calls.py', stubs)
     return 0
 
 

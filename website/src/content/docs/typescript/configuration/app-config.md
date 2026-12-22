@@ -102,9 +102,11 @@ horsies worker app.ts
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] retry (task build_report): none (at most one attempt)
+[DEFAULT] cancel_grace (task build_report): 5 s
 ```
 
-- `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that it does not list is refused.
+- `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
 - `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
 - The module exports `app` for `horsies worker` and `horsies check`. A module that builds no app can export its `definitions` for `horsies check`. See [CLI Reference](/horsies/typescript/cli/).
 
@@ -123,7 +125,7 @@ check passed: 1 definitions, 0 builders
 
 ## Read a Problem
 
-An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`, a `subject` and a `detail`. `"PROBLEM"` blocks a start. `"FINDING"` does not.
+An `ERR` holds `error.problems`. Each `ConfigProblem` has a `severity`, a `code`, a `subject`, a `detail` and a `location`. `"PROBLEM"` blocks a start. `"FINDING"` does not. `location` is a `SourceLocation` (`file`, `line`, `column`: the place where you change the code) or a `NoSourceLocation` (`cause`). `horsies check` also prints a suggested fix for each problem. See [CLI Reference](/horsies/typescript/cli/#horsies-check).
 
 `bad.ts`:
 
@@ -154,12 +156,12 @@ The check runs with no I/O, and one answer can hold several problems. `horsies c
 | Field | Meaning |
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
-| `poolSize` | The most pooled connections. The default is 5. |
+| `poolSize` | The size of the connection pool for the calls of your own code. The default is 5. The pool opens at most `poolSize` + 10 connections. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
 | `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |
-| `logStatements` | `true` writes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. |
+| `logStatements` | `true` makes one INFO record for each SQL statement of the client on the `horsies.sql` logger. The default is `false`. The worker process and a process that only sends do not write INFO records to stderr: see [Logs](/horsies/observability/logs/#the-lines-of-the-worker). |
 
 horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
@@ -173,12 +175,12 @@ A definition names its queue with `queue:`. A definition that names none uses `Q
 
 ## Run Limits
 
-`RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey(key, { field })` applies it for each key that `key` computes from the input. `field` names the top-level input field that `key` reads. `perCreatingRun()` applies it for each run that creates the run.
+`RunLimit(name, { initialMaxOpen, whenFull })` bounds the open runs that name it. `perKey(key, { field })` applies it for each key that `key` computes from the input. `field` names the top-level input field that `key` reads. `perCreatingRun()` applies it for each creating run: the run whose body makes the call. Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
 
 - `whenFull: "REFUSE"`: a send or start gives `NOT_SENT` with `RUN_LIMIT_FULL`.
 - `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
-- `placeReuseDelay` keeps a place taken until that long after the run ends.
+- `placeReuseDelay`: a place is taken until the run ends, or until this time after the place was taken, whichever is later. It is not a pause between two runs: a run that took longer than the delay frees its place at its end, and the next run can start at once. For a pause between two runs, the body waits at its end while it still holds the place.
 
 `limit.ts` sends three runs for one customer and one run for another, with no worker. The limit is 2 for each customer:
 
@@ -234,11 +236,11 @@ The core resolves the retention of a run. A send or start with no `retention` op
 | `incidentRecords` | 30 days | How long records of child process crashes are kept (whole days, 1 to 1,825). |
 | `batchesAtOnce` | 4 | The expected count of large batches at once. It sizes the lock-table live check (0 to 10,000). |
 | `lockEntriesForOtherApps` | 1,000 | The lock-table room kept for other queries in live checks. |
-| `clusterCap` | `Cap.UNLIMITED` | The most task attempts claimed or running in the whole cluster. |
+| `clusterCap` | `Cap.UNLIMITED` | The most task attempts and workflow wake-ups claimed or running in the whole cluster. |
 
 ## Telemetry
 
-`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
+`telemetry: { logs, metricsPort, otlpTraceEndpoint }`. `logs` is `"TEXT"` (the default) or `"JSON"` (one JSON object per line), and it applies to the TypeScript worker process and its child processes. The levels that they write are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker). `metricsPort` starts the Prometheus-format metrics server on that TCP port. Absent: no metrics server. `otlpTraceEndpoint` turns on trace export. See [Tracing Setup](/horsies/typescript/observability/tracing-setup/).
 
 ## Value Codec
 

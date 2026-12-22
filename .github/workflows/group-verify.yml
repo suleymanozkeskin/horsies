@@ -1012,8 +1012,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # crossclient/: the unit tests of the harnesses (perf and stored-form
-  # vectors). The status check is written out, as in typescript-native.
+  # crossclient/: the unit tests of the perf harness and of the package root.
+  # The status check is written out, as in typescript-native.
   crossclient:
     needs: [resolve, python-wheel, typescript-addon]
     # Deferred to client phase

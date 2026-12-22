@@ -30,8 +30,20 @@ database = Database(
 - `url` is the pooled URL. The ordinary statements use it.
 - `pooler_session_url` (TypeScript: `poolerSessionUrl`) is the direct or session-mode URL of the same database. The work that needs a session uses it: `LISTEN`, the installation of the schema and the maintenance of partitions.
 - The server does not tell horsies that `url` is pooled. A deployment behind a transaction pooler must set `pooler_session_url`. Do not infer pooling from a port number.
+- With `pooler_session_url`, horsies uses no named prepared statement on `url`. Without it, horsies prepares named statements, and a transaction pooler can fail them.
 
 Managed services, such as PlanetScale Postgres, may show a pooled and a direct connection string. Check the current ports and hostnames in the dashboard of the service before you copy them.
+
+## Settings of PgBouncer
+
+| Setting | Value |
+|---------|-------|
+| `pool_mode` | `transaction`, for the endpoint of `url`. |
+| `max_client_conn` | At least the connections of all workers and of the pools of the producers to `url`. For the number of one worker, see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
+| `default_pool_size` | The transactions that run at the same time for one database and one user. A transaction that finds every server connection in use waits in PgBouncer. |
+| `max_prepared_statements` | No value is needed: 0 works. |
+
+The connections to `pooler_session_url` reach the server directly. Count them in `max_connections` of the server.
 
 ## Refusals
 

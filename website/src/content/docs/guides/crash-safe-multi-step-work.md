@@ -15,6 +15,8 @@ A job with several effects (a reservation, a charge, a message) must survive the
 
 The first fact is the job of the engine. The second fact is the job of the task body.
 
+A write to your own tables in the horsies database needs no key. A [database step](/horsies/concepts/workflows/durable-functions/#database-steps) commits it together with the record of the step.
+
 ## Why One Task Is Not Enough
 
 An attempt of a task runs its body from the first line. A task that makes three effects in one body, and loses its process after the second, runs all three again in the next attempt. The first two effects repeat unless each one is keyed. With one task per effect, the engine runs again only the effect that was in flight.

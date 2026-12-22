@@ -24,13 +24,14 @@ pub struct NodeValue<T> {
 
 impl<T> NodeValue<T> {
     /// A node value that holds the real value `value`: for the check input of a graph whose input has a node value, and
-    /// for a test that calls a body with such an input.
+    /// for a test that calls a body with such an input. In a builder, [`WorkNode::value`] stands for the output of a node.
     pub fn of(value: T) -> NodeValue<T> {
         let _ = value;
         unimplemented!("API design crate")
     }
 
-    /// The real value, in the body of the later node.
+    /// The real value, in the body of the later node. A stand-in has no value: using it outside a node input is a
+    /// defect (`NODE_VALUE_USED_OUTSIDE_INPUT`).
     pub fn into_inner(self) -> T {
         unimplemented!("API design crate")
     }
@@ -39,9 +40,10 @@ impl<T> NodeValue<T> {
 impl<T: serde::Serialize> serde::Serialize for NodeValue<T> {}
 impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for NodeValue<T> {}
 
-/// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). A type of its
-/// own, not `NodeValue<NodeOutcome<..>>`: the form that it reads (the core's outcome JSON, `kind` is `ok`, `err`,
-/// `cancelled`, `skipped` or `released`) comes from the type, and no decoder guesses it.
+/// The outcome of an earlier node in the input of a later node (`WorkNode::outcome`, `outcomes_of`). The builder puts a
+/// stand-in here, and horsies puts the core's outcome JSON here before the later node runs
+/// (`{"kind": "ok" | "err" | "not_ended" | "cancelled" | "skipped" | "released", ...}`). It is a type of its own,
+/// not `NodeValue<NodeOutcome<..>>`: a decoder that tries one form and then the other guesses.
 // `WorkNode::outcome` and `outcomes_of` answer `NodeOutcomeValue<T, E, N>` in place of
 // `NodeValue<NodeOutcome<T, E, N>>`.
 #[derive(Debug, Clone)]

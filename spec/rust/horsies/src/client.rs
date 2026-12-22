@@ -39,8 +39,8 @@ use crate::runs::{
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
-/// 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler.
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after` 30
+/// minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     url: String,
@@ -461,7 +461,7 @@ impl Config {
 // Checks
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The closed list of configuration, static-check and live-check problem codes (the model's catalog).
+/// The closed list of configuration, static-check and live-check problem codes.
 // The list holds no `AppCallInsideWorkerChildProcess`, `SignalPayloadIsEndRequest`, `SignalReplyOnGraph`,
 // `InlineStepHasDeadline`, `InlineStepHasPriority`, `NodeInputTypeMismatch` or `BuilderBranchNotRunByCheckInputs`
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
@@ -784,10 +784,11 @@ pub struct DefinitionDefaults {
     pub used: Vec<UsedDefault>,
 }
 
-/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what it
-/// could not check (each with `CheckSeverity::Finding`, for example a body with no source). `defaults` lists the
-/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
-/// `Display` prints them, one line each: `[DEFAULT] queue (task charge): default (priority 50)`.
+/// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
+/// not block (each with `CheckSeverity::Finding`): a body that the check could not read (for example a body with no
+/// source) and an outcome that a body drops. `defaults` lists the defaults that each definition uses (queue, retry,
+/// retention, cancel grace), in the order of the definitions; `Display` prints them, one line each: `[DEFAULT] queue
+/// (task charge): default (priority 50)`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct CheckPassed {
@@ -859,6 +860,13 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
 /// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
 /// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
+///
+/// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
+/// writes commit with the step. A dropped statement that had not started when the body ends does not run.
+///
+/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
+/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
+/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
 #[derive(Debug)]
 pub struct StepConnection {
     _private: (),
@@ -1137,7 +1145,7 @@ impl RunFilter {
     pub fn not_completed_workflow_runs() -> RunFilter {
         unimplemented!("API design crate")
     }
-    /// Claimed and running task runs (a bounded scan of at most 10,000 open entries per page: see
+    /// `CLAIMED`, `RUNNING` and `CANCELLING` task runs (a bounded scan of at most 10,000 open entries per page: see
     /// `RunPage::scan_limit_reached`).
     pub fn live_task_runs() -> RunFilter {
         unimplemented!("API design crate")
@@ -1426,6 +1434,11 @@ pub struct Client {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
@@ -1436,6 +1449,8 @@ impl Client {
     }
     /// The same client with another `give_up_after` bound for its calls (zero is one try). It shares the connections.
     // The Rust form of the per-call `give_up_after` of the model (Rust has no keyword arguments).
+    /// A bound with a part below a microsecond, or above `u64::MAX` microseconds, is a defect (a panic with
+    /// `HorsiesDefect`): the core holds the bound in whole microseconds, and the call has no refusal for it.
     pub fn with_give_up_after(&self, bound: Duration) -> Client {
         unimplemented!("API design crate")
     }

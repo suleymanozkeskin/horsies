@@ -4,11 +4,9 @@ Every call runs against a real worker and a real PostgreSQL database through the
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import os
 import signal
-import time
 import uuid
 from datetime import timedelta
 from typing import Final
@@ -109,9 +107,10 @@ class RefusingCodec:
         return data
 
 
+# SAFETY: `outcome` is the answer of any send, start or schedule call; the function checks that it is a refusal before it reads the reason.
 def _deploy_refusal(outcome: object, code: horsies.DeployCode, what: str = 'deployment refusal:') -> horsies.DeployError:
     assert isinstance(outcome, (horsies.NotSent, horsies.NotStarted, horsies.NotCreated)), outcome
-    reason = getattr(outcome, 'reason')
+    reason: object = outcome.reason
     assert isinstance(reason, horsies.DeployError), (reason, outcome)
     assert reason.code is code, f'{what} {(reason, code)}'
     return reason

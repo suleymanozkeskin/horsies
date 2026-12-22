@@ -3,8 +3,10 @@
 
 Reads `ci/test-map.toml` and `ci/quarantine.toml`, takes changed repository
 paths and prints the selected commands. The smoke groups always run, the
-first matching rule of each path adds its groups, and a path that no rule
-covers adds the named fallback group. Quarantined tests are left out of the
+first matching `[[rules]]` entry of each path adds its groups, every matching
+`[[lint]]` entry adds its groups, and a path that no rule covers adds the named
+fallback group. A changed path of a `[[changed_tests]]` entry that is still a
+file adds one group that runs that file. Quarantined tests are left out of the
 selected commands.
 
 Usage:
@@ -16,6 +18,8 @@ Options:
   --quarantine PATH  quarantine file (default: ci/quarantine.toml of this checkout)
   --format FORMAT    commands (default), tsv, or json
   --stdin            also read changed paths from stdin, one per line
+  --root DIR         checkout whose files say which changed paths still exist
+                     (default: the checkout of this script)
 
 Exit codes: 0 when the selection reads, 2 for usage or a config error.
 """
@@ -25,6 +29,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import enum
 import json
 import re
 import shlex
@@ -35,10 +40,25 @@ from pathlib import Path
 RUNNERS: frozenset[str] = frozenset({"pytest", "cargo", "bun", "node", "shell"})
 DEFAULT_MAP_PATH = Path(__file__).resolve().parent / "test-map.toml"
 DEFAULT_QUARANTINE_PATH = Path(__file__).resolve().parent / "quarantine.toml"
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
+CLIENTS: frozenset[str] = frozenset({"python", "typescript", "rust"})
+PLACEHOLDERS: frozenset[str] = frozenset({"file", "stem"})
+_PLACEHOLDER_RE = re.compile(r"(?<!\$)\{([^{}]*)\}")
 
 
 class SelectionError(Exception):
     """The map, the quarantine file or a changed path is not valid."""
+
+
+class Lane(enum.StrEnum):
+    """What a command uses, which says what may run beside it."""
+
+    STATIC = "static"
+    """No database, no worker and no Cargo build lock."""
+    CARGO = "cargo"
+    """No database and no worker; takes the Cargo build lock."""
+    LIVE = "live"
+    """A database or a worker: load from another command disturbs its timing."""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -48,6 +68,7 @@ class Group:
     timeout_seconds: int
     runner: str
     targets: tuple[str, ...]
+    lane: Lane
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -57,11 +78,25 @@ class Rule:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class ChangedTests:
+    """The changed test files of one client that run themselves."""
+
+    client: str
+    paths: tuple[str, ...]
+    root: str
+    command: str
+    runner: str
+    timeout_seconds: int
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class TestMap:
     groups: dict[str, Group]
     smoke: tuple[str, ...]
     fallback_group: str
     rules: tuple[Rule, ...]
+    lint: tuple[Rule, ...]
+    changed_tests: tuple[ChangedTests, ...]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -100,22 +135,92 @@ def _require_string_list(value: object, where: str) -> tuple[str, ...]:
     return tuple(items)
 
 
-def _parse_group(name: str, raw: object) -> Group:
-    table = _require_table(raw, f"groups.{name}")
-    command = _require_nonempty_string(table.get("command"), f"groups.{name}.command")
-    timeout = table.get("timeout_seconds")
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise SelectionError(f"groups.{name}.timeout_seconds must be a positive integer")
-    runner = _require_nonempty_string(table.get("runner"), f"groups.{name}.runner")
+def _require_timeout(value: object, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise SelectionError(f"{where} must be a positive integer")
+    return value
+
+
+def _require_runner(value: object, where: str) -> str:
+    runner = _require_nonempty_string(value, where)
     if runner not in RUNNERS:
         allowed = ", ".join(sorted(RUNNERS))
-        raise SelectionError(f"groups.{name}.runner must be one of {allowed}")
-    targets_raw = table.get("targets", [])
-    targets = _require_string_list(targets_raw, f"groups.{name}.targets")
-    unknown = set(table) - {"command", "timeout_seconds", "runner", "targets"}
+        raise SelectionError(f"{where} must be one of {allowed}")
+    return runner
+
+
+def _require_lane(value: object, where: str) -> Lane:
+    text = _require_nonempty_string(value, where)
+    try:
+        return Lane(text)
+    except ValueError as exc:
+        allowed = ", ".join(lane.value for lane in Lane)
+        raise SelectionError(f"{where} must be one of {allowed}") from exc
+
+
+def _reject_unknown_keys(table: dict[str, object], known: set[str], where: str) -> None:
+    unknown = set(table) - known
     if unknown:
-        raise SelectionError(f"groups.{name} has unknown keys: {', '.join(sorted(unknown))}")
-    return Group(name=name, command=command, timeout_seconds=timeout, runner=runner, targets=targets)
+        raise SelectionError(f"{where} has unknown keys: {', '.join(sorted(unknown))}")
+
+
+def _parse_group(name: str, raw: object) -> Group:
+    where = f"groups.{name}"
+    table = _require_table(raw, where)
+    _reject_unknown_keys(table, {"command", "timeout_seconds", "runner", "targets", "lane"}, where)
+    return Group(
+        name=name,
+        command=_require_nonempty_string(table.get("command"), f"{where}.command"),
+        timeout_seconds=_require_timeout(table.get("timeout_seconds"), f"{where}.timeout_seconds"),
+        runner=_require_runner(table.get("runner"), f"{where}.runner"),
+        targets=_require_string_list(table.get("targets", []), f"{where}.targets"),
+        lane=_require_lane(table.get("lane"), f"{where}.lane"),
+    )
+
+
+def _parse_rules(raw_rules: object, section: str, path: Path, groups: dict[str, Group]) -> tuple[Rule, ...]:
+    if not isinstance(raw_rules, list):
+        raise SelectionError(f"{path}: {section} must be a list of tables")
+    parsed: list[Rule] = []
+    for index, raw in enumerate(raw_rules):
+        where = f"{section}[{index}]"
+        table = _require_table(raw, where)
+        _reject_unknown_keys(table, {"paths", "groups"}, where)
+        paths = _require_string_list(table.get("paths"), f"{where}.paths")
+        names = _require_string_list(table.get("groups"), f"{where}.groups")
+        for name in names:
+            if name not in groups:
+                raise SelectionError(f"{path}: {where} names undefined group {name}")
+        parsed.append(Rule(paths=paths, groups=names))
+    return tuple(parsed)
+
+
+def _parse_changed_tests(raw_entries: object, path: Path) -> tuple[ChangedTests, ...]:
+    if not isinstance(raw_entries, list):
+        raise SelectionError(f"{path}: changed_tests must be a list of tables")
+    parsed: list[ChangedTests] = []
+    for index, raw in enumerate(raw_entries):
+        where = f"changed_tests[{index}]"
+        table = _require_table(raw, where)
+        _reject_unknown_keys(table, {"client", "paths", "root", "command", "runner", "timeout_seconds"}, where)
+        client = _require_nonempty_string(table.get("client"), f"{where}.client")
+        if client not in CLIENTS:
+            raise SelectionError(f"{where}.client must be one of {', '.join(sorted(CLIENTS))}")
+        command = _require_nonempty_string(table.get("command"), f"{where}.command")
+        unknown = set(_PLACEHOLDER_RE.findall(command)) - PLACEHOLDERS
+        if unknown:
+            raise SelectionError(f"{where}.command has unknown placeholders: {', '.join(sorted(unknown))}")
+        parsed.append(
+            ChangedTests(
+                client=client,
+                paths=_require_string_list(table.get("paths"), f"{where}.paths"),
+                root=_require_nonempty_string(table.get("root"), f"{where}.root"),
+                command=command,
+                runner=_require_runner(table.get("runner"), f"{where}.runner"),
+                timeout_seconds=_require_timeout(table.get("timeout_seconds"), f"{where}.timeout_seconds"),
+            )
+        )
+    return tuple(parsed)
 
 
 def load_test_map(path: Path) -> TestMap:
@@ -125,7 +230,7 @@ def load_test_map(path: Path) -> TestMap:
         raise SelectionError(f"cannot read test map {path}: {exc}") from exc
     if document.get("version") != 1:
         raise SelectionError(f"{path}: version must be 1")
-    unknown_top = set(document) - {"version", "smoke", "fallback", "rules", "groups"}
+    unknown_top = set(document) - {"version", "smoke", "fallback", "rules", "lint", "changed_tests", "groups"}
     if unknown_top:
         raise SelectionError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}")
     raw_groups = _require_table(document.get("groups"), "groups")
@@ -145,19 +250,17 @@ def load_test_map(path: Path) -> TestMap:
     fallback_group = _require_nonempty_string(fallback_table.get("group"), "fallback.group")
     if fallback_group not in groups:
         raise SelectionError(f"{path}: fallback group {fallback_group} is not defined in groups")
-    raw_rules = document.get("rules", [])
-    if not isinstance(raw_rules, list):
-        raise SelectionError(f"{path}: rules must be a list of tables")
-    rules: list[Rule] = []
-    for index, raw in enumerate(raw_rules):
-        table = _require_table(raw, f"rules[{index}]")
-        paths = _require_string_list(table.get("paths"), f"rules[{index}].paths")
-        names = _require_string_list(table.get("groups"), f"rules[{index}].groups")
-        for name in names:
-            if name not in groups:
-                raise SelectionError(f"{path}: rules[{index}] names undefined group {name}")
-        rules.append(Rule(paths=paths, groups=names))
-    return TestMap(groups=groups, smoke=smoke, fallback_group=fallback_group, rules=tuple(rules))
+    rules = _parse_rules(document.get("rules", []), "rules", path, groups)
+    lint = _parse_rules(document.get("lint", []), "lint", path, groups)
+    changed_tests = _parse_changed_tests(document.get("changed_tests", []), path)
+    return TestMap(
+        groups=groups,
+        smoke=smoke,
+        fallback_group=fallback_group,
+        rules=rules,
+        lint=lint,
+        changed_tests=changed_tests,
+    )
 
 
 def load_quarantine(path: Path) -> tuple[QuarantineEntry, ...]:
@@ -335,8 +438,42 @@ def _matching_rule(path: str, rules: tuple[Rule, ...], compiled: list[tuple[Rule
     return None
 
 
-def select_groups(test_map: TestMap, quarantine: tuple[QuarantineEntry, ...], changed_paths: list[str]) -> Selection:
-    """Select the groups of the given changed paths. Pure."""
+def _changed_test_group(entry: ChangedTests, path: str, quarantine: tuple[QuarantineEntry, ...]) -> Group:
+    """The group that runs one changed test file, with its quarantined tests left out. Pure."""
+    file = path if entry.root == "." else path.removeprefix(entry.root.rstrip("/") + "/")
+    values = {"file": shlex.quote(file), "stem": shlex.quote(Path(path).stem)}
+    command = _PLACEHOLDER_RE.sub(lambda match: values[match.group(1)], entry.command)
+    if entry.root != ".":
+        command = f"cd {shlex.quote(entry.root)} && {command}"
+    group = Group(
+        name=f"{entry.client}-scenario-{Path(path).stem}",
+        command=command,
+        timeout_seconds=entry.timeout_seconds,
+        runner=entry.runner,
+        targets=(path,),
+        lane=Lane.LIVE,
+    )
+    if entry.runner != "cargo":
+        return apply_quarantine(group, quarantine)
+    # A cargo test id names no file. Every cargo id (no path separator) is skipped:
+    # a skip of a test that this binary does not hold changes nothing.
+    skipped = [item for item in quarantine if "/" not in item.test]
+    if not skipped:
+        return group
+    return dataclasses.replace(group, command=_append_cargo_skips(group.command, skipped))
+
+
+def select_groups(
+    test_map: TestMap,
+    quarantine: tuple[QuarantineEntry, ...],
+    changed_paths: list[str],
+    existing_paths: frozenset[str],
+) -> Selection:
+    """Select the groups of the given changed paths. Pure.
+
+    `existing_paths` are the changed paths that are still files: a deleted test
+    file runs no group of its own.
+    """
     paths = tuple(normalize_path(path) for path in changed_paths if normalize_path(path))
     compiled = [(rule, tuple(_glob_to_regex(pattern) for pattern in rule.paths)) for rule in test_map.rules]
     selected_names: list[str] = []
@@ -349,6 +486,12 @@ def select_groups(test_map: TestMap, quarantine: tuple[QuarantineEntry, ...], ch
 
     for name in test_map.smoke:
         add(name)
+    compiled_lint = [(rule, tuple(_glob_to_regex(pattern) for pattern in rule.paths)) for rule in test_map.lint]
+    for path in paths:
+        for rule, patterns in compiled_lint:
+            if any(pattern.match(path) for pattern in patterns):
+                for name in rule.groups:
+                    add(name)
     uncovered: list[str] = []
     if not paths:
         uncovered.append("")
@@ -362,6 +505,13 @@ def select_groups(test_map: TestMap, quarantine: tuple[QuarantineEntry, ...], ch
     if uncovered:
         add(test_map.fallback_group)
     groups = tuple(apply_quarantine(test_map.groups[name], quarantine) for name in selected_names)
+    for entry in test_map.changed_tests:
+        patterns = tuple(_glob_to_regex(pattern) for pattern in entry.paths)
+        groups += tuple(
+            _changed_test_group(entry, path, quarantine)
+            for path in dict.fromkeys(paths)
+            if path in existing_paths and any(pattern.match(path) for pattern in patterns)
+        )
     return Selection(groups=groups, changed_paths=paths, fallback_paths=tuple(uncovered))
 
 
@@ -376,6 +526,7 @@ def selection_to_json(selection: Selection) -> dict[str, object]:
                 "timeout_seconds": group.timeout_seconds,
                 "runner": group.runner,
                 "targets": list(group.targets),
+                "lane": group.lane.value,
             }
             for group in selection.groups
         ],
@@ -389,6 +540,7 @@ def _parse_arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--quarantine", type=Path, default=DEFAULT_QUARANTINE_PATH, help="quarantine file")
     parser.add_argument("--format", choices=("commands", "tsv", "json"), default="commands")
     parser.add_argument("--stdin", action="store_true", help="also read changed paths from stdin")
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="checkout of the changed paths")
     return parser.parse_args(argv)
 
 
@@ -400,7 +552,10 @@ def main(argv: list[str]) -> int:
     try:
         test_map = load_test_map(args.map)
         quarantine = load_quarantine(args.quarantine) if args.quarantine.exists() else ()
-        selection = select_groups(test_map, quarantine, paths)
+        existing = frozenset(
+            path for path in map(normalize_path, paths) if path and (args.root / path).is_file()
+        )
+        selection = select_groups(test_map, quarantine, paths, existing)
     except SelectionError as exc:
         print(f"select_tests: {exc}", file=sys.stderr)
         return 2

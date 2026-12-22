@@ -56,7 +56,7 @@ The worker exit status comes from `WorkerExitCode` (`WORKER_EXIT_CODE_NUMBERS`):
 | Exit code | `WorkerExitCode` | Meaning | Output |
 |-----------|------------------|---------|--------|
 | 0 | `STOPPED` | The worker stopped by a stop signal or a drain request. | The line above on stdout. |
-| 1 | `CONFIG_INVALID` | Invalid configuration (or an invalid call other than `WORKER_CONFIG_MISSING`), or the object of the locator is not an app. | `worker refused (<CODE>): <detail>` on stderr. |
+| 1 | `CONFIG_INVALID` | Invalid configuration (or an invalid call other than `WORKER_CONFIG_MISSING`), or the object of the locator is not an app. | `worker refused (<CODE>): <detail>` on stderr, or `worker requires AsyncHorsies or Horsies app, got <type>`. |
 | 2 | `WORKER_CONFIG_MISSING` | The app has no worker configuration. | `worker refused (<CODE>): <detail>` on stderr. |
 | 3 | `DEPLOYMENT_PROBLEM` | Non-retryable deployment, schema, registration, or child-pool problem. This includes a stored schema that serves only newer builds, and child processes that cannot start, at start or while the worker runs. | `worker refused (<CODE>): <detail>` on stderr. |
 | 4 | `DATABASE_UNREACHABLE` | A transient cause stopped the start or the serve, for example an unreachable database. The same command again can succeed. | `worker transient error (<CODE>): <detail>` on stderr. |
@@ -72,7 +72,7 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. See [Deployment Topology](/horsies/operations/deployment-topology/).
+Run `horsies worker` under a supervisor that starts it again after the exit codes 4 and 5. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ### Exit Codes of a Child Process
 
@@ -107,10 +107,28 @@ The static check validates the definitions with no database connection. It runs 
 |--------|--------|
 | `check passed: <N> definitions, <M> builders` | stdout, when the check found no problem |
 | `[DEFAULT] <option> (<subject>): <value>` | stdout, after the passed line, for each default that a definition uses |
-| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, for each problem |
-| `[FINDING] <CODE> (<subject>): <detail>` | stderr, for each finding |
-| `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, below each problem and finding: its place |
-| `  = fix: <what to do>` | stderr, below the place |
+| `[PROBLEM] <CODE> (<subject>): <detail>` | stderr, the first line of each problem |
+| `[FINDING] <CODE> (<subject>): <detail>` | stderr, the first line of each finding |
+| `  --> <file>:<line>:<column>`, or `  --> no source: <cause>` | stderr, the second line of each problem and finding: the place where you change the code |
+| `  = fix: <text>` | stderr, the third line of each problem and finding: the suggested fix of the code |
+
+A task `charge` that retries on an error that it does not declare gives:
+
+```text
+[PROBLEM] RETRY_CODE_NOT_DECLARED_BY_TASK (task charge): `CARD_DECLINED` is not an error code that the task declares
+  --> tasks.py:11:1
+  = fix: Retry only on codes that the task declares, or declare the error on the task.
+```
+
+`<file>` is relative to the current directory when the file is inside it. Lines and columns count from 1. A problem with no place in the code names its cause instead:
+
+| Cause | Meaning |
+|-------|---------|
+| `a setting of the database server` | Change the setting on the PostgreSQL server. |
+| `a fact of live workers or runs` | The registered workers or the stored runs cause it, for example waiting work on a queue that no worker serves. |
+| `a definition that this build no longer declares` | The database holds the definition, and the code of this build does not. |
+| `a setting of the build` | The build of the program causes it, for example the panic strategy of a Rust program. |
+| `the client could not read the site` | The place is not known. The problems that a client finds itself have this cause: a scan of a durable body or of a graph builder, or a value or type that does not fit. The subject and the detail name the definition and the call. |
 
 A definition uses a default when it does not set the option. A value that equals the default, set by the definition, is not a default. The options are `queue` (the default queue: `default`, priority 50, no cap), `retry` (none: at most one attempt), `retention` (the `default_retention` of the `Definitions`, 7 days when it names none) and `cancel_grace` (5 s, only for a task whose execution takes a grace: `SHARED` async, or `ISOLATED` unless `on_stop_request=OnStopRequest.LEAVE_TO_BODY`). A definition that uses no default has no line.
 
@@ -124,7 +142,7 @@ check passed: 2 definitions, 0 builders
 [DEFAULT] retention (workflow order version 1): 7 days
 ```
 
-`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:` or `[DEFAULT]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem blocks. A finding is advice.
+`--live` runs the static check first. If it finds a problem, the command stops with the exit code 2 and reads nothing from the database. Otherwise it prints **no** static `check passed:` or `[DEFAULT]` lines; it prints any static `[FINDING]` lines to stderr, then `installation id: <id>` to stdout, followed by either `live check passed` on stdout or the problems and findings of the database on stderr. A problem needs a change before you deploy. A finding is advice.
 
 ```text
 installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
@@ -135,7 +153,11 @@ installation id: 0193c3f2-7a3b-4c1d-8e9f-0a1b2c3d4e5f
   --> no source: a setting of the database server
   = fix: Set `idle_in_transaction_session_timeout` on the server, below the wake-up time limit.
 [FINDING] AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND (server): autovacuum_naptime is 60s; the limit is 1 s
+  --> no source: a setting of the database server
+  = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
+
+A live check that cannot read the database prints one line on stderr and no `installation id:` line: `transient error (<CODE>): <detail>` with the exit code 3, or `deploy error (<CODE>): <detail>` with the exit code 2.
 
 The exit status comes from the closed `CheckExitCode` set of the core:
 
@@ -146,9 +168,9 @@ The exit status comes from the closed `CheckExitCode` set of the core:
 | 2 | At least one problem, or the database refused the check. A database with no schema gives `DATABASE_SCHEMA_OBJECT_MISSING` until a worker has installed the schema. |
 | 3 | A transient cause stopped the live check. |
 | 5 | The import of the app failed. |
-| 64 | The arguments are wrong, or `--live` was given for a `Definitions` object. |
+| 64 | The arguments are wrong, the object of the locator is not an app or a `Definitions`, or `--live` was given for a `Definitions` object. |
 
-The code of a problem is a name of a closed set. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`. A finding has a code from another closed set, for example `SYNCHRONOUS_REPLICATION_OFF`.
+Problems and findings share one closed set of codes, `CheckProblemCode`. Examples: `DEFINITION_REFERENCED_NOT_LISTED`, `SCHEDULE_NAME_REPEATED`, `WORKER_HAS_NO_CHILD_PROCESSES`, `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `SYNCHRONOUS_REPLICATION_OFF`. [Errors Reference](/horsies/tasks/errors/) lists them.
 
 ## `horsies installation reset`
 
@@ -174,7 +196,7 @@ SELECT installation_id FROM horsies.horsies_installation;
 | The database refused the reset with a code | `installation reset refused (<code>): <message>` on stderr | 2 |
 | The statement was sent and the answer is lost | `installation reset outcome unknown: <cause>` on stderr | 3 |
 | Any other failure | `installation reset failed: <cause>` on stderr | 3 |
-| `--current` is not a UUID | `invalid installation UUID` on stderr | 64 |
+| `--current` is not a UUID | `invalid installation UUID: <text>` on stderr | 64 |
 
 After an unknown outcome, read the stored id. An id other than `--current` means the reset happened. A repeat of a reset that happened gives the exit code 2, because the stored id is then not `--current`.
 

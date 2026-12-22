@@ -14,12 +14,13 @@ tags: [workers, hooks, child process, startup]
 |------|-------|
 | Where it runs | Each child process: shared async, shared thread and isolated, the first ones and every replacement. The handler child of [Event Handlers](/horsies/workers/event-handlers/) runs it too. |
 | When | After the child imported the app and before it takes work. |
+| Event loop | An `async def` hook runs on the event loop of the child, the loop of its `async def` bodies. So an async client that the hook builds belongs to that loop. A `def` hook runs on a thread. |
 | Bound | `max_duration` (required). A hook that passes it fails. |
 | Failure | A hook that raises or passes `max_duration` stops the child. The worker refuses to start: `horsies worker` prints `worker refused (CHILD_START_HOOK_FAILED)` and exits with the code 3 (`DEPLOYMENT_PROBLEM`). A hook that fails in a replacement child stops a running worker with the same line and exit code. |
 
 There is no hook for the end of a child. A child that stops in order runs its `atexit` handlers and flushes its standard streams, for at most 10 seconds. A child that the worker kills does neither.
 
-Use the hook for state that must not cross a process boundary: dispose the connection pools that the parent opened at import, warm a cache, load a model. Keep imports of the app module free of work that opens connections: every child imports the same module as the worker process.
+Use the hook for work that each child process needs once, before its first task: open a connection pool, warm a cache, load a model. Keep what it builds in a variable of a module that the bodies import. Do not open an async pool in a body on its first use: its background tasks then count as tasks of that body, and the attempt waits for them. See [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves). A child process is a new process that imports the app again. It shares no memory and no connection with the worker process. Keep imports of the app module free of work that opens connections: the worker process and every child import the same module.
 
 ## Example
 
