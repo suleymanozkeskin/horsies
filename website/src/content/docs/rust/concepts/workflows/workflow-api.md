@@ -144,6 +144,7 @@ impl DurableFunction for OrderFlow {
 - The failed outcome of a `ctx` call converts with `?` into `RunStop::CallFailed`. The run ends failed with `FailedOutcomeReturned`.
 - A durable function has no cancel grace. Cleanup time belongs on the tasks that do the work.
 - `BlockingDurableFunction` is the blocking twin: an `fn run(ctx: blocking::WorkflowContext, ..)` body. It suspends by unwinding, so a destructor (`Drop`) in the body does not call `ctx`: the call comes after the suspend and quarantines the run with `DURABLE_SUSPEND_SWALLOWED`, and a call that gives a value (`run_step`, `record`) ends the process, as each panic in a destructor does during an unwind. `Client::create` and the `check` command refuse a build with `panic = "abort"`: `PANIC_STRATEGY_IS_ABORT` for the program, and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` for each blocking durable function.
+- A body makes one `ctx` call at a time. A call that comes while another one runs (`tokio::join!`, a spawned task, a future that was dropped before its call ended) is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the panic of the refusal. To run steps beside each other, start each one with `ctx.start_step` and wait with `ctx.wait_all`.
 
 <!-- rust-check: skip partial -- shows waits_on with a step chosen by a helper -->
 ```rust

@@ -271,9 +271,10 @@ enum BodyCallAction {
 /// The action of a body call error. Pure.
 ///
 /// A `Suspend`, a `WakeUpTimeLimit`, a kept wake-up failure (including `DatabaseFailureOfCall`, whose seal already
-/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. A latch
-/// quarantine and a client-closed quarantine have no seal: they raise the durable-context defect as the wire
-/// clients do. A `WorkflowFailed` error has no seal either: it raises the defect of the call, as Python does.
+/// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. A
+/// quarantine of a second call at the same time has a seal, and a client-closed quarantine has none: both raise the
+/// durable-context defect, as the wire clients do. A `WorkflowFailed` error has no seal either: it raises the defect of
+/// the call, as Python does.
 fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     let rendered = error.to_string();
     match error {

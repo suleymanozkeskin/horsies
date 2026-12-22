@@ -287,6 +287,7 @@ Replay needs a body that makes the same calls in the same order, given the same 
 - does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
 - does not catch the `HorsiesDefect` of a `ctx` call that quarantined the run, and go on. A value that the value codec does not encode quarantines the run with `RECORD_UNREADABLE`. A step input above the stored value limit quarantines it with `WORKFLOW_CODE_RAISED`. An `except` around the `ctx` call does not change that, and each later `ctx` call raises the same defect.
 - makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+- makes one `ctx` call at a time. A call that comes while another one runs is refused, and the run is quarantined with `WORKFLOW_CODE_RAISED`, also when the body catches the refusal. To run steps beside each other, start each one with `await ctx.start_step(...)` and wait with `ctx.wait_all`.
 
 `horsies check` scans the body for reads of a clock, randomness, the environment and files, for calls of the network and of a database, for threads and asyncio tasks, for a loop over a set, and for a handler that catches `BaseException`. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
