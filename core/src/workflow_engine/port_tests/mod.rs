@@ -2,7 +2,7 @@
 //! first-wake-up shape build, offline `check_inputs`, joins, skip propagation,
 //! dataflow between nodes, stored values under a codec and their size, durable
 //! sleeps and signal waits, child workflows, pause/resume/cancel/ending drain,
-//! and leaf-named step reads.
+//! leaf-named step reads, and the parity with the durable engine.
 
 pub(crate) mod support;
 
@@ -12,6 +12,7 @@ mod completion_path;
 mod cut_durable_slices;
 mod cut_slices;
 mod dataflow;
+mod engine_parity;
 mod error_handling;
 mod failure_reasons;
 mod gated_wake_ups;
